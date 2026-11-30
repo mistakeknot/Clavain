@@ -1653,6 +1653,7 @@ _dispatch_model_lab() {
     gpt-*) echo openai ;;
     claude-*) echo anthropic ;;
     kimi*) echo moonshot ;;
+    gemini-*) echo google ;;
     *) echo "" ;;
   esac
 }
