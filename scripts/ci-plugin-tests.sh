@@ -20,6 +20,8 @@
 #   - Tools come from pinned upstream releases, each checked against a sha256,
 #     instead of apt/npm "latest". The guest image already has jq, sqlite3,
 #     tmux, gawk, bc, git, curl, Node 22 and Python 3.12.3.
+#   - uv runs with UV_LOCKED=1, so the pytest dependencies come from the
+#     committed uv.lock and a stale lock fails instead of being re-resolved.
 #   - LANG is set to C.UTF-8, the hosted runner's locale, because the worker
 #     starts the recipe with an empty environment.
 #   - The interstat checkout is fetched from GitHub at the same pinned commit
@@ -30,7 +32,8 @@
 #   - Every Bats TAP line is written to the log as it arrives, prefixed with
 #     the seconds since Bats started, so a run stopped by the job deadline
 #     keeps its partial TAP and its timing. The unprefixed TAP is what
-#     suite-report.py reads, so the skip accounting is unchanged.
+#     suite-report.py reads, so the skip accounting is unchanged. A failed
+#     tee or timestamp write fails the job, so a truncated TAP file cannot pass.
 set -uo pipefail
 
 [[ "${CI:-}" == true && -n "${CI_SOURCE_SHA:-}" ]] || {
@@ -69,12 +72,14 @@ summary() {
 }
 trap summary EXIT
 
-W=$(mktemp -d "$HOME/clavain-ci.XXXXXX")
+if ! W=$(mktemp -d "$HOME/clavain-ci.XXXXXX") || [[ ! -d "$W" ]]; then
+  echo "cannot create work directory" >&2; exit 1
+fi
 BIN=$W/tools/bin
-mkdir -p "$BIN" "$W/dl" "$W/os" "$W/interverse"
+mkdir -p "$BIN" "$W/dl" "$W/os" "$W/interverse" "$W/tmp" || { echo "cannot create work directories" >&2; exit 1; }
 export PATH="$BIN:$PATH"
-export UV_CACHE_DIR=$W/uv-cache UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/bin/python3
-export TMPDIR=$W/tmp; mkdir -p "$TMPDIR"
+export UV_CACHE_DIR=$W/uv-cache UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/bin/python3 UV_LOCKED=1
+export TMPDIR=$W/tmp
 # The worker starts the recipe with an empty environment; hosted runners use C.UTF-8,
 # and the verdict parsers under test read UTF-8 dashes.
 export LANG=C.UTF-8
@@ -143,10 +148,15 @@ bats_us0=${EPOCHREALTIME/./}
 bats tests/shell/ --recursive --tap 2>&1 | tee "$tap_file" \
   | while IFS= read -r line; do
       tenths=$(( (${EPOCHREALTIME/./} - bats_us0) / 100000 ))
-      printf '[+%d.%ds] %s\n' $((tenths / 10)) $((tenths % 10)) "$line"
+      printf '[+%d.%ds] %s\n' $((tenths / 10)) $((tenths % 10)) "$line" || exit 1
     done
-suite_rc=${PIPESTATUS[0]}
+pipe_rc=("${PIPESTATUS[@]}")
+suite_rc=${pipe_rc[0]}
 phase_end "$suite_rc"
+if [[ ${pipe_rc[1]} -ne 0 || ${pipe_rc[2]} -ne 0 ]]; then
+  echo "::error:: TAP capture failed (tee rc=${pipe_rc[1]}, timestamp rc=${pipe_rc[2]})"
+  failed=1
+fi
 
 phase_begin suite-report
 report_rc=0
