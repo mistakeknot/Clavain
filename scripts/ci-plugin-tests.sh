@@ -11,6 +11,10 @@
 #   4. The full recursive Bats suite as TAP, summarized by scripts/suite-report.py
 #      against tests/fixtures/shell-skip-baselines.json. Report exit 3 (coverage
 #      changed) is a warning, any other non-zero exit fails, as in the workflow.
+#   5. The bounded verification pilot this fleet row ran before (task mk-ag2s.25),
+#      unchanged: scripts/ci-verification.sh with its pinned contract
+#      tests/verification-pilot.json (at least 200 executed, zero skipped) and
+#      its evidence export. A non-zero exit fails the job.
 #
 # Differences from the workflow, all on the runner side (design choices):
 #   - Tools come from pinned upstream releases, each checked against a sha256,
@@ -21,8 +25,8 @@
 #   - The interstat checkout is fetched from GitHub at the same pinned commit
 #     and its commit id is checked; the directory layout is the workflow's
 #     (os/Clavain next to interverse/interstat).
-#   - All four checks run even when an earlier one fails, so one run times all
-#     of them; the job still fails if any of 2-4 fails.
+#   - All five checks run even when an earlier one fails, so one run times all
+#     of them; the job still fails if any of 2-5 fails.
 #   - Every Bats TAP line is written to the log as it arrives, prefixed with
 #     the seconds since Bats started, so a run stopped by the job deadline
 #     keeps its partial TAP and its timing. The unprefixed TAP is what
@@ -59,7 +63,7 @@ phase_end() {
 }
 summary() {
   echo; echo "::timing-summary total_seconds=$(( $(date +%s) - RUN_START ))"
-  local p; for p in setup shellcheck pytest-structural pytest-task-delivery bats suite-report; do
+  local p; for p in setup shellcheck pytest-structural pytest-task-delivery verification-pilot bats suite-report; do
     [[ -n "${PHASE_SECONDS[$p]:-}" ]] && echo "::timing $p seconds=${PHASE_SECONDS[$p]} rc=${PHASE_RC[$p]}"
   done
 }
@@ -125,6 +129,11 @@ phase_end "$rc"; [[ $rc -eq 0 ]] || failed=1
 
 phase_begin pytest-task-delivery
 (cd tests && uv run pytest test_task_delivery.py test_flere_worker.py -v --tb=short); rc=$?
+phase_end "$rc"; [[ $rc -eq 0 ]] || failed=1
+
+phase_begin verification-pilot
+# The row's previous recipe, run as is so its JUnit contract still gates admission.
+bash scripts/ci-verification.sh; rc=$?
 phase_end "$rc"; [[ $rc -eq 0 ]] || failed=1
 
 phase_begin bats
