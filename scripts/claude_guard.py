@@ -144,7 +144,7 @@ def supervise(child, prompt, session_id, publish):
                         except subprocess.TimeoutExpired:
                             # The result is already final. The caller stops a
                             # hanging teardown without reclassifying the result.
-                            return 0
+                            return int(frame.get("is_error") is not False)
                     publish(frame)
     if policy.active_tool is not None or waiting:
         raise ToolPolicyError("tool result lacks execution completion")

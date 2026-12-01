@@ -64,8 +64,13 @@ if mode in ("parallel", "parallel_complete", "cancel"):
 if mode in ("ordinary_failure", "parallel_complete"):
     send(callback("PostToolUseFailure", "fixture-denied"))
     read()
+    follow.pop("tool_use_result")
+    send(follow)
 elif mode == "cancel":
-    Path(os.environ["FIXTURE_PID"]).write_text(str(os.getpid()))
+    pid_file = Path(os.environ["FIXTURE_PID"])
+    pending_pid = pid_file.with_suffix(".pending")
+    pending_pid.write_text(str(os.getpid()))
+    pending_pid.replace(pid_file)
 elif mode != "denied_result":
     if mode == "parallel":
         send(tail[0])  # an earlier capacity error must not win

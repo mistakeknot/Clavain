@@ -104,6 +104,7 @@ def test_governed_dispatch_receipt_without_live_provider(mode, tmp_path):
                 while time.monotonic() < deadline and proc.poll() is None and not pid_file.exists():
                     time.sleep(0.05)
                 provider_pid = int(pid_file.read_text())
+                os.kill(provider_pid, 0)
                 proc.send_signal(signal.SIGTERM)
                 stdout, stderr = proc.communicate(timeout=10)
                 run = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)

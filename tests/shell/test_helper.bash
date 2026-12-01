@@ -54,16 +54,21 @@ stub_network() {
 
 # SDK handshake for fixtures that only return text and never execute tools.
 consume_claude_fixture_prompt() {
-    local arg request
+    receive_claude_fixture_prompt /dev/null "$@"
+}
+receive_claude_fixture_prompt() {
+    local target="$1" arg request
+    shift
     for arg in "$@"; do
         if [[ "$arg" == --input-format ]]; then
             IFS= read -r request || return 1
             jq -c '{type:"control_response",response:{subtype:"success",request_id,
                 response:{hooks_applied:true,hook_on_failure_supported:true}}}' <<< "$request"
-            IFS= read -r request
+            IFS= read -r request || return 1
+            jq -j '.message.content' <<< "$request" > "$target"
             return
         fi
     done
-    cat > /dev/null
+    cat > "$target"
 }
-export -f consume_claude_fixture_prompt
+export -f consume_claude_fixture_prompt receive_claude_fixture_prompt

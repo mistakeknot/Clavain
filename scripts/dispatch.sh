@@ -3521,9 +3521,6 @@ fi
 
 # Early transports also receive final-prompt and isolation evidence. Direct
 # builders refresh it once their flags and pool transport have been settled.
-if [[ "$CLAUDE_TOOL_GUARD" == true && -z "$SUBMIT_HELD" ]]; then
-  PROMPT+=$'\n\nOn any tool permission denial, stop the attempt immediately.'
-fi
 if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]]; then
   _hold_prompt_fingerprint
   _hold_isolation
@@ -4151,6 +4148,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
     fi
   fi
   if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
+    CMD+=(--append-system-prompt 'On any tool permission denial, stop the attempt immediately.')
     CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_guard.py" -- "${CMD[@]}")
   fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
