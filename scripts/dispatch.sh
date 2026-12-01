@@ -203,6 +203,7 @@ KIMI_AGENT=""           # kimi agent file (a temp file; the seat gets a copy in 
 CLAUDE_UNSAFE=false
 NO_TOOLS=false  # --no-tools / CLAVAIN_SEAT_TOOLS=none: text-in/text-out Claude seat, every tool disabled
 [[ "${CLAVAIN_SEAT_TOOLS:-}" != none ]] || NO_TOOLS=true
+CLAUDE_READ_SEARCH=false
 TASK_CLASS=""
 FLERE_TIMEOUT=120
 PROMPT_FILE=""
@@ -407,7 +408,11 @@ _hold_isolation() {
       mechanism='Bash allowed; edits disallowed'
       [[ "$CLAUDE_UNSAFE" != true ]] || mechanism='tools enabled'
       if [[ "$NO_TOOLS" == true ]]; then free=true; proven=true; mechanism='--tools empty; disallowedTools; strict MCP; skills disabled'; fi
-      evidence='command flags; --tools help probe for no-tools' ;;
+      evidence='command flags; --tools help probe for no-tools'
+      if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
+        mechanism='Read, Glob and Grep only'
+        evidence='native tool list; synchronous admission; sandbox attestation recorded on completion'
+      fi ;;
     codex) mechanism="sandbox=$SANDBOX"; evidence='sandbox requested; tool freedom unproven' ;;
     kimi) mechanism='agent tools: []'; evidence='agent configuration; no refusal canary recorded'
       [[ "${KIMI_SEAT_TOOLS:-false}" != true ]] || mechanism="$KIMI_SANDBOX_MODE" ;;
@@ -1220,6 +1225,16 @@ _dispatch_cleanup_state() {
   fi
 }
 
+_claude_review_sandbox() {
+  if [[ -r "${PROVIDER_EVENTS:-}" ]] && jq -nRe '
+    any(inputs | fromjson?; .type == "clavain_claude_review_runtime" and .sandbox == "bwrap-read-only")
+  ' "$PROVIDER_EVENTS" >/dev/null; then
+    printf '%s' bwrap-read-only
+  else
+    printf '%s' unconfirmed
+  fi
+}
+
 show_help() {
   cat <<'HELP'
 clavain dispatch — wraps codex exec (or kimi -p) with sensible defaults
@@ -1237,6 +1252,8 @@ Options:
                                           --no-tools (or CLAVAIN_SEAT_TOOLS=none) runs a text-in/text-out seat with
                                           every tool, MCP server and skill disabled; refused (exit 1) for any
                                           other engine, --via, the BB seat transport or --claude-unsafe
+                                  --claude-read-search runs a governed Claude review with Read, Glob
+                                          and Grep only, using Linux bubblewrap and private runtime state.
                                           claude seats run with --setting-sources project,local; set CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 to keep user settings for direct --to claude
                                   kimi  — kimi -p (second-opinion backend; different
                                           model family. -s/--sandbox, -i/--image and codex
@@ -2717,6 +2734,10 @@ while [[ $# -gt 0 ]]; do
       NO_TOOLS=true
       shift
       ;;
+    --claude-read-search)
+      CLAUDE_READ_SEARCH=true
+      shift
+      ;;
     --context-gateway)
       require_arg "$1" "${2:-}"
       CONTEXT_GATEWAY_MODE="$2"
@@ -2772,6 +2793,24 @@ while [[ $# -gt 0 ]]; do
 done
 
 _hold_entry "${1:-}"
+
+if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
+  case "$ROLE" in
+    cross-lab-review|plan-review|validation) ;;
+    *) echo 'Error: --claude-read-search requires a governed review role' >&2; exit 1 ;;
+  esac
+  if [[ "$NO_TOOLS" == true || "$CLAUDE_UNSAFE" == true || -n "$VIA" || -n "$TIER" ||
+        "$REVIEW_SCRATCH" == true || "$HELD_MODE" == true || -n "$SUBMIT_HELD" || ${#EXTRA_ARGS[@]} -gt 0 ||
+        ${#IMAGES[@]} -gt 0 || ( "$SANDBOX_SET" == true && "$SANDBOX" != read-only ) ]]; then
+    echo 'Error: --claude-read-search requires direct read-only review without conflicting options or passthrough flags' >&2
+    exit 1
+  fi
+  if [[ "$ROLE_RESOLVED" == true && "$ENGINE" != claude ]]; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo 'Error: --claude-read-search requires a resolved native Claude seat' >&2
+    exit 1
+  fi
+fi
 
 # Replayed resolved decisions are a separate governed entry point. Derive the
 # role from the decision, never from a caller's --role alone. Keep all parsing
@@ -4025,7 +4064,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
   # seat in orchestrated delegation (goal 7d610151): an independent
   # validator from a different model family than the codex executors.
   # Codex-only options don't translate — warn and drop them, kimi-style.
-  if [[ "$SANDBOX_SET" == true ]]; then
+  if [[ "$SANDBOX_SET" == true && "$CLAUDE_READ_SEARCH" != true ]]; then
     echo "Warning: -s/--sandbox is codex-only — ignored for --to claude (tool policy is the claude analogue; see --claude-unsafe)" >&2
   fi
   if [[ ${#IMAGES[@]} -gt 0 ]]; then
@@ -4054,8 +4093,26 @@ elif [[ "$ENGINE" == "claude" ]]; then
   # Reviewer profile by default: the agent may read anything and run
   # commands (tests, git diff) without prompting, but cannot mutate files.
   # --claude-unsafe lifts the mutation ban for executor-seat dispatches.
-  CMD+=(--permission-mode "${CLAVAIN_CLAUDE_PERMISSION_MODE:-dontAsk}")
-  if [[ "$NO_TOOLS" == true ]]; then
+  claude_permission_mode="${CLAVAIN_CLAUDE_PERMISSION_MODE:-dontAsk}"
+  [[ "$CLAUDE_READ_SEARCH" != true ]] || claude_permission_mode=dontAsk
+  CMD+=(--permission-mode "$claude_permission_mode")
+  if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
+    if [[ "$DRY_RUN" != true ]] && ! command -v bwrap >/dev/null 2>&1; then
+      _dispatch_write_failure_class unsupported_adapter
+      echo 'Error: --claude-read-search requires Linux bubblewrap' >&2
+      exit 1
+    fi
+    # Safe mode still loads local admin-managed policy and plugin hooks. Keep
+    # those controls intact and refuse this profile where they can add hooks.
+    if [[ -e /etc/claude-code/managed-settings.json || -d /etc/claude-code/managed-settings.d ]]; then
+      _dispatch_write_failure_class unsupported_adapter
+      echo 'Error: --claude-read-search cannot attest isolation with local admin-managed Claude settings' >&2
+      exit 1
+    fi
+    CMD+=(--restricted --safe-mode --tools Read,Glob,Grep --allowedTools Read,Glob,Grep
+      --setting-sources "" --strict-mcp-config '--mcp-config={"mcpServers":{}}'
+      --disable-slash-commands --no-chrome --no-session-persistence)
+  elif [[ "$NO_TOOLS" == true ]]; then
     # Tool-free profile: the built-in tool list is empty (--tools ""), every
     # tool is also denied by name, and MCP servers and skills are excluded, so
     # untrusted prompt text cannot reach a command, file or network call.
@@ -4087,7 +4144,8 @@ elif [[ "$ENGINE" == "claude" ]]; then
   fi
   # Role seats always exclude the operator's user-scope settings. A direct
   # operator dispatch may opt back into the historical inherited behavior.
-  if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]] || [[ "${CLAVAIN_CLAUDE_KEEP_USER_SETTINGS:-}" != "1" ]]; then
+  if [[ "$CLAUDE_READ_SEARCH" != true ]] &&
+     { [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]] || [[ "${CLAVAIN_CLAUDE_KEEP_USER_SETTINGS:-}" != 1 ]]; }; then
     CMD+=(--setting-sources "project,local")
   fi
   # The prompt goes via stdin, never argv: review prompts routinely exceed
@@ -4149,7 +4207,9 @@ elif [[ "$ENGINE" == "claude" ]]; then
   fi
   if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
     CMD+=(--append-system-prompt 'On any tool permission denial, stop the attempt immediately.')
-    CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_guard.py" -- "${CMD[@]}")
+    guard_args=()
+    [[ "$CLAUDE_READ_SEARCH" != true ]] || guard_args+=(--read-search)
+    CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_guard.py" "${guard_args[@]}" -- "${CMD[@]}")
   fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
     DISPATCH_ID="${DISPATCH_ID:-$(_dispatch_audit_id)}"

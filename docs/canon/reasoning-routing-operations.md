@@ -65,6 +65,42 @@ to in that reordered position. `producer_model_conflict` and the existing
 chain are unaffected: Intercore dedupes an already-visited profile_ref, so the
 new edge cannot reintroduce a seat the walk already excluded or already used.
 
+### Claude reviews with Read, Glob and Grep
+
+Add `--claude-read-search` to a packaged `--role cross-lab-review`,
+`plan-review`, or `validation` dispatch when the reviewer should inspect
+files and search text. The normal governed resolver still selects the seat.
+This option requires a native Claude candidate on Linux with working
+bubblewrap and Claude's synchronous tool callbacks. It uses the dispatch
+adapter's existing environment-based authentication. A file-backed login in
+the operator's home and the BB `pool exec` relay are unavailable in this
+profile. An incompatible seat, local admin-managed Claude settings, or a
+missing guard stops the attempt.
+
+```bash
+bash scripts/dispatch.sh --role cross-lab-review --claude-read-search \
+  --producer-identity "$PRODUCER_IDENTITY" -C "$REVIEW_CHECKOUT" \
+  --prompt-file "$BRIEF" -o "$REPORT"
+```
+
+Use a checked-out review head and give the reviewer the changed paths, diff,
+and any test output through the brief or a verified review packet. The
+reviewer can follow references and inspect files. Commands such as `git diff`
+and test replays require caller-provided evidence. The native tool list and
+the synchronous guard both enforce Read, Glob and Grep. A tool permission
+denial stops the attempt before another tool runs.
+
+The Claude process runs with a read-only filesystem view and a disposable
+writable home and temp directory. Its settings and plugin store start empty,
+and the plugin store is mounted read-only. The adapter disables marketplace
+auto-install and background plugin refresh. Native file permissions apply
+to the checkout and explicit additional directories supplied by dispatch.
+Provider networking remains available. Governed run and PR review receipts
+record `bwrap-read-only` once the sandboxed process attests the synchronous
+guard. Unattested attempts record `unconfirmed` in the run ledger.
+
+### Kimi reviews
+
 The role-resolved kimi seat (`validation`, `cross-lab-review`, `plan-review`)
 is asked to use Bash, Read, Glob and Grep and not Write or Edit, so it can run
 a plan's Verification the way the claude seat does. That tool list is a request
