@@ -26,7 +26,7 @@ setup() {
     # (names only, never values) and can leak the dummy value on demand.
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
-cat > /dev/null
+consume_claude_fixture_prompt "$@"
 {
   echo "anthropic:${ANTHROPIC_AUTH_TOKEN+set}"
   echo "bbparent:${BB_ACCOUNT_POOL_PARENT_TOKEN+set}"
@@ -409,10 +409,10 @@ open(out, "w").write("seat wrote " + os.environ["LEAKVAL"] + "\n")
 open(out + ".receipt.json", "w").write('{"note":"' + os.environ["LEAKVAL"] + '"}\n')
 W
     export LEAKVAL="$DUMMY"
-    run bash "$MOCK_DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
+    run bash "$MOCK_DISPATCH" --role routine-execution --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --via bb --model m1 --reasoning-effort high -C "$T/repo" \
+        --to codex --via bb -s workspace-write --model m1 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -ne 0 ]
     ! grep -qF "$DUMMY" "$T/out.md" "$T/out.md.receipt.json"

@@ -22,7 +22,7 @@ setup() {
     printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
-cat > /dev/null
+consume_claude_fixture_prompt "$@"
 if [[ -n "${FAKE_SLEEP:-}" ]]; then echo $$ > "$FAKE_PIDFILE"; sleep "$FAKE_SLEEP" & wait $!; fi
 jq -cn --arg body "${FAKE_BODY:-done}" --argjson u "${FAKE_USAGE:-null}" '{type:"result",subtype:"success",is_error:false,result:$body} + (if $u then {usage:$u} else {} end)'
 exit "${FAKE_EXIT:-0}"

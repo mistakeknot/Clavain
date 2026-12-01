@@ -1,0 +1,4 @@
+{"type":"assistant","session_id":"fixture-session","message":{"id":"msg_fixture_1","model":"claude-opus-5-5","content":[]}}
+{"type":"user","session_id":"fixture-session","message":{"content":[{"type":"tool_result","tool_use_id":"fixture-denied","is_error":true}]},"tool_use_result":{"type":"permission_denied"}}
+{"type":"error","error":{"code":"quota_exhausted"}}
+{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: PASS"}
