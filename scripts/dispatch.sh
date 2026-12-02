@@ -153,6 +153,7 @@ MINIMUM_CODEX_VERSION=""
 FALLBACK_REASON=""
 PRODUCER_IDENTITY=""
 RR_REPO=""; RR_REPO_ID=""; RR_PR=""; RR_HEAD=""; RR_BASE=""
+DISPATCH_ATTRIBUTION_JSON='{"project":null,"repository":null,"pr_number":null}'
 REVIEW_HEAD=""
 ROUND_HEAD=""
 REVIEW_SCRATCH=false
@@ -3576,6 +3577,7 @@ if [[ "$VIA" == "zaka" ]]; then
     echo "Warning: codex passthrough flags are not supported for --via zaka — ignoring: ${EXTRA_ARGS[*]}" >&2
   fi
 
+  _dispatch_capture_attribution
   ZAKA_SPAWN=(zaka spawn --agent "$ZAKA_AGENT")
   if [[ "$ZAKA_AGENT" == codex ]]; then
     [[ -n "$MODEL" ]] || { echo 'Error: Codex App Server requires an explicit --model or --role' >&2; exit 1; }
@@ -4341,6 +4343,7 @@ if [[ "$ENGINE" == codex && "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "${DISPATCH_TR
     --budget "${CLAVAIN_TOKEN_BUDGET:-0}" -- "${CMD[@]}")
 fi
 
+_dispatch_capture_attribution
 _hold_boundary
 
 # Dry run: print command and exit

@@ -19,7 +19,7 @@ setup() {
     printf '{"decision":"x"}\n' > "$T/ctx.json"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
     # Fake `ic` accepts every call; fake `claude` answers with one result event.
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"
+    printf '#!/usr/bin/env bash\nexit "${FAKE_IC_EXIT:-0}"\n' > "$T/bin/ic"
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
 cat > /dev/null
@@ -31,7 +31,8 @@ FAKE
     export PATH="$T/bin:$PATH"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
-    unset CLAVAIN_BEAD_ID BB_THREAD_ID CLAUDE_SESSION_ID CODEX_THREAD_ID DISPATCH_SESSION_ID
+    unset CLAVAIN_BEAD_ID BB_THREAD_ID BB_ENVIRONMENT_ID BB_PROJECT_ID BB_CLI
+    unset CLAUDE_SESSION_ID CODEX_THREAD_ID DISPATCH_SESSION_ID
 }
 
 teardown() { rm -rf "$T"; }
@@ -42,6 +43,93 @@ governed() {
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
         --to claude --model m1 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
+}
+
+fake_bb_context() {
+    git -C "$T/repo" switch -qc feature
+    export BB_ENVIRONMENT_ID=env_fixture BB_PROJECT_ID=proj_fixture
+    export FAKE_REPO_DIR="$T/repo"
+    cat > "$T/bin/bb" <<'FAKE'
+#!/usr/bin/env bash
+case "$1 $2" in
+    'environment show')
+        jq -cn --arg path "$FAKE_REPO_DIR" \
+            '{id:"env_fixture",projectId:"proj_fixture",path:$path,branchName:"feature",defaultBranch:"main"}'
+        ;;
+    'project show')
+        jq -cn --arg project "${FAKE_PROJECT:-Product Suite}" \
+            '{id:"proj_fixture",kind:"standard",name:$project}'
+        ;;
+    'pull-request show')
+        jq -cn --arg url "${FAKE_PR_URL:-https://github.com/Example/Widget/pull/17}" \
+            '{outcome:"available",pullRequest:{url:$url,number:17,headRefName:"feature",state:"open"}}'
+        ;;
+    *) exit 1 ;;
+esac
+FAKE
+    chmod +x "$T/bin/bb"
+}
+
+@test "receipt binds reporting project and PR to the dispatch checkout without remote credentials" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin \
+        'https://fixture-user:fixture-password@github.com/Example/Widget.git?auth=fixture-query'
+    run governed
+    [ "$status" -eq 0 ]
+    jq -e '.project == "Product Suite" and .repository == "Example/Widget" and .pr_number == 17' \
+        "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    ! grep -q 'fixture-password\|fixture-query\|github.com' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "a failure to record the launch is receipted with the checkout attribution" {
+    git -C "$T/repo" remote add origin 'git@github.com:Example/Widget.git'
+    FAKE_IC_EXIT=1 run governed
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot persist started routing decision"* ]]
+    jq -e '.outcome == "failed" and .exit_code == 1 and .repository == "Example/Widget" and
+        has("project") and .project == null and has("pr_number") and .pr_number == null' \
+        "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "Personal and a PR on another repository do not supply attribution" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin 'ssh://git@github.com/Example/Widget.git'
+    FAKE_PROJECT=Personal FAKE_PR_URL=https://github.com/Other/Widget/pull/17 run governed
+    [ "$status" -eq 0 ]
+    jq -e '.project == null and .repository == "Example/Widget" and .pr_number == null' \
+        "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "an unrelated BB checkout and multiple origin URLs leave attribution null" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin 'git@github.com:Example/Widget.git'
+    git -C "$T/repo" remote set-url --add origin 'git@github.com:Other/Widget.git'
+    FAKE_REPO_DIR="$T" run governed
+    [ "$status" -eq 0 ]
+    jq -e 'has("project") and has("repository") and has("pr_number") and
+        .project == null and .repository == null and .pr_number == null' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "a validated review target overrides the BB pull request as a repository and number pair" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin 'git@github.com:Example/Widget.git'
+    git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
+    head="$(git -C "$T/repo" rev-parse HEAD)"
+    base="$(git -C "$T/repo" rev-parse HEAD^)"
+    export CLAVAIN_REVIEW_RECEIPT_DIR="$T/reviews"
+
+    for repo in Example/Widget Other/Widget; do
+        FAKE_BODY=$'Findings: none\n\nVERDICT: PASS' run governed --role cross-lab-review \
+            --producer-identity gpt-6.2-sol --model claude-opus-5-5 \
+            --repo "$repo" --repo-id R_test --pr 23 --head "$head" --base "$base"
+        [ "$status" -eq 0 ]
+        receipt="$T/reviews/${repo//\//__}/23-$head.json"
+        tail -1 "$CLAVAIN_DISPATCH_RECEIPT_FILE" | jq -e --slurpfile review "$receipt" --arg repo "$repo" '
+            {project, repository, pr_number} == ($review[0] | {project, repository, pr_number}) and
+            .repository == $repo and .pr_number == 23 and
+            .project == (if $repo == "Example/Widget" then "Product Suite" else null end)
+        '
+    done
 }
 
 @test "a governed dispatch appends one receipt with the attribution fields" {
@@ -257,7 +345,9 @@ FAKE
                 ' _ "$lib" "$T/experiment-hook.sh" "$entry" "$held" "$T/$version.json" "$T/hold-fields.json"
                 [ "$status" -eq 0 ]
             done
-            cmp -s "$T/main.json" "$T/current.json"
+            jq -e 'has("project") and has("repository") and has("pr_number")' "$T/current.json"
+            jq -c 'del(.project, .repository, .pr_number)' "$T/current.json" > "$T/legacy-fields.json"
+            cmp -s "$T/main.json" "$T/legacy-fields.json"
         done
     done
 }

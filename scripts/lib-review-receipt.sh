@@ -311,6 +311,7 @@ _review_receipt_write() {
   (umask 077; mkdir -p "$dir") 2>/dev/null || { echo "review receipt: cannot create $dir" >&2; return 1; }
   chmod 700 "$dir" 2>/dev/null || true
   tmp="$(jq -n --arg repo "$RR_REPO" --arg repo_id "$RR_REPO_ID" --argjson pr "$RR_PR" \
+    --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" \
     --arg head "$RR_HEAD" --arg head_tree "$RR_HEAD_TREE" --arg base "$RR_BASE" \
     --arg merge_tree "$RR_MERGE_TREE" --arg stat "$RR_DIFF_STAT" --arg dsha "$RR_DIFF_SHA256" \
     --arg producer "$PRODUCER_IDENTITY" --arg reviewer "$reviewer" --arg verdict "$verdict" --arg verdict_raw "$verdict_raw" --argjson downgraded "$block_downgraded" \
@@ -322,6 +323,7 @@ _review_receipt_write() {
     $fxs[0] as $fx |
     {schema_version: 1, kind: "cross-lab-review-receipt", role: "cross-lab-review",
      repo: $repo, repo_id: $repo_id, pr: $pr, head_sha: $head, head_tree: $head_tree,
+     project: $attribution.project, repository: $repo, pr_number: $pr,
      base_sha: $base, expected_merge_tree: $merge_tree, diff_stat: $stat, diff_sha256: $dsha,
      producer_identity: $producer, reviewer_identity: $reviewer, validator_relationship: ($rel|nn),
      verdict: $verdict, verdict_raw: $verdict_raw, policy_hash: $policy, sandbox: ($sandbox|nn),

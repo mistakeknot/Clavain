@@ -6,6 +6,17 @@ _dispatch_audit_id() {
   if command -v uuidgen >/dev/null 2>&1; then uuidgen; else printf '%s-%s-%s-%s\n' "$(date +%s)" "$$" "$RANDOM" "$RANDOM"; fi
 }
 
+# Snapshot near the launch boundary, before the provider can change the
+# checkout. Lookup failure leaves the initial null identifiers in place.
+_dispatch_capture_attribution() {
+  [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && "$DRY_RUN" != true ]] || return 0
+  local attribution
+  if attribution="$(python3 -I "$DISPATCH_SCRIPT_DIR/dispatch_attribution.py" \
+      "${WORKDIR:-.}" "$RR_REPO" "$RR_PR" 2>/dev/null)"; then
+    DISPATCH_ATTRIBUTION_JSON="$attribution"
+  fi
+}
+
 _classify_dispatch_failure() {
   local stderr_file="$1" exit_code="${2:-1}"
   [[ "$exit_code" == 0 ]] && { echo success; return 0; }
@@ -408,14 +419,16 @@ _build_dispatch_run_receipt() {
 
 # The same additive evidence accompanies lifecycle and terminal records.
 _augment_dispatch_receipt() {
-  local line
+  local line held='{}'
   IFS= read -r line || return 1
   if declare -F _hold_receipt_fields >/dev/null; then
-    jq -cn --argjson base "$line" --argjson held "$(_hold_receipt_fields)" --arg outcome "${HELD_OUTCOME:-}" --argjson held_mode "${HELD_MODE:-false}" \
-      '(if $held_mode then $base+$held else $held+$base end) | if $outcome!="" then .outcome=$outcome else . end'
-  else
-    printf '%s\n' "$line"
+    held="$(_hold_receipt_fields)" || return 1
   fi
+  jq -cn --argjson base "$line" --argjson held "$held" --arg outcome "${HELD_OUTCOME:-}" \
+    --argjson held_mode "${HELD_MODE:-false}" --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" \
+    '(if $held_mode then $base+$held else $held+$base end)
+      + ($attribution // {project:null,repository:null,pr_number:null})
+      | if $outcome!="" then .outcome=$outcome else . end'
 }
 
 # Appends one prebuilt line. INT and TERM are ignored only here.
