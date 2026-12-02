@@ -348,6 +348,24 @@
       "source": "bead mk-1w54d; skip added with the real-sandbox tests in PR 156",
       "first_observed_in_run": "42726123764",
       "accepted_on": "2026-11-09"
+    },
+    "go is required": {
+      "cases": [
+        "runtime evidence source canary proves missing shared and valid outcomes without live Beads"
+      ],
+      "why": "tests/shell/test_runtime_evidence_canary.bats checks its dependencies (go, git, jq) before it looks for the sibling Intercore checkout. On the hosted runner go is installed and the sibling checkout is absent, so the case skipped with 'sibling Intercore checkout is required', which is how the historical run recorded it. The fleet guest image has no Go toolchain, so the same case now stops at the earlier dependency check and skips with this reason instead. The case skipped in both environments; only the reason text differs, and no assertion that used to run here stopped running.",
+      "source": "bead mk-ag2s.25.1; seen when the fleet Plugin Tests recipe (bead mk-ag2s.25) first ran in a fresh guest",
+      "first_observed_in_run": "fleet CI job 3588",
+      "accepted_on": "2026-12-02"
+    },
+    "go is required to prepare test binaries": {
+      "cases": [
+        "runtime evidence installed canary accepts a fully prebuilt workload without invoking go"
+      ],
+      "why": "tests/shell/test_runtime_evidence_canary.bats checks its dependencies (go, git, jq) before it looks for the sibling Intercore checkout. On the hosted runner go is installed and the sibling checkout is absent, so the case skipped with 'sibling Intercore checkout is required', which is how the historical run recorded it. The fleet guest image has no Go toolchain, so the same case now stops at the earlier dependency check and skips with this reason instead. The case skipped in both environments; only the reason text differs, and no assertion that used to run here stopped running.",
+      "source": "bead mk-ag2s.25.1; seen when the fleet Plugin Tests recipe (bead mk-ag2s.25) first ran in a fresh guest",
+      "first_observed_in_run": "fleet CI job 3588",
+      "accepted_on": "2026-12-02"
     }
   }
 }
