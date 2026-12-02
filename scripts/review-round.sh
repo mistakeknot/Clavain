@@ -196,8 +196,7 @@ build_prompt() { # lens -> file
       echo "Review git diff $BASE...$HEAD."
     fi
     echo "Report each finding with severity LOW / MEDIUM / HIGH. Run only read-only commands."
-    echo "End with a line 'VERDICT: PASS', 'VERDICT: PASS WITH NOTES' or 'VERDICT: FAIL' (exactly one such line, not inside a code fence), then as the very last lines this block with STATUS pass (for PASS), warn (PASS WITH NOTES) or fail (FAIL):"
-    printf -- '--- VERDICT ---\nSTATUS: pass|warn|fail\n---\n'
+    # Cross-lab dispatch supplies the final verdict-line format and writes the sidecar.
   } > "$f"
   echo "$f"
 }

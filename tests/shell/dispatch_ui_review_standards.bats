@@ -98,10 +98,30 @@ run_review() {
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role cross-lab-review \
         --to codex --model gpt-6.2-sol --resolved-route-json "$ROUTE_JSON" \
         --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" \
-        --prompt-file "$T/prompt.md" -o "$OUT" "$@"
+        --prompt-file "${REVIEW_PROMPT:-$T/prompt.md}" -o "$OUT" "$@"
 }
 
 brief() { cat "$T/codex.argv" "$T/codex.stdin" 2>/dev/null; }
+
+@test "review-round lenses reach the reviewer with only dispatch's verdict format" {
+    commit_paths a
+    local round="$BATS_TEST_DIRNAME/../../scripts/review-round.sh"
+    run bash "$round" --repo "$R" --base "$BASE" --head "$HEAD_SHA" \
+        --producer-identity claude-sonnet-5-5 --out-dir "$T/round" --dry-run
+    [ "$status" -eq 0 ]
+    local lens assembled
+    for lens in general safety correctness; do
+        REVIEW_PROMPT="$T/round/prompt-$lens.txt" run_review
+        [ "$status" -eq 0 ]
+        assembled="$(brief)"
+        [[ "$assembled" == *"Exact head under review: $HEAD_SHA"* ]]
+        [[ "$assembled" == *'as the very last line, exactly one'* ]]
+        [[ "$assembled" != *'--- VERDICT ---'* ]] || {
+            echo "$lens was also instructed to emit a structured verdict block"
+            return 1
+        }
+    done
+}
 
 # ── file classification ─────────────────────────────────────────────────────
 
