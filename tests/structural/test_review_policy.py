@@ -82,7 +82,8 @@ def test_prototype_does_not_widen_safe_paths():
 def test_cli_splits_only_on_newline(tmp_path):
     """A path holding VT or FS must reach the classifier whole, not be split into two docs paths."""
     cfg = tmp_path / "r.yaml"
-    cfg.write_text(yaml.safe_dump({"reasoning": {"review_policy": dict(POLICY, first_day="2000-01-01", last_day="2999-12-31")}}))
+    policy = dict(POLICY, merge_day=rp.today_pacific().isoformat())
+    cfg.write_text(yaml.safe_dump({"reasoning": {"review_policy": policy}}))
     for sep in ("\x0b", "\x1c", "\x0c", "\r"):
         out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/review_policy.py"), "decide", "--config", str(cfg)],
                              input=f"docs/a.md{sep}docs/b.md\n".encode(), capture_output=True, check=True).stdout
