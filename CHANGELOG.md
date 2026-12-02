@@ -2,13 +2,31 @@
 
 ## Unreleased
 
-- Non-trivial brainstorms compare conventional, upstream, and non-obvious approaches, each with a risk and a cheap first test.
-
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.
 - Live effort-floor resolution requires the GPT-6.2 effort ladder from Intercore
   PR #72; installations without that support may reject floored seats.
+
+## 0.6.341
+
+### Added
+
+- Compare conventional, upstream, and non-obvious approaches in non-trivial
+  brainstorms, with a risk and an inexpensive first test for each (PR #241).
+
+### Fixed
+
+- Recognize Gemini model identities as part of the Google lab during dispatch
+  review checks (PR #242).
+- Resolve and record project, repository, and pull request attribution at
+  dispatch launch and retain it in dispatch receipts (PR #248).
+
+### CI
+
+- Add the independent Plugin Tests recipe and record the two expected
+  runtime-evidence canary skips in the fleet guest (PRs #245 and #246).
+- Keep the review-policy CLI fixture active across trial expiry (PR #250).
 
 ## 0.6.340
 
