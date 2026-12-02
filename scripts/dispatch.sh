@@ -153,6 +153,7 @@ MINIMUM_CODEX_VERSION=""
 FALLBACK_REASON=""
 PRODUCER_IDENTITY=""
 RR_REPO=""; RR_REPO_ID=""; RR_PR=""; RR_HEAD=""; RR_BASE=""
+DISPATCH_ATTRIBUTION_JSON='{"project":null,"repository":null,"pr_number":null}'
 REVIEW_HEAD=""
 ROUND_HEAD=""
 REVIEW_SCRATCH=false
@@ -3029,6 +3030,15 @@ if [[ -n "$ROLE" && "$ROLE_RESOLVED" != true ]]; then
   role_rc=$?
   set -e
   exit "$role_rc"
+fi
+
+# Snapshot before the provider can change checkouts, remotes or branch state.
+# A lookup failure leaves all three identifiers unknown.
+if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && "$DRY_RUN" != true ]]; then
+  if attribution="$(python3 -I "$DISPATCH_SCRIPT_DIR/dispatch_attribution.py" \
+      "${WORKDIR:-.}" "$RR_REPO" "$RR_PR" 2>/dev/null)"; then
+    DISPATCH_ATTRIBUTION_JSON="$attribution"
+  fi
 fi
 
 # Resolve --tier to a model name (mutually exclusive with -m)

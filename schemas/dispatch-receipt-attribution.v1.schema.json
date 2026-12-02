@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dispatch receipt attribution (schema version 1)",
+  "description": "New receipts include all three fields. Historical receipts may omit them.",
+  "type": "object",
+  "properties": {
+    "project": {"type": ["string", "null"], "minLength": 1},
+    "repository": {
+      "type": ["string", "null"],
+      "pattern": "^(?!\\.{1,2}/)[A-Za-z0-9._-]+/(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
+    },
+    "pr_number": {"type": ["integer", "null"], "minimum": 1}
+  },
+  "anyOf": [
+    {"required": ["project", "repository", "pr_number"]},
+    {"not": {"anyOf": [{"required": ["project"]}, {"required": ["repository"]}, {"required": ["pr_number"]}]}}
+  ],
+  "if": {"required": ["pr_number"], "properties": {"pr_number": {"type": "integer"}}},
+  "then": {"properties": {"repository": {"type": "string"}}}
+}

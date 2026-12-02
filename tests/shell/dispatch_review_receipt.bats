@@ -33,6 +33,7 @@ teardown() { rm -rf "$T"; }
     f="$T/reviews/o__r/7-$HEAD_SHA.json"
     [ "$(jq -r .verdict "$f")" = "PASS WITH NOTES" ]
     [ "$(jq -r .block_downgraded "$f")" = true ]
+    jq -e 'has("project") and .project == null and .repository == .repo and .pr_number == .pr' "$f"
 }
 
 @test "a P2 finding with neutral prose downgrades a raw FAIL" {

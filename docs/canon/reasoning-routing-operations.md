@@ -372,7 +372,21 @@ when the run ends. `schema_version` is 1. Fields: `role`, `backend`, `model`,
 the `CLAVAIN_DECISION_CONTEXT` file, never its content), `thread_id`,
 `session_id`, `dispatch_id`, `attempt_id`, `started_at` and `ended_at` (UTC),
 `exit_code`, `outcome` (`completed` or `failed`), and `tokens_in`/`tokens_out`
-when the backend reported them. Absent values are `null`. The receipt holds
+when the backend reported them. The
+[attribution schema](../../schemas/dispatch-receipt-attribution.v1.schema.json)
+defines three top-level fields on new receipts. Historical receipts may omit them.
+
+- `project` is the BB project name used by reporting when the environment
+  matches the dispatch checkout. Personal workspaces leave it `null`.
+- `repository` is the validated review target or the dispatch checkout's
+  GitHub `origin` as `owner/repo`. Missing or ambiguous origins leave it
+  `null`. Credentials and remote URLs are excluded.
+- `pr_number` is a positive JSON integer scoped to `repository`. A validated
+  review target supplies it directly. Otherwise BB must report an open or
+  draft PR for the matching non-default branch and repository. Unresolved
+  values are `null`.
+
+The receipt holds
 identifiers and counts only: no prompt text, secrets or file contents. Writing
 is best-effort and isolated, so a write failure never changes the dispatch exit
 status or verdict. Appends are serialized with `flock` on a sibling `.lock` file; where `flock`
