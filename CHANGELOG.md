@@ -26,6 +26,7 @@
 
 - Add the independent Plugin Tests recipe and record the two expected
   runtime-evidence canary skips in the fleet guest (PRs #245 and #246).
+- Keep the review-policy CLI fixture active across trial expiry (PR #250).
 
 ## 0.6.340
 
