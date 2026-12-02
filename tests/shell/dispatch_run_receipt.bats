@@ -110,6 +110,28 @@ FAKE
         .project == null and .repository == null and .pr_number == null' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
 }
 
+@test "a validated review target overrides the BB pull request as a repository and number pair" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin 'git@github.com:Example/Widget.git'
+    git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
+    head="$(git -C "$T/repo" rev-parse HEAD)"
+    base="$(git -C "$T/repo" rev-parse HEAD^)"
+    export CLAVAIN_REVIEW_RECEIPT_DIR="$T/reviews"
+
+    for repo in Example/Widget Other/Widget; do
+        FAKE_BODY=$'Findings: none\n\nVERDICT: PASS' run governed --role cross-lab-review \
+            --producer-identity gpt-6.2-sol --model claude-opus-5-5 \
+            --repo "$repo" --repo-id R_test --pr 23 --head "$head" --base "$base"
+        [ "$status" -eq 0 ]
+        receipt="$T/reviews/${repo//\//__}/23-$head.json"
+        tail -1 "$CLAVAIN_DISPATCH_RECEIPT_FILE" | jq -e --slurpfile review "$receipt" --arg repo "$repo" '
+            {project, repository, pr_number} == ($review[0] | {project, repository, pr_number}) and
+            .repository == $repo and .pr_number == 23 and
+            .project == (if $repo == "Example/Widget" then "Product Suite" else null end)
+        '
+    done
+}
+
 @test "a governed dispatch appends one receipt with the attribution fields" {
     CLAVAIN_DECISION_CONTEXT="$T/ctx.json" BB_THREAD_ID=thr_x CLAUDE_SESSION_ID=sess_1 \
         run governed --bead mk-test

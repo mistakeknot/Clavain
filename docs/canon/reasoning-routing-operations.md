@@ -376,8 +376,10 @@ when the backend reported them. The
 [attribution schema](../../schemas/dispatch-receipt-attribution.v1.schema.json)
 defines three top-level fields on new receipts. Historical receipts may omit them.
 
-- `project` is the BB project name used by reporting when the environment
-  matches the dispatch checkout. Personal workspaces leave it `null`.
+- `project` is the BB project name used by reporting when a standard BB
+  environment matches the dispatch checkout. Personal workspaces, missing or
+  unverifiable BB context, and a review target that conflicts with the
+  checkout's GitHub origin leave it `null`.
 - `repository` is the validated review target or the dispatch checkout's
   GitHub `origin` as `owner/repo`. Missing or ambiguous origins leave it
   `null`. Credentials and remote URLs are excluded.

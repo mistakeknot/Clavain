@@ -6,6 +6,17 @@ _dispatch_audit_id() {
   if command -v uuidgen >/dev/null 2>&1; then uuidgen; else printf '%s-%s-%s-%s\n' "$(date +%s)" "$$" "$RANDOM" "$RANDOM"; fi
 }
 
+# Snapshot near the launch boundary, before the provider can change the
+# checkout. Lookup failure leaves the initial null identifiers in place.
+_dispatch_capture_attribution() {
+  [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && "$DRY_RUN" != true ]] || return 0
+  local attribution
+  if attribution="$(python3 -I "$DISPATCH_SCRIPT_DIR/dispatch_attribution.py" \
+      "${WORKDIR:-.}" "$RR_REPO" "$RR_PR" 2>/dev/null)"; then
+    DISPATCH_ATTRIBUTION_JSON="$attribution"
+  fi
+}
+
 _classify_dispatch_failure() {
   local stderr_file="$1" exit_code="${2:-1}"
   [[ "$exit_code" == 0 ]] && { echo success; return 0; }

@@ -3032,15 +3032,6 @@ if [[ -n "$ROLE" && "$ROLE_RESOLVED" != true ]]; then
   exit "$role_rc"
 fi
 
-# Snapshot before the provider can change checkouts, remotes or branch state.
-# A lookup failure leaves all three identifiers unknown.
-if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && "$DRY_RUN" != true ]]; then
-  if attribution="$(python3 -I "$DISPATCH_SCRIPT_DIR/dispatch_attribution.py" \
-      "${WORKDIR:-.}" "$RR_REPO" "$RR_PR" 2>/dev/null)"; then
-    DISPATCH_ATTRIBUTION_JSON="$attribution"
-  fi
-fi
-
 # Resolve --tier to a model name (mutually exclusive with -m)
 if [[ -n "$TIER" ]]; then
   if [[ -n "$MODEL" ]]; then
@@ -3586,6 +3577,7 @@ if [[ "$VIA" == "zaka" ]]; then
     echo "Warning: codex passthrough flags are not supported for --via zaka — ignoring: ${EXTRA_ARGS[*]}" >&2
   fi
 
+  _dispatch_capture_attribution
   ZAKA_SPAWN=(zaka spawn --agent "$ZAKA_AGENT")
   if [[ "$ZAKA_AGENT" == codex ]]; then
     [[ -n "$MODEL" ]] || { echo 'Error: Codex App Server requires an explicit --model or --role' >&2; exit 1; }
@@ -4351,6 +4343,7 @@ if [[ "$ENGINE" == codex && "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "${DISPATCH_TR
     --budget "${CLAVAIN_TOKEN_BUDGET:-0}" -- "${CMD[@]}")
 fi
 
+_dispatch_capture_attribution
 _hold_boundary
 
 # Dry run: print command and exit

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Resolve reporting identifiers without returning transport URLs."""
 
+from functools import partial
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from time import monotonic
 from urllib.parse import urlsplit
 
 
@@ -14,11 +16,14 @@ REPOSITORY = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
 PROJECT = r"[\w][\w .()'&+-]{0,127}"
 
 
-def command(args, *, env=None):
+def command(args, *, deadline, env=None):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return ""
     try:
         return subprocess.run(
             args, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, timeout=3, env=env,
+            text=True, timeout=remaining, env=env,
         ).stdout
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return ""
@@ -52,10 +57,10 @@ def origin_repository(git):
     return repo_slug(path.removesuffix("/").removesuffix(".git"))
 
 
-def bb_json(*args):
+def bb_json(run, *args):
     if not re.fullmatch(r"(?:env|proj)_[A-Za-z0-9_-]+", args[-1]):
         return {}
-    raw = command([os.environ.get("BB_CLI") or "bb", *args, "--json"])
+    raw = run([os.environ.get("BB_CLI") or "bb", *args, "--json"])
     try:
         result = json.loads(raw)
         return result if isinstance(result, dict) else {}
@@ -63,11 +68,11 @@ def bb_json(*args):
         return {}
 
 
-def bb_pr_number(environment, branch, repository):
+def bb_pr_number(run, environment, branch, repository):
     if (not repository or not branch or branch != environment.get("branchName")
             or not environment.get("defaultBranch") or branch == environment["defaultBranch"]):
         return None
-    result = bb_json("pull-request", "show", environment["id"])
+    result = bb_json(run, "pull-request", "show", environment["id"])
     pull = result.get("pullRequest")
     if result.get("outcome") != "available" or not isinstance(pull, dict):
         return None
@@ -82,36 +87,41 @@ def bb_pr_number(environment, branch, repository):
 
 
 def attribution(workdir, review_repo, review_pr):
+    # One time budget for all best-effort lookups on the launch path.
+    run = partial(command, deadline=monotonic() + 3)
     # Ambient Git directory overrides may refer to the caller, not dispatch -C.
     git_env = dict(os.environ)
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
         git_env.pop(key, None)
 
     def git(*args):
-        return command(["git", "-C", workdir, *args], env=git_env)
+        return run(["git", "-C", workdir, *args], env=git_env)
 
-    repository = repo_slug(review_repo)
-    pr_number = int(review_pr) if repository and re.fullmatch(r"[1-9][0-9]{0,8}", review_pr) else None
-    if not repository:
-        repository = origin_repository(git)
+    origin = origin_repository(git)
+    target = repo_slug(review_repo)
+    repository = target or origin
+    pr_number = int(review_pr) if target and re.fullmatch(r"[1-9][0-9]{0,8}", review_pr) else None
     result = {"project": None, "repository": repository, "pr_number": pr_number}
 
     environment_id = os.environ.get("BB_ENVIRONMENT_ID", "")
     project_id = os.environ.get("BB_PROJECT_ID", "")
     if not environment_id or not project_id:
         return result
-    environment = bb_json("environment", "show", environment_id)
+    environment = bb_json(run, "environment", "show", environment_id)
     path = environment.get("path")
     if (environment.get("id") != environment_id or environment.get("projectId") != project_id
             or not isinstance(path, str) or not Path(path).is_absolute()):
         return result
     workspace = Path(os.path.realpath(path))
     checkout = Path(os.path.realpath(workdir))
-    git_root = git("rev-parse", "--show-toplevel").rstrip("\n")
-    if workspace != checkout and (not git_root or workspace != Path(os.path.realpath(git_root))):
-        return result
+    if workspace != checkout:
+        git_root = git("rev-parse", "--show-toplevel").rstrip("\n")
+        if not git_root or workspace != Path(os.path.realpath(git_root)):
+            return result
 
-    project = bb_json("project", "show", project_id)
+    if target and origin and target.casefold() != origin.casefold():
+        return result
+    project = bb_json(run, "project", "show", project_id)
     name = project.get("name")
     if (project.get("id") == project_id and project.get("kind") == "standard"
             and isinstance(name, str) and name == name.strip()
@@ -119,7 +129,7 @@ def attribution(workdir, review_repo, review_pr):
         result["project"] = name
     if not review_repo:
         branch = git("symbolic-ref", "--quiet", "--short", "HEAD").rstrip("\n")
-        result["pr_number"] = bb_pr_number(environment, branch, repository)
+        result["pr_number"] = bb_pr_number(run, environment, branch, repository)
     return result
 
 
