@@ -1,9 +1,11 @@
 name: Plugin Tests
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # push and pull_request moved to the plugin-tests check on the
+  # independent CI runner (bead mk-ag2s.25). The schedule stays for the smoke
+  # job only; structural-and-shell now runs only when dispatched by hand.
+  # Rollback: revert this change to restore push, pull_request and the
+  # daily scheduled run of structural-and-shell.
   schedule:
     - cron: "0 6 * * *"  # Daily smoke tests at 6am UTC
   workflow_dispatch:
@@ -15,6 +17,7 @@ on:
 
 jobs:
   structural-and-shell:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # 25, not 15 (mk-yajsi). Green runs now take 13 to nearly 15 minutes, and
     # three PR runs were cancelled at the 15-minute cap with no failing test.
