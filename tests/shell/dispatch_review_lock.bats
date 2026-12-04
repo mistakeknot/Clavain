@@ -40,6 +40,19 @@ FAKE
 [[ "${1:-}" != --help ]] || { echo --tools; exit 0; }
 cat > /dev/null
 printf 'launch\n' >> "$T/launches"
+for lock in "$CLAVAIN_REVIEW_RECEIPT_DIR"/dispatch-locks/*.lock; do
+    for descriptor in /dev/fd/*; do
+        if [[ "$descriptor" -ef "$lock" ]]; then
+            echo 'provider inherited a review lock' >&2
+            exit 98
+        fi
+    done
+done
+if [[ "${LIMIT_PRIMARY:-0}" == 1 && " $* " == *' --model claude-opus-5-5 '* ]]; then
+    jq -cn --arg text "You've hit your weekly limit" \
+        '{type:"assistant",error:"rate_limit",message:{content:[{type:"text",text:$text}]}}'
+    exit 1
+fi
 if [[ "${BLOCK_PROVIDER:-0}" == 1 ]]; then
     # Announce admission only after the seat has started. The timeout also
     # makes a failed fixture self-cleaning.
@@ -149,6 +162,37 @@ wait_for_seat() {
     [ "$status" = 7 ]
     run dispatch plan-review fixture-1 retry --round-head "$HEAD_SHA"
     [ "$status" = 0 ]
+}
+
+@test "capacity fallback retains admission for the whole dispatch" {
+    ROUTE="$(jq -c '.fallback_chain = [{
+        profile_ref:"fixture-fallback",
+        profile:{backend:"claude",model:"claude-sonnet-5-5",reasoning_effort:"medium"}
+    }]' <<< "$ROUTE")"
+    LIMIT_PRIMARY=1 BLOCK_PROVIDER=1 dispatch validation fixture-1 owner \
+        --review-head "$HEAD_SHA" >"$T/owner.log" 2>&1 &
+    owner=$!
+    wait_for_seat
+    [ "$(wc -l < "$T/launches")" = 2 ]
+    run dispatch validation fixture-1 duplicate --review-head "$HEAD_SHA"
+    [ "$status" = 27 ]
+    [ "$(wc -l < "$T/routes")" = 1 ]
+    touch "$T/release"
+    wait "$owner"
+    owner=""
+    jq -se 'length == 2 and (map(select(.verdict_class == "FAIL")) | length == 1)' \
+        "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "unsafe lock storage fails before routing or recording a receipt" {
+    mkdir -p "$CLAVAIN_REVIEW_RECEIPT_DIR" "$T/other"
+    ln -s "$T/other" "$CLAVAIN_REVIEW_RECEIPT_DIR/dispatch-locks"
+    run dispatch validation fixture-1 refused --review-head "$HEAD_SHA"
+    [ "$status" = 1 ]
+    [[ "$output" == *"cannot prepare review lock"* ]]
+    [ ! -e "$T/routes" ]
+    [ ! -e "$T/launches" ]
+    [ ! -e "$CLAVAIN_DISPATCH_RECEIPT_FILE" ]
 }
 
 @test "terminating a resolved dispatch releases the tuple without a failed review verdict" {

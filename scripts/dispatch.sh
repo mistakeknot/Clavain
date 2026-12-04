@@ -2874,32 +2874,68 @@ _resolve_dispatch_bead
 # no exact tuple, and an interactive Zaka submission has no terminal receipt
 # in this process. Dry runs and prompt holds never start a reviewer.
 _dispatch_lock_review() {
-  local head="$1" dir key path rc
+  local head="$1" path rc
   [[ "$head" =~ ^[0-9a-f]{40}$ && "$DRY_RUN" != true && -z "$HOLD_PROMPT" && "$VIA" != zaka ]] || return 0
 
-  dir="$(_review_receipt_dir)/dispatch-locks"
-  key="$(printf '%s\n' "$CLAVAIN_BEAD_ID" "$ROLE" "$head" | sha256sum)" || return 1
-  path="$dir/${key%% *}.lock"
-  if ! command -v flock >/dev/null 2>&1 || ! (umask 077; mkdir -p -- "$dir") ||
-     [[ -L "$dir" || ! -O "$dir" || "$(stat -c %a -- "$dir")" != 700 ||
-        -L "$path" || ( -e "$path" && ( ! -f "$path" || ! -O "$path" ) ) ]]; then
-    echo "Error: cannot prepare review lock in '$dir' (requires flock and a private lock directory)" >&2
-    return 1
-  fi
+  # Python is already required by the round-limit gate and provides the
+  # same file-lock API on Linux and macOS.
+  path="$(python3 - "$(_review_receipt_dir)" "$CLAVAIN_BEAD_ID" "$ROLE" "$head" <<'PY'
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
 
-  # The outer dispatcher holds one open file description across routing,
-  # retries and fallback candidates. A directly invoked resolved child
-  # opens its own descriptor. Never unlink the shared inode or explicitly
-  # unlock it from a child. The kernel releases it when the last copy closes.
+directory = Path(sys.argv[1]) / "dispatch-locks"
+key = hashlib.sha256(("\n".join(sys.argv[2:]) + "\n").encode()).hexdigest()
+path = directory / (key + ".lock")
+try:
+    os.umask(0o077)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise OSError("expected an owned directory with mode 0700")
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise OSError("expected an owned regular file")
+    finally:
+        os.close(fd)
+except OSError as exc:
+    sys.exit(f"Error: cannot prepare review lock in '{directory}': {exc}")
+print(path)
+PY
+)" || return 1
+
+  # Bash allocates {var} descriptors at 10 and above. The outer dispatcher
+  # passes the same open file description through routing and every retry.
+  # A directly invoked resolved child opens its own descriptor. The lock
+  # file stays in place and the kernel releases the lock on the last close.
   if [[ "$ROLE_RESOLVED" == true && "${CLAVAIN_REVIEW_LOCK_OWNER:-}" == "$PPID" &&
-        "${CLAVAIN_REVIEW_LOCK_FD:-}" =~ ^[1-9][0-9]+$ &&
-        "$path" -ef "/dev/fd/$CLAVAIN_REVIEW_LOCK_FD" ]]; then
+        "${CLAVAIN_REVIEW_LOCK_FD:-}" =~ ^[1-9][0-9]+$ ]]; then
     REVIEW_LOCK_FD="$CLAVAIN_REVIEW_LOCK_FD"
   elif ! { exec {REVIEW_LOCK_FD}>>"$path"; }; then
     echo "Error: cannot open review lock '$path'" >&2
     return 1
   fi
-  if flock -n -E 27 "$REVIEW_LOCK_FD"; then
+  if python3 - "$REVIEW_LOCK_FD" "$path" <<'PY'
+import errno
+import fcntl
+import os
+import sys
+
+fd, path = int(sys.argv[1]), sys.argv[2]
+try:
+    if not os.path.samestat(os.fstat(fd), os.lstat(path)):
+        raise OSError("lock descriptor does not match the lock file")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError as exc:
+    if exc.errno in (errno.EACCES, errno.EAGAIN):
+        sys.exit(27)
+    sys.exit(f"Error: cannot acquire review lock '{path}': {exc}")
+PY
+  then
     return 0
   else
     rc=$?
@@ -2908,8 +2944,7 @@ _dispatch_lock_review() {
     echo "Error: duplicate review already running for bead '$CLAVAIN_BEAD_ID', role '$ROLE', head '$head' (retry after it finishes)" >&2
     return 27
   fi
-  echo "Error: cannot acquire review lock '$path' (flock exit $rc)" >&2
-  return 1
+  return "$rc"
 }
 
 # Review budgets belong to beads, never PR heads. Check both the outer call
