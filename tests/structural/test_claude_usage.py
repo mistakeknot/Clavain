@@ -44,7 +44,14 @@ import json, os, sys, time
 from pathlib import Path
 if '--version' in sys.argv:
     print('2.1.267 (Claude Code)'); sys.exit(0)
-sys.stdin.read()
+if '--input-format' in sys.argv:
+    init = json.loads(sys.stdin.readline())
+    print(json.dumps(dict(type='control_response', response=dict(
+        subtype='success', request_id=init['request_id'],
+        response=dict(hooks_applied=True, hook_on_failure_supported=True)))), flush=True)
+    assert json.loads(sys.stdin.readline())['type'] == 'user'
+else:
+    sys.stdin.read()
 if os.environ.get('EXPECTED_POOL_TOKEN'):
     assert os.environ.get('ANTHROPIC_AUTH_TOKEN') == os.environ['EXPECTED_POOL_TOKEN']
 session = sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'legacy'
