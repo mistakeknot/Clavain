@@ -207,7 +207,9 @@ for l in "${LENSES[@]}"; do
   pf=$(build_prompt "$l")
   cmd=("$DISPATCH" --role cross-lab-review --producer-identity "$PRODUCER" -s read-only --prompt-file "$pf" -C "$REPO" -o "$OUT/lens-$l.md")
   if [ "$DRY" = 1 ]; then echo "would run: ${cmd[*]}"; continue; fi
-  "${cmd[@]}" > "$OUT/lens-$l.log" 2>&1 & LPID[$l]=$!
+  # The learned-router observer and its decide helper both write project records.
+  # Put those alongside the round artifacts, outside the checkout being reviewed.
+  CLAVAIN_LEARNED_ROUTER_PROJECT="$OUT" "${cmd[@]}" > "$OUT/lens-$l.log" 2>&1 & LPID[$l]=$!
 done
 [ "$DRY" = 1 ] && exit 0
 

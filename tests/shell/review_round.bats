@@ -12,8 +12,20 @@ setup() {
     cat > "$BATS_TEST_TMPDIR/fake-dispatch.sh" <<'FAKE'
 #!/usr/bin/env bash
 # args: --role R --producer-identity P -s read-only --prompt-file F -C DIR -o OUT
-while [ $# -gt 0 ]; do case "$1" in --prompt-file) PF=$2; shift 2;; -o) O=$2; shift 2;; *) shift;; esac; done
+while [ $# -gt 0 ]; do case "$1" in --prompt-file) PF=$2; shift 2;; -C) WT=$2; shift 2;; -o) O=$2; shift 2;; *) shift;; esac; done
 echo "$PF" >> "$FAKE_LOG"
+if [[ "$O" == */lens-general.md ]]; then
+  case "${FAKE_WORKTREE_CHANGE:-}" in
+    .claude/settings.local.json)
+      mkdir -p "$WT/.claude"
+      touch "$WT/.claude/settings.local.json"
+      ;;
+    .mcp.json) touch "$WT/.mcp.json" ;;
+    tracked) echo changed >> "$WT/a" ;;
+    untracked) touch "$WT/unrelated.txt" ;;
+    head) git -C "$WT" checkout -q --detach main ;;
+  esac
+fi
 if [ -n "${FAKE_WAIT_CI:-}" ]; then for _ in $(seq 50); do grep -q '^CI-EXIT' "$(dirname "$O")/ci.log" 2>/dev/null && break; sleep 0.1; done; grep '^CI-EXIT' "$(dirname "$O")/ci.log" > "$(dirname "$O")/seen-ci-marker" 2>/dev/null || true; fi
 [ "${FAKE_RC:-0}" = 0 ] || exit "$FAKE_RC"
 if [ -n "${FAKE_BODY:-}" ]; then printf '%b' "$FAKE_BODY" > "$O"
@@ -158,6 +170,29 @@ PY
     run rr --gate-cmd 'echo x > leftover.txt'
     [ "$status" -eq 11 ]
     [ ! -s "$FAKE_LOG" ]
+}
+
+@test "provider sandbox placeholders inside the reviewed worktree fail eligibility" {
+    git -C "$R" config core.excludesFile /dev/null
+    local path
+    for path in .claude/settings.local.json .mcp.json; do
+        OUT="$BATS_TEST_TMPDIR/out-${path##*/}"
+        FAKE_WORKTREE_CHANGE="$path" FAKE_BODY='VERDICT: PASS\n' run rr
+        [ "$status" -eq 11 ]
+        [[ "$output" == *"worktree changed during the round"* ]]
+        [ "$(tail -1 "$OUT/receipt.md")" = "VERDICT: FAIL" ]
+    done
+}
+
+@test "tracked, untracked and HEAD changes during dispatch each fail eligibility" {
+    local change
+    for change in tracked untracked head; do
+        OUT="$BATS_TEST_TMPDIR/out-$change"
+        FAKE_WORKTREE_CHANGE="$change" FAKE_BODY='VERDICT: PASS\n' run rr
+        [ "$status" -eq 11 ]
+        [[ "$output" == *"worktree changed during the round"* ]]
+        [ "$(tail -1 "$OUT/receipt.md")" = "VERDICT: FAIL" ]
+    done
 }
 
 @test "quoted or non-final verdict lines are rejected" {
