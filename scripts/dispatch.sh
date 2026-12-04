@@ -156,6 +156,8 @@ RR_REPO=""; RR_REPO_ID=""; RR_PR=""; RR_HEAD=""; RR_BASE=""
 DISPATCH_ATTRIBUTION_JSON='{"project":null,"repository":null,"pr_number":null}'
 REVIEW_HEAD=""
 ROUND_HEAD=""
+REVIEW_LOCK_FD=""
+export -n REVIEW_LOCK_FD CLAVAIN_REVIEW_LOCK_FD CLAVAIN_REVIEW_LOCK_OWNER
 REVIEW_SCRATCH=false
 REVIEW_SCRATCH_DIR=""
 REVIEW_SCRATCH_TREE=""
@@ -561,6 +563,13 @@ _hold_before_launch() {
   fi
 }
 
+_dispatch_exec_seat() {
+  # The dispatch shells keep the lock through receipt finalization. A seat
+  # may start helpers that outlive the dispatch, so close its copy on exec.
+  if [[ -n "$REVIEW_LOCK_FD" ]]; then exec {REVIEW_LOCK_FD}>&-; fi
+  exec "$@"
+}
+
 _hold_launch() {
   if [[ -n "$SUBMIT_HELD" ]]; then
     (
@@ -569,9 +578,9 @@ _hold_launch() {
         _hold_complete_state completed:refused
         exit 2
       }
-      exec "$@"
+      _dispatch_exec_seat "$@"
     )
-  else exec "$@"; fi
+  else _dispatch_exec_seat "$@"; fi
 }
 
 _bb_role_sandbox_allowed() {
@@ -1284,6 +1293,8 @@ Options:
   --round-head <SHA>            Exact lowercase 40-hex head for round-limit decisions
                                in all three review roles; does not enable PR receipts.
                                Must match --head and --review-head when supplied.
+                               Synchronous reviews with a bead and any of these head
+                               flags exit 27 if the same bead, role and head is active.
   --repo OWNER/NAME --repo-id ID --pr N --head SHA --base SHA
                                 Write a review receipt (cross-lab-review only; all five
                                 required; -C must hold both commits). One JSON file per
@@ -1961,6 +1972,7 @@ _dispatch_role_profile() {
     fi
     resolved_args=(
       env "CLAVAIN_HELD_CAPACITY_FAILURE_CLASS=$capacity_failure_class" "CLAVAIN_HELD_SKIPPED_CANDIDATES=$HELD_SKIPPED_CANDIDATES" "CLAVAIN_BEAD_ID=$CLAVAIN_BEAD_ID" "CLAVAIN_BEAD_SOURCE=$CLAVAIN_BEAD_SOURCE"
+      "CLAVAIN_REVIEW_LOCK_FD=$REVIEW_LOCK_FD" "CLAVAIN_REVIEW_LOCK_OWNER=$BASHPID"
       CLAVAIN_BEAD_CONTEXT_RESOLVED=1
       "DISPATCH_BEAD_ID_CALLER_EXPORTED=$DISPATCH_BEAD_ID_CALLER_EXPORTED"
       bash "${BASH_SOURCE[0]}"
@@ -2857,21 +2869,102 @@ if _review_receipt_requested && [[ "$ROLE" != cross-lab-review ]]; then
 fi
 
 _resolve_dispatch_bead
+
+# Use the same explicit head as the round-limit gate. A headless review has
+# no exact tuple, and an interactive Zaka submission has no terminal receipt
+# in this process. Dry runs and prompt holds never start a reviewer.
+_dispatch_lock_review() {
+  local head="$1" path rc
+  [[ "$head" =~ ^[0-9a-f]{40}$ && "$DRY_RUN" != true && -z "$HOLD_PROMPT" && "$VIA" != zaka ]] || return 0
+
+  # Python is already required by the round-limit gate and provides the
+  # same file-lock API on Linux and macOS.
+  path="$(python3 - "$(_review_receipt_dir)" "$CLAVAIN_BEAD_ID" "$ROLE" "$head" <<'PY'
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+
+directory = Path(sys.argv[1]) / "dispatch-locks"
+key = hashlib.sha256(("\n".join(sys.argv[2:]) + "\n").encode()).hexdigest()
+path = directory / (key + ".lock")
+try:
+    os.umask(0o077)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise OSError("expected an owned directory with mode 0700")
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise OSError("expected an owned regular file")
+    finally:
+        os.close(fd)
+except OSError as exc:
+    sys.exit(f"Error: cannot prepare review lock in '{directory}': {exc}")
+print(path)
+PY
+)" || return 1
+
+  # Bash allocates {var} descriptors at 10 and above. The outer dispatcher
+  # passes the same open file description through routing and every retry.
+  # A directly invoked resolved child opens its own descriptor. The lock
+  # file stays in place and the kernel releases the lock on the last close.
+  if [[ "$ROLE_RESOLVED" == true && "${CLAVAIN_REVIEW_LOCK_OWNER:-}" == "$PPID" &&
+        "${CLAVAIN_REVIEW_LOCK_FD:-}" =~ ^[1-9][0-9]+$ ]]; then
+    REVIEW_LOCK_FD="$CLAVAIN_REVIEW_LOCK_FD"
+  elif ! { exec {REVIEW_LOCK_FD}>>"$path"; }; then
+    echo "Error: cannot open review lock '$path'" >&2
+    return 1
+  fi
+  if python3 - "$REVIEW_LOCK_FD" "$path" <<'PY'
+import errno
+import fcntl
+import os
+import sys
+
+fd, path = int(sys.argv[1]), sys.argv[2]
+try:
+    if not os.path.samestat(os.fstat(fd), os.lstat(path)):
+        raise OSError("lock descriptor does not match the lock file")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError as exc:
+    if exc.errno in (errno.EACCES, errno.EAGAIN):
+        sys.exit(27)
+    sys.exit(f"Error: cannot acquire review lock '{path}': {exc}")
+PY
+  then
+    return 0
+  else
+    rc=$?
+  fi
+  if [[ "$rc" == 27 ]]; then
+    echo "Error: duplicate review already running for bead '$CLAVAIN_BEAD_ID', role '$ROLE', head '$head' (retry after it finishes)" >&2
+    return 27
+  fi
+  return "$rc"
+}
+
 # Review budgets belong to beads, never PR heads. Check both the outer call
 # and resolved children, before role resolution or any provider launch.
 case "${ROLE:-}" in
   cross-lab-review|plan-review|validation)
     if [[ -n "${CLAVAIN_BEAD_ID:-}" ]]; then
+      review_head="${ROUND_HEAD:-${REVIEW_HEAD:-${RR_HEAD:-}}}"
+      _dispatch_lock_review "$review_head" || exit "$?"
       round_limit_args=()
       # The outer call checks before resolution; only the resolved child
       # consumes the one-use decision, including across capacity fallbacks.
       [[ "$ROLE_RESOLVED" == true ]] || round_limit_args+=(--check-only)
       python3 "$DISPATCH_SCRIPT_DIR/review-round-limit.py" "$CLAVAIN_BEAD_ID" \
         "${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/clavain/dispatch-receipts.jsonl}" \
-        "$(_review_receipt_dir)" --head "${ROUND_HEAD:-${REVIEW_HEAD:-${RR_HEAD:-}}}" --role "$ROLE" "${round_limit_args[@]}" || exit "$?"
+        "$(_review_receipt_dir)" --head "$review_head" --role "$ROLE" "${round_limit_args[@]}" || exit "$?"
     fi
     ;;
 esac
+unset CLAVAIN_REVIEW_LOCK_FD CLAVAIN_REVIEW_LOCK_OWNER
 _experiment_entry
 [[ -z "$RESOLVED_PROFILE_REF" ]] || _experiment_tier_guard "$RESOLVED_PROFILE_REF"
 [[ -z "$TIER" ]] || _experiment_tier_guard "$TIER"
@@ -3823,7 +3916,7 @@ if [[ "$ENGINE" == "flere" ]]; then
   trap '_dispatch_on_signal 130' INT
   trap '_dispatch_on_signal 143' TERM
   FLERE_RC=0
-  python3 "${DISPATCH_SCRIPT_DIR}/flere-worker.py" "${FLERE_ARGS[@]}" <<< "$PROMPT" || FLERE_RC=$?
+  ( _dispatch_exec_seat python3 "${DISPATCH_SCRIPT_DIR}/flere-worker.py" "${FLERE_ARGS[@]}" ) <<< "$PROMPT" || FLERE_RC=$?
   exit "$FLERE_RC"
 fi
 
@@ -6229,12 +6322,12 @@ if [[ "$VIA" == bb ]]; then
   # Keep the existing admission/audit setup above and finalizers below intact.
   set +e
   BB_CANCELLED=0
-  python3 "$DISPATCH_SCRIPT_DIR/bb-seat.py" --role "$ROLE" --backend "$ENGINE" \
+  ( _dispatch_exec_seat python3 "$DISPATCH_SCRIPT_DIR/bb-seat.py" --role "$ROLE" --backend "$ENGINE" \
     --resolved-route-json "${RESOLVED_ROUTE_JSON:-\{\}}" --profile-ref "$RESOLVED_PROFILE_REF" \
     --model "$MODEL" --effort "$REASONING_EFFORT" --service-tier "$SERVICE_TIER" \
     --workdir "${WORKDIR:-.}" --output "$OUTPUT" --attempt-id "$ATTEMPT_ID" \
     --dispatch-id "$DISPATCH_ID" --sandbox "$SANDBOX" \
-    --timeout "${CLAVAIN_BB_SEAT_TIMEOUT:-$FLERE_TIMEOUT}" <<< "$PROMPT" 2> "$STDERR_FILE" &
+    --timeout "${CLAVAIN_BB_SEAT_TIMEOUT:-$FLERE_TIMEOUT}" ) <<< "$PROMPT" 2> "$STDERR_FILE" &
   BB_PID=$!
   trap 'BB_CANCELLED=130; kill -TERM "$BB_PID" 2>/dev/null || true; wait "$BB_PID" || true' INT
   trap 'BB_CANCELLED=143; kill -TERM "$BB_PID" 2>/dev/null || true; wait "$BB_PID" || true' TERM
@@ -6305,7 +6398,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   if [[ -n "$OUTPUT" ]]; then
     if [[ -n "$RUN_DIR" ]]; then
       _experiment_launch_check
-      ( if [[ -n "$SUBMIT_HELD" ]]; then _hold_launch "${RUN_CMD[@]}"; else cd "$RUN_DIR" && "${RUN_CMD[@]}"; fi ) < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response | tee "$OUTPUT"
+      ( if [[ -n "$SUBMIT_HELD" ]]; then _hold_launch "${RUN_CMD[@]}"; else cd "$RUN_DIR" && _dispatch_exec_seat "${RUN_CMD[@]}"; fi ) < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response | tee "$OUTPUT"
     else
       _experiment_launch_check
       _hold_launch "${RUN_CMD[@]}" < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response | tee "$OUTPUT"
@@ -6313,7 +6406,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   else
     if [[ -n "$RUN_DIR" ]]; then
       _experiment_launch_check
-      ( if [[ -n "$SUBMIT_HELD" ]]; then _hold_launch "${RUN_CMD[@]}"; else cd "$RUN_DIR" && "${RUN_CMD[@]}"; fi ) < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response
+      ( if [[ -n "$SUBMIT_HELD" ]]; then _hold_launch "${RUN_CMD[@]}"; else cd "$RUN_DIR" && _dispatch_exec_seat "${RUN_CMD[@]}"; fi ) < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response
     else
       _experiment_launch_check
       _hold_launch "${RUN_CMD[@]}" < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response
