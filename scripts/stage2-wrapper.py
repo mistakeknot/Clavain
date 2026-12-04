@@ -48,10 +48,10 @@ def file_bytes(path):
 
 
 def git(repo, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     result = subprocess.run(
-        ("git", "-C", repo, *args), capture_output=True, check=False, timeout=45,
-        env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1",
-                 GIT_OPTIONAL_LOCKS="0"),
+        ("/usr/bin/git", "-C", repo, *args), capture_output=True, check=False, timeout=45,
+        env=dict(env, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0"),
     )
     require(result.returncode == 0, f"git {args[0]} failed for {repo}: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
@@ -62,6 +62,37 @@ def main_ref(repo, url):
     require(len(line) == 2 and line[1] == b"refs/heads/main"
             and re.fullmatch(rb"[0-9a-f]{40}", line[0]), f"invalid main ref for {url}")
     return line[0].decode()
+
+
+def tag_commit(repo, version):
+    ref = f"refs/tags/v{version}".encode()
+    peeled = ref + b"^{}"
+    lines = git(repo, "ls-remote", "--exit-code", SOURCE_URL, ref.decode(), peeled.decode())
+    refs = {}
+    for line in lines.splitlines():
+        oid, name = line.split()
+        require(name in (ref, peeled) and name not in refs and re.fullmatch(rb"[0-9a-f]{40}", oid),
+                f"invalid source tag ref for {version}")
+        refs[name] = oid.decode()
+    require(ref in refs, f"missing source tag for {version}")
+    return refs.get(peeled, refs[ref])
+
+
+def marketplace_entry(raw):
+    catalog = json.loads(raw)
+    entries = [entry for entry in catalog["plugins"] if entry["name"] == "clavain"]
+    require(catalog["name"] == MARKET and len(entries) == 1, "ambiguous Clavain marketplace entry")
+    return entries[0]
+
+
+def remote_marketplace_entry(commit):
+    # Examine the remote snapshot without fetching or updating the installed checkout.
+    with tempfile.TemporaryDirectory(prefix="stage2-market-") as directory:
+        git(directory, "init", "--quiet", "--template=")
+        git(directory, "fetch", "--quiet", "--depth=1", "--no-tags", MARKET_URL, "refs/heads/main")
+        require(git(directory, "rev-parse", "FETCH_HEAD").strip().decode() == commit,
+                "public marketplace main changed during verification")
+        return marketplace_entry(git(directory, "show", f"{commit}:{MARKET_FILE}"))
 
 
 def release_artifacts(source, commit, version):
@@ -95,18 +126,14 @@ def publication_state(config):
     market = plugins / "marketplaces" / MARKET
     cache = plugins / "cache" / MARKET / "clavain"
 
-    require(main_ref(source, SOURCE_URL) == commit, "source main differs from the pinned release commit")
+    source_main = main_ref(source, SOURCE_URL)
     git(source, "merge-base", "--is-ancestor", prior_commit, commit)
     market_commit = main_ref(market, MARKET_URL)
-    require(git(market, "rev-parse", "HEAD").strip().decode() == market_commit,
-            "local marketplace HEAD differs from public marketplace main")
+    local_market_commit = git(market, "rev-parse", "HEAD").strip().decode()
     raw_catalog = file_bytes(market / MARKET_FILE)
-    require(raw_catalog == git(market, "show", f"{market_commit}:{MARKET_FILE}"),
-            "local marketplace manifest differs from public marketplace main")
-    catalog = json.loads(raw_catalog)
-    entries = [entry for entry in catalog["plugins"] if entry["name"] == "clavain"]
-    require(catalog["name"] == MARKET and len(entries) == 1, "ambiguous Clavain marketplace entry")
-    entry = entries[0]
+    require(raw_catalog == git(market, "show", f"{local_market_commit}:{MARKET_FILE}"),
+            "local marketplace manifest differs from its committed snapshot")
+    entry = marketplace_entry(raw_catalog)
 
     installed_path = plugins / "installed_plugins.json"
     raw_install = file_bytes(installed_path)
@@ -130,15 +157,26 @@ def publication_state(config):
     require(json.loads(file_bytes(cache / current / PLUGIN_FILE))["version"] == current,
             f"cache manifest does not match {current}")
 
+    if complete:
+        require(tag_commit(source, version) == commit, "marketplace source tag differs from the release commit")
+        if market_commit != local_market_commit:
+            remote_entry = remote_marketplace_entry(market_commit)
+            require(remote_entry["version"] == version and remote_entry["source"] == expected_source,
+                    "public marketplace Clavain entry differs from the verified local entry")
+    else:
+        require(source_main == commit, "source main differs from the pinned release commit")
+        require(local_market_commit == market_commit, "refresh the local marketplace to public main before Stage 2")
+        require(not os.path.lexists(cache / version), f"partial publication: target cache for {version} already exists")
+
     digests = release_artifacts(source, commit, version)
     if complete:
         for name, expected in digests.items():
             require(sha256(file_bytes(cache / version / name)) == expected, f"installed artifact differs: {name}")
         require(os.access(cache / version / "bin/clavain-cli", os.X_OK), "installed launcher is not executable")
-    else:
-        require(not os.path.lexists(cache / version), f"partial publication: target cache for {version} already exists")
 
-    require(main_ref(source, SOURCE_URL) == commit and main_ref(market, MARKET_URL) == market_commit
+    source_still_pinned = (tag_commit(source, version) if complete else main_ref(source, SOURCE_URL)) == commit
+    require(source_still_pinned and main_ref(market, MARKET_URL) == market_commit
+            and git(market, "rev-parse", "HEAD").strip().decode() == local_market_commit
             and file_bytes(market / MARKET_FILE) == raw_catalog
             and file_bytes(installed_path) == raw_install, "publication state changed during verification")
     return "published" if complete else "ready"
@@ -147,7 +185,7 @@ def publication_state(config):
 def verify(config):
     try:
         return publication_state(config)
-    except (StateError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    except (StateError, OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
         raise StateError(f"inconsistent or unverifiable Stage 2 state: {error}") from error
 
 
@@ -170,14 +208,21 @@ def run_wrapper(config, args):
         return 2
 
     script = Path(config["output"])
-    run = Path(tempfile.mkdtemp(prefix=f"{script.stem}-run-", dir=script.parent))
+    try:
+        run = Path(tempfile.mkdtemp(prefix=f"{script.stem}-run-", dir=script.parent))
+    except OSError as error:
+        print(f"Stage 2 could not create its run log: {error}", file=sys.stderr)
+        return 1
     log = run / "run.log"
     step = "publication-state"
     try:
         with log.open("w") as output:
             lock = os.open(config["plugins_dir"], os.O_RDONLY | os.O_DIRECTORY)
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise StateError("another Stage 2 run holds the publication lock") from error
                 if verify(config) == "published":
                     message = already_published(config)
                 else:
@@ -229,29 +274,42 @@ def generate(config):
     account = pwd.getpwuid(os.getuid())
     user = shlex.quote(account.pw_name)
     home = shlex.quote(account.pw_dir)
-    script = f"""#!/usr/bin/env bash
+    script = f"""#!/bin/bash
 # Stage 2 for Clavain {config["version"]}, pinned to {config["commit"]}.
 # The prepared payload owns the approved publish procedure and its dry run.
 # --check verifies the guard and runs the payload's check only when ready.
 # Apply logs and reports the verified outcome through report-tell.
 set -euo pipefail
-export PATH={home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-[[ "$(realpath -- "$0")" == {shlex.quote(str(output))} ]] || exit 2
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[[ "$(/usr/bin/realpath -- "$0")" == {shlex.quote(str(output))} ]] || exit 2
+[[ $# -le 1 ]] || exit 2
+mode=()
+case "${{1:-}}" in
+    --check)
+        command -v /usr/bin/python3 >/dev/null
+        mode=(--check)
+        ;;
+    '') ;;
+    *) echo 'usage: wrapper [--check]' >&2; exit 2 ;;
+esac
 launcher=()
-if [[ $(id -u) == 0 ]]; then
-    launcher=(runuser -u {user} -- env -i HOME={home} PATH="$PATH" LANG=C.UTF-8
+if [[ $(/usr/bin/id -u) == 0 ]]; then
+    cd {home}
+    launcher=(/usr/sbin/runuser -u {user} -- /usr/bin/env -i HOME={home} USER={user} LOGNAME={user}
+        PATH={home}/.local/bin:"$PATH" LANG=C.UTF-8
         HANDOFF_REHEARSAL="${{HANDOFF_REHEARSAL:-0}}")
 else
-    [[ "$(id -u)" == {account.pw_uid} ]] || exit 2
+    [[ "$(/usr/bin/id -u)" == {account.pw_uid} ]] || exit 2
+    export PATH={home}/.local/bin:"$PATH"
 fi
-exec "${{launcher[@]}}" /usr/bin/python3 -I - --run {pin} "$@" <<'STAGE2_PYTHON'
+exec "${{launcher[@]}}" /usr/bin/python3 -I - --run {pin} "${{mode[@]}}" <<'STAGE2_PYTHON'
 {source}STAGE2_PYTHON
 """
     # Link a complete executable into place exclusively. A handed-off path
     # can never be replaced, including when two generators run together.
     with tempfile.TemporaryDirectory(prefix=".stage2-", dir=output.parent) as tmp:
         staged = Path(tmp) / "wrapper.sh"
-        staged.write_text(script)
+        staged.write_bytes(script.encode())
         staged.chmod(0o755)
         os.link(staged, output)
     print(f"{output}\nsha256: {sha256(script.encode())}")

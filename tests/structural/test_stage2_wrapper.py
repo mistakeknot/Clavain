@@ -1,4 +1,5 @@
 """Offline journeys through the Stage 2 generator and its generated shell."""
+import fcntl
 import hashlib
 import json
 import os
@@ -35,8 +36,10 @@ class ReleaseFixture:
         self.report = tmp / "report-tell"
         self.calls = tmp / "payload.calls"
         self.report_calls = tmp / "report.calls"
-        self.env = dict(os.environ, GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1",
-                        GIT_CONFIG_GLOBAL=str(tmp / "gitconfig"))
+        self.env = dict(os.environ, HOME=str(tmp), XDG_CONFIG_HOME=str(tmp / "config"),
+                        GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1")
+        self.git(tmp, "config", "--global", "protocol.allow", "never")
+        self.git(tmp, "config", "--global", "protocol.file.allow", "always")
         self.git(tmp, "config", "--global", "user.name", "Release fixture")
         self.git(tmp, "config", "--global", "user.email", "fixture@example.invalid")
         self.init(self.source, SOURCE_URL)
@@ -83,6 +86,7 @@ cp "{publish / CATALOG}" "{self.market / CATALOG}"
 git -C "{self.market}" add .
 git -C "{self.market}" commit -qm fixture
 cp "{publish / 'installed.json'}" "{self.plugins / 'installed_plugins.json'}"
+git -C "{self.source}" tag "v{TARGET}" "{self.target_commit}"
 mkdir -p "{self.cache / TARGET}"
 cp -r "{self.source / '.claude-plugin'}" "{self.source / 'bin'}" "{self.cache / TARGET}"
 """)
@@ -167,7 +171,9 @@ def test_first_run_and_completed_rerun(release):
     assert not release.output.exists()
 
 
-@pytest.mark.parametrize("surface", ["marketplace", "install", "staged-cache", "artifacts", "installed-commit"])
+@pytest.mark.parametrize("surface", [
+    "marketplace", "install", "staged-cache", "artifacts", "installed-commit", "tag",
+])
 def test_partial_or_inconsistent_state_blocks_generation_and_runtime(release, surface):
     assert release.generate().returncode == 0
     if surface == "marketplace":
@@ -181,8 +187,11 @@ def test_partial_or_inconsistent_state_blocks_generation_and_runtime(release, su
         release.calls.unlink()
         if surface == "artifacts":
             (release.cache / TARGET / "bin/clavain-cli").write_bytes(b"bad")
-        else:
+        elif surface == "installed-commit":
             release.set_install(TARGET, release.prior_commit)
+        else:
+            release.git(release.source, "tag", "-d", f"v{TARGET}")
+            release.git(release.source, "tag", f"v{TARGET}", release.prior_commit)
 
     result = release.wrapper()
     assert result.returncode != 0
@@ -227,3 +236,42 @@ def test_public_main_moved_before_apply(release):
     assert result.returncode != 0
     assert "source main differs from the pinned release commit" in result.stderr
     assert not release.calls.exists()
+
+
+def test_completed_rerun_after_unrelated_public_changes(release):
+    assert release.generate().returncode == 0
+    assert release.wrapper().returncode == 0
+    (release.source / "unrelated").touch()
+    release.commit(release.source)
+    remote = release.tmp / "new-market"
+    release.git(release.tmp, "clone", "-q", str(release.market), str(remote))
+    newer = release.catalog(TARGET, release.target_commit)
+    newer["plugins"].append({"name": "other"})
+    write_json(remote / CATALOG, newer)
+    release.commit(remote)
+    release.git(release.tmp, "config", "--global", "--unset-all",
+                f"url.file://{release.market}.insteadOf")
+    release.git(release.tmp, "config", "--global", f"url.file://{remote}.insteadOf", MARKET_URL)
+
+    result = release.wrapper("--check")
+    assert result.returncode == 0, result
+    assert "already published" in result.stdout
+    assert release.calls.read_text().splitlines() == ["apply"]
+
+
+def test_rehearsal_cannot_apply_and_conflicting_run_cannot_publish(release):
+    assert release.generate().returncode == 0
+    release.env["HANDOFF_REHEARSAL"] = "1"
+    result = release.wrapper()
+    assert result.returncode == 2
+    assert "disabled during rehearsal" in result.stderr
+    del release.env["HANDOFF_REHEARSAL"]
+    lock = os.open(release.plugins, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = release.wrapper()
+        assert result.returncode != 0
+        assert "another Stage 2 run" in result.stderr
+        assert not release.calls.exists()
+    finally:
+        os.close(lock)
