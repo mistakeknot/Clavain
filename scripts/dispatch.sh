@@ -248,6 +248,11 @@ _dispatch_receipt_failure() {
     printf '%s\n' 'unknown|Dispatch could not publish the held prompt'
     return
   fi
+  if [[ "${DISPATCH_RESULT_READY:-false}" == true && "${DISPATCH_TRANSPORT:-}" == pool-exec &&
+        "${POOL_PROFILE_REFUSED:-false}" == true ]]; then
+    printf '%s\n' 'denied|BB refused restricted provider execution'
+    return
+  fi
   case "$DISPATCH_RECEIPT_FAILURE" in
     terminal_policy|content_filter_refused)
       printf '%s\n' 'denied|Provider reported a policy denial'; return ;;

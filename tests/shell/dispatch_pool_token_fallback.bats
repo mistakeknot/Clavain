@@ -400,6 +400,27 @@ PYARGS
     grep -q 'updated host support is required' "$T/err"
 }
 
+@test "claude: restricted pool refusal is receipted as denied without host diagnostics" {
+    printf '#!/bin/sh\nexit 0\n' > "$T/bin/ic"
+    chmod +x "$T/bin/ic"
+    export ANTHROPIC_BASE_URL="$ROUTE" FAKE_POOL_EXEC=1
+    export FAKE_POOL_ERROR='restricted profile unsupported fixture-private-diagnostic'
+    export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/receipts.jsonl"
+    local policy_hash
+    policy_hash="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
+    run bash "$DISPATCH" --policy "$ROOT/config/routing.yaml" --role validation --role-resolved \
+        --resolved-profile-ref p1 --resolved-route-json "{\"policy_hash\":\"$policy_hash\"}" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
+        --to claude --model m --reasoning-effort high -C "$T/repo" -o "$T/out.md" 'hello'
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/failure")" = terminal_configuration ]
+    [ -e "$T/pool.log" ]
+    [ ! -e "$T/seen.log" ]
+    jq -e '.exit_code == 1 and .failure_class == "denied" and .reason == "BB refused restricted provider execution"' \
+        "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    ! grep -q fixture-private-diagnostic "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
 @test "claude: unverifiable enrollment is terminal and never falls back to a local login" {
     export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= FAKE_POOL_EXEC=1 FAKE_STATUS_FAIL=1
     run_claude
