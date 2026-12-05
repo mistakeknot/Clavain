@@ -8,6 +8,15 @@
 - Live effort-floor resolution requires the GPT-6.2 effort ladder from Intercore
   PR #72; installations without that support may reject floored seats.
 
+## 0.6.343
+
+### Fixed
+
+- Skip learned-router shadow records during cross-lab review, plan review, and
+  validation so Clavain leaves the reviewed checkout clean. Ordinary dispatch
+  still records shadow decisions, and review still rejects checkout changes
+  (PR #257).
+
 ## 0.6.341
 
 ### Added
