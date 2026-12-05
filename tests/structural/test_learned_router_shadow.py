@@ -1,13 +1,53 @@
 import json
 from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+
 import pytest
 
 from clavain_selector import learned_router_shadow as shadow
 
 
+@pytest.mark.parametrize('role', ['cross-lab-review', 'plan-review', 'validation'])
+def test_review_observer_keeps_writable_worktree_clean(tmp_path, monkeypatch, project_root, role):
+    from clavain_selector.decide import decide
+
+    repo = tmp_path / 'repo'
+    worktree = tmp_path / 'review'
+    subprocess.run(['git', 'init', '-q', '--template=', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture',
+                    '-c', 'user.email=fixture@example.invalid', 'commit',
+                    '--allow-empty', '-qm', 'fixture'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', '--detach',
+                    str(worktree), 'HEAD'], check=True)
+
+    def status():
+        return subprocess.check_output(['git', '-C', str(worktree), '-c', 'core.excludesFile=/dev/null', 'status',
+                                        '--porcelain', '--untracked-files=all'], text=True)
+
+    calls = []
+
+    def run_decide(cmd, **kwargs):
+        calls.append(cmd)
+        project = Path(cmd[cmd.index('--project-root') + 1])
+        answer = decide(json.loads(kwargs['input']), dict(mode='shadow', backend='heuristic'), project)
+        return SimpleNamespace(stdout=json.dumps(answer))
+
+    monkeypatch.delenv('CLAVAIN_SELECTOR', raising=False)
+    monkeypatch.setattr(shadow, 'subprocess', SimpleNamespace(run=run_decide))
+    assert status() == ''
+    shadow.observe(project_root, project_root / 'config/routing.yaml', worktree, dict(
+        route=dict(profile_ref='native', profile=dict(backend='claude', model='claude-sonnet-5-5')),
+        native='native', role=role, exit_code=0))
+    assert status() == ''
+    assert not (worktree / '.clavain').exists()
+    assert calls == []
+
+
 @pytest.mark.parametrize('linked', [False, True])
 def test_observe_heuristic(tmp_path, monkeypatch, linked):
     from clavain_selector.decide import decide
+    monkeypatch.delenv('CLAVAIN_SELECTOR', raising=False)
     policy = tmp_path / 'routing.yaml'
     policy.write_text('decision_models:\n  learned_router: {mode: shadow, backend: heuristic}\n')
     def run(cmd, **kwargs):
@@ -26,7 +66,10 @@ def test_observe_heuristic(tmp_path, monkeypatch, linked):
                    dict(route=route, native=route['profile_ref'], role='routine-execution',
                         prompt_chars=401, exit_code=0))
     rows = [json.loads(line) for p in (tmp_path / '.clavain/decisions').glob('*.jsonl') for line in p.read_text().splitlines()]
+    decision = next(r for r in rows if r['schema'] == 'clavain-decide-v1')
     row = next(r for r in rows if r['schema'] == 'clavain-learned-router-v1')
+    assert row['s1_decision_id'] == decision['decision_id']
+    assert row['native_choice'] == row['shadow_choice'] == decision['native_choice']
     assert row['agreement'] is True
     assert row['estimated_claude_tokens_saved'] == 0
     assert row['estimated_input_tokens'] == 101
