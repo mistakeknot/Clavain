@@ -374,7 +374,8 @@ FAKE
     chmod +x "$T/bin/ln"; export REAL_LN="$real_ln"
     run hold
     [ "$status" = 4 ]; [ ! -e "$T/holds/p" ]; [ ! -e "$T/holds/p.state" ]
-    [ "$(tail -1 "$T/receipts" | jq -r .outcome)" = hold_publish_failed ]
+    tail -1 "$T/receipts" | jq -e '.outcome == "hold_publish_failed" and .exit_code == 4
+        and .failure_class == "unknown" and .reason == "Dispatch could not publish the held prompt"'
 }
 @test "8 failed hits mktemp reports scan error without publication" {
     real_mktemp="$(command -v mktemp)"

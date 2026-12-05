@@ -154,6 +154,7 @@ FALLBACK_REASON=""
 PRODUCER_IDENTITY=""
 RR_REPO=""; RR_REPO_ID=""; RR_PR=""; RR_HEAD=""; RR_BASE=""
 DISPATCH_ATTRIBUTION_JSON='{"project":null,"repository":null,"pr_number":null}'
+DISPATCH_RECEIPT_FAILURE=""
 REVIEW_HEAD=""
 ROUND_HEAD=""
 REVIEW_SCRATCH=false
@@ -235,6 +236,101 @@ source "${DISPATCH_SCRIPT_DIR}/lib-verdict.sh"
 source "${DISPATCH_SCRIPT_DIR}/lib-review-receipt.sh"
 source "${DISPATCH_SCRIPT_DIR}/lib-ui-review-standards.sh"
 source "${DISPATCH_SCRIPT_DIR}/lib-bb.sh"
+
+# Receipt labels are deliberately separate from the candidate fallback classes.
+# Only fixed phrases reach the ledger, even when provider diagnostics contain text.
+_dispatch_receipt_failure() {
+  local codes="" stderr=/dev/null
+  if [[ "${DISPATCH_RESULT_READY:-false}" == true ]]; then
+    stderr="${STDERR_FILE:-/dev/null}"
+  fi
+  if [[ "${HELD_OUTCOME:-}" == hold_publish_failed ]]; then
+    printf '%s\n' 'unknown|Dispatch could not publish the held prompt'
+    return
+  fi
+  if [[ "${DISPATCH_RESULT_READY:-false}" == true && "${DISPATCH_TRANSPORT:-}" == pool-exec &&
+        "${POOL_PROFILE_REFUSED:-false}" == true ]]; then
+    printf '%s\n' 'denied|BB refused restricted provider execution'
+    return
+  fi
+  case "$DISPATCH_RECEIPT_FAILURE" in
+    terminal_policy|content_filter_refused)
+      printf '%s\n' 'denied|Provider reported a policy denial'; return ;;
+    account_access_absent)
+      printf '%s\n' 'denied|Provider access was unavailable'; return ;;
+    quota_exhausted|rate_limited)
+      printf '%s\n' 'quota|Provider reported rate limiting or capacity exhaustion'; return ;;
+    terminal_recording)
+      printf '%s\n' 'unknown|Dispatch could not record required evidence'; return ;;
+  esac
+
+  # Read only recognized terminal error envelopes, never response bodies or messages.
+  if [[ "${DISPATCH_RESULT_READY:-false}" == true && -s "${PROVIDER_EVENTS:-}" ]]; then
+    codes="$(jq -Rr '
+      fromjson? | objects
+      | if .type == "event_msg" then .payload else . end | objects
+      | select(.type == "turn.failed" or .type == "task_complete"
+               or (.type == "result" and .is_error == true))
+      | .error | if type == "object" then (.code,.type,.status,.codex_error_info) else . end
+      | select(type == "string" or type == "number")
+      | tostring | select(test("\\A[a-z_0-9]+\\z"))
+    ' "$PROVIDER_EVENTS" 2>/dev/null)" || codes=""
+  fi
+  if grep -Fxq -e permission_denied -e policy_denied -e policy_violation -e forbidden -e 403 <<< "$codes" ||
+    grep -qiE '(^|[[:space:]])HTTP/[0-9.]+[[:space:]]+403\b' "$stderr"; then
+    printf '%s\n' 'denied|Provider reported a policy denial'
+  elif grep -Fxq -e authentication_error -e unauthorized -e 401 <<< "$codes" ||
+    grep -qiE '(^|[[:space:]])HTTP/[0-9.]+[[:space:]]+401\b' "$stderr"; then
+    printf '%s\n' 'denied|Provider rejected authentication'
+  elif grep -Fxq -e quota_exhausted -e usage_limit_exceeded -e insufficient_quota -e 429 <<< "$codes" ||
+    grep -qiE '(^|[[:space:]])HTTP/[0-9.]+[[:space:]]+429\b' "$stderr"; then
+    printf '%s\n' 'quota|Provider reported rate limiting or capacity exhaustion'
+  elif grep -Fxq -e context_length_exceeded -e request_too_large -e 413 <<< "$codes" ||
+    grep -qiE '(^|[[:space:]])HTTP/[0-9.]+[[:space:]]+413\b' "$stderr"; then
+    printf '%s\n' 'oversize|Provider reported a request size or context limit'
+  elif grep -Fxq -e overloaded_error -e 502 -e 503 -e 504 -e 529 <<< "$codes" ||
+    grep -qiE '(^|[[:space:]])HTTP/[0-9.]+[[:space:]]+(502|503|504|529)\b' "$stderr"; then
+    printf '%s\n' 'transient|Provider reported a temporary service failure'
+  elif [[ "${VIA:-}" == bb && "${DISPATCH_RESULT_READY:-false}" == true ]] &&
+    jq -e --arg attempt "$ATTEMPT_ID" '.attempt_id == $attempt and .outcome == "timeout"' \
+      "${OUTPUT}.receipt.json" >/dev/null 2>&1; then
+    printf '%s\n' 'transient|BB worker reached its deadline'
+  else
+    printf '%s\n' 'unknown|No recognized failure signal'
+  fi
+}
+
+_dispatch_run_receipt_json() {
+  local exit_code="$1" line failure_class="" reason=""
+  line="$(_build_dispatch_run_receipt "$exit_code")" || return 1
+  if [[ "$exit_code" != 0 ]]; then
+    if ! IFS='|' read -r failure_class reason < <(_dispatch_receipt_failure); then
+      failure_class=unknown
+      reason='No recognized failure signal'
+    fi
+  elif [[ -z "${CLAVAIN_DISPATCH_PROJECT:-}${CLAVAIN_DISPATCH_REPOSITORY:-}${CLAVAIN_DISPATCH_PR_NUMBER:-}" ]]; then
+    printf '%s\n' "$line"
+    return
+  fi
+  jq -c --arg class "$failure_class" --arg reason "$reason" \
+    --arg project "${CLAVAIN_DISPATCH_PROJECT:-}" --arg repo "${CLAVAIN_DISPATCH_REPOSITORY:-}" \
+    --arg pr "${CLAVAIN_DISPATCH_PR_NUMBER:-}" '
+    if ($project | test("\\A[[:alnum:]_][[:alnum:]_ .()\u0027&+-]{0,127}\\z")) and ($project | endswith(" ") | not)
+    then .project = $project else . end
+    | if ($repo | test("\\A(?!\\.{1,2}/)[A-Za-z0-9._-]+/(?!\\.{1,2}\\z)[A-Za-z0-9._-]+\\z"))
+      then (if ((.repository // "") | ascii_downcase) != ($repo | ascii_downcase)
+            then .pr_number = null else . end) | .repository = $repo else . end
+    | if .repository != null and ($pr | test("\\A[1-9][0-9]{0,15}\\z")) and ($pr | tonumber) <= 9007199254740991
+      then .pr_number = ($pr | tonumber) else . end
+    | if $class != "" then . + {failure_class: $class, reason: $reason} else . end
+  ' <<< "$line"
+}
+
+_dispatch_append_run_receipt() {
+  local line
+  line="$(_dispatch_run_receipt_json "$1")" || return 1
+  _append_dispatch_run_receipt "$line"
+}
 
 # mk-47vtm.9: held prompts bind bytes, authority, and the actual launch spec.
 HOLD_PROMPT=""; SUBMIT_HELD=""; HELD_MANIFEST_SHA256=""; HELD_MAX_AGE=86400
@@ -429,7 +525,7 @@ _finalize_hold() {
   (( (8#$mode & 0022) == 0 )) || { echo 'hold publication parent is writable by others' >&2; exit 4; }
   local p
   for p in "$target" "$target.manifest.json" "$target.state"; do
-    [[ ! -e "$p" && ! -L "$p" ]] || { HELD_OUTCOME=hold_publish_failed; _write_dispatch_run_receipt 4 || true; exit 4; }
+    [[ ! -e "$p" && ! -L "$p" ]] || { HELD_OUTCOME=hold_publish_failed; _dispatch_append_run_receipt 4 || true; exit 4; }
   done
   trap 'rm -f -- "$prompt_tmp" "$manifest_tmp" "$argv_tmp" "$state_tmp" "${PROMPT_STDIN_FILE:-}" "${KIMI_AGENT:-}" "${TOKEN_LEAK_HITS:-}"; if [[ "${CLAVAIN_HELD_SNAPSHOT_OWNER:-}" == "$$" ]]; then rm -f -- "${CLAVAIN_HELD_CONTEXT_SNAPSHOT:-}"; fi' EXIT
   prompt_tmp="$(mktemp "$parent/.hold-prompt.XXXXXX")"
@@ -460,9 +556,9 @@ _finalize_hold() {
   HELD_MANIFEST_SHA256="$(printf '%s' "$manifest" | _hold_hash)"
   HELD_OUTCOME=held; HELD_STATE=held
   _prepare_role_audit || exit 4
-  _write_dispatch_run_receipt 0 || { echo 'hold receipt could not be recorded' >&2; exit 4; }
+  _dispatch_append_run_receipt 0 || { echo 'hold receipt could not be recorded' >&2; exit 4; }
   if ! _hold_write_state "$state_tmp" held; then
-    HELD_OUTCOME=hold_publish_failed; _write_dispatch_run_receipt 4 || true
+    HELD_OUTCOME=hold_publish_failed; _dispatch_append_run_receipt 4 || true
     exit 4
   fi
   local linked_state=false linked_prompt=false linked_manifest=false
@@ -488,7 +584,7 @@ PY_SYNC
     [[ ! "$target.manifest.json" -ef "$manifest_tmp" ]] || rm -f -- "$target.manifest.json"
     [[ "$linked_prompt" != true ]] || rm -f -- "$target"
     [[ "$linked_state" != true ]] || rm -f -- "$target.state"
-    HELD_OUTCOME=hold_publish_failed; _write_dispatch_run_receipt 4 || true
+    HELD_OUTCOME=hold_publish_failed; _dispatch_append_run_receipt 4 || true
     exit 4
   fi
   unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN
@@ -1172,7 +1268,7 @@ _dispatch_cleanup_state() {
     trap '_sig_rc=143' TERM
     while :; do
       _used="${_sig_rc:-$_rc}"
-      _line="$(_build_dispatch_run_receipt "$_used" 2>/dev/null)" || _line=""
+      _line="$(_dispatch_run_receipt_json "$_used" 2>/dev/null)" || _line=""
       trap '' INT TERM
       [[ "${_sig_rc:-$_rc}" == "$_used" ]] && break
     done
@@ -1586,6 +1682,7 @@ _claude_sonnet55_effort_cap() {
 
 _dispatch_write_failure_class() {
   local class="${1:-terminal_error}"
+  DISPATCH_RECEIPT_FAILURE="$class"
   [[ -n "${CLAVAIN_DISPATCH_FAILURE_FILE:-}" ]] || return 0
   printf '%s\n' "$class" > "$CLAVAIN_DISPATCH_FAILURE_FILE"
 }
@@ -2330,7 +2427,7 @@ _experiment_start() {
   [[ "$EXPERIMENT_VALIDATED" == true ]] || return 0
   EXPERIMENT_RUN_ID="$(_dispatch_audit_id)"
   local line rc=0
-  line="$(_build_dispatch_run_receipt 0 | jq -c '.outcome="started" | del(.ended_at,.exit_code,.launched,.launch_admitted_before_expiry)')" || exit 4
+  line="$(_dispatch_run_receipt_json 0 | jq -c '.outcome="started" | del(.ended_at,.exit_code,.launched,.launch_admitted_before_expiry)')" || exit 4
   _append_dispatch_run_receipt "$line" || rc=$?
   if [[ "$rc" == 2 ]]; then _experiment_refuse 'experiment expired before launch'; fi
   [[ "$rc" == 0 ]] || { echo 'experiment started evidence not recorded' >&2; exit 4; }
