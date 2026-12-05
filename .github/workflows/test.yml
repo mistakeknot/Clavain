@@ -1,8 +1,11 @@
 name: Plugin Tests
 
 on:
-  push:
-    branches: [main]
+  # push to main moved to the plugin-tests check on the independent CI
+  # runner (bead mk-ag2s.25). pull_request, the daily schedule and manual
+  # dispatch stay here unchanged: that runner does not run this suite for
+  # pull requests or nightly.
+  # Rollback: revert this change to restore push on main.
   pull_request:
   schedule:
     - cron: "0 6 * * *"  # Daily smoke tests at 6am UTC
