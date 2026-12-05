@@ -9,6 +9,7 @@ DENIAL_CODES = {"permission_denied", "policy_denied", "policy_violation", "forbi
 # The governed worker may use these tools, subject to native permission rules.
 # A future narrower profile can supply its own subset at this boundary.
 SYNCHRONOUS_TOOLS = frozenset({"Bash", "Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit"})
+READ_SEARCH_TOOLS = frozenset({"Read", "Glob", "Grep"})
 
 
 class ToolPolicyError(Exception):

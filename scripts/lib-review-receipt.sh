@@ -299,6 +299,11 @@ _review_receipt_write() {
   # head as any other and also records the tree of the clone it ran in, which
   # must equal head_tree; a mismatch means no receipt.
   local sandbox_mode="${SANDBOX:-}" scratch_tree=""
+  if [[ "${CLAUDE_READ_SEARCH:-false}" == true ]]; then
+    sandbox_mode="$(_claude_review_sandbox)"
+    [[ "$sandbox_mode" == bwrap-read-only ]] || {
+      echo 'review receipt: read/search sandbox did not attest' >&2; return 1; }
+  fi
   if [[ "${REVIEW_SCRATCH:-false}" == true ]]; then
     sandbox_mode="scratch-write"
     scratch_tree="${REVIEW_SCRATCH_TREE:-}"

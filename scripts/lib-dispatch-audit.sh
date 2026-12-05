@@ -200,13 +200,17 @@ _role_audit_context() {
         previous_packet_id:$m.previous_packet_id,producer_receipt_sha256:$m.producer_receipt_sha256}')" \
       || review_packet=null
   fi
+  local sandbox="${SANDBOX:-}"
+  if [[ "${CLAUDE_READ_SEARCH:-false}" == true ]]; then
+    sandbox="$(_claude_review_sandbox)"
+  fi
   jq -cn --argjson route "${RESOLVED_ROUTE_JSON:-null}" --argjson profile "${RESOLVED_PROFILE_JSON:-null}" \
     --argjson review_packet "$review_packet" \
     --argjson pool_receipt "${POOL_RECEIPT_JSON:-null}" \
     --arg dispatch_id "$DISPATCH_ID" --arg attempt_id "$ATTEMPT_ID" --arg state "$state" \
     --arg retry_id "${CLAVAIN_RETRY_ID:-}" --arg account "unknown" \
     --arg backend "$ENGINE" --arg model "$MODEL" --arg effort "$REASONING_EFFORT" \
-    --arg service "$SERVICE_TIER" --arg version "$version" --arg sandbox "$SANDBOX" \
+    --arg service "$SERVICE_TIER" --arg version "$version" --arg sandbox "$sandbox" \
     --arg transport "${DISPATCH_TRANSPORT:-${VIA:-exec}}" --arg parent "$DISPATCH_SESSION_ID" \
     --arg run "${CLAVAIN_RUN_ID:-}" --arg bead "${CLAVAIN_BEAD_ID:-}" --arg bead_source "${CLAVAIN_BEAD_SOURCE:-none}" \
     --arg executed_profile_ref "${RESOLVED_PROFILE_REF:-}" \
@@ -384,7 +388,10 @@ _build_dispatch_run_receipt() {
     bb_receipt="${bb_receipt:-null}"
   fi
   observed="$(_dispatch_observed_model "$outcome" "$bb_receipt")"
-  local u
+  local u sandbox=""
+  if [[ "${CLAUDE_READ_SEARCH:-false}" == true ]]; then
+    sandbox="$(_claude_review_sandbox)"
+  fi
   for u in "$usage_json" "{}"; do  # a bad usage object must not lose the base receipt
     line="$(jq -cn --argjson observed "$observed" --argjson usage "$u" --arg role "$ROLE" --arg backend "${ENGINE:-}" --arg model "${MODEL:-}" \
       --arg head "${ROUND_HEAD:-${REVIEW_HEAD:-${RR_HEAD:-}}}" \
@@ -396,6 +403,7 @@ _build_dispatch_run_receipt() {
       --arg tin "$tokens_in" --arg tout "$tokens_out" --arg outcome "$outcome" \
       --arg failure_class "${DISPATCH_FAILURE_CLASS:-}" \
       --arg verdict_class "$review_verdict_class" \
+      --arg sandbox "$sandbox" \
       --argjson rc "$exit_code" --argjson s "${STARTED_TS:-$ended_ts}" --argjson e "$ended_ts" '
       def nn: if . == "" then null else . end;
       {schema_version: 1, kind: "dispatch-run-receipt",
@@ -409,6 +417,7 @@ _build_dispatch_run_receipt() {
        tokens_out: (if $tout == "" then null else ($tout|tonumber) end)}
       + (if $verdict_class != "" then {verdict_class:$verdict_class} else {} end)
       + (if $failure_class != "" then {failure_class:$failure_class} else {} end)
+      + (if $sandbox != "" then {sandbox:$sandbox} else {} end)
       + (if ($head | test("^[0-9a-f]{40}$")) then {head_sha:$head} else {} end)
       + $observed
       + (if $pool_receipt != null then {pool_receipt:$pool_receipt} else {} end)

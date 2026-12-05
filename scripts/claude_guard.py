@@ -8,17 +8,22 @@ frames while other tool admissions wait.
 """
 
 from collections import deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import json
 import os
+from pathlib import Path
 import selectors
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
-from claude_tool_policy import ToolPermissionDenied, ToolPolicy, ToolPolicyError, permission_denied
+from claude_tool_policy import (
+    READ_SEARCH_TOOLS, ToolPermissionDenied, ToolPolicy, ToolPolicyError, permission_denied,
+)
 
 HOOKS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied")
 WAIT_SECONDS = 120
@@ -50,8 +55,7 @@ def stop_group(child):
     child.wait(timeout=2)
 
 
-def supervise(child, prompt, session_id, publish):
-    policy = ToolPolicy()
+def supervise(child, prompt, session_id, publish, policy, contained_attempt=None):
     waiting = deque()
     init_id = str(uuid.uuid4())
     hooks = {hook: [{"hookCallbackIds": [hook], "timeout": HOOK_TIMEOUT, "onFailure": "block"}]
@@ -85,6 +89,8 @@ def supervise(child, prompt, session_id, publish):
                     raise ValueError("Claude control frame exceeds limit")
                 frame = json.loads(line)
                 kind = frame["type"]
+                if kind == "clavain_claude_review_runtime":
+                    continue  # Only this supervisor may attest the sandbox.
                 if not initialized:
                     if kind != "control_response":
                         # Keep startup provider errors available for dispatch's classifier.
@@ -99,6 +105,9 @@ def supervise(child, prompt, session_id, publish):
                             or support.get("hook_on_failure_supported") is not True):
                         raise ValueError("Claude did not attest synchronous tool guards")
                     initialized = True
+                    if contained_attempt:
+                        publish({"type": "clavain_claude_review_runtime", "sandbox": "bwrap-read-only",
+                                 "attempt_id": contained_attempt})
                     send(child.stdin, {"type": "user", "session_id": session_id,
                                       "parent_tool_use_id": None,
                                       "message": {"role": "user", "content": prompt}})
@@ -158,10 +167,80 @@ class Interrupted(Exception):
     pass
 
 
+def contained_runtime(stack, command):
+    """Mount the review inputs and runtime dependencies into a fresh root."""
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clavain-claude-review."))).resolve()
+    (root / ".claude" / "plugins").mkdir(parents=True)
+    (root / "tmp").mkdir()
+    home = Path("/run/clavain-review")
+    config = home / ".claude"
+    plugins = config / "plugins"
+    # Keep environment-based authentication selected by dispatch. Exclude
+    # inherited runtime configuration, plugin paths, and proxy/tool hooks.
+    env = {key: os.environ[key] for key in (
+        "LANG", "LC_ALL", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+    ) if key in os.environ}
+    env.update({
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(config),
+        "TMPDIR": str(home / "tmp"),
+        "DISABLE_AUTOUPDATER": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+        "CLAUDE_CODE_ENABLE_BACKGROUND_PLUGIN_REFRESH": "0",
+        "ENABLE_TOOL_SEARCH": "0",
+    })
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise FileNotFoundError("bubblewrap executable is missing")
+    sandbox = [bwrap, "--die-with-parent", "--unshare-pid", "--dev", "/dev", "--proc", "/proc"]
+    for path in (
+        "/usr/bin", "/usr/lib", "/usr/lib64", "/bin", "/lib", "/lib64",
+        "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl/certs",
+        "/etc/pki/ca-trust", "/etc/pki/tls/certs",
+    ):
+        sandbox.extend(["--ro-bind-try", path, path])
+    for key in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        if os.environ.get(key):
+            destination = f"/run/clavain-{key.lower()}"
+            sandbox.extend(["--ro-bind", os.environ[key], destination])
+            env[key] = destination
+    executable = shutil.which(command[0])
+    if not executable:
+        raise FileNotFoundError("native Claude executable is missing")
+    native = "/run/clavain-claude"
+    checkout = Path.cwd()
+    inputs = [checkout]
+    if "--add-dir" in command:
+        plan_index = command.index("--add-dir") + 1
+        plan_dir = Path(command[plan_index]).resolve(strict=True)
+        inputs.append(plan_dir)
+        command[plan_index] = str(plan_dir)
+    # Review mounts may not shadow the runtime namespaces or expose their
+    # parents as a side effect. The caller explicitly grants these inputs.
+    reserved = tuple(Path(path) for path in ("/run", "/dev", "/proc", "/etc", "/usr", "/bin", "/lib", "/lib64"))
+    for path in dict.fromkeys(inputs):
+        if any(path.is_relative_to(item) or item.is_relative_to(path) for item in reserved):
+            raise ValueError("review input overlaps the runtime filesystem")
+        sandbox.extend(["--ro-bind", str(path), str(path)])
+    sandbox.extend([
+        "--ro-bind", str(Path(executable).resolve()), native, "--chdir", str(checkout),
+        "--bind", str(root), str(home), "--ro-bind", str(root / ".claude" / "plugins"), str(plugins),
+        "--remount-ro", "/",
+    ])
+    return [*sandbox, "--", native, *command[1:]], env
+
+
 def main():
-    command = sys.argv[2:]
-    if sys.argv[1:2] != ["--"] or not command:
+    args = sys.argv[1:]
+    contained = args[:1] == ["--read-search"]
+    if contained:
+        args = args[1:]
+    if args[:1] != ["--"] or len(args) < 2:
         return 2
+    command = args[1:]
     if "--include-partial-messages" not in command:
         command.append("--include-partial-messages")
     command.extend(["--input-format", "stream-json"])
@@ -171,8 +250,10 @@ def main():
         session_id = str(uuid.uuid4())
         command.extend(["--session-id", session_id])
     prompt = sys.stdin.buffer.read().decode("utf-8")
-    with open(os.environ.pop("CLAVAIN_CLAUDE_GUARD_EVENTS"), "a", encoding="utf-8",
-              opener=lambda path, flags: os.open(path, flags, 0o600)) as capture:
+    with ExitStack() as stack, open(
+        os.environ.pop("CLAVAIN_CLAUDE_GUARD_EVENTS"), "a", encoding="utf-8",
+        opener=lambda path, flags: os.open(path, flags, 0o600),
+    ) as capture:
         def publish(frame):
             line = json.dumps(frame, separators=(",", ":"))
             print(line, file=capture, flush=True)
@@ -183,10 +264,24 @@ def main():
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, interrupt)
-        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env = None
+        policy = ToolPolicy()
+        contained_attempt = None
+        if contained:
+            contained_attempt = os.environ.pop("CLAVAIN_CLAUDE_GUARD_ATTEMPT", None)
+            if not contained_attempt:
+                return 2
+            try:
+                command, env = contained_runtime(stack, command)
+            except (OSError, ValueError):
+                publish({"type": "error", "error": {"code": "invalid_request_error",
+                                                    "message": "Claude review runtime setup failed"}})
+                return 1
+            policy = ToolPolicy(READ_SEARCH_TOOLS)
+        with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               start_new_session=True) as child:
             try:
-                rc = supervise(child, prompt, session_id, publish)
+                rc = supervise(child, prompt, session_id, publish, policy, contained_attempt)
                 return rc if rc >= 0 else 128 - rc
             except ToolPermissionDenied as exc:
                 publish({"type": "error", "error": {"code": "permission_denied", "message": str(exc)}})

@@ -203,6 +203,7 @@ KIMI_AGENT=""           # kimi agent file (a temp file; the seat gets a copy in 
 CLAUDE_UNSAFE=false
 NO_TOOLS=false  # --no-tools / CLAVAIN_SEAT_TOOLS=none: text-in/text-out Claude seat, every tool disabled
 [[ "${CLAVAIN_SEAT_TOOLS:-}" != none ]] || NO_TOOLS=true
+CLAUDE_READ_SEARCH=false
 TASK_CLASS=""
 FLERE_TIMEOUT=120
 PROMPT_FILE=""
@@ -407,7 +408,11 @@ _hold_isolation() {
       mechanism='Bash allowed; edits disallowed'
       [[ "$CLAUDE_UNSAFE" != true ]] || mechanism='tools enabled'
       if [[ "$NO_TOOLS" == true ]]; then free=true; proven=true; mechanism='--tools empty; disallowedTools; strict MCP; skills disabled'; fi
-      evidence='command flags; --tools help probe for no-tools' ;;
+      evidence='command flags; --tools help probe for no-tools'
+      if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
+        mechanism='Read, Glob and Grep only'
+        evidence='native tool list; synchronous admission; sandbox attestation recorded on completion'
+      fi ;;
     codex) mechanism="sandbox=$SANDBOX"; evidence='sandbox requested; tool freedom unproven' ;;
     kimi) mechanism='agent tools: []'; evidence='agent configuration; no refusal canary recorded'
       [[ "${KIMI_SEAT_TOOLS:-false}" != true ]] || mechanism="$KIMI_SANDBOX_MODE" ;;
@@ -1220,6 +1225,17 @@ _dispatch_cleanup_state() {
   fi
 }
 
+_claude_review_sandbox() {
+  if [[ -n "${ATTEMPT_ID:-}" && -r "${PROVIDER_EVENTS:-}" ]] && jq -nRe --arg attempt "$ATTEMPT_ID" '
+    any(inputs | fromjson?; .type == "clavain_claude_review_runtime" and
+        .sandbox == "bwrap-read-only" and .attempt_id == $attempt)
+  ' "$PROVIDER_EVENTS" >/dev/null; then
+    printf '%s' bwrap-read-only
+  else
+    printf '%s' unconfirmed
+  fi
+}
+
 show_help() {
   cat <<'HELP'
 clavain dispatch — wraps codex exec (or kimi -p) with sensible defaults
@@ -1237,6 +1253,8 @@ Options:
                                           --no-tools (or CLAVAIN_SEAT_TOOLS=none) runs a text-in/text-out seat with
                                           every tool, MCP server and skill disabled; refused (exit 1) for any
                                           other engine, --via, the BB seat transport or --claude-unsafe
+                                  --claude-read-search runs a governed Claude review with Read, Glob
+                                          and Grep only, using Linux bubblewrap and private runtime state.
                                           claude seats run with --setting-sources project,local; set CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 to keep user settings for direct --to claude
                                   kimi  — kimi -p (second-opinion backend; different
                                           model family. -s/--sandbox, -i/--image and codex
@@ -1899,14 +1917,16 @@ _dispatch_role_profile() {
       echo "Error: role '$role' is reserved for the main integrator and cannot be delegated" >&2
       return 1
     fi
-    if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$backend" != codex && "$backend" != claude ]]; then
+    if [[ "$CLAUDE_READ_SEARCH" != true && "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 &&
+          "$backend" != codex && "$backend" != claude ]]; then
       fallback_reason="usage_reporting_unavailable"
       capacity_failure_class="$fallback_reason"
       HELD_SKIPPED_CANDIDATES="$(jq -cn --argjson s "$HELD_SKIPPED_CANDIDATES" --arg ref "$profile_ref" --arg c "$capacity_failure_class" '$s+[{profile_ref:$ref,failure_class:$c}]')"
       echo "dispatch: '$profile_ref' cannot report usage for this approved token budget; trying its declared fallback" >&2
       continue
     fi
-    if [[ "$backend" == "codex" && -n "$minimum" ]] && ! _codex_version_at_least "$minimum"; then
+    if [[ "$CLAUDE_READ_SEARCH" != true && "$backend" == codex && -n "$minimum" ]] &&
+       ! _codex_version_at_least "$minimum"; then
       fallback_reason="insufficient_codex_version"
       capacity_failure_class="$fallback_reason"
       HELD_SKIPPED_CANDIDATES="$(jq -cn --argjson s "$HELD_SKIPPED_CANDIDATES" --arg ref "$profile_ref" --arg c "$capacity_failure_class" '$s+[{profile_ref:$ref,failure_class:$c}]')"
@@ -1992,6 +2012,10 @@ _dispatch_role_profile() {
     # transport failure. Only its supervisor can admit another invocation.
     [[ -z "$SUBMIT_HELD" ]] || return "$rc"
     [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || return "$rc"
+    if [[ "$CLAUDE_READ_SEARCH" == true && "$CLAVAIN_LAST_FAILURE_CLASS" == unsupported_adapter ]]; then
+      echo "dispatch: '$profile_ref' failed with terminal class 'unsupported_adapter'; fallback suppressed" >&2
+      return "$rc"
+    fi
     case "$CLAVAIN_LAST_FAILURE_CLASS" in
       quota_exhausted|rate_limited|model_unavailable|account_access_absent|codex_startup_readonly)
         fallback_reason="$CLAVAIN_LAST_FAILURE_CLASS"
@@ -2717,6 +2741,10 @@ while [[ $# -gt 0 ]]; do
       NO_TOOLS=true
       shift
       ;;
+    --claude-read-search)
+      CLAUDE_READ_SEARCH=true
+      shift
+      ;;
     --context-gateway)
       require_arg "$1" "${2:-}"
       CONTEXT_GATEWAY_MODE="$2"
@@ -2773,6 +2801,24 @@ done
 
 _hold_entry "${1:-}"
 
+if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
+  case "$ROLE" in
+    cross-lab-review|plan-review|validation) ;;
+    *) echo 'Error: --claude-read-search requires a governed review role' >&2; exit 1 ;;
+  esac
+  if [[ "$NO_TOOLS" == true || "$CLAUDE_UNSAFE" == true || -n "$VIA" || -n "$TIER" ||
+        "$REVIEW_SCRATCH" == true || "$HELD_MODE" == true || -n "$SUBMIT_HELD" || ${#EXTRA_ARGS[@]} -gt 0 ||
+        ${#IMAGES[@]} -gt 0 || ( "$SANDBOX_SET" == true && "$SANDBOX" != read-only ) ]]; then
+    echo 'Error: --claude-read-search requires direct read-only review without conflicting options or passthrough flags' >&2
+    exit 1
+  fi
+  if [[ "$ROLE_RESOLVED" == true && "$ENGINE" != claude ]]; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo 'Error: --claude-read-search requires a resolved native Claude seat' >&2
+    exit 1
+  fi
+fi
+
 # Replayed resolved decisions are a separate governed entry point. Derive the
 # role from the decision, never from a caller's --role alone. Keep all parsing
 # and evidence work inside the opt-in boundary so unset dispatch is unchanged.
@@ -2810,6 +2856,14 @@ print(json.dumps(dict(zip(("model", "profile_ref", "route_json", "profile_json",
 PY
   )" || exit 1
   _dispatch_routing_precheck "$precheck_role" "$precheck_policy" --execution-json "$precheck_execution" || exit 1
+fi
+
+if [[ "$CLAUDE_READ_SEARCH" == true && "$ROLE_RESOLVED" == true ]] &&
+   { [[ "$DRY_RUN" != true ]] || [[ -n "$RESOLVED_ROUTE_JSON" ]]; } &&
+   ! jq -e --arg role "$ROLE" '.requested_role == $role' <<< "$RESOLVED_ROUTE_JSON" >/dev/null; then
+  _dispatch_write_failure_class terminal_configuration
+  echo 'Error: --claude-read-search requires a matching resolved review decision' >&2
+  exit 1
 fi
 
 # Bare policy-backed tiers (including explicit Claude adapters) do not enter
@@ -3993,6 +4047,11 @@ AGENT
   # WORKDIR is applied at execution time via cd (kimi has no -C flag);
   # OUTPUT is written by teeing kimi's stdout (kimi has no -o flag).
 elif [[ "$ENGINE" == "claude" ]]; then
+  if [[ "$CLAUDE_READ_SEARCH" == true && "$CLAUDE_TOOL_GUARD" != true ]]; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo 'Error: --claude-read-search requires synchronous Claude tool supervision' >&2
+    exit 1
+  fi
   pool_exec_status=0
   _bb_claude_pool_exec_available || pool_exec_status=$?
   if [[ "$pool_exec_status" == 2 || "$pool_exec_status" == 3 ]]; then
@@ -4001,7 +4060,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
     exit 1
   fi
   if [[ "$pool_exec_status" == 0 ]]; then
-    if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
+    if [[ "$CLAUDE_TOOL_GUARD" == true || "$CLAUDE_READ_SEARCH" == true ]]; then
       echo 'Error: restricted pooled Claude cannot attest synchronous tool guards' >&2
       _dispatch_write_failure_class terminal_configuration
       exit 1
@@ -4025,7 +4084,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
   # seat in orchestrated delegation (goal 7d610151): an independent
   # validator from a different model family than the codex executors.
   # Codex-only options don't translate — warn and drop them, kimi-style.
-  if [[ "$SANDBOX_SET" == true ]]; then
+  if [[ "$SANDBOX_SET" == true && "$CLAUDE_READ_SEARCH" != true ]]; then
     echo "Warning: -s/--sandbox is codex-only — ignored for --to claude (tool policy is the claude analogue; see --claude-unsafe)" >&2
   fi
   if [[ ${#IMAGES[@]} -gt 0 ]]; then
@@ -4054,8 +4113,31 @@ elif [[ "$ENGINE" == "claude" ]]; then
   # Reviewer profile by default: the agent may read anything and run
   # commands (tests, git diff) without prompting, but cannot mutate files.
   # --claude-unsafe lifts the mutation ban for executor-seat dispatches.
-  CMD+=(--permission-mode "${CLAVAIN_CLAUDE_PERMISSION_MODE:-dontAsk}")
-  if [[ "$NO_TOOLS" == true ]]; then
+  claude_permission_mode="${CLAVAIN_CLAUDE_PERMISSION_MODE:-dontAsk}"
+  [[ "$CLAUDE_READ_SEARCH" != true ]] || claude_permission_mode=dontAsk
+  CMD+=(--permission-mode "$claude_permission_mode")
+  if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
+    if [[ "$DRY_RUN" != true ]] && ! bwrap --unshare-pid --ro-bind /usr /usr \
+        --ro-bind /bin /bin --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+        --chdir / -- /bin/true >/dev/null 2>&1; then
+      _dispatch_write_failure_class unsupported_adapter
+      echo 'Error: --claude-read-search requires Linux bubblewrap' >&2
+      exit 1
+    fi
+    # Safe mode still loads local admin-managed policy and plugin hooks. Keep
+    # those controls intact and refuse this profile where they can add hooks.
+    if [[ "$DRY_RUN" != true ]] &&
+       [[ -e /etc/claude-code/managed-settings.json || -d /etc/claude-code/managed-settings.d ||
+          -e /etc/claude-code/managed-mcp.json || -e /etc/claude-code/CLAUDE.md ||
+          -n "${CLAUDE_CODE_MANAGED_SETTINGS_PATH:-}" ]]; then
+      _dispatch_write_failure_class unsupported_adapter
+      echo 'Error: --claude-read-search cannot attest isolation with local admin-managed Claude settings' >&2
+      exit 1
+    fi
+    CMD+=(--restricted --safe-mode --tools Read,Glob,Grep --allowedTools Read,Glob,Grep
+      --setting-sources "" --strict-mcp-config '--mcp-config={"mcpServers":{}}'
+      --disable-slash-commands --no-chrome --no-session-persistence)
+  elif [[ "$NO_TOOLS" == true ]]; then
     # Tool-free profile: the built-in tool list is empty (--tools ""), every
     # tool is also denied by name, and MCP servers and skills are excluded, so
     # untrusted prompt text cannot reach a command, file or network call.
@@ -4087,7 +4169,8 @@ elif [[ "$ENGINE" == "claude" ]]; then
   fi
   # Role seats always exclude the operator's user-scope settings. A direct
   # operator dispatch may opt back into the historical inherited behavior.
-  if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]] || [[ "${CLAVAIN_CLAUDE_KEEP_USER_SETTINGS:-}" != "1" ]]; then
+  if [[ "$CLAUDE_READ_SEARCH" != true ]] &&
+     { [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]] || [[ "${CLAVAIN_CLAUDE_KEEP_USER_SETTINGS:-}" != 1 ]]; }; then
     CMD+=(--setting-sources "project,local")
   fi
   # The prompt goes via stdin, never argv: review prompts routinely exceed
@@ -4149,7 +4232,9 @@ elif [[ "$ENGINE" == "claude" ]]; then
   fi
   if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
     CMD+=(--append-system-prompt 'On any tool permission denial, stop the attempt immediately.')
-    CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_guard.py" -- "${CMD[@]}")
+    guard_args=()
+    [[ "$CLAUDE_READ_SEARCH" != true ]] || guard_args+=(--read-search)
+    CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_guard.py" "${guard_args[@]}" -- "${CMD[@]}")
   fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
     DISPATCH_ID="${DISPATCH_ID:-$(_dispatch_audit_id)}"
@@ -6358,6 +6443,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
     trap 'CLAUDE_CANCEL_RC=143' TERM
     (
       export CLAVAIN_CLAUDE_GUARD_EVENTS="$PROVIDER_EVENTS"
+      export CLAVAIN_CLAUDE_GUARD_ATTEMPT="$ATTEMPT_ID"
       if [[ -n "$RUN_DIR" && -z "$SUBMIT_HELD" ]]; then cd "$RUN_DIR" || exit 1; fi
       _hold_launch "${RUN_CMD[@]}"
     ) < "$PROMPT_STDIN_FILE" > "$claude_stdout" 2> "$STDERR_FILE" &
