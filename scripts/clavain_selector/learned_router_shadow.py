@@ -35,6 +35,10 @@ def observe(root, policy, project, event):
     started = time.monotonic()
     if os.environ.get('CLAVAIN_SELECTOR', '').strip().lower() == 'off':
         return
+    # Dispatch passes the reviewed checkout as project. Skip both the decide
+    # helper's project record and this observer's companion record for reviews.
+    if event.get('role') in ('cross-lab-review', 'plan-review', 'validation'):
+        return
     settings = yaml.safe_load(Path(policy).read_text())['decision_models']['learned_router']
     # This track intentionally has no hosted path, even in an opted-in policy.
     if settings.get('mode') != 'shadow' or settings.get('backend', 'heuristic') != 'heuristic':
