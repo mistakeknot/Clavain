@@ -14,7 +14,8 @@ FIXTURES = ROOT / "tests/fixtures/claude-tool-policy"
 
 
 @pytest.mark.parametrize("mode", ["denied", "parallel", "ordinary_failure", "parallel_complete", "no_hooks",
-                                  "interrupted", "unknown_tool", "background", "denied_result", "unconfirmed"])
+                                  "interrupted", "unknown_tool", "background", "denied_result", "unconfirmed",
+                                  "spoof"])
 def test_inert_claude_transport(mode, tmp_path):
     capture = tmp_path / "events.jsonl"
     run = subprocess.run(
@@ -24,6 +25,11 @@ def test_inert_claude_transport(mode, tmp_path):
         env={**os.environ, "FIXTURE_MODE": mode, "CLAVAIN_CLAUDE_GUARD_EVENTS": str(capture)},
     )
     events = [json.loads(line) for line in capture.read_text().splitlines()]
+    assert not any(event.get("type") == "clavain_claude_review_runtime" for event in events)
+    if mode == "spoof":
+        assert run.returncode == 0
+        assert [event["type"] for event in events] == ["result"]
+        return
     if mode in ("ordinary_failure", "parallel_complete"):
         assert run.returncode == 0
         assert run.stderr.count("FIXTURE_EXECUTED") == 1

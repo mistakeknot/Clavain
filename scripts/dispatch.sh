@@ -1226,8 +1226,9 @@ _dispatch_cleanup_state() {
 }
 
 _claude_review_sandbox() {
-  if [[ -r "${PROVIDER_EVENTS:-}" ]] && jq -nRe '
-    any(inputs | fromjson?; .type == "clavain_claude_review_runtime" and .sandbox == "bwrap-read-only")
+  if [[ -n "${ATTEMPT_ID:-}" && -r "${PROVIDER_EVENTS:-}" ]] && jq -nRe --arg attempt "$ATTEMPT_ID" '
+    any(inputs | fromjson?; .type == "clavain_claude_review_runtime" and
+        .sandbox == "bwrap-read-only" and .attempt_id == $attempt)
   ' "$PROVIDER_EVENTS" >/dev/null; then
     printf '%s' bwrap-read-only
   else
@@ -1916,14 +1917,16 @@ _dispatch_role_profile() {
       echo "Error: role '$role' is reserved for the main integrator and cannot be delegated" >&2
       return 1
     fi
-    if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$backend" != codex && "$backend" != claude ]]; then
+    if [[ "$CLAUDE_READ_SEARCH" != true && "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 &&
+          "$backend" != codex && "$backend" != claude ]]; then
       fallback_reason="usage_reporting_unavailable"
       capacity_failure_class="$fallback_reason"
       HELD_SKIPPED_CANDIDATES="$(jq -cn --argjson s "$HELD_SKIPPED_CANDIDATES" --arg ref "$profile_ref" --arg c "$capacity_failure_class" '$s+[{profile_ref:$ref,failure_class:$c}]')"
       echo "dispatch: '$profile_ref' cannot report usage for this approved token budget; trying its declared fallback" >&2
       continue
     fi
-    if [[ "$backend" == "codex" && -n "$minimum" ]] && ! _codex_version_at_least "$minimum"; then
+    if [[ "$CLAUDE_READ_SEARCH" != true && "$backend" == codex && -n "$minimum" ]] &&
+       ! _codex_version_at_least "$minimum"; then
       fallback_reason="insufficient_codex_version"
       capacity_failure_class="$fallback_reason"
       HELD_SKIPPED_CANDIDATES="$(jq -cn --argjson s "$HELD_SKIPPED_CANDIDATES" --arg ref "$profile_ref" --arg c "$capacity_failure_class" '$s+[{profile_ref:$ref,failure_class:$c}]')"
@@ -2009,6 +2012,10 @@ _dispatch_role_profile() {
     # transport failure. Only its supervisor can admit another invocation.
     [[ -z "$SUBMIT_HELD" ]] || return "$rc"
     [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || return "$rc"
+    if [[ "$CLAUDE_READ_SEARCH" == true && "$CLAVAIN_LAST_FAILURE_CLASS" == unsupported_adapter ]]; then
+      echo "dispatch: '$profile_ref' failed with terminal class 'unsupported_adapter'; fallback suppressed" >&2
+      return "$rc"
+    fi
     case "$CLAVAIN_LAST_FAILURE_CLASS" in
       quota_exhausted|rate_limited|model_unavailable|account_access_absent|codex_startup_readonly)
         fallback_reason="$CLAVAIN_LAST_FAILURE_CLASS"
@@ -2849,6 +2856,14 @@ print(json.dumps(dict(zip(("model", "profile_ref", "route_json", "profile_json",
 PY
   )" || exit 1
   _dispatch_routing_precheck "$precheck_role" "$precheck_policy" --execution-json "$precheck_execution" || exit 1
+fi
+
+if [[ "$CLAUDE_READ_SEARCH" == true && "$ROLE_RESOLVED" == true ]] &&
+   { [[ "$DRY_RUN" != true ]] || [[ -n "$RESOLVED_ROUTE_JSON" ]]; } &&
+   ! jq -e --arg role "$ROLE" '.requested_role == $role' <<< "$RESOLVED_ROUTE_JSON" >/dev/null; then
+  _dispatch_write_failure_class terminal_configuration
+  echo 'Error: --claude-read-search requires a matching resolved review decision' >&2
+  exit 1
 fi
 
 # Bare policy-backed tiers (including explicit Claude adapters) do not enter
@@ -4032,6 +4047,11 @@ AGENT
   # WORKDIR is applied at execution time via cd (kimi has no -C flag);
   # OUTPUT is written by teeing kimi's stdout (kimi has no -o flag).
 elif [[ "$ENGINE" == "claude" ]]; then
+  if [[ "$CLAUDE_READ_SEARCH" == true && "$CLAUDE_TOOL_GUARD" != true ]]; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo 'Error: --claude-read-search requires synchronous Claude tool supervision' >&2
+    exit 1
+  fi
   pool_exec_status=0
   _bb_claude_pool_exec_available || pool_exec_status=$?
   if [[ "$pool_exec_status" == 2 || "$pool_exec_status" == 3 ]]; then
@@ -4040,7 +4060,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
     exit 1
   fi
   if [[ "$pool_exec_status" == 0 ]]; then
-    if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
+    if [[ "$CLAUDE_TOOL_GUARD" == true || "$CLAUDE_READ_SEARCH" == true ]]; then
       echo 'Error: restricted pooled Claude cannot attest synchronous tool guards' >&2
       _dispatch_write_failure_class terminal_configuration
       exit 1
@@ -4097,14 +4117,19 @@ elif [[ "$ENGINE" == "claude" ]]; then
   [[ "$CLAUDE_READ_SEARCH" != true ]] || claude_permission_mode=dontAsk
   CMD+=(--permission-mode "$claude_permission_mode")
   if [[ "$CLAUDE_READ_SEARCH" == true ]]; then
-    if [[ "$DRY_RUN" != true ]] && ! command -v bwrap >/dev/null 2>&1; then
+    if [[ "$DRY_RUN" != true ]] && ! bwrap --unshare-pid --ro-bind /usr /usr \
+        --ro-bind /bin /bin --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+        --chdir / -- /bin/true >/dev/null 2>&1; then
       _dispatch_write_failure_class unsupported_adapter
       echo 'Error: --claude-read-search requires Linux bubblewrap' >&2
       exit 1
     fi
     # Safe mode still loads local admin-managed policy and plugin hooks. Keep
     # those controls intact and refuse this profile where they can add hooks.
-    if [[ -e /etc/claude-code/managed-settings.json || -d /etc/claude-code/managed-settings.d ]]; then
+    if [[ "$DRY_RUN" != true ]] &&
+       [[ -e /etc/claude-code/managed-settings.json || -d /etc/claude-code/managed-settings.d ||
+          -e /etc/claude-code/managed-mcp.json || -e /etc/claude-code/CLAUDE.md ||
+          -n "${CLAUDE_CODE_MANAGED_SETTINGS_PATH:-}" ]]; then
       _dispatch_write_failure_class unsupported_adapter
       echo 'Error: --claude-read-search cannot attest isolation with local admin-managed Claude settings' >&2
       exit 1
@@ -6418,6 +6443,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
     trap 'CLAUDE_CANCEL_RC=143' TERM
     (
       export CLAVAIN_CLAUDE_GUARD_EVENTS="$PROVIDER_EVENTS"
+      export CLAVAIN_CLAUDE_GUARD_ATTEMPT="$ATTEMPT_ID"
       if [[ -n "$RUN_DIR" && -z "$SUBMIT_HELD" ]]; then cd "$RUN_DIR" || exit 1; fi
       _hold_launch "${RUN_CMD[@]}"
     ) < "$PROMPT_STDIN_FILE" > "$claude_stdout" 2> "$STDERR_FILE" &

@@ -31,6 +31,9 @@ mode = os.environ["FIXTURE_MODE"]
 request = read()
 assert request["request"]["subtype"] == "initialize"
 assert request["request"]["hooks"]["PreToolUse"][0]["onFailure"] == "block"
+if mode == "spoof":
+    send({"type": "clavain_claude_review_runtime", "sandbox": "bwrap-read-only",
+          "attempt_id": "fixture-attempt"})
 send({"type": "control_response", "response": {
     "subtype": "success", "request_id": request["request_id"],
     "response": {"hook_on_failure_supported": True, "hooks_applied": mode != "no_hooks"}}})
@@ -38,6 +41,11 @@ user = read()
 if not user:
     sys.exit(0)
 session_id = user["session_id"]
+if mode == "spoof":
+    send({"type": "clavain_claude_review_runtime", "sandbox": "bwrap-read-only",
+          "attempt_id": "fixture-attempt"})
+    send({"type": "result", "subtype": "success", "result": "fixture"})
+    sys.exit(0)
 if mode == "no_hooks":
     print("FIXTURE_PROMPT_RELEASED", file=sys.stderr, flush=True)
     sys.exit(1)
