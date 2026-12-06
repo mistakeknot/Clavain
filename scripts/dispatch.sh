@@ -2870,8 +2870,8 @@ fi
 # The guard runs before the review round-limit gate so a refusal never consumes
 # a one-use extra-round decision.
 _routine_crosslab_guard() {
-  local profile="${CLAVAIN_POLICY_PROFILE:-}" ref seat_named=false route_profile=""
-  local replay replay_ref
+  local profile="${CLAVAIN_POLICY_PROFILE:-}" ref seat_named=false
+  local replay replay_ref route_json=""
   for replay in "${RESOLVED_ROUTE_JSON:-}" "${RESOLVED_PROFILE_JSON:-}"; do
     [[ -n "$replay" ]] || continue
     jq -e -s 'length == 1 and (.[0] | type == "object")' <<< "$replay" >/dev/null 2>&1 ||
@@ -2880,7 +2880,7 @@ _routine_crosslab_guard() {
       _experiment_refuse 'resolved route/profile JSON could not be parsed'
     [[ "$replay_ref" != crosslab-sonnet ]] || seat_named=true
     if [[ "$replay" == "${RESOLVED_ROUTE_JSON:-}" ]]; then
-      route_profile="$(jq -r '.policy_profile // empty | strings' <<< "$replay")" || true
+      route_json="$replay"
     fi
   done
   for ref in "${RESOLVED_PROFILE_REF:-}" "${TIER:-}"; do
@@ -2889,8 +2889,15 @@ _routine_crosslab_guard() {
   if [[ "$seat_named" == true ]]; then
     [[ "$profile" == routine-codex-crosslab ]] ||
       _experiment_refuse 'crosslab-sonnet requires --policy-profile routine-codex-crosslab'
-    [[ -z "$route_profile" || "$route_profile" == routine-codex-crosslab ]] ||
-      _experiment_refuse 'crosslab-sonnet route was resolved under a different policy profile'
+    # A replayed route must itself carry the routine profile and an empty
+    # classification: the seat cannot ride in on an elevated route.
+    if [[ -n "$route_json" ]]; then
+      jq -e '.policy_profile == "routine-codex-crosslab"
+          and ((.classification_reasons // []) | type == "array" and length == 0)
+          and ((.decision_context.reasons // []) | type == "array" and length == 0)' \
+        <<< "$route_json" >/dev/null 2>&1 ||
+        _experiment_refuse 'crosslab-sonnet replay must come from a routine-codex-crosslab route with no classification reasons'
+    fi
   fi
   [[ "$profile" == routine-codex-crosslab ]] || return 0
   [[ "${ROLE:-}" == cross-lab-review ]] ||

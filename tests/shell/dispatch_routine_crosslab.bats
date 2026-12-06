@@ -29,7 +29,7 @@ teardown() { rm -rf "$T"; }
 dispatch() {
     local ctx="$1"; shift
     bash "$ROOT/scripts/dispatch.sh" --role cross-lab-review --producer-identity codex/gpt-6.2-sol \
-      --bead mk-yy3iu --context-file "$T/$ctx.json" -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run "$@"
+      --bead fixture-routine-crosslab --context-file "$T/$ctx.json" -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run "$@"
 }
 
 @test "routine context is accepted on the profile" {
@@ -48,7 +48,7 @@ dispatch() {
 
 @test "the profile refuses any role but cross-lab-review" {
     run bash "$ROOT/scripts/dispatch.sh" --role validation --policy-profile routine-codex-crosslab \
-      --producer-identity codex/gpt-6.2-sol --bead mk-yy3iu --context-file "$T/routine.json" \
+      --producer-identity codex/gpt-6.2-sol --bead fixture-routine-crosslab --context-file "$T/routine.json" \
       -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
     [ "$status" -eq 2 ]
     [[ "$output" == *"applies only to --role cross-lab-review"* ]]
@@ -56,7 +56,7 @@ dispatch() {
 
 @test "the profile refuses a missing context file" {
     run bash "$ROOT/scripts/dispatch.sh" --role cross-lab-review --policy-profile routine-codex-crosslab \
-      --producer-identity codex/gpt-6.2-sol --bead mk-yy3iu -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
+      --producer-identity codex/gpt-6.2-sol --bead fixture-routine-crosslab -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
     [ "$status" -eq 2 ]
     [[ "$output" == *"requires a decision context file"* ]]
 }
@@ -77,7 +77,7 @@ dispatch() {
 
 @test "a non-Codex producer is refused on the profile" {
     run bash "$ROOT/scripts/dispatch.sh" --role cross-lab-review --producer-identity kimi-code/k3 \
-      --bead mk-yy3iu --context-file "$T/routine.json" --policy-profile routine-codex-crosslab \
+      --bead fixture-routine-crosslab --context-file "$T/routine.json" --policy-profile routine-codex-crosslab \
       -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
     [ "$status" -eq 2 ]
     [[ "$output" == *"Codex (OpenAI) producers"* ]]
@@ -109,4 +109,21 @@ dispatch() {
     guard="$(grep -n '^_routine_crosslab_guard$' "$ROOT/scripts/dispatch.sh" | cut -d: -f1)"
     limit="$(grep -n 'review-round-limit.py' "$ROOT/scripts/dispatch.sh" | head -1 | cut -d: -f1)"
     [ -n "$guard" ] && [ -n "$limit" ] && [ "$guard" -lt "$limit" ]
+}
+
+@test "a replayed Sonnet route that carries elevated classification is refused" {
+    ctx="$T/replay-ctx.json"
+    printf '{"reasons":["foundational-invariants"],"rationale":"elevated"}\n' > "$ctx"
+    ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
+      --context-file="$ctx" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol > "$T/elevated-route.json"
+    [ "$(jq -r .profile_ref "$T/elevated-route.json")" = crosslab-sonnet ]
+    run dispatch routine --policy-profile routine-codex-crosslab --resolved-route-json "$(jq -c . "$T/elevated-route.json")"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"replay must come from a routine-codex-crosslab route"* ]]
+}
+
+@test "a replayed Sonnet route without the routine policy profile is refused" {
+    run dispatch routine --policy-profile routine-codex-crosslab --resolved-route-json '{"profile_ref":"crosslab-sonnet"}'
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"replay must come from a routine-codex-crosslab route"* ]]
 }
