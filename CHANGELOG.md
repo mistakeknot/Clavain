@@ -6,7 +6,8 @@
   (Sonnet 5.5) for cross-lab review of routine Codex-built work. The default
   `cross-lab-review` route is unchanged. `dispatch.sh` refuses the profile when the
   decision context carries a classification reason or an active investigation, and
-  refuses the seat without the profile. Security, data-loss and protected-path
+  refuses the seat without the profile. A replayed Sonnet route must carry explicit
+  empty reason arrays and match the freshly resolved producer. Security, data-loss and protected-path
   work stays on the default route by caller choice; no gate enforces that.
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and

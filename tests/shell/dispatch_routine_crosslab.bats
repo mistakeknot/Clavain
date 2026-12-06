@@ -105,10 +105,55 @@ dispatch() {
     [[ "$output" == *"exactly one JSON object"* ]]
 }
 
-@test "the guard runs before the review round-limit gate" {
-    guard="$(grep -n '^_routine_crosslab_guard$' "$ROOT/scripts/dispatch.sh" | cut -d: -f1)"
-    limit="$(grep -n 'review-round-limit.py' "$ROOT/scripts/dispatch.sh" | head -1 | cut -d: -f1)"
-    [ -n "$guard" ] && [ -n "$limit" ] && [ "$guard" -lt "$limit" ]
+# A shim python3 records every review-round-limit.py call, so the test can show
+# that a refused routine-codex-crosslab call never reaches the gate that consumes
+# the one-use decision, while an accepted call does (control).
+round_limit_shim() {
+    mkdir -p "$T/bin"
+    real="$(command -v python3)"
+    printf '#!/bin/sh\ncase "$1" in *review-round-limit.py) echo called >> "%s/limit-calls";; esac\nexec %s "$@"\n' "$T" "$real" > "$T/bin/python3"
+    chmod +x "$T/bin/python3"
+    export CLAVAIN_REVIEW_RECEIPT_DIR="$T/reviews"
+}
+
+@test "refused calls never reach the round-limit gate; an accepted call does" {
+    round_limit_shim
+    ctx="$T/replay-ctx.json"
+    printf '{"reasons":["foundational-invariants"],"rationale":"elevated"}\n' > "$ctx"
+    ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
+      --context-file="$ctx" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol > "$T/elevated-route.json"
+    for args in "frontier --policy-profile routine-codex-crosslab" \
+        "routine --policy-profile routine-codex-crosslab --role-resolved --resolved-route-json $(jq -c . "$T/elevated-route.json")" \
+        "routine --tier crosslab-sonnet"; do
+        # shellcheck disable=SC2086
+        PATH="$T/bin:$PATH" run dispatch $args
+        [ "$status" -eq 2 ]
+    done
+    [ ! -e "$T/limit-calls" ]
+    [ ! -e "$T/reviews/round-limits" ]
+    PATH="$T/bin:$PATH" run dispatch routine --policy-profile routine-codex-crosslab
+    [ "$status" -eq 0 ]
+    [ -e "$T/limit-calls" ]
+}
+
+@test "a replay with missing or false reason fields is refused" {
+    base="$(ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
+      --context-file="$T/frontier.json" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol)"
+    for edit in 'del(.classification_reasons, .decision_context.reasons)' '.classification_reasons=false | .decision_context.reasons=false'; do
+        route="$(jq -c "$edit" <<< "$base")"
+        run dispatch routine --policy-profile routine-codex-crosslab --resolved-route-json "$route"
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"replay must come from a routine-codex-crosslab route"* ]]
+    done
+}
+
+@test "a replay for a different producer is refused" {
+    kimi="$(ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
+      --context-file="$T/routine.json" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol |
+      jq -c '.producer_model="kimi-k3" | .producer_identity="kimi-code/k3"')"
+    run dispatch routine --policy-profile routine-codex-crosslab --resolved-route-json "$kimi"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"replay producer does not match"* ]]
 }
 
 @test "a replayed Sonnet route that carries elevated classification is refused" {

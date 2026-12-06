@@ -2893,8 +2893,8 @@ _routine_crosslab_guard() {
     # classification: the seat cannot ride in on an elevated route.
     if [[ -n "$route_json" ]]; then
       jq -e '.policy_profile == "routine-codex-crosslab"
-          and ((.classification_reasons // []) | type == "array" and length == 0)
-          and ((.decision_context.reasons // []) | type == "array" and length == 0)' \
+          and (.classification_reasons | type == "array" and length == 0)
+          and (.decision_context.reasons | type == "array" and length == 0)' \
         <<< "$route_json" >/dev/null 2>&1 ||
         _experiment_refuse 'crosslab-sonnet replay must come from a routine-codex-crosslab route with no classification reasons'
     fi
@@ -2918,11 +2918,17 @@ _routine_crosslab_guard() {
     --role=cross-lab-review --context-file="$CLAVAIN_DECISION_CONTEXT" --policy-profile=routine-codex-crosslab \
     --producer-identity="$PRODUCER_IDENTITY" 2>/dev/null)" ||
     _experiment_refuse 'routine-codex-crosslab could not resolve the route'
-  jq -e '(.classification_reasons // []) == []' <<< "$fresh" >/dev/null 2>&1 ||
+  jq -e '.classification_reasons | type == "array" and length == 0' <<< "$fresh" >/dev/null 2>&1 ||
     _experiment_refuse 'routine-codex-crosslab refused: Intercore classified the context as elevated; use the default cross-lab-review route'
   producer_model="$(jq -r '.producer_model // empty' <<< "$fresh")"
   [[ "$(_dispatch_model_lab "$producer_model")" == openai ]] ||
     _experiment_refuse 'routine-codex-crosslab applies only to Codex (OpenAI) producers; use the default cross-lab-review route'
+  # A replayed route must describe the same producer as the fresh resolution.
+  if [[ -n "$route_json" ]]; then
+    jq -e --argjson fresh "$fresh" '.producer_model == $fresh.producer_model
+        and .producer_identity == $fresh.producer_identity' <<< "$route_json" >/dev/null 2>&1 ||
+      _experiment_refuse 'routine-codex-crosslab replay producer does not match the resolved producer'
+  fi
 }
 _routine_crosslab_guard
 _resolve_dispatch_bead
