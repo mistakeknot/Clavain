@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -35,25 +35,6 @@ func addKeyDecision(ckpt Checkpoint, decision string) Checkpoint {
 		ckpt.KeyDecisions = ckpt.KeyDecisions[len(ckpt.KeyDecisions)-5:]
 	}
 	return ckpt
-}
-
-// resolveRunID is defined in sprint.go (with caching).
-
-// currentRunID gets the active run for the current working directory.
-func currentRunID() (string, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	out, err := runIC("run", "current", "--project="+dir)
-	if err != nil {
-		return "", err
-	}
-	runID := strings.TrimSpace(string(out))
-	if runID == "" {
-		return "", fmt.Errorf("no active run for %s", dir)
-	}
-	return runID, nil
 }
 
 // readCheckpoint reads the checkpoint from ic state for the given run ID.
@@ -133,81 +114,53 @@ func cmdCheckpointWrite(args []string) error {
 	return nil
 }
 
-// cmdCheckpointRead reads the current checkpoint.
-// Args: [bead_id]
-// Output: JSON or "{}"
-func cmdCheckpointRead(args []string) error {
+// lookupCheckpoint reads the explicit bead's run when it resolves. It uses the
+// current run only when there is no explicit run ID.
+func lookupCheckpoint(args []string) *Checkpoint {
 	if !icAvailable() {
-		fmt.Println("{}")
 		return nil
 	}
 
 	var runID string
-
-	// Try bead_id first
 	if len(args) > 0 && args[0] != "" {
-		if rid, err := resolveRunID(args[0]); err == nil {
-			runID = rid
-		}
+		runID, _ = resolveRunID(args[0])
 	}
-
-	// Fall back to current run
 	if runID == "" {
-		if rid, err := currentRunID(); err == nil {
-			runID = rid
+		dir, err := os.Getwd()
+		if err != nil {
+			return nil
 		}
-	}
-
-	if runID == "" {
-		fmt.Println("{}")
-		return nil
+		out, err := runIC("run", "current", "--project="+dir)
+		if err != nil || len(out) == 0 {
+			return nil
+		}
+		runID = string(out)
 	}
 
 	ckpt := readCheckpoint(runID)
 	if ckpt.Bead == "" && ckpt.Phase == "" {
-		fmt.Println("{}")
 		return nil
 	}
+	return &ckpt
+}
 
-	data, err := json.Marshal(ckpt)
-	if err != nil {
+// cmdCheckpointRead outputs the checkpoint for an optional bead_id, or "{}".
+func cmdCheckpointRead(args []string) error {
+	ckpt := lookupCheckpoint(args)
+	if ckpt == nil {
 		fmt.Println("{}")
 		return nil
 	}
+	data, _ := json.Marshal(ckpt) // Checkpoint contains only strings and string slices.
 	fmt.Println(string(data))
 	return nil
 }
 
 // cmdCheckpointValidate compares the checkpoint git SHA against current HEAD.
-// Warns on stderr if mismatch. Always exits 0 (the error return is for fatal issues only).
+// A mismatch warns on stderr and exits 0.
 func cmdCheckpointValidate(args []string) error {
-	// Read checkpoint (pass bead_id if provided)
-	if !icAvailable() {
-		return nil
-	}
-
-	var runID string
-	if len(args) > 0 && args[0] != "" {
-		if rid, err := resolveRunID(args[0]); err == nil {
-			runID = rid
-		}
-	}
-	if runID == "" {
-		if rid, err := currentRunID(); err == nil {
-			runID = rid
-		}
-	}
-	if runID == "" {
-		return nil
-	}
-
-	ckpt := readCheckpoint(runID)
-	if ckpt.Bead == "" && ckpt.Phase == "" {
-		return nil // no checkpoint
-	}
-
-	savedSHA := ckpt.GitSHA
-	if savedSHA == "" || savedSHA == "unknown" {
+	ckpt := lookupCheckpoint(args)
+	if ckpt == nil || ckpt.GitSHA == "" || ckpt.GitSHA == "unknown" {
 		return nil
 	}
 
@@ -216,15 +169,9 @@ func cmdCheckpointValidate(args []string) error {
 		currentSHA = string(out)
 	}
 
-	if savedSHA != currentSHA {
-		short := func(sha string) string {
-			if len(sha) > 8 {
-				return sha[:8]
-			}
-			return sha
-		}
+	if ckpt.GitSHA != currentSHA {
 		fmt.Fprintf(os.Stderr, "WARNING: Code changed since checkpoint (was %s, now %s)\n",
-			short(savedSHA), short(currentSHA))
+			ckpt.GitSHA[:min(8, len(ckpt.GitSHA))], currentSHA[:min(8, len(currentSHA))])
 	}
 	return nil
 }
@@ -240,85 +187,25 @@ func cmdCheckpointClear(args []string) error {
 }
 
 // cmdCheckpointCompletedSteps outputs the JSON array of completed step names.
-// Output: JSON array or "[]"
 func cmdCheckpointCompletedSteps(args []string) error {
-	if !icAvailable() {
+	ckpt := lookupCheckpoint(args)
+	if ckpt == nil || ckpt.CompletedSteps == nil {
 		fmt.Println("[]")
 		return nil
 	}
-
-	var runID string
-	if len(args) > 0 && args[0] != "" {
-		if rid, err := resolveRunID(args[0]); err == nil {
-			runID = rid
-		}
-	}
-	if runID == "" {
-		if rid, err := currentRunID(); err == nil {
-			runID = rid
-		}
-	}
-	if runID == "" {
-		fmt.Println("[]")
-		return nil
-	}
-
-	ckpt := readCheckpoint(runID)
-	if ckpt.Bead == "" && ckpt.Phase == "" {
-		fmt.Println("[]")
-		return nil
-	}
-
-	steps := ckpt.CompletedSteps
-	if steps == nil {
-		steps = []string{}
-	}
-	data, err := json.Marshal(steps)
-	if err != nil {
-		fmt.Println("[]")
-		return nil
-	}
+	data, _ := json.Marshal(ckpt.CompletedSteps)
 	fmt.Println(string(data))
 	return nil
 }
 
-// cmdCheckpointStepDone checks if a specific step is in the completed steps.
-// Exit 0 if found, exit 1 if not.
+// cmdCheckpointStepDone exits 0 if the given step was completed, or 1 otherwise.
 func cmdCheckpointStepDone(args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("usage: checkpoint-step-done <step_name>")
 	}
-	stepName := args[0]
-
-	if !icAvailable() {
+	ckpt := lookupCheckpoint(args[1:])
+	if ckpt == nil || !slices.Contains(ckpt.CompletedSteps, args[0]) {
 		os.Exit(1)
 	}
-
-	var runID string
-	if len(args) > 1 && args[1] != "" {
-		if rid, err := resolveRunID(args[1]); err == nil {
-			runID = rid
-		}
-	}
-	if runID == "" {
-		if rid, err := currentRunID(); err == nil {
-			runID = rid
-		}
-	}
-	if runID == "" {
-		os.Exit(1)
-	}
-
-	ckpt := readCheckpoint(runID)
-	if ckpt.Bead == "" && ckpt.Phase == "" {
-		os.Exit(1)
-	}
-
-	for _, s := range ckpt.CompletedSteps {
-		if s == stepName {
-			return nil // exit 0
-		}
-	}
-	os.Exit(1)
-	return nil // unreachable
+	return nil
 }
