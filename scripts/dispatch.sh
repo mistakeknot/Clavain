@@ -2142,7 +2142,7 @@ _dispatch_prepare_review_packet() {
 # walks or returns its fallbacks (mk ruling 2026-09-25).
 _dispatch_tier_profile() {
   local tier="$1" policy candidates candidate backend model effort service minimum role
-  local rc=1 candidate_count=0 chain_rc=0 tier_refused_seats=$'\n'
+  local rc=1 candidate_count=0 chain_rc=0 tier_refused_seats=$'\n' candidate_tier
   local -a resolved_args
 
   command -v python3 >/dev/null 2>&1 || {
@@ -2205,8 +2205,12 @@ _dispatch_tier_profile() {
   while IFS= read -r candidate; do
     [[ -n "$candidate" ]] || continue
     candidate_count=$((candidate_count + 1))
-    _experiment_tier_guard "$(jq -r .tier <<< "$candidate")"
-    _routine_crosslab_tier_guard "$(jq -r .tier <<< "$candidate")"
+    # A failed or empty name lookup must stop the walk: an empty name would
+    # pass both seat guards.
+    candidate_tier="$(jq -er '.tier | strings | select(length > 0)' <<< "$candidate")" ||
+      _experiment_refuse 'tier candidate has no readable tier name'
+    _experiment_tier_guard "$candidate_tier"
+    _routine_crosslab_tier_guard "$candidate_tier"
     role="$(jq -r '.role // empty' <<< "$candidate")"
     backend="$(jq -r '.backend // empty' <<< "$candidate")"
     model="$(jq -r '.model // empty' <<< "$candidate")"
@@ -2315,6 +2319,12 @@ _routine_crosslab_tier_guard() {
   [[ "$1" == crosslab-sonnet ]] || return 0
   [[ "$ROLE_RESOLVED" == true && "${CLAVAIN_POLICY_PROFILE:-}" == routine-codex-crosslab ]] ||
     _experiment_refuse 'crosslab-sonnet reached through a tier fallback requires a resolved routine-codex-crosslab child'
+  # The seat also needs the same route evidence a named seat needs; the
+  # profile and resolved flag alone are caller-declared.
+  jq -e '.policy_profile == "routine-codex-crosslab"
+      and (.classification_reasons | type == "array" and length == 0)
+      and (.decision_context.reasons | type == "array" and length == 0)' <<< "${RESOLVED_ROUTE_JSON:-}" >/dev/null 2>&1 ||
+    _experiment_refuse 'crosslab-sonnet reached through a tier fallback must carry --resolved-route-json from a routine-codex-crosslab route'
 }
 _experiment_expiry_check() {
   EXPERIMENT_CHECKED_AT="$(_experiment_now)"

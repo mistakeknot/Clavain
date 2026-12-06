@@ -10,7 +10,8 @@
   empty reason arrays and match the freshly resolved producer; a resolved child naming the
   seat without `--resolved-route-json` is refused, and the fresh resolution must have empty
   `classification_reasons` and `decision_context.reasons`; the seat reached through a tier
-  fallback is refused unless the child is a resolved routine-codex-crosslab child. Security, data-loss and protected-path
+  fallback is refused unless the child is a resolved routine-codex-crosslab child carrying the same
+  route evidence as a named seat; an unreadable tier-candidate name stops the walk. Security, data-loss and protected-path
   work stays on the default route by caller choice; no gate enforces that.
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and

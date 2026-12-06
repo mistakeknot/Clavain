@@ -159,7 +159,7 @@ round_limit_shim() {
 # A tier whose declared fallback is the Sonnet seat reaches it without the seat
 # being named on the command line. The first candidate is skipped (a usage-budget
 # run cannot use a kimi seat), so the walker resolves the seat as a fallback.
-@test "the seat reached as a tier fallback is refused" {
+probe_policy() {
     policy="$T/routing.yaml"
     python3 - "$ROOT/config/routing.yaml" "$policy" <<'PY'
 import sys
@@ -170,10 +170,49 @@ probe = ("    probe-fallback:\n      role: cross-lab-review\n      backend: kimi
 assert marker in s
 open(sys.argv[2], "w").write(s.replace(marker, probe + marker, 1))
 PY
-    CLAVAIN_ROUTING_POLICY="$policy" CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$T/events" \
-      run bash "$ROOT/scripts/dispatch.sh" --tier probe-fallback -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
+}
+tier_walk() {
+    CLAVAIN_ROUTING_POLICY="$policy" CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$T/events" "$@"
+}
+
+@test "the seat reached as a tier fallback is refused" {
+    probe_policy
+    tier_walk run bash "$ROOT/scripts/dispatch.sh" --tier probe-fallback -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
     [ "$status" -ne 0 ]
     [[ "$output" == *"crosslab-sonnet reached through a tier fallback requires"* ]]
+}
+
+# The resolved flag and exported profile are caller-declared: the walker also
+# needs the route evidence a named seat needs, and admits the seat with it.
+@test "a resolved tier fallback needs route evidence to reach the seat" {
+    probe_policy
+    route="$(ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
+      --context-file="$T/routine.json" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol)"
+    tier_walk run dispatch routine --policy-profile routine-codex-crosslab --role-resolved --tier probe-fallback
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must carry --resolved-route-json"* ]]
+    elevated="$(jq -c '.classification_reasons=["foundational-invariants"]' <<< "$route")"
+    tier_walk run dispatch routine --policy-profile routine-codex-crosslab --role-resolved --tier probe-fallback \
+      --resolved-route-json "$elevated"
+    [ "$status" -ne 0 ]
+    tier_walk run dispatch routine --policy-profile routine-codex-crosslab --role-resolved --tier probe-fallback \
+      --resolved-route-json "$(jq -c . <<< "$route")"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"claude-sonnet-5-5"* ]]
+}
+
+# A shim jq fails only the walker's tier-name lookup, so that lookup is shown to
+# fail closed on its own (an empty name would otherwise pass both seat guards).
+@test "a failed tier-name lookup stops the tier walk" {
+    probe_policy
+    mkdir -p "$T/bin"
+    real="$(command -v jq)"
+    printf '#!/bin/sh\ncase "$*" in *"strings | select(length > 0)"*) exit 1;; esac\nexec %s "$@"\n' "$real" > "$T/bin/jq"
+    chmod +x "$T/bin/jq"
+    PATH="$T/bin:$PATH" tier_walk run bash "$ROOT/scripts/dispatch.sh" --tier probe-fallback -C "$T/repo" \
+      --prompt-file "$T/prompt" -o "$T/out" --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"tier candidate has no readable tier name"* ]]
 }
 
 @test "a resolved child naming the seat without route evidence is refused" {
