@@ -139,12 +139,39 @@ round_limit_shim() {
 @test "a replay with missing or false reason fields is refused" {
     base="$(ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
       --context-file="$T/frontier.json" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol)"
-    for edit in 'del(.classification_reasons, .decision_context.reasons)' '.classification_reasons=false | .decision_context.reasons=false'; do
+    # One field at a time, so each check is shown to fail on its own.
+    for edit in 'del(.classification_reasons)' '.classification_reasons=false' \
+        'del(.decision_context.reasons)' '.decision_context.reasons=false' \
+        '.classification_reasons=["foundational-invariants"]' \
+        '.decision_context.reasons=["foundational-invariants"]'; do
         route="$(jq -c "$edit" <<< "$base")"
         run dispatch routine --policy-profile routine-codex-crosslab --resolved-route-json "$route"
         [ "$status" -eq 2 ]
         [[ "$output" == *"replay must come from a routine-codex-crosslab route"* ]]
     done
+}
+
+@test "a resolved child naming the seat without route evidence is refused" {
+    for args in "--resolved-profile-ref crosslab-sonnet" \
+        "--resolved-profile-json {\"profile_ref\":\"crosslab-sonnet\"}" \
+        "--tier crosslab-sonnet"; do
+        # shellcheck disable=SC2086
+        run dispatch routine --policy-profile routine-codex-crosslab --role-resolved $args
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"must carry --resolved-route-json"* ]]
+    done
+}
+
+# A shim ic returns the real fresh resolution with only decision_context.reasons
+# elevated, so the fresh-resolution check on that field is shown to fail alone.
+@test "a fresh resolution with elevated decision_context reasons is refused" {
+    mkdir -p "$T/bin"
+    real="$(command -v ic)"
+    printf '#!/bin/sh\nout="$(%s "$@")" || exit $?\ncase "$*" in *route*dispatch*) printf "%%s" "$out" | jq -c ".decision_context.reasons=[\\"foundational-invariants\\"]";; *) printf "%%s\\n" "$out";; esac\n' "$real" > "$T/bin/ic"
+    chmod +x "$T/bin/ic"
+    PATH="$T/bin:$PATH" run dispatch routine --policy-profile routine-codex-crosslab
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"classified the context as elevated"* ]]
 }
 
 @test "a replay for a different producer is refused" {

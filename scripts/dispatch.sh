@@ -2889,15 +2889,18 @@ _routine_crosslab_guard() {
   if [[ "$seat_named" == true ]]; then
     [[ "$profile" == routine-codex-crosslab ]] ||
       _experiment_refuse 'crosslab-sonnet requires --policy-profile routine-codex-crosslab'
+    # A resolved child naming the seat must carry the full route as evidence;
+    # naming it through --resolved-profile-ref, --resolved-profile-json or
+    # --tier alone is refused.
+    [[ -n "$route_json" ]] ||
+      _experiment_refuse 'crosslab-sonnet replay must carry --resolved-route-json from a routine-codex-crosslab route'
     # A replayed route must itself carry the routine profile and an empty
     # classification: the seat cannot ride in on an elevated route.
-    if [[ -n "$route_json" ]]; then
-      jq -e '.policy_profile == "routine-codex-crosslab"
-          and (.classification_reasons | type == "array" and length == 0)
-          and (.decision_context.reasons | type == "array" and length == 0)' \
-        <<< "$route_json" >/dev/null 2>&1 ||
-        _experiment_refuse 'crosslab-sonnet replay must come from a routine-codex-crosslab route with no classification reasons'
-    fi
+    jq -e '.policy_profile == "routine-codex-crosslab"
+        and (.classification_reasons | type == "array" and length == 0)
+        and (.decision_context.reasons | type == "array" and length == 0)' \
+      <<< "$route_json" >/dev/null 2>&1 ||
+      _experiment_refuse 'crosslab-sonnet replay must come from a routine-codex-crosslab route with no classification reasons'
   fi
   [[ "$profile" == routine-codex-crosslab ]] || return 0
   [[ "${ROLE:-}" == cross-lab-review ]] ||
@@ -2918,7 +2921,8 @@ _routine_crosslab_guard() {
     --role=cross-lab-review --context-file="$CLAVAIN_DECISION_CONTEXT" --policy-profile=routine-codex-crosslab \
     --producer-identity="$PRODUCER_IDENTITY" 2>/dev/null)" ||
     _experiment_refuse 'routine-codex-crosslab could not resolve the route'
-  jq -e '.classification_reasons | type == "array" and length == 0' <<< "$fresh" >/dev/null 2>&1 ||
+  jq -e '(.classification_reasons | type == "array" and length == 0)
+      and (.decision_context.reasons | type == "array" and length == 0)' <<< "$fresh" >/dev/null 2>&1 ||
     _experiment_refuse 'routine-codex-crosslab refused: Intercore classified the context as elevated; use the default cross-lab-review route'
   producer_model="$(jq -r '.producer_model // empty' <<< "$fresh")"
   [[ "$(_dispatch_model_lab "$producer_model")" == openai ]] ||

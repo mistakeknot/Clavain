@@ -259,10 +259,13 @@ bead whose producer is a Codex model. Without the profile nothing changes: the
 default route stays `crosslab-sol -> crosslab-astra -> crosslab-opus`, and
 `dispatch.sh` refuses `crosslab-sonnet` when `--tier`, `--resolved-profile-ref`,
 `--resolved-route-json` or `--resolved-profile-json` names it without the profile.
-A replayed route that names the seat must carry the profile, empty
+A resolved child that names the seat must pass `--resolved-route-json`; naming it
+through `--resolved-profile-ref`, `--resolved-profile-json` or `--tier` alone is
+refused. That route must carry the profile, empty
 `classification_reasons` and `decision_context.reasons` arrays (missing or non-array
 fields are refused), and the same producer model and identity that a fresh
-resolution returns. Resolved-replay arguments are otherwise caller-declared, so a
+resolution returns. The fresh resolution must itself carry empty
+`classification_reasons` and `decision_context.reasons` arrays. Resolved-replay arguments are otherwise caller-declared, so a
 caller that misstates the seat identity is outside that check.
 
 Keep the default (Opus-capable) route for any work whose decision context carries a
