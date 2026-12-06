@@ -263,3 +263,24 @@ tier_walk() {
     [ "$status" -eq 2 ]
     [[ "$output" == *"replay must come from a routine-codex-crosslab route"* ]]
 }
+
+# The walker refuses the seat after the round-limit gate would have claimed the
+# one-use decision, so the tier chain is also checked before the gate.
+@test "a refused tier fallback never reaches the round-limit gate" {
+    probe_policy
+    round_limit_shim
+    PATH="$T/bin:$PATH" tier_walk run dispatch routine --policy-profile routine-codex-crosslab --role-resolved --tier probe-fallback
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"must carry --resolved-route-json"* ]]
+    [ ! -e "$T/limit-calls" ]
+    [ ! -e "$T/reviews/round-limits" ]
+}
+
+@test "an exported profile alone does not select the seat" {
+    CLAVAIN_POLICY_PROFILE=routine-codex-crosslab run dispatch routine
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"requires an explicit --policy-profile flag"* ]]
+    CLAVAIN_POLICY_PROFILE=routine-codex-crosslab run dispatch routine --policy-profile routine-codex-crosslab
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"claude-sonnet-5-5"* ]]
+}

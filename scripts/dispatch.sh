@@ -2893,7 +2893,18 @@ fi
 # a one-use extra-round decision.
 _routine_crosslab_guard() {
   local profile="${CLAVAIN_POLICY_PROFILE:-}" ref seat_named=false
-  local replay replay_ref route_json=""
+  local replay replay_ref route_json="" arg flag_given=false
+  # An exported profile alone must not select the seat: the outer call names it
+  # with --policy-profile. A resolved child inherits it from its parent.
+  if [[ "$profile" == routine-codex-crosslab && "$ROLE_RESOLVED" != true ]]; then
+    for arg in "${ORIGINAL_ARGS[@]}"; do
+      case "$arg" in
+        --policy-profile|--policy-profile=routine-codex-crosslab) flag_given=true ;;
+      esac
+    done
+    [[ "$flag_given" == true ]] ||
+      _experiment_refuse 'routine-codex-crosslab requires an explicit --policy-profile flag; an exported CLAVAIN_POLICY_PROFILE alone does not select it'
+  fi
   for replay in "${RESOLVED_ROUTE_JSON:-}" "${RESOLVED_PROFILE_JSON:-}"; do
     [[ -n "$replay" ]] || continue
     jq -e -s 'length == 1 and (.[0] | type == "object")' <<< "$replay" >/dev/null 2>&1 ||
@@ -2957,6 +2968,27 @@ _routine_crosslab_guard() {
   fi
 }
 _routine_crosslab_guard
+# A tier walk can reach the seat through a declared fallback after the
+# round-limit claim below; check the declared chains first so a refused
+# fallback never consumes the one-use decision. Without pyyaml the chain script
+# exits 3 and the walker's own per-candidate guard still refuses, after the claim.
+_routine_crosslab_tier_preflight() {
+  local tier names name chain
+  [[ -n "${TIER:-}" ]] || return 0
+  names=("$TIER")
+  case "$TIER" in fast) names+=(fast-clavain) ;; deep) names+=(deep-clavain) ;; esac
+  for tier in "${names[@]}"; do
+    chain="$(python3 "$DISPATCH_SCRIPT_DIR/tier-fallback-chain.py" \
+      --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" --tier "$tier" 2>/dev/null)" || continue
+    while IFS= read -r name; do
+      [[ -n "$name" ]] || continue
+      name="$(jq -er '.tier | strings | select(length > 0)' <<< "$name")" ||
+        _experiment_refuse 'tier candidate has no readable tier name'
+      _routine_crosslab_tier_guard "$name"
+    done <<< "$(jq -c '.[]' <<< "$chain")"
+  done
+}
+_routine_crosslab_tier_preflight
 _resolve_dispatch_bead
 # Review budgets belong to beads, never PR heads. Check both the outer call
 # and resolved children, before role resolution or any provider launch.

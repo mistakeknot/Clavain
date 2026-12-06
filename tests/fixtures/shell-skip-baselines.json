@@ -383,6 +383,8 @@
         "the seat reached as a tier fallback is refused",
         "a resolved tier fallback needs route evidence to reach the seat",
         "a failed tier-name lookup stops the tier walk",
+        "a refused tier fallback never reaches the round-limit gate",
+        "an exported profile alone does not select the seat",
         "a resolved child naming the seat without route evidence is refused",
         "a fresh resolution with elevated decision_context reasons is refused",
         "a replay for a different producer is refused",
