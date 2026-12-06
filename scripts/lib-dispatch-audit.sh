@@ -148,6 +148,16 @@ _dispatch_observed_model() {
     fi
     jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || \
       observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"observed-model capture failed","observed_model_matches_requested":null}'
+  elif [[ "$ENGINE" == claude && ( "$state" == completed || "$state" == failed ) &&
+          -s "${PROVIDER_EVENTS:-/dev/null}" && -z "${VIA:-}" ]]; then
+    # Claude's capture path belongs to this attempt and is flushed before
+    # teardown, including the signal path that skips normal finalization.
+    [[ -n "$findings_helper" ]] || findings_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local -a finish=()
+    [[ "$state" != completed ]] || finish=(--finished)
+    observed="$(python3 "$findings_helper/claude_observed_model.py" "$PROVIDER_EVENTS" \
+      --requested-model "$MODEL" "${finish[@]}" 2>/dev/null)" || observed=null
+    jq -e 'type == "object"' <<< "$observed" >/dev/null 2>&1 || observed=null
   fi
   if [[ "$observed" == null ]]; then
     observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"no request-bound model evidence for this transport or state","observed_model_matches_requested":null}'
@@ -346,7 +356,8 @@ _build_dispatch_run_receipt() {
   local exit_code="$1" ended_ts ctx_hash="" tokens_in="" tokens_out="" outcome=completed line
   local review_verdict_class=""
   # Never infer review failure from a provider exit code or a stale output.
-  if [[ "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}" ]]; then
+  if [[ "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}" &&
+        "${DISPATCH_FAILURE_CLASS:-}" != terminal_policy ]]; then
     case "${ROLE:-}" in
       cross-lab-review) review_verdict_class="$(verdict_strict_class "$OUTPUT")" ;;
       plan-review|validation) review_verdict_class="$(verdict_final_class "$OUTPUT")" ;;
@@ -372,6 +383,12 @@ _build_dispatch_run_receipt() {
       --dispatch-id "${DISPATCH_ID:-}" --exit-code "$exit_code" 2>/dev/null)" || usage_json="{}"
     jq -e 'type == "object"' >/dev/null 2>&1 <<< "$usage_json" || usage_json="{}"
   fi
+  if [[ "${ENGINE:-}" == claude && "$outcome" == failed ]]; then
+    # Partial usage remains in the accounting ledger. A failed attempt cannot
+    # promote those counters into complete per-run token totals.
+    usage_json="$(jq -c 'if .usage_status != "complete" then
+        with_entries(select(.key | startswith("tokens_") | not)) else . end' <<< "$usage_json")"
+  fi
   local observed bb_receipt=null
   if [[ "${VIA:-}" == bb && "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}.receipt.json" ]]; then
     bb_receipt="$(jq -c --arg attempt "${ATTEMPT_ID:-}" 'select(.attempt_id == $attempt)' "${OUTPUT}.receipt.json" 2>/dev/null || true)"
@@ -388,6 +405,7 @@ _build_dispatch_run_receipt() {
       --arg thread "${BB_THREAD_ID:-}" --arg session "${DISPATCH_SESSION_ID:-}" \
       --arg dispatch "${DISPATCH_ID:-}" --arg attempt "${ATTEMPT_ID:-}" \
       --arg tin "$tokens_in" --arg tout "$tokens_out" --arg outcome "$outcome" \
+      --arg failure_class "${DISPATCH_FAILURE_CLASS:-}" \
       --arg verdict_class "$review_verdict_class" \
       --argjson rc "$exit_code" --argjson s "${STARTED_TS:-$ended_ts}" --argjson e "$ended_ts" '
       def nn: if . == "" then null else . end;
@@ -401,6 +419,7 @@ _build_dispatch_run_receipt() {
        tokens_in: (if $tin == "" then null else ($tin|tonumber) end),
        tokens_out: (if $tout == "" then null else ($tout|tonumber) end)}
       + (if $verdict_class != "" then {verdict_class:$verdict_class} else {} end)
+      + (if $failure_class != "" then {failure_class:$failure_class} else {} end)
       + (if ($head | test("^[0-9a-f]{40}$")) then {head_sha:$head} else {} end)
       + $observed
       + (if $pool_receipt != null then {pool_receipt:$pool_receipt} else {} end)

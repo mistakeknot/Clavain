@@ -8,6 +8,7 @@ TMP_ROOT="$(mktemp -d)" || exit 1
 trap 'rm -rf "$TMP_ROOT"' EXIT
 mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/work"
 git init -q "$TMP_ROOT/work"
+git -C "$TMP_ROOT/work" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture --allow-empty
 cat > "$TMP_ROOT/bin/codex" <<'CODEX'
 #!/usr/bin/env bash
 if [[ "${1:-}" == --version ]]; then echo 'codex-cli 0.153.3'; exit 0; fi
@@ -22,8 +23,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}'
 exit "${FAKE_CODEX_EXIT:-0}"
 CODEX
 chmod +x "$TMP_ROOT/bin/codex"
+export FAKE_CLAUDE="$ROOT/tests/fixtures/claude-tool-policy/fake-claude.py"
+export FIXTURE_INVOCATIONS="$TMP_ROOT/invocations"
+cat > "$TMP_ROOT/bin/claude" <<'CLAUDE'
+#!/usr/bin/env bash
+printf '%s\n' invocation >> "$FIXTURE_INVOCATIONS"
+exec python3 "$FAKE_CLAUDE" "$@"
+CLAUDE
+chmod +x "$TMP_ROOT/bin/claude"
 export PATH="$TMP_ROOT/bin:$PATH" CLAVAIN_CONTEXT_GATEWAY_MODE=off
-export CLAVAIN_BB_DIRECT_POOL=0
+export CLAVAIN_BB_DIRECT_POOL=0 CLAVAIN_POOL_HEADROOM=0
 # ic 0.3.5 can resolve an ambient route store despite init in a temporary cwd.
 # Bind both dispatch writes and every assertion to this test's database.
 export CLAVAIN_INTERCORE_DB="$TMP_ROOT/intercore.db"
@@ -60,8 +69,10 @@ sonnet="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role validation --produce
 # A decorated Opus identity must still exclude Opus as its own validator.
 opus="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role validation --producer-identity 'anthropic/claude-opus-5-5[1m]' -C "$TMP_ROOT/work" fixture 2>&1)"
 [[ "$opus" == *'gpt-6.2-sol'* && "$opus" != *'claude-opus-5-5'* ]]
-astra="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --via zaka --role validation --producer-identity codex/gpt-6.2-astra -C "$TMP_ROOT/work" fixture 2>&1)"
-[[ "$astra" == *'--agent claude-code'* && "$astra" == *'--model claude-opus-5-5'* ]]
+if astra="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --via zaka --role validation --producer-identity codex/gpt-6.2-astra -C "$TMP_ROOT/work" fixture 2>&1)"; then
+  echo 'FAIL: supervised tool use accepted a transport without synchronous admission' >&2; exit 1
+fi
+[[ "$astra" == *'needs a synchronous direct transport'* ]]
 echo 'PASS: real Intercore identity, dispatch and immutable SQLite audit integration'
 
 # Budget-bound production dispatch works with stock macOS awk and records raw
@@ -72,3 +83,23 @@ if FAKE_CODEX_EXIT=7 CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$TMP_ROOT/fa
   echo 'FAIL: model failure lost in usage pipeline' >&2; exit 1
 fi
 echo 'PASS: production budget dispatch records usage and preserves model failure without GNU awk'
+
+# The chosen Claude route has an eligible fallback. Neither that fallback nor
+# an account retry may start after the synthetic terminal tool denial.
+export CLAVAIN_DISPATCH_RECEIPT_FILE="$TMP_ROOT/denial-receipts.jsonl"
+if FIXTURE_MODE=parallel bash "$ROOT/scripts/dispatch.sh" --role plan-review \
+    --producer-identity gpt-6.2-sol -C "$TMP_ROOT/work" -o "$TMP_ROOT/denied.md" \
+    'inert denial fixture' >"$TMP_ROOT/denial.log" 2>&1; then
+  echo 'FAIL: terminal Claude denial succeeded' >&2; exit 1
+fi
+if [[ ! -f "$FIXTURE_INVOCATIONS" || "$(cat "$FIXTURE_INVOCATIONS")" != invocation ]]; then
+  cat "$TMP_ROOT/denial.log" >&2
+  echo 'FAIL: expected exactly one Claude attempt' >&2; exit 1
+fi
+grep -q "terminal class 'terminal_policy'; fallback suppressed" "$TMP_ROOT/denial.log"
+! grep -q FIXTURE_EXECUTED "$TMP_ROOT/denial.log"
+jq -es 'length == 1 and .[0].failure_class == "terminal_policy" and
+        (.[0] | has("verdict_class") | not) and
+        .[0].observed_requests == [{"message_id":"msg_fixture_1","model":"claude-opus-5-5"}]' \
+  "$CLAVAIN_DISPATCH_RECEIPT_FILE" >/dev/null
+echo 'PASS: terminal Claude tool denial admits zero subsequent calls and suppresses retries'

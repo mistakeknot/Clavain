@@ -12,7 +12,8 @@ import uuid
 from urllib.parse import unquote_plus, urlsplit
 
 QUOTA = {"usage_limit_exceeded", "quota_exhausted", "insufficient_quota"}
-DENIAL = {"permission_denied", "policy_denied", "policy_violation", "forbidden", "403"}
+DENIAL = {"permission_denied", "policy_denied", "policy_violation", "forbidden", "403",
+          "tool_guard_unavailable"}
 CONFIG = {"invalid_request_error", "authentication_error", "unauthorized", "401", "400"}
 USAGE_LIMIT_MESSAGE = re.compile(r"^You[’']ve hit your usage limit\.")
 # Claude reports a subscription limit as error "rate_limit" (shared with
