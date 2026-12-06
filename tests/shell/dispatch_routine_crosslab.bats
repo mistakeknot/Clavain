@@ -16,6 +16,13 @@ setup() {
     printf '{"reasons":["foundational-invariants"],"rationale":"foundational"}\n' > "$T/frontier.json"
     printf '{"reasons":["difficult-verification"],"rationale":"hard to verify"}\n' > "$T/hard.json"
     printf '{"reasons":["broad-consequences"],"investigation_active":true,"rationale":"investigating"}\n' > "$T/investigating.json"
+    printf '{"reasons":[],"investigation_active":true,"rationale":"investigating only"}\n' > "$T/investigating-only.json"
+    printf '{"rationale":"missing reasons"}\n' > "$T/missing.json"
+    printf '{"reasons":null,"rationale":"null reasons"}\n' > "$T/nullreasons.json"
+    printf '{"reasons":false,"rationale":"false reasons"}\n' > "$T/falsereasons.json"
+    printf '{"reasons":[],"investigation_active":"false","rationale":"string flag"}\n' > "$T/stringflag.json"
+    printf 'null\n' > "$T/null.json"
+    printf '{"reasons":[]}\n{"reasons":["foundational-invariants"]}\n' > "$T/twovalues.json"
 }
 teardown() { rm -rf "$T"; }
 dispatch() {
@@ -27,6 +34,7 @@ dispatch() {
 @test "routine context is accepted on the profile" {
     run dispatch routine --policy-profile routine-codex-crosslab
     [ "$status" -eq 0 ]
+    [[ "$output" == *"claude-sonnet-5-5"* ]]
 }
 
 @test "a classification reason refuses the profile" {
@@ -56,4 +64,29 @@ dispatch() {
     run dispatch routine --tier crosslab-sonnet
     [ "$status" -eq 2 ]
     [[ "$output" == *"crosslab-sonnet requires --policy-profile routine-codex-crosslab"* ]]
+}
+
+@test "an investigation-only context and malformed context shapes refuse the profile" {
+    for ctx in investigating-only missing nullreasons falsereasons stringflag null twovalues; do
+        run dispatch "$ctx" --policy-profile routine-codex-crosslab
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"routine-codex-crosslab refused"* ]]
+    done
+}
+
+@test "a non-Codex producer is refused on the profile" {
+    run bash "$ROOT/scripts/dispatch.sh" --role cross-lab-review --producer-identity kimi-code/k3 \
+      --bead mk-yy3iu --context-file "$T/routine.json" --policy-profile routine-codex-crosslab \
+      -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"Codex (OpenAI) producers"* ]]
+}
+
+@test "resolved-child replay naming the seat without the profile is refused" {
+    route='{"profile_ref":"crosslab-sonnet","producer_model":"gpt-6.2-sol"}'
+    run dispatch frontier --resolved-route-json "$route"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"crosslab-sonnet requires --policy-profile routine-codex-crosslab"* ]]
+    run dispatch frontier --resolved-profile-ref crosslab-sonnet
+    [ "$status" -eq 2 ]
 }

@@ -257,15 +257,24 @@ The `routine-codex-crosslab` policy profile maps `cross-lab-review` to the seat
 `--policy-profile routine-codex-crosslab` to `scripts/dispatch.sh` for a routine
 bead whose producer is a Codex model. Without the profile nothing changes: the
 default route stays `crosslab-sol -> crosslab-astra -> crosslab-opus`, and
-`dispatch.sh` refuses `crosslab-sonnet` when it is requested any other way.
+`dispatch.sh` refuses `crosslab-sonnet` when `--tier`, `--resolved-profile-ref`,
+`--resolved-route-json` or `--resolved-profile-json` names it without the profile.
+Resolved-replay arguments are caller-declared, so a caller that misstates the seat
+identity is outside that check.
 
 Keep the default (Opus-capable) route for any work whose decision context carries a
 classification reason (foundational-invariants, broad-consequences, and the other
-reasons) or an active investigation: `dispatch.sh` refuses the profile for those
-contexts, for any role other than `cross-lab-review`, and when no context file is
-given. Security, data-loss and protected-path work carries no machine-readable
-label, so the caller must not select the profile for it; no gate checks this. A
-Sonnet-produced change excludes `crosslab-sonnet` by `producer_model_conflict`. After
+reasons) or an active investigation: `dispatch.sh` refuses the profile unless the
+context file is exactly one JSON object with an explicit empty `reasons` array and
+no active investigation (missing, null or non-array `reasons`, a non-boolean
+`investigation_active` and multi-value files are refused). It also refuses the
+profile for any role other than `cross-lab-review`, when no context file is given,
+and for a producer that is not an OpenAI (Codex) model. A direct
+`ic route dispatch --policy-profile routine-codex-crosslab` call does not run this
+guard and resolves to Sonnet for any context. Security, data-loss and protected-path
+work carries no machine-readable label, so the caller must not select the profile
+for it; no gate checks this. A Sonnet-produced change excludes `crosslab-sonnet`
+by `producer_model_conflict`. After
 three failed review rounds the existing round limit applies; escalate instead of
 looping.
 
