@@ -267,11 +267,15 @@ classification reason (foundational-invariants, broad-consequences, and the othe
 reasons) or an active investigation: `dispatch.sh` refuses the profile unless the
 context file is exactly one JSON object with an explicit empty `reasons` array and
 no active investigation (missing, null or non-array `reasons`, a non-boolean
-`investigation_active` and multi-value files are refused). It also refuses the
+`investigation_active`, case-variant `Reasons` keys, multi-value files and any
+context Intercore classifies as elevated are refused; each replay value must be
+exactly one JSON object). The checks run before the review round-limit gate, so a
+refusal never consumes a one-use extra-round decision. It also refuses the
 profile for any role other than `cross-lab-review`, when no context file is given,
 and for a producer that is not an OpenAI (Codex) model. A direct
-`ic route dispatch --policy-profile routine-codex-crosslab` call does not run this
-guard and resolves to Sonnet for any context. Security, data-loss and protected-path
+`ic route dispatch --policy-profile routine-codex-crosslab` call skips this guard
+(Intercore still applies its own routing and producer exclusions), so it can resolve
+to Sonnet for an elevated context. Security, data-loss and protected-path
 work carries no machine-readable label, so the caller must not select the profile
 for it; no gate checks this. A Sonnet-produced change excludes `crosslab-sonnet`
 by `producer_model_conflict`. After

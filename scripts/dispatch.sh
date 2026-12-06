@@ -2856,6 +2856,68 @@ if _review_receipt_requested && [[ "$ROLE" != cross-lab-review ]]; then
   exit 1
 fi
 
+# The Sonnet cross-lab seat is for routine Codex-built work only (bead mk-yy3iu).
+# It is reachable through the routine-codex-crosslab profile. The profile is
+# refused unless the decision context is exactly one JSON object with an empty
+# `reasons` array and no active investigation, the role is cross-lab-review and
+# the producer is an OpenAI (Codex) model. The seat is also refused when any
+# declared route identifier names it without the profile, including resolved
+# replays (--resolved-profile-ref, --resolved-route-json, --resolved-profile-json,
+# --tier). Replay values must each be exactly one JSON object. Resolved-replay arguments are caller-declared: a caller that lies about
+# the seat identity is outside this gate. Security, data-loss and protected-path
+# work carries no machine-readable label, so its callers must not select the
+# profile. A direct `ic route dispatch` call is not guarded.
+# The guard runs before the review round-limit gate so a refusal never consumes
+# a one-use extra-round decision.
+_routine_crosslab_guard() {
+  local profile="${CLAVAIN_POLICY_PROFILE:-}" ref seat_named=false route_profile=""
+  local replay replay_ref
+  for replay in "${RESOLVED_ROUTE_JSON:-}" "${RESOLVED_PROFILE_JSON:-}"; do
+    [[ -n "$replay" ]] || continue
+    jq -e -s 'length == 1 and (.[0] | type == "object")' <<< "$replay" >/dev/null 2>&1 ||
+      _experiment_refuse 'resolved route/profile JSON must be exactly one JSON object'
+    replay_ref="$(jq -r '.profile_ref // empty | strings' <<< "$replay")" ||
+      _experiment_refuse 'resolved route/profile JSON could not be parsed'
+    [[ "$replay_ref" != crosslab-sonnet ]] || seat_named=true
+    if [[ "$replay" == "${RESOLVED_ROUTE_JSON:-}" ]]; then
+      route_profile="$(jq -r '.policy_profile // empty | strings' <<< "$replay")" || true
+    fi
+  done
+  for ref in "${RESOLVED_PROFILE_REF:-}" "${TIER:-}"; do
+    [[ "$ref" != crosslab-sonnet ]] || seat_named=true
+  done
+  if [[ "$seat_named" == true ]]; then
+    [[ "$profile" == routine-codex-crosslab ]] ||
+      _experiment_refuse 'crosslab-sonnet requires --policy-profile routine-codex-crosslab'
+    [[ -z "$route_profile" || "$route_profile" == routine-codex-crosslab ]] ||
+      _experiment_refuse 'crosslab-sonnet route was resolved under a different policy profile'
+  fi
+  [[ "$profile" == routine-codex-crosslab ]] || return 0
+  [[ "${ROLE:-}" == cross-lab-review ]] ||
+    _experiment_refuse 'routine-codex-crosslab applies only to --role cross-lab-review'
+  [[ -f "${CLAVAIN_DECISION_CONTEXT:-}" ]] ||
+    _experiment_refuse 'routine-codex-crosslab requires a decision context file'
+  jq -e -s 'length == 1 and (.[0] | type == "object"
+      and (.reasons | type == "array" and length == 0)
+      and ([keys[] | select((ascii_downcase == "reasons" and . != "reasons")
+        or (ascii_downcase == "investigation_active" and . != "investigation_active"))] | length == 0)
+      and ((has("investigation_active") | not) or .investigation_active == false))' \
+    "$CLAVAIN_DECISION_CONTEXT" >/dev/null 2>&1 ||
+    _experiment_refuse 'routine-codex-crosslab refused: the context must be one JSON object with an empty reasons array and no active investigation; use the default cross-lab-review route'
+  [[ -n "${PRODUCER_IDENTITY:-}" ]] ||
+    _experiment_refuse 'routine-codex-crosslab requires --producer-identity'
+  local fresh producer_model
+  fresh="$(ic --json route dispatch --policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" \
+    --role=cross-lab-review --context-file="$CLAVAIN_DECISION_CONTEXT" --policy-profile=routine-codex-crosslab \
+    --producer-identity="$PRODUCER_IDENTITY" 2>/dev/null)" ||
+    _experiment_refuse 'routine-codex-crosslab could not resolve the route'
+  jq -e '(.classification_reasons // []) == []' <<< "$fresh" >/dev/null 2>&1 ||
+    _experiment_refuse 'routine-codex-crosslab refused: Intercore classified the context as elevated; use the default cross-lab-review route'
+  producer_model="$(jq -r '.producer_model // empty' <<< "$fresh")"
+  [[ "$(_dispatch_model_lab "$producer_model")" == openai ]] ||
+    _experiment_refuse 'routine-codex-crosslab applies only to Codex (OpenAI) producers; use the default cross-lab-review route'
+}
+_routine_crosslab_guard
 _resolve_dispatch_bead
 # Review budgets belong to beads, never PR heads. Check both the outer call
 # and resolved children, before role resolution or any provider launch.
@@ -2872,53 +2934,6 @@ case "${ROLE:-}" in
     fi
     ;;
 esac
-# The Sonnet cross-lab seat is for routine Codex-built work only (bead mk-yy3iu).
-# It is reachable through the routine-codex-crosslab profile. The profile is
-# refused unless the decision context is exactly one JSON object with an empty
-# `reasons` array and no active investigation, the role is cross-lab-review and
-# the producer is an OpenAI (Codex) model. The seat is also refused when any
-# declared route identifier names it without the profile, including resolved
-# replays (--resolved-profile-ref, --resolved-route-json, --resolved-profile-json,
-# --tier). Resolved-replay arguments are caller-declared: a caller that lies about
-# the seat identity is outside this gate. Security, data-loss and protected-path
-# work carries no machine-readable label, so its callers must not select the
-# profile. A direct `ic route dispatch` call is not guarded.
-_routine_crosslab_guard() {
-  local profile="${CLAVAIN_POLICY_PROFILE:-}" ref seat_named=false route_profile
-  for ref in "${RESOLVED_PROFILE_REF:-}" "${TIER:-}" \
-    "$(jq -r '.profile_ref // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null || true)" \
-    "$(jq -r '.profile_ref // empty' <<< "${RESOLVED_PROFILE_JSON:-null}" 2>/dev/null || true)"; do
-    [[ "$ref" != crosslab-sonnet ]] || seat_named=true
-  done
-  if [[ "$seat_named" == true ]]; then
-    [[ "$profile" == routine-codex-crosslab ]] ||
-      _experiment_refuse 'crosslab-sonnet requires --policy-profile routine-codex-crosslab'
-    route_profile="$(jq -r '.policy_profile // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null || true)"
-    [[ -z "$route_profile" || "$route_profile" == routine-codex-crosslab ]] ||
-      _experiment_refuse 'crosslab-sonnet route was resolved under a different policy profile'
-  fi
-  [[ "$profile" == routine-codex-crosslab ]] || return 0
-  [[ "${ROLE:-}" == cross-lab-review ]] ||
-    _experiment_refuse 'routine-codex-crosslab applies only to --role cross-lab-review'
-  [[ -f "${CLAVAIN_DECISION_CONTEXT:-}" ]] ||
-    _experiment_refuse 'routine-codex-crosslab requires a decision context file'
-  jq -e -s 'length == 1 and (.[0] | type == "object"
-      and (.reasons | type == "array" and length == 0)
-      and ((has("investigation_active") | not) or .investigation_active == false))' \
-    "$CLAVAIN_DECISION_CONTEXT" >/dev/null 2>&1 ||
-    _experiment_refuse 'routine-codex-crosslab refused: the context must be one JSON object with an empty reasons array and no active investigation; use the default cross-lab-review route'
-  [[ -n "${PRODUCER_IDENTITY:-}" ]] ||
-    _experiment_refuse 'routine-codex-crosslab requires --producer-identity'
-  local fresh producer_model
-  fresh="$(ic --json route dispatch --policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" \
-    --role=cross-lab-review --context-file="$CLAVAIN_DECISION_CONTEXT" --policy-profile=routine-codex-crosslab \
-    --producer-identity="$PRODUCER_IDENTITY" 2>/dev/null)" ||
-    _experiment_refuse 'routine-codex-crosslab could not resolve the producer'
-  producer_model="$(jq -r '.producer_model // empty' <<< "$fresh")"
-  [[ "$(_dispatch_model_lab "$producer_model")" == openai ]] ||
-    _experiment_refuse 'routine-codex-crosslab applies only to Codex (OpenAI) producers; use the default cross-lab-review route'
-}
-_routine_crosslab_guard
 _experiment_entry
 [[ -z "$RESOLVED_PROFILE_REF" ]] || _experiment_tier_guard "$RESOLVED_PROFILE_REF"
 [[ -z "$TIER" ]] || _experiment_tier_guard "$TIER"

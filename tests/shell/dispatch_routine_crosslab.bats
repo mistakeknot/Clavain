@@ -21,6 +21,7 @@ setup() {
     printf '{"reasons":null,"rationale":"null reasons"}\n' > "$T/nullreasons.json"
     printf '{"reasons":false,"rationale":"false reasons"}\n' > "$T/falsereasons.json"
     printf '{"reasons":[],"investigation_active":"false","rationale":"string flag"}\n' > "$T/stringflag.json"
+    printf '{"reasons":[],"Reasons":["foundational-invariants"],"rationale":"case variant"}\n' > "$T/casevariant.json"
     printf 'null\n' > "$T/null.json"
     printf '{"reasons":[]}\n{"reasons":["foundational-invariants"]}\n' > "$T/twovalues.json"
 }
@@ -67,7 +68,7 @@ dispatch() {
 }
 
 @test "an investigation-only context and malformed context shapes refuse the profile" {
-    for ctx in investigating-only missing nullreasons falsereasons stringflag null twovalues; do
+    for ctx in investigating-only missing nullreasons falsereasons stringflag casevariant null twovalues; do
         run dispatch "$ctx" --policy-profile routine-codex-crosslab
         [ "$status" -eq 2 ]
         [[ "$output" == *"routine-codex-crosslab refused"* ]]
@@ -89,4 +90,23 @@ dispatch() {
     [[ "$output" == *"crosslab-sonnet requires --policy-profile routine-codex-crosslab"* ]]
     run dispatch frontier --resolved-profile-ref crosslab-sonnet
     [ "$status" -eq 2 ]
+}
+
+@test "multi-value or malformed replay JSON is refused" {
+    two='{"profile_ref":"crosslab-opus"}{"profile_ref":"crosslab-sonnet"}'
+    run dispatch routine --resolved-route-json "$two"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"exactly one JSON object"* ]]
+    run dispatch routine --resolved-profile-json "$two"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"exactly one JSON object"* ]]
+    run dispatch routine --resolved-route-json '{not json'
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"exactly one JSON object"* ]]
+}
+
+@test "the guard runs before the review round-limit gate" {
+    guard="$(grep -n '^_routine_crosslab_guard$' "$ROOT/scripts/dispatch.sh" | cut -d: -f1)"
+    limit="$(grep -n 'review-round-limit.py' "$ROOT/scripts/dispatch.sh" | head -1 | cut -d: -f1)"
+    [ -n "$guard" ] && [ -n "$limit" ] && [ "$guard" -lt "$limit" ]
 }
