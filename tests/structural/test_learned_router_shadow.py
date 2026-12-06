@@ -162,6 +162,72 @@ exec 3>&1
     assert (tmp_path / 'finished').exists()
 
 
+def test_review_round_keeps_learned_router_records_outside_worktree(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    source = tmp_path / 'source'
+    subprocess.run(['git', 'init', '-q', '-b', 'main', source], check=True)
+    git = ['git', '-C', str(source)]
+    subprocess.run(git + ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                          'commit', '-qm', 'fixture', '--allow-empty'], check=True)
+    head = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+    policy = tmp_path / 'routing.yaml'
+    policy.write_text('decision_models:\n  learned_router: {mode: shadow, backend: heuristic}\n')
+    cli = tmp_path / 'clavain-cli'
+    cli.write_text('''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+from clavain_selector.decide import decide
+project = Path(sys.argv[sys.argv.index('--project-root') + 1])
+print(json.dumps(decide(json.load(sys.stdin), {'mode': 'shadow', 'backend': 'heuristic'}, project)))
+''')
+    cli.chmod(0o755)
+    # Use the actual dispatch cleanup hook, with a fake reviewer. Wait for its
+    # observer so the test catches the write irrespective of cleanup timing.
+    script = (root / 'scripts/dispatch.sh').read_text()
+    hook = script.split('  DISPATCH_FINAL_RC="$_rc"', 1)[1].split(
+        '  if [[ "${CLAVAIN_HELD_SNAPSHOT_OWNER', 1)[0]
+    dispatch = tmp_path / 'dispatch'
+    dispatch.write_text('''#!/usr/bin/env bash
+set -e
+while [ "$#" -gt 1 ]; do
+  case "$1" in -C) WORKDIR=$2 ;; -o) output=$2 ;; esac
+  shift
+done
+RUN_RECEIPT_ARMED=true; ROLE_RESOLVED=true; RESOLVED_PROFILE_REF=seat
+ROLE=cross-lab-review; _rc=0; PROMPT=test
+RESOLVED_ROUTE_JSON='{"profile_ref":"seat","profile":{"backend":"codex","model":"fixture"}}'
+''' + hook + '''
+wait "$!"
+git -C "$WORKDIR" rev-parse HEAD > "$output.head"
+git -C "$WORKDIR" status --porcelain --untracked-files=all > "$output.status"
+printf 'VERDICT: PASS\\n' > "$output"
+printf 'STATUS: pass\\n' > "$output.verdict"
+''')
+    dispatch.chmod(0o755)
+    out = tmp_path / 'out'
+    prior = tmp_path / 'prior'
+    prior.touch()
+    monkeypatch.delenv('CLAVAIN_SELECTOR', raising=False)
+    env = dict(os.environ, REVIEW_ROUND_DISPATCH=str(dispatch),
+               DISPATCH_SCRIPT_DIR=str(root / 'scripts'), CLAVAIN_ROUTING_POLICY=str(policy),
+               PATH=f'{tmp_path}:{os.environ["PATH"]}')
+    result = subprocess.run(['bash', root / 'scripts/review-round.sh',
+                             '--mode', 'confirm', '--prior-findings', prior, '--prior-head', head,
+                             '--repo', source, '--base', 'main', '--head', head,
+                             '--producer-identity', 'fixture', '--out-dir', out],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr + (out / 'lens-general.log').read_text()
+    assert (out / 'lens-general.md.head').read_text().strip() == head
+    assert (out / 'lens-general.md.status').read_text() == ''
+    assert (out / 'receipt.md').read_text().endswith('VERDICT: PASS\n')
+    rows = shadow.records.read_records(record_dir=out / '.clavain/decisions')
+    companion, = (row for row in rows if row.get('schema') == 'clavain-learned-router-v1')
+    assert any(row['decision_id'] == companion['s1_decision_id'] for row in rows)
+
+
 def test_observation_obeys_project_log_cap(tmp_path, monkeypatch):
     from clavain_selector import records
     monkeypatch.setattr(records, 'PROJECT_LOG_MAX_BYTES', 1)
