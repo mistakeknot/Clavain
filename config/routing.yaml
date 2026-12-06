@@ -169,6 +169,15 @@ reasoning:
     # `coordinator-seat: coordinator-seat-sonnet` default fallback (see the
     # `reasoning:` seats block), so no per-project override is needed. Review
     # and execution seats are unchanged.
+    # Sonnet 5.5 cross-lab review for routine Codex-built work (bead mk-yy3iu).
+    # The caller opts in with --policy-profile routine-codex-crosslab. The profile
+    # carries no scope, so dispatch.sh refuses it when the decision context has any
+    # classification reason (foundational-invariants, broad-consequences, ...);
+    # security, data-loss and protected-path work must not select it either, and
+    # keep the default Opus-capable route. See docs/canon/reasoning-routing-operations.md.
+    routine-codex-crosslab:
+      roles:
+        cross-lab-review: crosslab-sonnet
     experiment-mk-d0h1j.1-sol-medium:
       scope: mk-d0h1j.1
       roles:
@@ -845,6 +854,17 @@ dispatch:
       service_tier: standard
       fallbacks: [validation-kimi]
       description: Sealed first-pass review by a provider/model other than the producer
+    # Routine Codex-built work only (bead mk-yy3iu). Reachable solely through the
+    # routine-codex-crosslab policy profile; the default cross-lab-review role
+    # still resolves to crosslab-sol and falls back to crosslab-opus.
+    crosslab-sonnet:
+      role: cross-lab-review
+      backend: claude
+      model: claude-sonnet-5-5
+      reasoning_effort: medium
+      service_tier: standard
+      fallbacks: [crosslab-opus]
+      description: Sealed first-pass review of routine Codex-built work by a Sonnet seat
 
   # Legacy aliases apply only when a requested tier is absent. Executable
   # fallback order lives on each DispatchProfile above.

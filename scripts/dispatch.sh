@@ -2872,6 +2872,26 @@ case "${ROLE:-}" in
     fi
     ;;
 esac
+# The Sonnet cross-lab seat is for routine Codex-built work only (bead mk-yy3iu).
+# It is reachable through the routine-codex-crosslab profile, and that profile
+# is refused when the decision context carries any classification reason or an
+# active investigation. Security, data-loss and protected-path work carry no
+# machine-readable label, so their callers must not select the profile.
+_routine_crosslab_guard() {
+  local profile="${CLAVAIN_POLICY_PROFILE:-}" ref
+  for ref in "${RESOLVED_PROFILE_REF:-}" "${TIER:-}"; do
+    [[ "$ref" != crosslab-sonnet || "$profile" == routine-codex-crosslab ]] ||
+      _experiment_refuse 'crosslab-sonnet requires --policy-profile routine-codex-crosslab'
+  done
+  [[ "$profile" == routine-codex-crosslab ]] || return 0
+  [[ "${ROLE:-}" == cross-lab-review ]] ||
+    _experiment_refuse 'routine-codex-crosslab applies only to --role cross-lab-review'
+  [[ -f "${CLAVAIN_DECISION_CONTEXT:-}" ]] ||
+    _experiment_refuse 'routine-codex-crosslab requires a decision context file'
+  jq -e '(.reasons // []) == [] and ((.investigation_active // false) == false)' "$CLAVAIN_DECISION_CONTEXT" >/dev/null 2>&1 ||
+    _experiment_refuse 'routine-codex-crosslab refused: the context carries classification reasons or an active investigation; use the default cross-lab-review route'
+}
+_routine_crosslab_guard
 _experiment_entry
 [[ -z "$RESOLVED_PROFILE_REF" ]] || _experiment_tier_guard "$RESOLVED_PROFILE_REF"
 [[ -z "$TIER" ]] || _experiment_tier_guard "$TIER"

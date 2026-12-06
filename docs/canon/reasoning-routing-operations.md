@@ -250,6 +250,25 @@ review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
 policy order.
 
+### Sonnet cross-lab review for routine Codex-built work
+
+The `routine-codex-crosslab` policy profile maps `cross-lab-review` to the seat
+`crosslab-sonnet` (Claude Sonnet 5.5, medium; fallback `crosslab-opus`). Pass
+`--policy-profile routine-codex-crosslab` to `scripts/dispatch.sh` for a routine
+bead whose producer is a Codex model. Without the profile nothing changes: the
+default route stays `crosslab-sol -> crosslab-astra -> crosslab-opus`, and
+`dispatch.sh` refuses `crosslab-sonnet` when it is requested any other way.
+
+Keep the default (Opus-capable) route for any work whose decision context carries a
+classification reason (foundational-invariants, broad-consequences, and the other
+reasons) or an active investigation: `dispatch.sh` refuses the profile for those
+contexts, for any role other than `cross-lab-review`, and when no context file is
+given. Security, data-loss and protected-path work carries no machine-readable
+label, so the caller must not select the profile for it; no gate checks this. A
+Sonnet-produced change excludes `crosslab-sonnet` by `producer_model_conflict`. After
+three failed review rounds the existing round limit applies; escalate instead of
+looping.
+
 ### Capacity-substitute reviews are provisional, never blocking
 
 A `plan-review`, `validation` or

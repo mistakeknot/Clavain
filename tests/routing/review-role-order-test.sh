@@ -98,4 +98,33 @@ for context in routine frontier; do
     and any(.excluded[]; .profile_ref == "crosslab-sol" and .reason == "model_unavailable")
   ' 'Sol unavailable must land on Astra'
 done
+
+# routine-codex-crosslab (bead mk-yy3iu): a Sonnet 5.5 cross-lab seat for routine
+# Codex-built work, selected only through the profile. The default route is untouched.
+role=cross-lab-review
+context=routine
+sonnet_resolve() {
+  ic --json route dispatch --policy="$POLICY" --role=cross-lab-review \
+    --policy-profile=routine-codex-crosslab --producer-identity="$1" --context-file="$2"
+}
+receipt="$(sonnet_resolve gpt-6.2-sol "$WORK/routine.json")"
+check "$receipt" '
+  .profile_ref == "crosslab-sonnet" and .profile.model_identity == "claude-sonnet-5-5"
+  and .profile.backend == "claude" and .policy_profile == "routine-codex-crosslab"
+  and .fallback_chain[0].profile_ref == "crosslab-opus"
+' 'Codex producer on the routine profile must get Sonnet first and keep Opus as the next candidate'
+receipt="$(sonnet_resolve gpt-6.2-astra "$WORK/routine.json")"
+check "$receipt" '.profile_ref == "crosslab-sonnet"' 'Astra producer on the routine profile must also get Sonnet'
+receipt="$(sonnet_resolve claude-sonnet-5-5 "$WORK/routine.json")"
+check "$receipt" '
+  .profile_ref != "crosslab-sonnet"
+  and any(.excluded[]; .profile_ref == "crosslab-sonnet" and .reason == "producer_model_conflict")
+' 'Sonnet producer must exclude crosslab-sonnet'
+receipt="$(resolve gpt-6.2-sol "$WORK/routine.json")"
+check "$receipt" '
+  .profile_ref == "crosslab-opus" and .policy_profile == "default"
+  and ([.fallback_chain[].profile_ref] | index("crosslab-sonnet")) == null
+' 'default route for a Codex producer must stay Opus and never reach crosslab-sonnet'
+receipt="$(resolve gpt-6.2-sol "$WORK/frontier.json")"
+check "$receipt" '.profile_ref == "crosslab-opus"' 'default route for a foundational-invariants context must stay Opus'
 echo "PASS: $checks real-ic plan review order and capacity checks"
