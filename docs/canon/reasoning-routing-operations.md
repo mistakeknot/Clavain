@@ -265,7 +265,8 @@ refused. That route must carry the profile, empty
 `classification_reasons` and `decision_context.reasons` arrays (missing or non-array
 fields are refused), and the same producer model and identity that a fresh
 resolution returns. The fresh resolution must itself carry empty
-`classification_reasons` and `decision_context.reasons` arrays. Resolved-replay arguments are otherwise caller-declared, so a
+`classification_reasons` and `decision_context.reasons` arrays. The seat reached as a declared tier fallback (a bare `--tier` walk, including the legacy
+resolver) is refused unless the child is a resolved routine-codex-crosslab child. Resolved-replay arguments are otherwise caller-declared, so a
 caller that misstates the seat identity is outside that check.
 
 Keep the default (Opus-capable) route for any work whose decision context carries a

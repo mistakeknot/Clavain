@@ -137,9 +137,14 @@ round_limit_shim() {
 }
 
 @test "a replay with missing or false reason fields is refused" {
+    # Start from a routine receipt (both arrays empty) and show it passes, then
+    # break one field at a time, so each refusal is caused by that field alone.
     base="$(ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
-      --context-file="$T/frontier.json" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol)"
-    # One field at a time, so each check is shown to fail on its own.
+      --context-file="$T/routine.json" --policy-profile=routine-codex-crosslab --producer-identity=codex/gpt-6.2-sol)"
+    [ "$(jq -c '.classification_reasons' <<< "$base")" = '[]' ]
+    [ "$(jq -c '.decision_context.reasons' <<< "$base")" = '[]' ]
+    run dispatch routine --policy-profile routine-codex-crosslab --resolved-route-json "$(jq -c . <<< "$base")"
+    [ "$status" -eq 0 ]
     for edit in 'del(.classification_reasons)' '.classification_reasons=false' \
         'del(.decision_context.reasons)' '.decision_context.reasons=false' \
         '.classification_reasons=["foundational-invariants"]' \
@@ -149,6 +154,26 @@ round_limit_shim() {
         [ "$status" -eq 2 ]
         [[ "$output" == *"replay must come from a routine-codex-crosslab route"* ]]
     done
+}
+
+# A tier whose declared fallback is the Sonnet seat reaches it without the seat
+# being named on the command line. The first candidate is skipped (a usage-budget
+# run cannot use a kimi seat), so the walker resolves the seat as a fallback.
+@test "the seat reached as a tier fallback is refused" {
+    policy="$T/routing.yaml"
+    python3 - "$ROOT/config/routing.yaml" "$policy" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+marker = "    crosslab-sonnet:\n"
+probe = ("    probe-fallback:\n      role: cross-lab-review\n      backend: kimi\n"
+         "      model: kimi-k2\n      fallbacks: [crosslab-sonnet]\n")
+assert marker in s
+open(sys.argv[2], "w").write(s.replace(marker, probe + marker, 1))
+PY
+    CLAVAIN_ROUTING_POLICY="$policy" CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$T/events" \
+      run bash "$ROOT/scripts/dispatch.sh" --tier probe-fallback -C "$T/repo" --prompt-file "$T/prompt" -o "$T/out" --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"crosslab-sonnet reached through a tier fallback requires"* ]]
 }
 
 @test "a resolved child naming the seat without route evidence is refused" {

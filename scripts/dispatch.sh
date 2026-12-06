@@ -2183,6 +2183,7 @@ _dispatch_tier_profile() {
     CLAVAIN_ROUTING_CONFIG="$policy" _routing_load_cache
     while [[ $alias_hops -lt 3 ]]; do
       _experiment_tier_guard "$alias_target"
+      _routine_crosslab_tier_guard "$alias_target"
       [[ -z "${_ROUTING_DISPATCH_TIER[$alias_target]:-}" ]] || break
       alias_target="${_ROUTING_DISPATCH_FALLBACK[$alias_target]:-}"
       [[ -n "$alias_target" ]] || break
@@ -2191,6 +2192,7 @@ _dispatch_tier_profile() {
     model="$(CLAVAIN_ROUTING_CONFIG="$policy" routing_resolve_dispatch_tier "$tier" 2>/dev/null)" || model=""
     [[ -n "$model" ]] || { echo "Error: could not resolve tier '$tier' from routing.yaml (legacy resolver)" >&2; return 1; }
     _experiment_tier_guard "$model"
+    _routine_crosslab_tier_guard "$model"
     resolved_args=(bash "${BASH_SOURCE[0]}" --to codex --model "$model")
     resolved_args+=("${TIER_PASSTHROUGH[@]}")
     _run_candidate_with_policy "${resolved_args[@]}"
@@ -2204,6 +2206,7 @@ _dispatch_tier_profile() {
     [[ -n "$candidate" ]] || continue
     candidate_count=$((candidate_count + 1))
     _experiment_tier_guard "$(jq -r .tier <<< "$candidate")"
+    _routine_crosslab_tier_guard "$(jq -r .tier <<< "$candidate")"
     role="$(jq -r '.role // empty' <<< "$candidate")"
     backend="$(jq -r '.backend // empty' <<< "$candidate")"
     model="$(jq -r '.model // empty' <<< "$candidate")"
@@ -2303,6 +2306,15 @@ _experiment_tier_guard() {
     [[ "$ROLE_RESOLVED" == true && "$EXPERIMENT_VALIDATED" == true && "${CLAVAIN_POLICY_PROFILE:-}" == "$profile" ]] ||
       _experiment_refuse 'experiment tier requires validated profile'
   }
+}
+# A tier walk can reach the Sonnet seat through a declared fallback without the
+# seat ever being named on the command line, so the seat is checked per resolved
+# candidate: only a resolved child that already passed _routine_crosslab_guard
+# under the routine-codex-crosslab profile may run it.
+_routine_crosslab_tier_guard() {
+  [[ "$1" == crosslab-sonnet ]] || return 0
+  [[ "$ROLE_RESOLVED" == true && "${CLAVAIN_POLICY_PROFILE:-}" == routine-codex-crosslab ]] ||
+    _experiment_refuse 'crosslab-sonnet reached through a tier fallback requires a resolved routine-codex-crosslab child'
 }
 _experiment_expiry_check() {
   EXPERIMENT_CHECKED_AT="$(_experiment_now)"

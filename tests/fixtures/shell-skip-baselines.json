@@ -380,6 +380,7 @@
         "multi-value or malformed replay JSON is refused",
         "refused calls never reach the round-limit gate; an accepted call does",
         "a replay with missing or false reason fields is refused",
+        "the seat reached as a tier fallback is refused",
         "a resolved child naming the seat without route evidence is refused",
         "a fresh resolution with elevated decision_context reasons is refused",
         "a replay for a different producer is refused",
