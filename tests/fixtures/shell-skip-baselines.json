@@ -366,6 +366,28 @@
       "source": "bead mk-ag2s.25.1; seen when the fleet Plugin Tests recipe (bead mk-ag2s.25) first ran in a fresh guest",
       "first_observed_in_run": "fleet CI job 3588",
       "accepted_on": "2026-12-02"
+    },
+    "real ic required": {
+      "cases": [
+        "routine context is accepted on the profile",
+        "a classification reason refuses the profile",
+        "the profile refuses any role but cross-lab-review",
+        "the profile refuses a missing context file",
+        "crosslab-sonnet without the profile is refused",
+        "an investigation-only context and malformed context shapes refuse the profile",
+        "a non-Codex producer is refused on the profile",
+        "resolved-child replay naming the seat without the profile is refused",
+        "multi-value or malformed replay JSON is refused",
+        "refused calls never reach the round-limit gate; an accepted call does",
+        "a replay with missing or false reason fields is refused",
+        "a replay for a different producer is refused",
+        "a replayed Sonnet route that carries elevated classification is refused",
+        "a replayed Sonnet route without the routine policy profile is refused"
+      ],
+      "why": "tests/shell/dispatch_routine_crosslab.bats resolves routes through the real Intercore ic binary, which a hosted runner does not install, so every case skips there by design. The same guard logic is covered on the fleet guest and locally, where ic is present. No assertion that used to run here stopped running.",
+      "source": "bead mk-yy3iu",
+      "first_observed_in_run": "47690449632",
+      "accepted_on": "2026-12-06"
     }
   }
 }
