@@ -2841,7 +2841,7 @@ while [[ $# -gt 0 ]]; do
       case "$ENGINE" in
         codex|kimi|claude|claude-code|flere|auto|neon) ;;
         *)
-          echo "Error: $1 must be codex, kimi, claude, flere, claude-code, neon or auto (got '$ENGINE')" >&2
+          echo "Error: $1 must be codex, kimi, claude, flere, claude-code or auto (got '$ENGINE')" >&2
           exit 1
           ;;
       esac
