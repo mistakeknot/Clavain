@@ -42,6 +42,7 @@ def test_shipped_policy_is_a_two_week_window():
     (["README.md", "styles/theme.css"], "routine"),
     (["src/renderer.ts", "src/geometry.go", "art/player.png"], "routine"),
     (["src/payload.ts", "src/index.mjs"], "routine"),
+    (["src/build_utils.rs", "app/setup_helpers.py", "src/hcl_parser.go", "notes/nginx.md"], "routine"),
 ])
 def test_classes(paths, klass):
     assert act(paths)["class"] == klass
@@ -73,13 +74,33 @@ def test_keep_list_wins_over_every_skip_class(path):
     "src/pay.ts", "src/charge.py", "src/billing-ledger.ts", "src/wallet.ts",
     "src/middleware.ts", "src/security.ts", "src/rbac.ts", "src/acl.py",
     "src/key_store.py", "CODEOWNERS", "infra/main.tf", "infra/env.tfvars",
-    "docker/Dockerfile.prod", "project/Rakefile", "project/CMakeLists.txt", "build.mjs",
+    "build.mjs",
 ])
 def test_protected_paths_keep_full_review(path):
     for kw in ({}, {"prototype": True}):
         for paths in ([path], ["docs/a.md", path], ["styles/theme.css", path]):
             got = act(paths, **kw)
             assert (got["class"], got["action"], got["max_rounds"]) == ("keep", "full", 3), (paths, kw, got)
+
+
+@pytest.mark.parametrize("path", [
+    "setup.py",
+    "packages/service/setup.py",
+    "native/build.rs",
+    "project/CMakeLists.txt",
+    "project/Rakefile",
+    "noxfile.py",
+    "docker/Dockerfile.prod",
+    "docker/ci.dockerfile",
+    "ops/nginx.conf",
+    "infra/main.hcl",
+])
+def test_build_and_install_inputs_keep_full_review_during_trial(path):
+    for prototype in (False, True):
+        for paths in ([path], ["docs/overview.md", path], ["styles/theme.css", path]):
+            got = act(paths, prototype=prototype)
+            assert got["trial_active"]
+            assert (got["class"], got["action"], got["max_rounds"]) == ("keep", "full", 3)
 
 
 def test_prototype_does_not_widen_safe_paths():
