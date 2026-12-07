@@ -206,6 +206,28 @@ _review_receipt_lab() {
   esac
 }
 
+# Evidence file written by scripts/acp-review-worker.py for the acp engine
+# (crosslab-neon). Args: evidence file, reviewer model. Prints a JSON object
+# {engine, model, push_counts_before, push_counts_after} and returns 0 only when
+# the worker finished ok, its confinement probe passed, the model matches the
+# reviewer identity, and every push counter was 0 both before and after. Any
+# other state prints the reason on stderr and returns 1: no counted receipt.
+_review_receipt_acp_evidence() {
+  local file="$1" model="$2" out
+  [[ -n "$file" && -f "$file" && ! -L "$file" ]] || { echo "review receipt: not written (no acp evidence file)" >&2; return 1; }
+  out="$(jq -ce --arg m "$model" '
+    def quiet: type == "object" and (keys | sort) == ["error","question","turn-end"]
+      and all(.[]; type == "number" and . == 0);
+    select(.schema == "clavain.acp-review-evidence.v1" and .engine == "acp" and .model == $m
+      and .outcome == "ok" and .confinement_probe == "pass"
+      and (.push_counts_before | quiet) and (.push_counts_after | quiet))
+    | {engine, model, push_counts_before, push_counts_after}' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
+    echo "review receipt: not written (acp evidence is not ok, unconfined, or shows a nonzero push count)" >&2
+    return 1
+  }
+  printf '%s\n' "$out"
+}
+
 # Effective receipt for the change reviewed by a receipt. Arg: the path of any
 # receipt in the chain (normally the first, <pr>-<head>.json). Prints the path
 # of the highest-numbered regular receipt with the same base_sha and
@@ -258,6 +280,12 @@ _review_receipt_write() {
     return 1
   fi
   [[ "${CAPACITY_SUBSTITUTE_JSON:-}" == "" ]] || { echo "review receipt: not written (capacity substitute review)" >&2; return 1; }
+  # Engine evidence (acp only): checked before the verdict so a run that was
+  # not confined or that pushed leaves no receipt of any verdict.
+  local acp_json="null"
+  if [[ "${ENGINE:-}" == acp ]]; then
+    acp_json="$(_review_receipt_acp_evidence "${ACP_EVIDENCE_FILE:-}" "$reviewer")" || return 1
+  fi
   local verdict verdict_raw
   verdict="$(_review_receipt_verdict "$out")" || { echo 'review receipt: not written (invalid review output format; see rule above)' >&2; return 1; }
   verdict_raw="$(_review_receipt_clean_word "$(_review_receipt_verdict_word "$out")")"
@@ -311,7 +339,7 @@ _review_receipt_write() {
   (umask 077; mkdir -p "$dir") 2>/dev/null || { echo "review receipt: cannot create $dir" >&2; return 1; }
   chmod 700 "$dir" 2>/dev/null || true
   tmp="$(jq -n --arg repo "$RR_REPO" --arg repo_id "$RR_REPO_ID" --argjson pr "$RR_PR" \
-    --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" \
+    --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" --argjson acp "$acp_json" \
     --arg head "$RR_HEAD" --arg head_tree "$RR_HEAD_TREE" --arg base "$RR_BASE" \
     --arg merge_tree "$RR_MERGE_TREE" --arg stat "$RR_DIFF_STAT" --arg dsha "$RR_DIFF_SHA256" \
     --arg producer "$PRODUCER_IDENTITY" --arg reviewer "$reviewer" --arg verdict "$verdict" --arg verdict_raw "$verdict_raw" --argjson downgraded "$block_downgraded" \
@@ -334,6 +362,7 @@ _review_receipt_write() {
      findings_total: (if $fx.source == "unknown" then null else $fx.total end),
      changed_paths: ($cp[0].paths // [])}
     + (if $downgraded then {block_downgraded: true} else {} end)
+    + (if $acp != null then $acp else {} end)
     + (if $scratch_tree != "" then {scratch_tree: $scratch_tree} else {} end)
     + (if ($cp[0].total // 0) > 200 then {changed_paths_truncated: true} else {} end)
     + (if (($fx.findings // []) | length) > 200 then {findings_truncated: true} else {} end)
