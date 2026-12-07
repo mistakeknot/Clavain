@@ -106,9 +106,17 @@ _review_receipt_shim() {
   fi
 }
 
+# Fixed PR scope and flags for both receipt derivation and pooled evidence.
+_review_receipt_diff() {
+  local g=(git -C "$1")
+  [[ -z "$2" ]] || g=(_review_scratch_git --git-dir "$2")
+  shift 2
+  "${g[@]}" diff --no-relative --no-ext-diff --no-textconv --no-renames "$@" "$RR_BASE" "$RR_HEAD"
+}
+
 _review_receipt_derive() {
   local workdir="$1" shim="$2"
-  local g=(git -C "${workdir:-.}")
+  local g=(git -C "$workdir")
   [[ -z "$shim" ]] || g=(_review_scratch_git --git-dir "$shim")
   local sha
   for sha in "$RR_HEAD" "$RR_BASE"; do
@@ -122,15 +130,13 @@ _review_receipt_derive() {
   RR_MERGE_TREE="${mt%%$'\n'*}"
   [[ "$mt_rc" == 0 && "$RR_MERGE_TREE" =~ ^[0-9a-f]{40}$ ]] || {
     echo "Error: head does not merge cleanly onto base; no expected merge tree" >&2; return 1; }
-  # A PR receipt covers the whole repository, even from a subdirectory.
-  local diff=("${g[@]}" diff --no-relative --no-ext-diff --no-textconv --no-renames)
-  RR_DIFF_STAT="$("${diff[@]}" --shortstat "$RR_BASE" "$RR_HEAD" 2>/dev/null)" || {
+  RR_DIFF_STAT="$(_review_receipt_diff "$workdir" "$shim" --shortstat 2>/dev/null)" || {
     echo "Error: git diff --shortstat failed" >&2; return 1; }
   RR_DIFF_STAT="${RR_DIFF_STAT#"${RR_DIFF_STAT%%[![:space:]]*}"}"
   # sha256 of the raw diff bytes, with no shell capture in between. Both stages
   # must succeed, or a failed diff would attest the empty-stream digest.
   local dsum
-  dsum="$("${diff[@]}" --binary "$RR_BASE" "$RR_HEAD" 2>/dev/null | sha256sum; printf ' %s' "${PIPESTATUS[0]}")"
+  dsum="$(_review_receipt_diff "$workdir" "$shim" --binary 2>/dev/null | sha256sum; printf ' %s' "${PIPESTATUS[0]}")"
   [[ "${dsum##* }" == 0 ]] || { echo "Error: git diff failed; no diff hash" >&2; return 1; }
   RR_DIFF_SHA256="${dsum%% *}"
   [[ "$RR_DIFF_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -138,7 +144,7 @@ _review_receipt_derive() {
   # or copy cannot hide an old protected pathname behind a new pathname.
   local pj
   pj="$(set -o pipefail
-    "${diff[@]}" --ignore-submodules=none --raw -z "$RR_BASE" "$RR_HEAD" \
+    _review_receipt_diff "$workdir" "$shim" --ignore-submodules=none --raw -z \
       | python3 "$_rr_lib_dir/review_policy.py" paths)" || {
     echo "Error: cannot derive review paths from the bound diff" >&2; return 1; }
   RR_CHANGED_PATHS_JSON="$pj"

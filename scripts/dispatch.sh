@@ -4103,9 +4103,16 @@ elif [[ "$ENGINE" == "claude" ]]; then
     fi
     # Capture command evidence before launch; the restricted seat has no Bash.
     if [[ -n "${RR_BASE:-}" && -n "${RR_HEAD:-}" ]]; then
-      # Receipt reviews cover a committed range, not the working tree.
-      git -C "${WORKDIR:-.}" diff --no-relative "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diff.txt"
-      git -C "${WORKDIR:-.}" diff --no-relative --stat "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diffstat.txt"
+      # The receipt attests the staged binary patch. The file summary uses
+      # the same commits and diff options.
+      if ! _review_receipt_diff "${WORKDIR:-.}" "" --binary > "$POOL_SEAT_DIR/diff.txt" ||
+         ! staged_diff_digest="$(sha256sum < "$POOL_SEAT_DIR/diff.txt")" ||
+         [[ -z "$RR_DIFF_SHA256" || "${staged_diff_digest%% *}" != "$RR_DIFF_SHA256" ]] ||
+         ! _review_receipt_diff "${WORKDIR:-.}" "" --stat > "$POOL_SEAT_DIR/diffstat.txt"; then
+        echo 'Error: cannot stage pooled PR diff matching its receipt' >&2
+        _dispatch_write_failure_class terminal_configuration
+        exit 1
+      fi
     else
       git -C "${WORKDIR:-.}" diff HEAD > "$POOL_SEAT_DIR/diff.txt"
       git -C "${WORKDIR:-.}" diff HEAD --stat > "$POOL_SEAT_DIR/diffstat.txt"
