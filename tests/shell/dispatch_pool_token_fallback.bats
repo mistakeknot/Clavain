@@ -107,6 +107,11 @@ SH
 #!/usr/bin/env bash
 if [[ "${1:-}" == --help ]]; then echo '--tools'; exit 0; fi
 cat > /dev/null
+if [[ -n "${FAKE_REVIEW_CAPTURE:-}" ]]; then
+    staged=("$PWD"/.dispatch-pool.*/diff.txt)
+    [[ ${#staged[@]} == 1 && -f "${staged[0]}" ]] || exit 2
+    cp -- "${staged[0]}" "${staged[0]%/*}/diffstat.txt" "$FAKE_REVIEW_CAPTURE" || exit 2
+fi
 { echo "ran"; for v in ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY; do
     if [ -n "${!v+x}" ]; then echo "$v=set"; else echo "$v=unset"; fi
   done; } > "$FAKE_LOG"
@@ -119,6 +124,7 @@ case "$*" in
   *"route list"*) echo '[]' ;;
   *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
   *"route record"*) exit 0 ;;
+  *"route dispatch"*) [ -n "${FAKE_REVIEW_ROUTE:-}" ] && cat "$FAKE_REVIEW_ROUTE" ;;
   *) exit 3 ;;
 esac
 SH
@@ -137,7 +143,7 @@ SH
     chmod +x "$T"/bin/*
     export PATH="$T/bin:$PATH"
     export FAKE_LOG="$T/seen.log" FAKE_POOL_LOG="$T/pool.log" POOL_ROUTE="$ROUTE"
-    unset FAKE_POOL_EXEC FAKE_POOL_ERROR
+    unset FAKE_POOL_EXEC FAKE_POOL_ERROR FAKE_REVIEW_CAPTURE FAKE_REVIEW_ROUTE
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=1
     export BB_CLI="$T/bin/bb" BB_THREAD_ID=thr_fixture BB_SERVER_URL="$ORIGIN"
     export CLAVAIN_DISPATCH_FAILURE_FILE="$T/failure"
@@ -158,6 +164,118 @@ NOTICE_CODEX='dispatch: the bb account-pool route is set for codex but no pool t
 # bats' run captures the command's stderr itself, so redirect inside the child.
 run_claude() { if [ "${FAKE_POOL_EXEC:-}" != 1 ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then export BB_CLI="$T/missing-bb"; fi; ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'; }
 run_codex() { ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to codex -C "$T/repo" -o "$T/out.md" 'hello'; }
+
+pooled_pr_fixture() {
+    git -C "$T/repo" config user.name t
+    git -C "$T/repo" config user.email t@t
+    printf 'text.txt diff=facet-text\nexternal.txt diff=facet-external\n' > "$T/repo/.gitattributes"
+    printf 'old\n' > "$T/repo/text.txt"
+    printf 'old\n' > "$T/repo/external.txt"
+    printf '\0old\n' > "$T/repo/blob.bin"
+    git -C "$T/repo" add .
+    git -C "$T/repo" commit -qm fork
+    git -C "$T/repo" branch fixture-base
+    git -C "$T/repo" switch -qc fixture-head
+    printf 'new\n' > "$T/repo/text.txt"
+    printf 'new\n' > "$T/repo/external.txt"
+    printf '\0new\n' > "$T/repo/blob.bin"
+    git -C "$T/repo" commit -qam head
+    REVIEW_HEAD="$(git -C "$T/repo" rev-parse HEAD)"
+    git -C "$T/repo" switch -q fixture-base
+    printf 'base only\n' > "$T/repo/base.txt"
+    git -C "$T/repo" add base.txt
+    git -C "$T/repo" commit -qm "Advance base separately"
+    REVIEW_BASE="$(git -C "$T/repo" rev-parse HEAD)"
+    git -C "$T/repo" switch -q fixture-head
+
+    export ANTHROPIC_BASE_URL="$ROUTE" FAKE_POOL_EXEC=1
+    export CLAVAIN_REVIEW_RECEIPT_DIR="$T/reviews" CLAVAIN_DISPATCH_RECEIPT_FILE="$T/runs.jsonl"
+    export FAKE_REVIEW_CAPTURE="$T/capture"
+    mkdir "$FAKE_REVIEW_CAPTURE"
+}
+
+run_pooled_pr_review() {
+    local policy_hash
+    policy_hash="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
+    export FAKE_REVIEW_ROUTE="$T/pr-route.json"
+    jq -cn --arg hash "$policy_hash" '{
+        policy_hash:$hash, producer_model:"gpt-6.2-sol",
+        profile_ref:"fixture-pool", profile:{backend:"claude", model:"claude-opus-5-5"},
+        fallback_chain:[{profile_ref:"fixture-fallback", profile:{backend:"codex", model:"gpt-6.2-astra"}}]
+    }' > "$FAKE_REVIEW_ROUTE"
+    run bash "$DISPATCH" --role cross-lab-review --producer-identity gpt-6.2-sol \
+        --repo o/r --repo-id 17 --pr 7 --base "$REVIEW_BASE" --head "$REVIEW_HEAD" \
+        -C "$T/repo" -o "$T/out.md" 'Review this committed change.'
+}
+
+@test "claude: pooled PR evidence matches the receipt across diverged history" {
+    pooled_pr_fixture
+    run_pooled_pr_review
+    [ "$status" -eq 0 ]
+    local receipt="$T/reviews/o__r/7-$REVIEW_HEAD.json"
+    [ "$(jq -r .base_sha "$receipt")" = "$REVIEW_BASE" ]
+    [ "$(jq -r .head_sha "$receipt")" = "$REVIEW_HEAD" ]
+    [ "$(jq -r .diff_sha256 "$receipt")" = "$(sha256sum < "$T/capture/diff.txt" | awk '{print $1}')" ]
+    grep -qx 'diff --git a/base.txt b/base.txt' "$T/capture/diff.txt"
+    grep -qx 'GIT binary patch' "$T/capture/diff.txt"
+    git -C "$T/repo" diff --no-relative --no-ext-diff --no-textconv --no-renames \
+        --stat "$REVIEW_BASE" "$REVIEW_HEAD" > "$T/expected-stat"
+    cmp "$T/expected-stat" "$T/capture/diffstat.txt"
+}
+
+@test "claude: pooled PR staging ignores configured external diff and textconv drivers" {
+    pooled_pr_fixture
+    export FAKE_DRIVER_HITS="$T/driver-hits"
+    cat > "$T/bin/fixture-driver" <<'SH'
+#!/bin/sh
+printf '%s\n' "${0##*/}" >> "$FAKE_DRIVER_HITS"
+printf 'fixture driver output\n'
+SH
+    cp "$T/bin/fixture-driver" "$T/bin/fixture-textconv"
+    chmod +x "$T/bin/fixture-driver" "$T/bin/fixture-textconv"
+    git -C "$T/repo" config diff.facet-external.command "$T/bin/fixture-driver"
+    git -C "$T/repo" config diff.facet-text.textconv "$T/bin/fixture-textconv"
+    git -C "$T/repo" diff "$REVIEW_BASE" "$REVIEW_HEAD" > /dev/null
+    grep -qx fixture-driver "$FAKE_DRIVER_HITS"
+    grep -qx fixture-textconv "$FAKE_DRIVER_HITS"
+    : > "$FAKE_DRIVER_HITS"
+
+    run_pooled_pr_review
+    [ "$status" -eq 0 ]
+    [ ! -s "$FAKE_DRIVER_HITS" ]
+    [ "$(jq -r .diff_sha256 "$T/reviews/o__r/7-$REVIEW_HEAD.json")" = \
+        "$(sha256sum < "$T/capture/diff.txt" | awk '{print $1}')" ]
+}
+
+@test "claude: pooled PR staging failure or digest drift refuses before launch" {
+    pooled_pr_fixture
+    export FIXTURE_REAL_GIT="$(command -v git)" FIXTURE_REPO="$T/repo"
+    cat > "$T/bin/git" <<'SH'
+#!/usr/bin/env bash
+if [[ " $* " == *" diff "* && " $* " == *" --binary "* ]] &&
+    compgen -G "$FIXTURE_REPO/.dispatch-pool.*" >/dev/null; then
+    [[ "$FIXTURE_STAGE" != fail ]] || exit 1
+    "$FIXTURE_REAL_GIT" "$@" || exit "$?"
+    printf 'fixture drift\n'
+    exit 0
+fi
+exec "$FIXTURE_REAL_GIT" "$@"
+SH
+    chmod +x "$T/bin/git"
+
+    local mode
+    for mode in fail drift; do
+        FIXTURE_STAGE="$mode" run_pooled_pr_review
+        [ "$status" -ne 0 ]
+        [[ "$output" == *'cannot stage pooled PR diff matching its receipt'* ]]
+        [[ "$output" == *"terminal_configuration"* && "$output" == *"fallback suppressed"* ]]
+        [ ! -e "$T/pool.log" ]
+        [ ! -e "$T/seen.log" ]
+        [ ! -e "$T/reviews/o__r/7-$REVIEW_HEAD.json" ]
+        [ ! -e "$T/out.md.verdict" ]
+        [ -z "$(find "$T/repo" -maxdepth 1 \( -name '.dispatch-pool.*' -o -name '.dispatch-prompt.*' \))" ]
+    done
+}
 
 @test "claude: pool route set, token unset -> non-pooled login with a stderr notice" {
     export ANTHROPIC_BASE_URL="$ROUTE"
