@@ -30,6 +30,12 @@ setup() {
 echo "\$*" >> "$T/log/bb-calls"
 n=\$(wc -l < "$T/log/bb-calls")
 [[ "\$1 \$2 \$3 \$4 \$5" == "push-notifications counts --thread fixture-thread --json" ]] || exit 2
+# Test hook: on the second call (after the review, before evidence is written) put a
+# prepared file at this attempt's evidence path, as a racing writer or stale leftover would.
+if [[ -n "\${ACP_TEST_PLANT:-}" && "\$n" == 2 ]]; then
+  id=\$(tr '\\0' '\\n' < /proc/\$PPID/cmdline | grep -A1 -x -- --attempt-id | tail -1)
+  cp "\$ACP_TEST_PLANT" "$T/out.md.\$id.acp-evidence.json"
+fi
 f="$T/counts.\$n"; [[ -f "\$f" ]] || f="$T/counts.default"
 [[ -f "\$f" ]] || exit 3
 cat "\$f"
@@ -41,7 +47,6 @@ EOF
     export XDG_STATE_HOME="$T/state" CLAVAIN_REVIEW_RECEIPT_DIR="$T/reviews"
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/dispatch-receipts.jsonl"
     export BB_THREAD_ID=fixture-thread
-    export CLAVAIN_ACP_BB_BIN="$T/bin/bb"
     export CLAVAIN_ACP_LAUNCHER="$FIX/acp-fake-launcher.sh"
     export CLAVAIN_ACP_FAKE_LOG="$T/log"
     unset CLAVAIN_ACP_FAKE_MODE CLAVAIN_ACP_TIMEOUT
@@ -62,6 +67,8 @@ run_seat() {
         --producer-identity "$producer" -C "$R" -o "$T/out.md" \
         --repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE" "$@" "review the change"
 }
+# The evidence sidecar is private to the attempt: <output>.<attempt id>.acp-evidence.json.
+evidence_file() { ls "$T"/out.md.*.acp-evidence.json 2>/dev/null | head -1; }
 no_receipt() { [[ -z "$(find "$T/reviews" -name '*.json' 2>/dev/null)" ]]; }
 no_agent() { [[ ! -e "$T/log/prompt" ]]; }
 no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
@@ -176,10 +183,14 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
     no_receipt
 }
 
-@test "acp: an unlisted verdict word gets no usable receipt" {
-    CLAVAIN_ACP_FAKE_VERDICT=APPROVE run_seat claude-opus-5-5
-    [ "$status" -ne 0 ]
-    [ "$(jq -r .verdict "$RECEIPT")" = UNKNOWN ]
+@test "acp: an unlisted verdict word or a BLOCK alias gets no review and no receipt" {
+    for word in APPROVE BLOCK CLEAN "PASS." "PASS-WITH-NOTES"; do
+        rm -rf "$T/reviews"
+        CLAVAIN_ACP_FAKE_VERDICT="$word" run_seat claude-opus-5-5
+        [ "$status" -ne 0 ]
+        [ ! -s "$T/out.md" ]
+        no_receipt
+    done
 }
 
 @test "acp: a missing launcher fails closed, starts nothing and writes no receipt" {
@@ -205,7 +216,7 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
         no_receipt; no_agent
         [ "$(wc -l < "$T/log/launcher-calls")" -eq 1 ]
     done
-    [ "$(jq -r .failure_class "$T/out.md.acp-evidence.json")" = confinement_probe_failed ]
+    [ "$(jq -r .failure_class "$(evidence_file)")" = confinement_probe_failed ]
 }
 
 @test "acp: a nonzero push count before the run fails closed before the agent starts" {
@@ -213,18 +224,18 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
     run_seat claude-opus-5-5
     [ "$status" -ne 0 ]
     no_receipt; no_agent; no_launch
-    [ "$(jq -r .failure_class "$T/out.md.acp-evidence.json")" = push_count_nonzero ]
+    [ "$(jq -r .failure_class "$(evidence_file)")" = push_count_nonzero ]
 }
 
 @test "acp: a nonzero push count after the run fails closed for each kind" {
     for kind in question turn-end error; do
-        rm -f "$T/log/bb-calls" "$T/log/prompt" "$T/out.md"
+        rm -f "$T/log/bb-calls" "$T/log/prompt" "$T/out.md" "$T"/out.md.*.acp-evidence.json
         jq -n --arg k "$kind" '{question:0,"turn-end":0,error:0} | .[$k] = 1' > "$T/counts.2"
         run_seat claude-opus-5-5
         [ "$status" -ne 0 ]
         no_receipt
         [ ! -s "$T/out.md" ]
-        [ "$(jq -c .push_counts_after "$T/out.md.acp-evidence.json" | jq -r --arg k "$kind" '.[$k]')" = 1 ]
+        [ "$(jq -c .push_counts_after "$(evidence_file)" | jq -r --arg k "$kind" '.[$k]')" = 1 ]
     done
 }
 
@@ -239,12 +250,14 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
 }
 
 @test "acp: a missing bb or an unset BB_THREAD_ID fails closed" {
-    CLAVAIN_ACP_BB_BIN="$T/bin/absent" run_seat claude-opus-5-5
-    [ "$status" -ne 0 ]; no_receipt; no_agent
+    mv "$T/bin/bb" "$T/bb.away"
+    PATH="$T/bin:/usr/bin:/bin" run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]; no_receipt; no_agent; no_launch
+    mv "$T/bb.away" "$T/bin/bb"
     unset BB_THREAD_ID
     run_seat claude-opus-5-5
     [ "$status" -ne 0 ]; no_receipt; no_agent; no_launch
-    [ "$(jq -r .failure_class "$T/out.md.acp-evidence.json")" = push_count_unavailable ]
+    [ "$(jq -r .failure_class "$(evidence_file)")" = push_count_unavailable ]
 }
 
 @test "acp: a timeout fails closed, leaves no receipt and no running agent" {
@@ -252,7 +265,7 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
     [ "$status" -ne 0 ]
     no_receipt
     [ ! -s "$T/out.md" ]
-    [ "$(jq -r .failure_class "$T/out.md.acp-evidence.json")" = timeout ]
+    [ "$(jq -r .failure_class "$(evidence_file)")" = timeout ]
     [ -z "$(pgrep -f 'acp-fake-agent.py acp --disable-telemetry' || true)" ]
 }
 
@@ -262,7 +275,7 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
     [ "$(jq -c . "$T/log/set_model")" = '{"modelId":"gemini-4-neon","sessionId":"s1"}' ]
     [ "$(sed -n '1,4p' "$T/log/events" | tr '\n' ' ')" = 'initialize session/new session/set_model session/prompt ' ]
     [ "$(cat "$T/log/model_at_prompt")" = gemini-4-neon ]
-    jq -e '.model_selection.method == "session/set_model" and .confirmed != false' "$T/out.md.acp-evidence.json"
+    jq -e '.model_selection.method == "session/set_model" and .confirmed != false' "$(evidence_file)"
     jq -e '.model_selection.model_id == "gemini-4-neon" and .model_selection.default_model_id == "gemini-default"' "$RECEIPT"
 }
 
@@ -289,30 +302,63 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
 }
 
 # The receipt library re-checks the worker's evidence itself, so a zero exit
-# status alone never yields a counted receipt.
+# status alone never yields a counted receipt. Evidence must name this attempt,
+# this reviewed range and these review bytes.
+REVIEW_TEXT=$'Findings: none\n\nVERDICT: PASS\n'
+range_digest() { git -C "$R" diff --no-ext-diff --no-textconv --no-renames --binary "$BASE" "$HEAD_SHA" | sha256sum | awk '{print $1}'; }
 write_acp_receipt() {
     source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
     RR_REPO=o/r RR_REPO_ID=R_abc123 RR_PR=7 RR_HEAD="$HEAD_SHA" RR_BASE="$BASE"
-    PRODUCER_IDENTITY=claude-opus-5-5 MODEL=gemini-4-neon ENGINE=acp ACP_EVIDENCE_FILE="$T/ev.json"
+    PRODUCER_IDENTITY=claude-opus-5-5 MODEL=gemini-4-neon ENGINE=acp ACP_EVIDENCE_FILE="${EVIDENCE_PATH:-$T/ev.json}"
+    ATTEMPT_ID="${ATTEMPT_UNDER_TEST-att-1}"
     RESOLVED_ROUTE_JSON="{\"policy_hash\":\"$HASH\"}" CAPACITY_SUBSTITUTE_JSON=""
-    printf 'Findings: none\n\nVERDICT: PASS\n' > "$T/rev.md"
+    [[ -e "${REVIEW_PATH:-$T/rev.md}" ]] || printf '%s' "$REVIEW_TEXT" > "${REVIEW_PATH:-$T/rev.md}"
     _review_receipt_prepare "$R"
-    _review_receipt_write "$T/rev.md" 0
+    _review_receipt_write "${REVIEW_PATH:-$T/rev.md}" 0
 }
+# $1 = attempt id, $2 = review file (digest source). Prints evidence JSON.
 good_evidence() {
-    jq -n '{schema:"clavain.acp-review-evidence.v1",engine:"acp",model:"gemini-4-neon",outcome:"ok",
-      confinement_probe:"pass",push_counts_before:{question:0,"turn-end":0,error:0},
+    local bundled="$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh"
+    [[ -e "${2:-$T/rev.md}" ]] || printf '%s' "$REVIEW_TEXT" > "${2:-$T/rev.md}"
+    jq -n --arg attempt "${1:-att-1}" --arg diff "$(range_digest)" --arg rev "$(sha256sum < "${2:-$T/rev.md}" | awk '{print $1}')" \
+      --arg lpath "$FIX/acp-fake-launcher.sh" --arg lsha "$(sha256sum < "$FIX/acp-fake-launcher.sh" | awk '{print $1}')" '
+      {schema:"clavain.acp-review-evidence.v1",engine:"acp",model:"gemini-4-neon",outcome:"ok",
+      confinement_probe:"pass",attempt_id:$attempt,diff_sha256:$diff,review_sha256:$rev,prompt_session_id:"s1",
+      launcher:{path:$lpath,sha256:$lsha,bundled:false},bb:{path:"/usr/bin/bb",sha256:$lsha},
+      push_counts_before:{question:0,"turn-end":0,error:0},
       push_counts_after:{question:0,"turn-end":0,error:0},
       model_selection:{method:"session/set_model",session_id:"s1",model_id:"gemini-4-neon",
         default_model_id:"gemini-default",available_model_ids:["gemini-4-neon","gemini-default"],confirmed:true}}'
 }
 
-@test "acp receipt: good evidence is copied into the receipt" {
+@test "acp receipt: good evidence is copied into the receipt, ineligible because the launcher is not the bundled one" {
     good_evidence > "$T/ev.json"
     run write_acp_receipt
     [ "$status" -eq 0 ]
-    jq -e '.engine == "acp" and .model == "gemini-4-neon" and .push_counts_before.question == 0' "$RECEIPT"
+    jq -e '.engine == "acp" and .model == "gemini-4-neon" and .push_counts_before.question == 0
+      and .acp_attempt_id == "att-1" and .attempt_id == "att-1" and .acp_launcher.bundled == false' "$RECEIPT"
     jq -e '.model_selection.method == "session/set_model" and .model_selection.model_id == "gemini-4-neon"' "$RECEIPT"
+    # a stand-in launcher proves no confinement: the receipt cannot satisfy an ordinary gate
+    jq -e '.gate_review_eligible == false' "$RECEIPT"
+    source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
+    ! _review_receipt_gate_eligible "$RECEIPT"
+}
+
+@test "acp receipt: the bundled launcher (same real path and sha256) yields an eligible receipt" {
+    bundled="$(readlink -f "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh")"
+    good_evidence | jq --arg p "$bundled" --arg s "$(sha256sum < "$bundled" | awk '{print $1}')" \
+      '.launcher = {path:$p,sha256:$s,bundled:true}' > "$T/ev.json"
+    run write_acp_receipt
+    [ "$status" -eq 0 ]
+    jq -e '.acp_launcher.bundled == true and (has("gate_review_eligible") | not)' "$RECEIPT"
+    source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
+    _review_receipt_gate_eligible "$RECEIPT"
+    # evidence that merely CLAIMS bundled with a different hash is not believed
+    rm -rf "$T/reviews"
+    good_evidence | jq --arg p "$bundled" '.launcher = {path:$p,sha256:("0"*64),bundled:true}' > "$T/ev.json"
+    run write_acp_receipt
+    [ "$status" -eq 0 ]
+    jq -e '.gate_review_eligible == false and .acp_launcher.bundled == false' "$RECEIPT"
 }
 
 @test "acp receipt: evidence without the actual wire model selection leaves no receipt" {
@@ -328,7 +374,9 @@ good_evidence() {
     good_evidence | jq '.model_selection = "gemini-4-neon"' > "$T/m9.json"
     good_evidence | jq '.model_selection.confirmed = "true"' > "$T/m10.json"
     good_evidence | jq 'del(.model_selection.session_id)' > "$T/m11.json"
-    for n in 1 2 3 4 5 6 7 8 9 10 11; do
+    good_evidence | jq '.prompt_session_id = "other-session"' > "$T/m12.json"
+    good_evidence | jq 'del(.prompt_session_id)' > "$T/m13.json"
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
         cp "$T/m$n.json" "$T/ev.json"
         run write_acp_receipt
         [ "$status" -ne 0 ]
@@ -350,7 +398,10 @@ good_evidence() {
     good_evidence | jq '.push_counts_after.question = "0"' > "$T/e11.json"
     good_evidence | jq '.schema = "other"' > "$T/e12.json"
     printf 'not json' > "$T/e13.json"
-    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+    good_evidence | jq 'del(.launcher)' > "$T/e14.json"
+    good_evidence | jq '.launcher.sha256 = "short"' > "$T/e15.json"
+    good_evidence | jq 'del(.bb)' > "$T/e16.json"
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
         cp "$T/e$n.json" "$T/ev.json"
         run write_acp_receipt
         [ "$status" -ne 0 ]
@@ -358,7 +409,73 @@ good_evidence() {
     done
 }
 
-@test "acp receipt: a missing or symlinked evidence file leaves no receipt" {
+@test "acp receipt: evidence from another attempt, range or review leaves no receipt" {
+    # stale: a perfectly valid file that belongs to an earlier attempt
+    good_evidence att-OLD > "$T/ev.json"
+    run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    # same attempt, evidence for a different reviewed range
+    good_evidence | jq '.diff_sha256 = ("1"*64)' > "$T/ev.json"
+    run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    # same attempt, evidence for a different review text
+    good_evidence | jq '.review_sha256 = ("2"*64)' > "$T/ev.json"
+    run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    # an attempt id is required, and a malformed one is refused
+    good_evidence > "$T/ev.json"
+    ATTEMPT_UNDER_TEST="" run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    ATTEMPT_UNDER_TEST="../x" run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+}
+
+@test "acp receipt: output replaced after the evidence was written is not counted" {
+    good_evidence att-1 "$T/rev.md" > "$T/ev.json"
+    printf 'Findings: none\n\nVERDICT: FAIL\n' > "$T/rev2.md"
+    REVIEW_PATH="$T/rev2.md" run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+}
+
+@test "acp receipt: two attempts sharing one output path cannot cross-pair evidence and output" {
+    printf 'Findings: none\n\nVERDICT: PASS\n' > "$T/revA.md"
+    printf 'Findings: A different review\n\nVERDICT: PASS\n' > "$T/revB.md"
+    good_evidence att-A "$T/revA.md" > "$T/evA.json"
+    good_evidence att-B "$T/revB.md" > "$T/evB.json"
+    # A's evidence with B's output, and the reverse
+    EVIDENCE_PATH="$T/evA.json" ATTEMPT_UNDER_TEST=att-A REVIEW_PATH="$T/revB.md" run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    EVIDENCE_PATH="$T/evB.json" ATTEMPT_UNDER_TEST=att-B REVIEW_PATH="$T/revA.md" run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    # A's evidence under B's attempt id
+    EVIDENCE_PATH="$T/evA.json" ATTEMPT_UNDER_TEST=att-B REVIEW_PATH="$T/revA.md" run write_acp_receipt
+    [ "$status" -ne 0 ]; no_receipt
+    # each matched pair is counted for itself
+    EVIDENCE_PATH="$T/evA.json" ATTEMPT_UNDER_TEST=att-A REVIEW_PATH="$T/revA.md" run write_acp_receipt
+    [ "$status" -eq 0 ]
+    EVIDENCE_PATH="$T/evB.json" ATTEMPT_UNDER_TEST=att-B REVIEW_PATH="$T/revB.md" run write_acp_receipt
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .acp_attempt_id "$T/reviews/o__r/7-$HEAD_SHA.json")" = att-A ]
+    [ "$(jq -r .acp_attempt_id "$T/reviews/o__r/7-$HEAD_SHA.2.json")" = att-B ]
+}
+
+@test "acp receipt: for this engine only the exact final verdict line is accepted" {
+    good_evidence > "$T/ev.json"
+    for text in $'Findings: none\n\nVERDICT: BLOCK\n' $'VERDICT: PASS\n\nFindings: none\n\nVERDICT: PASS\n' \
+                $'Findings: none\nVERDICT: PASS\n' $'Findings: none\n\n**VERDICT: PASS**\n' $'Findings: none\n\nVERDICT: PASS.\n' \
+                $'VERDICT: PASS\n'; do
+        rm -f "$T/rev.md"; REVIEW_TEXT="$text"
+        good_evidence att-1 "$T/rev.md" > "$T/ev.json"
+        run write_acp_receipt
+        [ "$status" -ne 0 ]; no_receipt
+    done
+    # the shared parser still reads BLOCK for other engines (unchanged)
+    source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
+    printf 'x\n\nVERDICT: BLOCK\n' > "$T/other.md"
+    [ "$(_review_receipt_verdict "$T/other.md")" = BLOCK ]
+}
+
+@test "acp receipt: a missing, symlinked or foreign-owned evidence file leaves no receipt" {
     run write_acp_receipt
     [ "$status" -ne 0 ]
     no_receipt
@@ -496,80 +613,295 @@ good_evidence() {
     ! grep -q '"always"' "$T/log/decisions"
     # an fs request from the agent is refused: no capability was offered
     jq -e '.error.code == -32601' "$T/log/fs_answer"
-    jq -e '.approvals == {approved:2,denied:4}' "$T/out.md.acp-evidence.json"
+    jq -e '.approvals == {approved:2,denied:4}' "$(evidence_file)"
+}
+
+@test "acp: combined flags, links, sandbox-only paths, globs and cwd requests are refused over the wire" {
+    ln -s /etc/passwd "$R/abs-link"
+    export CLAVAIN_ACP_FAKE_MODE=perm-probe
+    CLAVAIN_ACP_FAKE_COMMANDS='["sort -u a.txt","sort -uo out a.txt","cat abs-link","cat /tmp/x","ls /home","cat *","grep -R x .",{"command":"ls","cwd":"/tmp"},{"command":"ls","cwd":"'"$(cd "$R" && pwd -P)"'"},{"command":"ls","env":{"X":"1"}}]' \
+        run_seat claude-opus-5-5
+    rm -f "$R/abs-link"
+    [ "$status" -eq 0 ]
+    mapfile -t answers < <(jq -r '.answer.outcome.optionId' "$T/log/decisions")
+    [ "${answers[*]}" = "yes no no no no no no no yes no" ]
+    jq -e '.approvals == {approved:2,denied:8}' "$(evidence_file)"
 }
 
 # ---- 5b. the bundled launcher with real bwrap (still offline: the agent is a stand-in) ----
+# These two tests skip ONLY when an independent, trivial kernel/bwrap check fails
+# (no bwrap binary, or it cannot even run /usr/bin/true in a namespace). On a
+# host that passes that check the bundled probe must pass: a probe failure there
+# fails the test, it is never read as "unsupported".
 
-@test "acp: through the bundled launcher an agent sees a read-only repository, no host home and a clean environment" {
-    command -v bwrap >/dev/null || skip "bwrap not installed"
-    mkdir -p "$T/home/.gemini/antigravity-cli" "$T/home/.ssh"
-    echo secret > "$T/home/.ssh/marker"; echo token > "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
-    cat > "$T/agy" <<'AGENT'
-#!/usr/bin/env python3
-import json, os, sys
-def send(o): print(json.dumps(o), flush=True)
-for line in sys.stdin:
-    m = json.loads(line); r = m.get("id"); k = m.get("method")
-    if k == "initialize": send({"jsonrpc": "2.0", "id": r, "result": {"protocolVersion": 1}})
-    elif k == "session/new":
-        cwd = m["params"]["cwd"]
-        send({"jsonrpc": "2.0", "id": r, "result": {"sessionId": "s", "models": {"currentModelId": "other",
-              "availableModels": [{"modelId": "other"}, {"modelId": "gemini-4-neon"}]}}})
-    elif k == "session/set_model":
-        send({"jsonrpc": "2.0", "id": r, "result": {}} if m["params"] == {"sessionId": "s", "modelId": "gemini-4-neon"}
-             else {"jsonrpc": "2.0", "id": r, "error": {"code": -32602, "message": "bad model"}})
-    elif k == "session/prompt":
-        out = []
-        try: open(os.path.join(cwd, "agent-wrote-this"), "w").close(); out.append("workspace-writable")
-        except OSError: out.append("workspace-readonly")
-        try: open(os.path.join(cwd, "a.txt"), "a").close(); out.append("file-writable")
-        except OSError: out.append("file-readonly")
-        out.append("ssh-visible" if os.path.exists(os.path.expanduser("~/.ssh")) else "ssh-hidden")
-        out.append("env-secret" if any(w in n for n in os.environ for w in ("KEY", "TOKEN", "SECRET")) else "env-clean")
-        out.append("read-ok" if open(os.path.join(cwd, "a.txt")).read() == "a\n" else "read-bad")
-        text = "Confinement: " + ",".join(out) + "\n\nVERDICT: PASS\n"
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
-        send({"jsonrpc": "2.0", "id": r, "result": {"stopReason": "end_turn"}})
-AGENT
-    chmod +x "$T/agy"
-    export HOME="$T/home" CLAVAIN_ACP_AGY="$T/agy" CLAVAIN_ACP_AGY_HOME="$T/home/.gemini"
+bwrap_usable() {
+    command -v bwrap >/dev/null &&
+        bwrap --unshare-pid --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+              --proc /proc --dev /dev /usr/bin/true >/dev/null 2>&1
+}
+signed_in_home() {
+    mkdir -p "$T/home/.gemini/antigravity-cli" "$T/home/.ssh" "$T/tmpd"
+    echo secret > "$T/home/.ssh/marker"
+    echo real-token > "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
+    echo '{"theme":"dark","telemetry":false}' > "$T/home/.gemini/antigravity-cli/settings.json"
+    export HOME="$T/home" CLAVAIN_ACP_AGY="$FIX/acp-confined-agent.py" CLAVAIN_ACP_AGY_HOME="$T/home/.gemini" TMPDIR="$T/tmpd"
     unset CLAVAIN_ACP_LAUNCHER
+}
+
+@test "acp: through the bundled launcher an agent sees a read-only repository, no host home and a clean environment, and cannot reach the real sign-in" {
+    bwrap_usable || skip "kernel or bwrap cannot run a trivial namespace here"
+    signed_in_home
     run --separate-stderr "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh" --workspace "$R" --probe
-    [ "$status" -eq 0 ] || skip "bwrap cannot create the sandbox here"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CONFINE-INFO: bwrap="* ]]
+    [[ "${lines[-1]}" == "CONFINE-PROBE: PASS" ]]
     SOME_TOKEN=leak-me run_seat claude-opus-5-5
     [ "$status" -eq 0 ]
-    grep -q 'Confinement: workspace-readonly,file-readonly,ssh-hidden,env-clean,read-ok' "$T/out.md"
-    [ ! -e "$R/agent-wrote-this" ]
-    [ -f "$RECEIPT" ]
+    grep -q 'Confinement: workspace-readonly,file-readonly,ssh-hidden,env-clean,read-ok,staged-token-forged,link-refused' "$T/out.md"
+    [ ! -e "$R/agent-wrote-this" ]; [ ! -e "$R/token-link" ]
+    # nothing the sandbox did to its staged copy reached the host's real sign-in
+    [ "$(cat "$T/home/.gemini/antigravity-cli/antigravity-oauth-token")" = real-token ]
     [ "$(cat "$T/home/.ssh/marker")" = secret ]
+    # all staged credentials are gone, from the probe and from the session
+    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 \( -name 'clavain-acp-*' -o -name 'dispatch-acp-*' \))" ]
+    # real confinement ran, so this evidence is ordinary: bundled launcher recorded and eligible
+    [ -f "$RECEIPT" ]
+    jq -e '.acp_launcher.bundled == true and (has("gate_review_eligible") | not)
+      and .acp_confinement_binaries.bwrap != null' "$RECEIPT"
+    source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
+    _review_receipt_gate_eligible "$RECEIPT"
 }
 
 @test "acp: the bundled launcher refuses agy without --disable-telemetry and its probe fails on a writable repository" {
-    command -v bwrap >/dev/null || skip "bwrap not installed"
-    mkdir -p "$T/home/.gemini/antigravity-cli"
-    export HOME="$T/home" CLAVAIN_ACP_AGY=/bin/true CLAVAIN_ACP_AGY_HOME="$T/home/.gemini"
+    bwrap_usable || skip "kernel or bwrap cannot run a trivial namespace here"
+    signed_in_home
+    export CLAVAIN_ACP_AGY=/bin/true
     L="$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh"
     run --separate-stderr "$L" --workspace "$R" -- acp
     [ "$status" -eq 65 ]
     run --separate-stderr "$L" --workspace "$R" --probe
-    [ "$status" -eq 0 ] || skip "bwrap cannot create the sandbox here"
-    # A bwrap wrapper that mounts the repository writable must fail the probe.
-    cat > "$T/bin/bwrap-rw" <<'WRAPPER'
+    [ "$status" -eq 0 ]
+    # A bwrap found first on PATH that mounts the repository writable must fail the probe.
+    # (There is no override variable: bwrap is looked up on PATH only.)
+    REAL_BWRAP="$(command -v bwrap)"
+    mkdir -p "$T/fakebin"
+    cat > "$T/fakebin/bwrap" <<WRAPPER
 #!/usr/bin/env bash
-args=("$@")
-for i in "${!args[@]}"; do
-  if [[ "${args[$i]}" == --ro-bind && "${args[$((i+1))]}" == "${args[$((i+2))]}" && "${args[$((i+1))]}" == */repo ]]; then
-    args[$i]=--bind
+args=("\$@")
+for i in "\${!args[@]}"; do
+  if [[ "\${args[\$i]}" == --ro-bind && "\${args[\$((i+1))]}" == "\${args[\$((i+2))]}" && "\${args[\$((i+1))]}" == */repo ]]; then
+    args[\$i]=--bind
   fi
 done
-exec bwrap "${args[@]}"
+exec "$REAL_BWRAP" "\${args[@]}"
 WRAPPER
-    chmod +x "$T/bin/bwrap-rw"
-    CLAVAIN_ACP_BWRAP="$T/bin/bwrap-rw" run --separate-stderr "$L" --workspace "$R" --probe
+    chmod +x "$T/fakebin/bwrap"
+    PATH="$T/fakebin:$PATH" run --separate-stderr "$L" --workspace "$R" --probe
     [ "$status" -ne 0 ]
     [[ "$output" == *"CONFINE-PROBE: FAIL workspace writable"* ]]
+    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 -name 'clavain-acp-*')" ]
+}
+
+# ---- 5c. seeded configuration, staging and cleanup (no bwrap needed: all before launch) ----
+
+@test "acp: the launcher refuses a metered authentication setting in the copied config before launching, without printing it" {
+    signed_in_home
+    export CLAVAIN_ACP_AGY=/bin/true
+    L="$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh"
+    for settings in '{"apiKey":"sk-secret-1234"}' '{"auth_type":"api-key"}' '{"env":{"GOOGLE_CLOUD_PROJECT":"p"}}' '{"ai_credits":true}'; do
+        echo "$settings" > "$T/home/.gemini/antigravity-cli/settings.json"
+        run --separate-stderr "$L" --workspace "$R" --probe
+        [ "$status" -eq 72 ]
+        [[ "$output" == *"CONFINE-PROBE: FAIL metered authentication"* ]]
+        [[ "$output$stderr" != *sk-secret-1234* && "$output$stderr" != *apiKey* && "$output$stderr" != *GOOGLE_CLOUD_PROJECT* ]]
+        run --separate-stderr "$L" --workspace "$R" -- acp --disable-telemetry
+        [ "$status" -eq 72 ]
+        [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 -name 'clavain-acp-*')" ]
+    done
+    # config copied from the sign-in tree's config directory is inspected too
+    echo '{"theme":"dark"}' > "$T/home/.gemini/antigravity-cli/settings.json"
+    mkdir -p "$T/home/.gemini/config"; echo 'use_vertexai=true' > "$T/home/.gemini/config/auth.env"
+    run --separate-stderr "$L" --workspace "$R" --probe
+    [ "$status" -eq 72 ]
+}
+
+@test "acp: through dispatch a metered setting in the seeded config ends the run before the agent, with no receipt" {
+    signed_in_home
+    echo '{"apiKey":"sk-secret-1234"}' > "$T/home/.gemini/antigravity-cli/settings.json"
+    run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]
+    no_receipt
+    [ ! -s "$T/out.md" ]
+    [[ "$output$stderr" != *sk-secret-1234* ]]
+    [ "$(jq -r .failure_class "$(evidence_file)")" = confinement_probe_failed ]
+    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 \( -name 'clavain-acp-*' -o -name 'dispatch-acp-*' \))" ]
+}
+
+@test "acp: the launcher takes only an empty caller-owned staging directory and removes it on exit, with no writeback" {
+    signed_in_home
+    export CLAVAIN_ACP_AGY=/bin/true
+    L="$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh"
+    mkdir "$T/stage-nonempty"; touch "$T/stage-nonempty/x"
+    run --separate-stderr "$L" --workspace "$R" --staging "$T/stage-nonempty" --probe
+    [ "$status" -eq 64 ]
+    [ -e "$T/stage-nonempty/x" ]
+    ln -s "$T/tmpd" "$T/stage-link"
+    run --separate-stderr "$L" --workspace "$R" --staging "$T/stage-link" --probe
+    [ "$status" -eq 64 ]
+    # a refusal after staging (here: metered config) removes what was staged
+    echo '{"apiKey":"k"}' > "$T/home/.gemini/antigravity-cli/settings.json"
+    mkdir "$T/stage-ok"
+    run --separate-stderr "$L" --workspace "$R" --staging "$T/stage-ok" --probe
+    [ "$status" -eq 72 ]
+    [ ! -e "$T/stage-ok" ]
+    # the launcher script has no path that writes a token back to the sign-in directory
+    ! grep -nE 'cp .*(\$A|\$REAL)/antigravity-oauth-token|cmp ' "$L"
+}
+
+@test "acp: a probe that hangs after staging credentials leaves no token copy and no descendant" {
+    CLAVAIN_ACP_FAKE_STAGE=probe-hang CLAVAIN_ACP_TIMEOUT=3 run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]
+    no_receipt
+    [ "$(jq -r .failure_class "$(evidence_file)")" = timeout ]
+    while read -r pid; do ! kill -0 "$pid" 2>/dev/null; done < "$T/log/descendant-pids"
+    while read -r dir; do [ ! -e "$dir" ]; done < "$T/log/staging-paths"
+}
+
+@test "acp: a session that hangs after staging credentials leaves no token copy and no descendant" {
+    CLAVAIN_ACP_FAKE_STAGE=session CLAVAIN_ACP_FAKE_MODE=hang CLAVAIN_ACP_TIMEOUT=4 run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]
+    no_receipt
+    [ "$(wc -l < "$T/log/descendant-pids")" -eq 2 ]
+    while read -r pid; do ! kill -0 "$pid" 2>/dev/null; done < "$T/log/descendant-pids"
+    while read -r dir; do [ ! -e "$dir" ]; done < "$T/log/staging-paths"
+}
+
+# ---- 5d. the reviewer receives the exact reviewed range, also from a linked worktree ----
+
+@test "acp: a linked worktree reviewer gets the exact reviewed diff in its prompt, not merely the current files" {
+    # The checkout under review is a LINKED worktree at a LATER commit: its files
+    # differ from the reviewed range and its git directory lives outside it.
+    echo "changed after the reviewed head" > "$R/b.txt"; git -C "$R" commit -qam later
+    git -C "$R" worktree add -q --detach "$T/wt" "$(git -C "$R" rev-parse HEAD)"
+    [ -f "$T/wt/.git" ]
+    run --separate-stderr bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref crosslab-neon \
+        --resolved-route-json "{\"policy_hash\":\"$HASH\"}" --resolved-profile-json '{"profile_ref":"crosslab-neon"}' \
+        --to acp --model gemini-4-neon --producer-identity claude-opus-5-5 -C "$T/wt" -o "$T/out.md" \
+        --repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE" "review the change"
+    [ "$status" -eq 0 ]
+    digest="$(jq -r .diff_sha256 "$RECEIPT")"
+    [ "$digest" = "$(range_digest)" ]
+    # the block in the prompt hashes to the receipt digest and shows the reviewed head's content
+    python3 -I - "$T/log/prompt" "$digest" <<'PY'
+import hashlib, re, sys
+raw = open(sys.argv[1], "rb").read()
+m = re.search(rb"^EXACT-DIFF-BEGIN repo=o/r pr=7 base=([0-9a-f]{40}) head=([0-9a-f]{40}) sha256=([0-9a-f]{64}) bytes=(\d+)\n", raw, re.M)
+assert m and m.group(3).decode() == sys.argv[2]
+body = raw[m.end():m.end() + int(m.group(4))]
+assert hashlib.sha256(body).hexdigest() == sys.argv[2]
+assert raw[m.end() + len(body):].startswith(b"EXACT-DIFF-END sha256=" + m.group(3) + b"\n")
+assert b"diff --git a/b.txt b/b.txt" in body and b"\n+b\n" in body and b"changed after the reviewed head" not in body
+PY
+    jq -e '.acp_attempt_id == .attempt_id' "$RECEIPT"
+}
+
+@test "acp: a counted run is refused when the exact diff cannot be delivered" {
+    # empty range
+    run_seat claude-opus-5-5 --base "$HEAD_SHA"
+    [ "$status" -ne 0 ]; no_receipt; no_launch; no_agent
+    # a range whose diff is not valid UTF-8
+    printf 'caf\xe9\n' > "$R/latin1.txt"; git -C "$R" add latin1.txt; git -C "$R" commit -qm latin1
+    NEWHEAD="$(git -C "$R" rev-parse HEAD)"
+    run --separate-stderr bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref crosslab-neon \
+        --resolved-route-json "{\"policy_hash\":\"$HASH\"}" --resolved-profile-json '{"profile_ref":"crosslab-neon"}' \
+        --to acp --model gemini-4-neon --producer-identity claude-opus-5-5 -C "$R" -o "$T/out.md" \
+        --repo o/r --repo-id R_abc123 --pr 7 --head "$NEWHEAD" --base "$BASE" "review the change"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"not valid UTF-8"* ]]
+    no_receipt; no_launch; no_agent
+    # a diff over the exact-delivery limit
+    head -c 4000000 /dev/urandom | base64 > "$R/big.txt"; git -C "$R" add big.txt; git -C "$R" commit -qm big
+    BIGHEAD="$(git -C "$R" rev-parse HEAD)"
+    run --separate-stderr bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref crosslab-neon \
+        --resolved-route-json "{\"policy_hash\":\"$HASH\"}" --resolved-profile-json '{"profile_ref":"crosslab-neon"}' \
+        --to acp --model gemini-4-neon --producer-identity claude-opus-5-5 -C "$R" -o "$T/out.md" \
+        --repo o/r --repo-id R_abc123 --pr 7 --head "$BIGHEAD" --base "$BASE" "review the change"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"over the 4194304-byte limit"* ]]
+    no_receipt; no_launch; no_agent
+}
+
+@test "acp: without the receipt flags the engine refuses (it is the counted seat and needs the reviewed range)" {
+    run --separate-stderr bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref crosslab-neon \
+        --resolved-route-json "{\"policy_hash\":\"$HASH\"}" --resolved-profile-json '{"profile_ref":"crosslab-neon"}' \
+        --to acp --model gemini-4-neon --producer-identity claude-opus-5-5 -C "$R" -o "$T/out.md" "review the change"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"needs the receipt flags"* ]]
+    no_launch; no_agent
+}
+
+# ---- 5e. the operating contract is rendered for this host, with the same policy-hash check ----
+
+@test "acp: the child gets the full operating contract with ACP tool guidance and the selected policy hash" {
+    run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    grep -q 'Sylveste operating contract' "$T/log/prompt"
+    grep -q "Host: acp; package: .*policy SHA256: $HASH" "$T/log/prompt"
+    grep -q 'Sealed ACP review seat' "$T/log/prompt"
+    grep -q 'Never self-review' "$T/log/prompt"
+    grep -q 'Use one frontier author ordinarily' "$T/log/prompt"
+}
+
+@test "acp: a well-formed but stale policy hash fails before the launcher, bb or any receipt" {
+    cp "$BATS_TEST_DIRNAME/../../config/routing.yaml" "$T/policy.yaml"
+    echo "# drifted after resolution" >> "$T/policy.yaml"
+    CLAVAIN_ROUTING_POLICY="$T/policy.yaml" run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"cannot deliver the selected reasoning contract"* ]]
+    no_receipt; no_launch; no_agent
+    [ ! -e "$T/log/bb-calls" ]
+    # a decision that carries a hash for some other policy fails the same way
+    run --separate-stderr bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref crosslab-neon \
+        --resolved-route-json "{\"policy_hash\":\"$(printf 'a%.0s' {1..64})\"}" --resolved-profile-json '{"profile_ref":"crosslab-neon"}' \
+        --to acp --model gemini-4-neon --producer-identity claude-opus-5-5 -C "$R" -o "$T/out.md" \
+        --repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE" "review the change"
+    [ "$status" -ne 0 ]
+    no_receipt; no_launch
+}
+
+# ---- 5f. evidence is private to the attempt ----
+
+@test "acp: each attempt writes its own evidence file and the receipt binds that attempt, the range and the review" {
+    run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    first="$(evidence_file)"
+    attempt="$(jq -r .attempt_id "$first")"
+    [ -n "$attempt" ] && [ "$first" = "$T/out.md.$attempt.acp-evidence.json" ]
+    jq -e --arg d "$(range_digest)" --arg r "$(sha256sum < "$T/out.md" | awk '{print $1}')" \
+      '.diff_sha256 == $d and .review_sha256 == $r and .prompt_session_id == .model_selection.session_id' "$first"
+    jq -e --arg a "$attempt" '.attempt_id == $a and .acp_attempt_id == $a' "$RECEIPT"
+    # a second run reusing the output path gets a new attempt id and a new file
+    rm -rf "$T/reviews"; mv "$first" "$T/first-evidence.json"
+    run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    [ "$(evidence_file)" != "$first" ]
+    [ "$(jq -r .attempt_id "$(evidence_file)")" != "$attempt" ]
+}
+
+@test "acp: fresh evidence that cannot be persisted fails the run with no review, even beside valid stale sidecars" {
+    # Valid-looking evidence from earlier attempts, under the old layout's name and this one's.
+    good_evidence stale-attempt > "$T/planted.json"
+    cp "$T/planted.json" "$T/out.md.acp-evidence.json"
+    cp "$T/planted.json" "$T/out.md.stale-attempt.acp-evidence.json"
+    # ...and a file already sitting at THIS attempt's path when the worker goes to write it.
+    ACP_TEST_PLANT="$T/planted.json" run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]
+    # the worker's exit status 74 (evidence_unwritable) is what dispatch reports
+    [[ "$stderr" == *"exited 74"* ]]
+    [ ! -s "$T/out.md" ]
+    no_receipt
+    # the planted files were neither overwritten nor adopted
+    for f in "$T"/out.md.*acp-evidence.json "$T/out.md.acp-evidence.json"; do cmp -s "$f" "$T/planted.json"; done
 }
 
 # ---- 6. help, docs ----

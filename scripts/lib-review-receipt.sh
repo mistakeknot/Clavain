@@ -207,31 +207,74 @@ _review_receipt_lab() {
 }
 
 # Evidence file written by scripts/acp-review-worker.py for the acp engine
-# (crosslab-neon). Args: evidence file, reviewer model. Prints a JSON object
-# {engine, model, model_selection, push_counts_before, push_counts_after} and
-# returns 0 only when the worker finished ok, its confinement probe passed, the
-# model matches the reviewer identity, the worker recorded a confirmed
-# session/set_model selection of that same model (the top-level model is only
-# what was asked for), and every push counter was 0 both before and after. Any
-# other state prints the reason on stderr and returns 1: no counted receipt.
+# (crosslab-neon). Args: evidence file, reviewer model, attempt id, diff sha256
+# (the receipt's reviewed range), review output file. Prints a JSON object and
+# returns 0 only when this attempt's evidence says: the worker finished ok, its
+# confinement probe passed, the model matches the reviewer identity, a confirmed
+# session/set_model selection of that same model happened in the session that
+# produced the review (the top-level model is only what was asked for), every
+# push counter was 0 before and after, and it is bound to THIS attempt (attempt
+# id), THIS reviewed range (diff digest) and THESE review bytes (review digest).
+# A stale file from another attempt, an evidence file paired with different
+# output, or a replaced output all fail those bindings. Any other state prints
+# the reason on stderr and returns 1: no counted receipt.
+#
+# The launcher identity is recorded. A launcher other than the bundled
+# scripts/confine-agy-review.sh (same real path and sha256 as this checkout's)
+# is an operator-chosen seam, so the receipt is still written but marked
+# gate_review_eligible=false: it cannot satisfy an ordinary review gate. Same-
+# account callers can edit any script or evidence file; these are procedural
+# integrity checks, not an operating-system authorization boundary.
 _review_receipt_acp_evidence() {
-  local file="$1" model="$2" out
-  [[ -n "$file" && -f "$file" && ! -L "$file" ]] || { echo "review receipt: not written (no acp evidence file)" >&2; return 1; }
-  out="$(jq -ce --arg m "$model" '
+  local file="$1" model="$2" attempt="$3" diffsha="$4" outfile="$5" out revsha bundled bundled_sha
+  [[ -n "$file" && -f "$file" && ! -L "$file" && -O "$file" ]] || { echo "review receipt: not written (no acp evidence file for this attempt)" >&2; return 1; }
+  [[ "$attempt" =~ ^[A-Za-z0-9._-]{1,128}$ && "$diffsha" =~ ^[0-9a-f]{64}$ && -f "$outfile" && ! -L "$outfile" ]] || {
+    echo "review receipt: not written (acp evidence cannot be bound to this attempt, range and output)" >&2; return 1; }
+  revsha="$(sha256sum < "$outfile" | cut -d' ' -f1)"
+  bundled="$(readlink -f "$_rr_lib_dir/confine-agy-review.sh" 2>/dev/null || true)"
+  bundled_sha="$(sha256sum < "$bundled" 2>/dev/null | cut -d' ' -f1)"
+  out="$(jq -ce --arg m "$model" --arg attempt "$attempt" --arg diff "$diffsha" --arg rev "$revsha" \
+      --arg bundled "$bundled" --arg bundled_sha "$bundled_sha" '
     def quiet: type == "object" and (keys | sort) == ["error","question","turn-end"]
       and all(.[]; type == "number" and . == 0);
     def selected: type == "object" and .method == "session/set_model" and .model_id == $m
       and .confirmed == true and (.session_id | type == "string" and length > 0)
       and (.available_model_ids | type == "array" and index($m) != null);
+    def ident: type == "object" and (.path | type == "string" and length > 0)
+      and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"));
     select(.schema == "clavain.acp-review-evidence.v1" and .engine == "acp" and .model == $m
       and .outcome == "ok" and .confinement_probe == "pass"
+      and .attempt_id == $attempt and .diff_sha256 == $diff and .review_sha256 == $rev
       and (.model_selection | selected)
+      and .prompt_session_id == .model_selection.session_id
+      and (.launcher | ident) and (.bb | ident)
       and (.push_counts_before | quiet) and (.push_counts_after | quiet))
-    | {engine, model, model_selection, push_counts_before, push_counts_after}' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
-    echo "review receipt: not written (acp evidence is not ok, unconfined, lacks a confirmed model selection, or shows a nonzero push count)" >&2
+    | ($bundled != "" and .launcher.path == $bundled and .launcher.sha256 == $bundled_sha) as $bundled_launcher
+    | {engine, model, model_selection, push_counts_before, push_counts_after,
+       acp_attempt_id: .attempt_id, acp_review_sha256: .review_sha256,
+       acp_launcher: {path: .launcher.path, sha256: .launcher.sha256, bundled: $bundled_launcher},
+       acp_bb: {path: .bb.path, sha256: .bb.sha256},
+       acp_confinement_binaries: (.confinement_binaries // null)}
+      + (if $bundled_launcher then {} else {gate_review_eligible: false, acp_ineligible_reason: "operator-supplied launcher; confinement not the bundled launcher"} end)' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
+    echo "review receipt: not written (acp evidence is not ok for this attempt and review, is unconfined, lacks a confirmed model selection in the prompted session, or shows a nonzero push count)" >&2
     return 1
   }
   printf '%s\n' "$out"
+}
+
+# ACP verdict, stricter than the shared parser and for this engine only: the
+# last non-blank line is exactly VERDICT: PASS, VERDICT: PASS WITH NOTES or
+# VERDICT: FAIL (no BLOCK or other alias, no markup), the line before it is
+# truly empty, and no verdict line opens the file.
+_review_receipt_acp_verdict_exact() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], "rb").read().decode("utf8", "replace")
+lines = text.rstrip("\n").split("\n")
+ok = (len(lines) >= 2 and lines[-2] == "" and re.fullmatch(r"VERDICT: (PASS|PASS WITH NOTES|FAIL)", lines[-1])
+      and not re.match(r"\s*\**\s*verdict\s*:", lines[0], re.I))
+sys.exit(0 if ok else 1)
+PY
 }
 
 # Effective receipt for the change reviewed by a receipt. Arg: the path of any
@@ -290,7 +333,11 @@ _review_receipt_write() {
   # not confined or that pushed leaves no receipt of any verdict.
   local acp_json="null"
   if [[ "${ENGINE:-}" == acp ]]; then
-    acp_json="$(_review_receipt_acp_evidence "${ACP_EVIDENCE_FILE:-}" "$reviewer")" || return 1
+    _review_receipt_acp_verdict_exact "$out" || {
+      echo 'review receipt: not written (acp review must end with an empty line and exactly VERDICT: PASS, PASS WITH NOTES or FAIL)' >&2
+      return 1
+    }
+    acp_json="$(_review_receipt_acp_evidence "${ACP_EVIDENCE_FILE:-}" "$reviewer" "${ATTEMPT_ID:-}" "${RR_DIFF_SHA256:-}" "$out")" || return 1
   fi
   local verdict verdict_raw
   verdict="$(_review_receipt_verdict "$out")" || { echo 'review receipt: not written (invalid review output format; see rule above)' >&2; return 1; }

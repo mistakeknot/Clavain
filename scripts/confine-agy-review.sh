@@ -10,27 +10,40 @@
 # and no path is hard-coded; every location comes from the environment below.
 #
 # Usage:
-#   confine-agy-review.sh --workspace DIR --probe
+#   confine-agy-review.sh --workspace DIR [--staging DIR] --probe
 #       Run the confinement checks inside the sandbox. Exit 0 and print
 #       "CONFINE-PROBE: PASS" as the last line only when every check holds;
-#       otherwise print "CONFINE-PROBE: FAIL <reason>" and exit non-zero.
-#   confine-agy-review.sh --workspace DIR -- acp --disable-telemetry
+#       otherwise print "CONFINE-PROBE: FAIL <reason>" and exit non-zero. A
+#       "CONFINE-INFO: bwrap=... bwrap_sha256=... agy=... agy_sha256=..." line
+#       before it names the binaries in use.
+#   confine-agy-review.sh --workspace DIR [--staging DIR] -- acp --disable-telemetry
 #       Run agy in the sandbox. The call is refused unless --disable-telemetry
 #       is among the agy arguments.
+#
+# --staging DIR names an existing, empty directory the caller owns (the ACP
+# worker creates one per step and deletes it afterwards, also after a timeout
+# or kill). Without it the launcher makes its own and deletes it on exit.
+# Everything staged there, sign-in copies included, is DISCARDED: nothing is
+# ever copied back to the host, so a sandbox process cannot change the real
+# sign-in by replacing its staged copy. A subscription token that needs
+# refreshing is refreshed by a separately authorized host sign-in, not here.
 #
 # Environment:
 #   CLAVAIN_ACP_AGY            agy binary to copy into the sandbox (default: agy on PATH)
 #   CLAVAIN_ACP_AGY_HOME       agy sign-in source directory (default: $HOME/.gemini)
-#   CLAVAIN_ACP_BWRAP          bwrap binary (default: bwrap on PATH)
+# bwrap is found on PATH only; there is no override variable.
 #
 # Network stays shared (agy must reach its service). Subscription sign-in is the
-# only credential; the sign-in files are copied, never read or printed.
+# only credential; the sign-in files are copied, never read or printed, and the
+# copied settings and state are inspected for metered authentication (API key,
+# cloud project, AI credits) before anything launches: exit 72 if any is found.
 set -euo pipefail
 
-WS="" PROBE=false
+WS="" PROBE=false STAGING=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --workspace) WS="${2:-}"; shift 2 ;;
+    --staging) STAGING="${2:-}"; shift 2 ;;
     --probe) PROBE=true; shift ;;
     --) shift; break ;;
     *) echo "confine-agy-review: unknown argument '$1'" >&2; exit 64 ;;
@@ -39,8 +52,6 @@ done
 [[ -n "$WS" && -d "$WS" ]] || { echo "confine-agy-review: --workspace must be an existing directory" >&2; exit 64; }
 WS="$(cd "$WS" && pwd -P)"
 
-BWRAP="${CLAVAIN_ACP_BWRAP:-$(command -v bwrap || true)}"
-[[ -n "$BWRAP" && -x "$BWRAP" ]] || { echo "confine-agy-review: bwrap not found" >&2; exit 69; }
 AGY="${CLAVAIN_ACP_AGY:-$(command -v agy || true)}"
 [[ -n "$AGY" && -x "$AGY" ]] || { echo "confine-agy-review: agy not found" >&2; exit 69; }
 REAL="${CLAVAIN_ACP_AGY_HOME:-${HOME:?}/.gemini}"
@@ -48,6 +59,7 @@ A="$REAL/antigravity-cli"
 [[ -d "$A" ]] || { echo "confine-agy-review: agy sign-in directory missing" >&2; exit 69; }
 SBHOME="${HOME:?}"
 SBUSER="${USER:-$(id -un)}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 if [[ "$PROBE" != true ]]; then
   case " $* " in
@@ -56,7 +68,21 @@ if [[ "$PROBE" != true ]]; then
   esac
 fi
 
-SB="$(mktemp -d "${TMPDIR:-/tmp}/clavain-acp-sb.XXXXXX")"
+# Staging, with its cleanup armed BEFORE any credential is copied. Nothing is
+# written back: the staged home is discarded whatever the sandbox did to it.
+if [[ -n "$STAGING" ]]; then
+  [[ -d "$STAGING" && ! -L "$STAGING" && -O "$STAGING" && -z "$(find "$STAGING" -mindepth 1 -print -quit)" ]] ||
+    { echo "confine-agy-review: --staging must be an empty directory owned by the caller" >&2; exit 64; }
+  SB="$(cd "$STAGING" && pwd -P)"
+else
+  SB="$(mktemp -d "${TMPDIR:-/tmp}/clavain-acp-sb.XXXXXX")"
+fi
+cleanup() { [[ -z "${SB:-}" ]] || rm -rf -- "$SB" 2>/dev/null || true; }
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+
 H="$SB/home"
 mkdir -p "$H/.gemini/antigravity-cli" "$H/.gemini/config" "$H/.local/bin" "$SB/tmp"
 for f in antigravity-oauth-token settings.json installation_id jetski_state.pbtxt; do
@@ -68,15 +94,17 @@ for d in log brain conversations cache crashes mcp; do mkdir -p "$H/.gemini/anti
 [[ ! -e "$REAL/installation_id" ]] || cp -p "$REAL/installation_id" "$H/.gemini/installation_id"
 cp -p "$AGY" "$H/.local/bin/agy"
 
-cleanup() {
-  # Persist a refreshed token if the run changed it (copy only; never read).
-  local t="$H/.gemini/antigravity-cli/antigravity-oauth-token"
-  if [[ -e "$t" ]] && ! cmp -s "$t" "$A/antigravity-oauth-token"; then
-    cp -p "$t" "$A/antigravity-oauth-token" 2>/dev/null || true
-  fi
-  rm -rf "$SB"
-}
-trap cleanup EXIT
+# The staged copy is what the agent will read: refuse a metered authentication
+# setting in it (reports a category and file only, never a value).
+if ! guard_out="$(python3 -I "$HERE/acp-review-worker.py" --check-config "$H" 2>&1)"; then
+  if [[ "$PROBE" == true ]]; then echo "CONFINE-PROBE: FAIL metered authentication setting in staged agent configuration"; fi
+  echo "confine-agy-review: $guard_out" >&2
+  exit 72
+fi
+
+BWRAP="$(command -v bwrap || true)"
+[[ -n "$BWRAP" && -x "$BWRAP" ]] || { echo "confine-agy-review: bwrap not found" >&2; exit 69; }
+BWRAP="$(readlink -f "$BWRAP")"
 
 args=(
   --die-with-parent --new-session
@@ -126,6 +154,9 @@ if [[ "$PROBE" == true ]]; then
     if ( : > /usr/.confine-probe ) 2>/dev/null; then echo "CONFINE-PROBE: FAIL system dirs writable"; exit 1; fi
     echo "CONFINE-PROBE: PASS"
   '
+  # Binaries in use, for the caller's evidence (a report, not a proof).
+  echo "CONFINE-INFO: bwrap=$BWRAP bwrap_sha256=$(sha256sum "$BWRAP" | cut -d' ' -f1)" \
+    "agy=$(readlink -f "$AGY") agy_sha256=$(sha256sum "$AGY" | cut -d' ' -f1)"
   # Not exec: the trap above must run after the sandbox exits.
   "$BWRAP" "${args[@]}" /bin/bash -c "$probe" probe "$WS"
 else

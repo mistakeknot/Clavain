@@ -90,7 +90,7 @@ class ReasoningAdapters(unittest.TestCase):
             self.assertEqual(portable['policy_hash'], explicit['policy_hash'])
 
     def test_all_hosts_sync_idempotently_and_report_drift(self):
-        for host in ('codex', 'claude', 'hermes', 'gemini', 'kimi', 'opencode', 'cursor', 'vscode'):
+        for host in ('codex', 'claude', 'hermes', 'gemini', 'kimi', 'opencode', 'cursor', 'vscode', 'acp'):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as td:
                 target = Path(td) / 'instructions.md'
                 target.write_text('Local personality and user choices.\n')

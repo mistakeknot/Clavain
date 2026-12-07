@@ -3,7 +3,8 @@
 
 CLAVAIN_ACP_FAKE_MODE selects the behaviour, CLAVAIN_ACP_FAKE_LOG a directory
 for what the agent saw. Modes: ok, hang, bad-stop, empty, no-verdict-gap,
-perm-probe (asks permission for several commands and logs each decision),
+perm-probe (asks permission for several commands and logs each decision; an entry of
+CLAVAIN_ACP_FAKE_COMMANDS is a command string or a whole rawInput object),
 die (exits after the prompt arrives), malformed, no-read (stops reading stdin
 once the session model is set, so a large prompt can never be accepted), flood
 (answers the prompt with an endless unterminated line).
@@ -16,6 +17,12 @@ set-unknown (session/set_model is not a method it knows), set-no-result and
 set-bad-result (session/set_model is answered without a result object). The agent logs the
 model it is on when the prompt arrives (model_at_prompt) and every request
 method in order (events).
+
+Review-text shaping, each a JSON list of [sessionId, text] chunks sent as
+agent_message_chunk updates: CLAVAIN_ACP_FAKE_PRE (right after initialize,
+session/new and session/set_model respond, i.e. outside the prompt turn),
+CLAVAIN_ACP_FAKE_BODY (replaces the default review during the prompt turn) and
+CLAVAIN_ACP_FAKE_POST (after the prompt response, outside the turn).
 """
 import json
 import os
@@ -37,13 +44,20 @@ def send(obj):
     print(json.dumps(obj), flush=True)
 
 
-def update(update_kind, **fields):
+def update(update_kind, sid="s1", **fields):
     send({"jsonrpc": "2.0", "method": "session/update",
-          "params": {"sessionId": "s1", "update": {"sessionUpdate": update_kind, **fields}}})
+          "params": {"sessionId": sid, "update": {"sessionUpdate": update_kind, **fields}}})
 
 
-def chunk(text):
-    update("agent_message_chunk", content={"type": "text", "text": text})
+def chunk(text, sid="s1"):
+    update("agent_message_chunk", sid=sid, content={"type": "text", "text": text})
+
+
+def chunks_from(name):
+    spec = os.environ.get(name)
+    for sid, text in (json.loads(spec) if spec else []):
+        chunk(text, sid)
+    return bool(spec)
 
 
 def read():
@@ -74,9 +88,11 @@ while True:
     note("events", str(method))
     if method == "initialize":
         note("initialize", msg["params"])
+        chunks_from("CLAVAIN_ACP_FAKE_PRE")
         send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
     elif method == "session/new":
         note("session_new", msg["params"])
+        chunks_from("CLAVAIN_ACP_FAKE_PRE")
         send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s1", **model_state()}})
     elif method == "session/set_model":
         note("set_model", msg["params"])
@@ -91,6 +107,7 @@ while True:
             send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "cannot select model"}})
         else:
             current_model = msg["params"]["modelId"]
+            chunks_from("CLAVAIN_ACP_FAKE_PRE")
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
             if mode == "no-read":
                 time.sleep(300)
@@ -114,7 +131,8 @@ while True:
             for index, command in enumerate(json.loads(os.environ["CLAVAIN_ACP_FAKE_COMMANDS"])):
                 send({"jsonrpc": "2.0", "id": 100 + index, "method": "session/request_permission",
                       "params": {"sessionId": "s1",
-                                 "toolCall": {"toolCallId": f"t{index}", "rawInput": {"command": command}},
+                                 "toolCall": {"toolCallId": f"t{index}",
+                                              "rawInput": command if isinstance(command, dict) else {"command": command}},
                                  "options": [{"optionId": "always", "kind": "allow_always", "name": "Always"},
                                              {"optionId": "yes", "kind": "allow_once", "name": "Yes"},
                                              {"optionId": "no", "kind": "reject_once", "name": "No"}]}})
@@ -125,11 +143,13 @@ while True:
         if mode == "empty":
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
             continue
-        chunk("Reading the change.")
-        update("tool_call", toolCallId="t9", title="grep", kind="search")
-        if mode == "no-verdict-gap":
-            chunk("Findings: none\nVERDICT: PASS\n")
-        else:
-            chunk("Findings: none\n\nVERDICT: " + os.environ.get("CLAVAIN_ACP_FAKE_VERDICT", "PASS") + "\n")
+        if not chunks_from("CLAVAIN_ACP_FAKE_BODY"):
+            chunk("Reading the change.\n")
+            update("tool_call", toolCallId="t9", title="grep", kind="search")
+            if mode == "no-verdict-gap":
+                chunk("Findings: none\nVERDICT: PASS\n")
+            else:
+                chunk("Findings: none\n\nVERDICT: " + os.environ.get("CLAVAIN_ACP_FAKE_VERDICT", "PASS") + "\n")
         send({"jsonrpc": "2.0", "id": rid,
               "result": {"stopReason": "refusal" if mode == "bad-stop" else "end_turn"}})
+        chunks_from("CLAVAIN_ACP_FAKE_POST")

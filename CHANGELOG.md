@@ -13,6 +13,19 @@
   before any prompt and fails closed if the model is not offered or not selected;
   one deadline covers the whole worker run. Receipts for the engine add `engine`,
   `model`, `model_selection` and `push_counts_before`/`push_counts_after`. See `docs/guides/acp-review-seat.md`.
+  Review fixes: staged sign-in copies are discarded and never written back, and
+  the worker owns and removes staging and supervises every helper tree on success,
+  error and timeout; the child gets the full operating contract through a real
+  `acp` host adapter with the same policy-hash check; evidence is private to the
+  attempt and bound to the attempt id, the exact diff digest and the review bytes
+  (an unwritable fresh evidence file fails the run); the permission approver parses
+  arguments per command and refuses combined output flags, symlinks, sandbox-only
+  paths, globs and working-directory requests; review text counts only from the
+  prompted session during its prompt and must end in an exact `VERDICT:` line; the
+  exact reviewed diff is delivered in the prompt and verified; seeded agent config
+  with metered authentication is refused; `CLAVAIN_ACP_BWRAP` and
+  `CLAVAIN_ACP_BB_BIN` are removed (PATH lookup, identities recorded) and a receipt
+  from any launcher other than the bundled one is ineligible for ordinary gates.
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.

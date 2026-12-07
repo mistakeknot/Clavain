@@ -1251,11 +1251,16 @@ Options:
                                           cloud-project or AI-credit variable in the
                                           environment refuses the run), push counts read
                                           through bb before and after. Needs BB_THREAD_ID,
-                                          bb and the launcher (CLAVAIN_ACP_LAUNCHER, default
-                                          scripts/confine-agy-review.sh); CLAVAIN_ACP_TIMEOUT
-                                          sets the deadline (default 1200 s). A missing
-                                          launcher, failed confinement probe, nonzero push
-                                          count or timeout writes no review receipt.
+                                          bb on PATH and the launcher (CLAVAIN_ACP_LAUNCHER,
+                                          a trusted operator seam, default
+                                          scripts/confine-agy-review.sh; a receipt from any other
+                                          launcher is ineligible for ordinary gates);
+                                          CLAVAIN_ACP_TIMEOUT sets the deadline (default
+                                          1200 s). Counted runs need the receipt flags: the
+                                          exact reviewed diff is placed in the prompt and bound
+                                          to the receipt digest. A missing launcher, failed
+                                          confinement probe, nonzero push count, timeout or
+                                          unwritable attempt evidence writes no review receipt.
   --timeout <SECONDS>            Positive Flere or BB worker deadline (default: 120)
   --via bb                      Governed role seat in an enrolled BB
                                   host; requires a clean source checkout and -o.
@@ -2147,6 +2152,67 @@ _dispatch_prepare_review_packet() {
   REVIEW_PACKET_MODE=true
 }
 
+# Exact reviewed range for the acp engine. The confined reviewer reads the
+# checkout read-only but has no git directory (a linked worktree keeps it
+# outside the mount), so its only evidence of the reviewed change would be the
+# current files. Compute the exact `git diff --binary BASE HEAD` here, on the
+# host, require its sha256 to equal the digest the receipt will carry
+# (RR_DIFF_SHA256, derived earlier from the same range), and put it in the
+# prompt between EXACT-DIFF markers the worker re-verifies before any model
+# runs. Refuses (no counted run) when the diff is empty, too large, not UTF-8,
+# holds a NUL byte or does not match the digest. Sets ACP_DIFF_SECTION.
+ACP_DIFF_MAX_BYTES=4194304
+_acp_diff_section() {
+  local f="" rc=0 head_line
+  ACP_DIFF_SECTION=""
+  if [[ ! "${RR_DIFF_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Error: acp engine: no reviewed-range digest; refusing a counted run without the exact diff" >&2
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  fi
+  f="$(mktemp "${TMPDIR:-/tmp}/dispatch-acp-diff.XXXXXX")" || return 1
+  if ! git -C "${WORKDIR:-.}" diff --no-ext-diff --no-textconv --no-renames --binary "$RR_BASE" "$RR_HEAD" > "$f" 2>/dev/null; then
+    rm -f -- "$f"
+    echo "Error: acp engine: git diff of the reviewed range failed; refusing a counted run" >&2
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  fi
+  python3 -I - "$f" "$RR_DIFF_SHA256" "$ACP_DIFF_MAX_BYTES" <<'PY' || rc=$?
+import hashlib, sys
+path, want, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+data = open(path, "rb").read()
+problem = None
+if not data:
+    problem = "the reviewed range has an empty diff"
+elif len(data) > limit:
+    problem = f"the reviewed diff is {len(data)} bytes, over the {limit}-byte limit for exact delivery"
+elif b"\0" in data:
+    problem = "the reviewed diff holds a NUL byte"
+elif hashlib.sha256(data).hexdigest() != want:
+    problem = "the reviewed diff does not match the receipt digest"
+else:
+    try:
+        data.decode("utf8")
+    except UnicodeDecodeError:
+        problem = "the reviewed diff is not valid UTF-8"
+if problem is None and not data.endswith(b"\n"):
+    problem = "the reviewed diff does not end in a newline"
+if problem:
+    print("Error: acp engine: " + problem + "; refusing a counted run", file=sys.stderr)
+    sys.exit(1)
+PY
+  if [[ "$rc" != 0 ]]; then
+    rm -f -- "$f"
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  fi
+  head_line="EXACT-DIFF-BEGIN repo=$RR_REPO pr=$RR_PR base=$RR_BASE head=$RR_HEAD sha256=$RR_DIFF_SHA256 bytes=$(wc -c < "$f" | tr -d ' ')"
+  # $(...; printf x) keeps the diff's own trailing newline exact.
+  ACP_DIFF_SECTION="$(printf 'Exact reviewed change (git diff --binary %s %s). It is the evidence for this review; the\ncheckout you can read is only the current files.\n%s\n' "$RR_BASE" "$RR_HEAD" "$head_line"; cat -- "$f"; printf 'EXACT-DIFF-END sha256=%s\n' "$RR_DIFF_SHA256"; printf x)"
+  ACP_DIFF_SECTION="${ACP_DIFF_SECTION%x}"
+  rm -f -- "$f"
+}
+
 # Walk a bare --tier's declared `fallbacks:` chain (config/routing.yaml
 # dispatch.tiers.<name>.fallbacks), retrying on the same observed failure
 # classes _dispatch_role_profile uses. Unlike --role, this reads the chain
@@ -3028,6 +3094,11 @@ if [[ "$ENGINE" == acp ]]; then
     _acp_refuse "the repository is read-only; -s $SANDBOX is refused"
   SANDBOX=read-only
   [[ -n "$OUTPUT" ]] || _acp_refuse "needs -o <file> for the retained review body"
+  # A counted run is bound to one reviewed range: the exact diff of that range
+  # is delivered to the reviewer in the prompt, and the receipt, the worker's
+  # evidence and the prompt all carry the same digest.
+  _review_receipt_requested ||
+    _acp_refuse "is the counted review seat and needs the receipt flags --repo --repo-id --pr --head --base"
   # A Google-lab reviewer never reviews Google-lab work, and an unidentifiable
   # producer cannot be shown to be a different lab.
   case "$(_review_receipt_lab "${PRODUCER_IDENTITY:-}")" in
@@ -3481,19 +3552,21 @@ $PROMPT"
         echo 'Error: governed execution requires an immutable policy hash from Intercore' >&2
         exit 1
       fi
+      reasoning_contract="$(python3 "$DISPATCH_SCRIPT_DIR/sync-agent-instructions.py" \
+        --source "$DISPATCH_SCRIPT_DIR/.." --host "$contract_host" --policy "$contract_policy" \
+        --expected-policy-hash "$contract_hash" --render)" || {
+          echo 'Error: cannot deliver the selected reasoning contract to the governed child' >&2
+          exit 1
+        }
+      task_body="$PROMPT"
       if [[ "$ENGINE" == acp ]]; then
-        # The operating contract has no renderer for this host: it addresses
-        # Claude/Codex/Kimi sessions (skills, memory, dispatch). The sealed
-        # review seat still gets the immutable decision below, the review
-        # preamble above and the format and verdict rules that follow.
-        reasoning_contract="Sealed first-pass cross-lab review (engine acp). The Clavain operating contract is not rendered for this host; the resolved decision and the review rules below govern."
-      else
-        reasoning_contract="$(python3 "$DISPATCH_SCRIPT_DIR/sync-agent-instructions.py" \
-          --source "$DISPATCH_SCRIPT_DIR/.." --host "$contract_host" --policy "$contract_policy" \
-          --expected-policy-hash "$contract_hash" --render)" || {
-            echo 'Error: cannot deliver the selected reasoning contract to the governed child' >&2
-            exit 1
-          }
+        # The reviewer's filesystem view has no git directory (a linked
+        # worktree keeps it outside the mount), so the exact reviewed range is
+        # delivered inside the prompt, verified against the receipt digest.
+        _acp_diff_section || exit 1
+        task_body="$PROMPT
+
+$ACP_DIFF_SECTION"
       fi
       PROMPT="$reasoning_contract
 
@@ -3502,7 +3575,7 @@ policy, classification, profile, review and handoff requirements:
 $RESOLVED_ROUTE_JSON
 
 Task:
-$PROMPT"
+$task_body"
       if [[ "$ROLE" == cross-lab-review ]]; then
         # UI lens (mk-kvwc9): when the diff touches UI files, add the ui-craft
         # standards before the format and verdict rules below, so the brief's
@@ -4194,8 +4267,15 @@ elif [[ "$ENGINE" == "claude" ]]; then
 elif [[ "$ENGINE" == "acp" ]]; then
   # The worker prints the review on stdout only when every acceptance check
   # passed (stdout is teed to OUTPUT), and writes its evidence next to OUTPUT.
+  # CLAVAIN_ACP_LAUNCHER is a trusted operator seam: whoever sets it chooses
+  # what confines the agent. Its path and hash go into the evidence, and a
+  # receipt from any launcher other than the bundled one is marked ineligible
+  # for ordinary gates. bb and bwrap are found on PATH only.
   ACP_LAUNCHER="${CLAVAIN_ACP_LAUNCHER:-$DISPATCH_SCRIPT_DIR/confine-agy-review.sh}"
-  ACP_EVIDENCE_FILE="${OUTPUT}.acp-evidence.json"
+  _prepare_role_audit || exit 4
+  # Evidence is private to this attempt: its name carries the attempt id, the
+  # worker creates it exclusively, and the receipt checks what is inside.
+  ACP_EVIDENCE_FILE="${OUTPUT}.${ATTEMPT_ID}.acp-evidence.json"
   ACP_PROJECT="$(cd "${WORKDIR:-.}" 2>/dev/null && pwd -P)" || {
     echo "Error: acp engine: -C must name an existing directory" >&2
     _dispatch_write_failure_class terminal_configuration
@@ -4203,6 +4283,7 @@ elif [[ "$ENGINE" == "acp" ]]; then
   }
   CMD=(python3 -I "$DISPATCH_SCRIPT_DIR/acp-review-worker.py" --launcher "$ACP_LAUNCHER"
     --project "$ACP_PROJECT" --model "$MODEL" --evidence "$ACP_EVIDENCE_FILE"
+    --attempt-id "$ATTEMPT_ID" --diff-sha256 "$RR_DIFF_SHA256"
     --timeout "${CLAVAIN_ACP_TIMEOUT:-1200}")
 else
   # Build codex exec command
