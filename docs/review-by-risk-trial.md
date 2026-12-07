@@ -25,7 +25,7 @@ Full review applies outside the original trial window ending December 8,
 
 Packaged PR receipts include the complete Git path list and mode risk. Freeze
 the first passing head and send it to the registrar once its other gates pass.
-File non-blocking findings as follow-up beads. Instruction PRs go to mk for
+File non-blocking findings as follow-up beads. Instruction PRs go to the repository owner for
 merge. The receipt and handoff rules apply after the trial.
 
 ## Roll back

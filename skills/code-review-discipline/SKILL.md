@@ -70,7 +70,7 @@ During the configured two-week window, classify the bound change with
 For PRs, retain a complete path list in the packaged receipt and freeze a
 passing exact head. File non-blocking findings as follow-up beads and send the
 passing head to the registrar when the applicable checks pass. The registrar
-routes instruction PRs to mk for merge. This applies after the trial too.
+routes instruction PRs to the repository owner for merge. This applies after the trial too.
 Frontier floors and reviewer independence apply whenever review runs.
 
 If the trial refuses another round, escalate to the review authority and record the decision. After approval, CLAVAIN_REVIEW_POLICY=off restores the baseline for one dispatch; the cumulative failure cap and signed decision requirements still apply. The refusal writes the private round-limit summary.
