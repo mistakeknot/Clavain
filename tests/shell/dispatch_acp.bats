@@ -1018,6 +1018,7 @@ PY
 
 @test "acp receipt: runtime pins alone are diagnostic; a recorded fixture network ruling enables eligibility" {
     good_evidence > "$T/ev.json"
+    [ -s "$T/ev.json" ]
     export CLAVAIN_ACP_RUNTIME_PINS="$T/pins.json"
     python3 - "$T/ev.json" "$T/pins.json" "$FIX/acp-fake-agent.py" "$T/bin/bb" "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh" <<'PY'
 import hashlib,json,pathlib,sys
