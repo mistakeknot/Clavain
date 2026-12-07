@@ -59,7 +59,7 @@ A review loop gets at most three fix rounds. Number the reviews per change, star
 ### Review by risk (trial)
 
 During the configured two-week window, classify the bound change with
-`git diff --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z BASE HEAD | python3 scripts/review_policy.py decide --raw`.
+`git diff --no-relative --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z BASE HEAD | python3 scripts/review_policy.py decide --raw`.
 
 - **skip** applies to named documentation under the review-by-risk approval.
 - **one-round** applies outside the protected deny-list. A second round requires

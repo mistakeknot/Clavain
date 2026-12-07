@@ -41,6 +41,7 @@ def test_shipped_policy_is_a_two_week_window():
     (["styles/theme.css"], "routine"),
     (["README.md", "styles/theme.css"], "routine"),
     (["src/renderer.ts", "src/geometry.go", "art/player.png"], "routine"),
+    (["src/payload.ts", "src/index.mjs"], "routine"),
 ])
 def test_classes(paths, klass):
     assert act(paths)["class"] == klass
@@ -69,6 +70,10 @@ def test_keep_list_wins_over_every_skip_class(path):
     "services/payments.py", "db/save_format.rs", "frontend/package-lock.json", ".gitmodules",
     ".envrc", "library/vendor/examples.py", "generated/query.go", "web/vite.config.ts",
     "samples/go.sum", "tooling/pyproject.toml", "docs/policies/hold.md",
+    "src/pay.ts", "src/charge.py", "src/billing-ledger.ts", "src/wallet.ts",
+    "src/middleware.ts", "src/security.ts", "src/rbac.ts", "src/acl.py",
+    "src/key_store.py", "CODEOWNERS", "infra/main.tf", "infra/env.tfvars",
+    "docker/Dockerfile.prod", "project/Rakefile", "project/CMakeLists.txt", "build.mjs",
 ])
 def test_protected_paths_keep_full_review(path):
     for kw in ({}, {"prototype": True}):

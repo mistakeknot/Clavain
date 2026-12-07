@@ -41,7 +41,8 @@ KEEP_RE = re.compile("|".join([
     r"(^|/)hooks?/", r"(^|/)hooks\.json$",                          # hooks
     r"settings[^/]*\.(json|ya?ml|toml)$", r"(^|/)permissions?[^/]*\.",
     r"(^|/)\.github/workflows/",                                    # CI workflows
-    r"(^|/)(Makefile|Dockerfile)$", r"(^|/)(ci|\.ci)/",
+    r"(^|/)(Makefile|Rakefile|CMakeLists\.txt|Dockerfile(\.[^/]+)?)$", r"(^|/)(ci|\.ci)/",
+    r"\.(dockerfile|tf|tfvars)$", r"(^|/)build\.(mjs|cjs)$",
     r"(^|/)(install|release|publish|deploy|bump|sign)[^/]*\.(sh|py|ts|js|ya?ml)$",
     r"(^|/)(scripts|bin)/[^/]*(release|publish|install|deploy|sign)[^/]*$",
     r"(^|/)plugin\.json$", r"(^|/)marketplace[^/]*\.json$",         # releases and publishes
@@ -59,11 +60,14 @@ KEEP_RE = re.compile("|".join([
     r"(^|/)saves?(/|[-_.])", r"save[-_]?(format|schema|game|data|file)", r"serializ",
     r"(^|/)(auth|oauth|authn|authz|login|signin|sign-in|session)[^/]*",  # sign-ins
     r"credential", r"secret", r"token", r"keychain", r"\.pem$", r"\.key$",
+    r"middleware|security|key[-_]?(store|ring)", r"(^|/)CODEOWNERS$",
+    r"(^|[/_.-])(acl|rbac)([/_.-]|$)",
     r"(^|/)scripts/(lib-|clavain_selector/|clavain-select|authz|capacity|pool|provider|burn|codex-|clodex|bb-|check-instruction|sync-|startup|native-readiness|token|verify-config|gates/)",  # service budgets, approvals, fleet and instruction sync
     r"(^|/)\.[^/]+/", r"(^|/)bin/", r"(^|/)server/", r"(^|/)systemd/", r"\.(service|timer|socket|plist)$",  # hidden config dirs, executables, services
     r"sudoers", r"cron", r"(^|/)[^/]*ssh", r"converge", r"allow", r"denylist", r"autoMode",       # permission and host-control writers
     r"jev", r"egress", r"fleet", r"approv", r"entitle", r"selector",
     r"billing", r"payment", r"stripe", r"invoice", r"checkout", r"spend", r"quota", r"budget",
+    r"(^|[/_.-])(pay|charge|wallet|ledger)([/_.-]|$)",
     r"(^|/)\.[^/]+$",                                              # hidden metadata
     r"(^|/)(scripts|tools|vendor|generated|node_modules)/",
     r"(^|/)cmd/clavain-cli/", r"(^|/)(prompts|skills)/",

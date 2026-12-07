@@ -122,13 +122,15 @@ _review_receipt_derive() {
   RR_MERGE_TREE="${mt%%$'\n'*}"
   [[ "$mt_rc" == 0 && "$RR_MERGE_TREE" =~ ^[0-9a-f]{40}$ ]] || {
     echo "Error: head does not merge cleanly onto base; no expected merge tree" >&2; return 1; }
-  RR_DIFF_STAT="$("${g[@]}" diff --no-ext-diff --no-textconv --no-renames --shortstat "$RR_BASE" "$RR_HEAD" 2>/dev/null)" || {
+  # A PR receipt covers the whole repository, even from a subdirectory.
+  local diff=("${g[@]}" diff --no-relative --no-ext-diff --no-textconv --no-renames)
+  RR_DIFF_STAT="$("${diff[@]}" --shortstat "$RR_BASE" "$RR_HEAD" 2>/dev/null)" || {
     echo "Error: git diff --shortstat failed" >&2; return 1; }
   RR_DIFF_STAT="${RR_DIFF_STAT#"${RR_DIFF_STAT%%[![:space:]]*}"}"
   # sha256 of the raw diff bytes, with no shell capture in between. Both stages
   # must succeed, or a failed diff would attest the empty-stream digest.
   local dsum
-  dsum="$("${g[@]}" diff --no-ext-diff --no-textconv --no-renames --binary "$RR_BASE" "$RR_HEAD" 2>/dev/null | sha256sum; printf ' %s' "${PIPESTATUS[0]}")"
+  dsum="$("${diff[@]}" --binary "$RR_BASE" "$RR_HEAD" 2>/dev/null | sha256sum; printf ' %s' "${PIPESTATUS[0]}")"
   [[ "${dsum##* }" == 0 ]] || { echo "Error: git diff failed; no diff hash" >&2; return 1; }
   RR_DIFF_SHA256="${dsum%% *}"
   [[ "$RR_DIFF_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -136,7 +138,7 @@ _review_receipt_derive() {
   # or copy cannot hide an old protected pathname behind a new pathname.
   local pj
   pj="$(set -o pipefail
-    "${g[@]}" diff --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z "$RR_BASE" "$RR_HEAD" \
+    "${diff[@]}" --ignore-submodules=none --raw -z "$RR_BASE" "$RR_HEAD" \
       | python3 "$_rr_lib_dir/review_policy.py" paths)" || {
     echo "Error: cannot derive review paths from the bound diff" >&2; return 1; }
   RR_CHANGED_PATHS_JSON="$pj"

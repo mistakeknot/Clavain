@@ -4104,8 +4104,8 @@ elif [[ "$ENGINE" == "claude" ]]; then
     # Capture command evidence before launch; the restricted seat has no Bash.
     if [[ -n "${RR_BASE:-}" && -n "${RR_HEAD:-}" ]]; then
       # Receipt reviews cover a committed range, not the working tree.
-      git -C "${WORKDIR:-.}" diff "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diff.txt"
-      git -C "${WORKDIR:-.}" diff --stat "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diffstat.txt"
+      git -C "${WORKDIR:-.}" diff --no-relative "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diff.txt"
+      git -C "${WORKDIR:-.}" diff --no-relative --stat "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diffstat.txt"
     else
       git -C "${WORKDIR:-.}" diff HEAD > "$POOL_SEAT_DIR/diff.txt"
       git -C "${WORKDIR:-.}" diff HEAD --stat > "$POOL_SEAT_DIR/diffstat.txt"

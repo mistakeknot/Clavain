@@ -52,7 +52,7 @@ Merges in the final week lack seven follow-up days at the first report. They sta
 after the last day with the same `--since` and `--until`, plus
 `--tokens-from trial.json --out trial-final.json`, to retain the original token share.
 
-Run `git diff --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z BASE HEAD | python3 scripts/review_policy.py decide --raw`. The helper reads the raw diff, because a rename hides its old path
+Run `git diff --no-relative --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z BASE HEAD | python3 scripts/review_policy.py decide --raw`. The helper reads the raw diff, because a rename hides its old path
 (a protected file renamed to a `.md` name would otherwise look like a doc). A path it cannot trust
 (backslash, absolute, `.` or `..` segment, control character) is keep-list. An incomplete or invalid
 `review_policy` block means no trial: full review. The trial date can only come from the clock, read in

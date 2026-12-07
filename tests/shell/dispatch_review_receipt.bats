@@ -166,6 +166,24 @@ _P2S='### [P2] [style] naming (a.py:1)\nx\n\n### P2 another naming issue\nx\n\n'
     [ "$RR_HEAD_TREE" = "$(git -C "$R" rev-parse "$HEAD_SHA^{tree}")" ]
 }
 
+@test "prepare keeps repository-wide evidence from a subdirectory with diff.relative enabled" {
+    mkdir -p "$R/scripts" "$R/sub"
+    printf 'review gate\n' > "$R/scripts/review-extra.py"
+    printf 'ordinary change\n' > "$R/sub/a.txt"
+    git -C "$R" add scripts/review-extra.py sub/a.txt
+    git -C "$R" commit -qm "Change two directories"
+    RR_HEAD="$(git -C "$R" rev-parse HEAD)"
+
+    _review_receipt_prepare "$R"
+    local root_hash="$RR_DIFF_SHA256" root_stat="$RR_DIFF_STAT"
+
+    git -C "$R" config diff.relative true
+    _review_receipt_prepare "$R/sub"
+    [ "$(jq -c '.paths' <<<"$RR_CHANGED_PATHS_JSON")" = '["b","scripts/review-extra.py","sub/a.txt"]' ]
+    [ "$RR_DIFF_SHA256" = "$root_hash" ]
+    [ "$RR_DIFF_STAT" = "$root_stat" ]
+}
+
 @test "prepare rejects a missing flag, a short sha and an unknown commit" {
     RR_PR=""; run _review_receipt_prepare "$R"; [ "$status" -ne 0 ]
     RR_PR=7; RR_HEAD="${HEAD_SHA:0:12}"; run _review_receipt_prepare "$R"; [ "$status" -ne 0 ]
