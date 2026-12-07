@@ -352,6 +352,12 @@ _build_dispatch_run_receipt() {
       plan-review|validation) review_verdict_class="$(verdict_final_class "$OUTPUT")" ;;
     esac
   fi
+  if [[ "${ENGINE:-}" == acp ]]; then
+    review_verdict_class=""
+    if [[ "$exit_code" == 0 && "${ACP_VALIDATED_ELIGIBLE:-false}" == true ]]; then
+      review_verdict_class="${ACP_VALIDATED_VERDICT:-}"
+    fi
+  fi
   ended_ts="$(date +%s)"
   if [[ -n "${CLAVAIN_DECISION_CONTEXT:-}" && -f "$CLAVAIN_DECISION_CONTEXT" ]]; then
     ctx_hash="$(sha256sum "$CLAVAIN_DECISION_CONTEXT" 2>/dev/null | awk '{print $1}')"
@@ -389,6 +395,7 @@ _build_dispatch_run_receipt() {
       --arg dispatch "${DISPATCH_ID:-}" --arg attempt "${ATTEMPT_ID:-}" \
       --arg tin "$tokens_in" --arg tout "$tokens_out" --arg outcome "$outcome" \
       --arg verdict_class "$review_verdict_class" \
+      --argjson acp_eligible "${ACP_VALIDATED_ELIGIBLE:-false}" \
       --argjson rc "$exit_code" --argjson s "${STARTED_TS:-$ended_ts}" --argjson e "$ended_ts" '
       def nn: if . == "" then null else . end;
       {schema_version: 1, kind: "dispatch-run-receipt",
@@ -400,6 +407,7 @@ _build_dispatch_run_receipt() {
        started_at: ($s|todate), ended_at: ($e|todate), exit_code: $rc, outcome: $outcome,
        tokens_in: (if $tin == "" then null else ($tin|tonumber) end),
        tokens_out: (if $tout == "" then null else ($tout|tonumber) end)}
+      + (if $backend == "acp" then {gate_review_eligible: ($acp_eligible and $rc == 0)} else {} end)
       + (if $verdict_class != "" then {verdict_class:$verdict_class} else {} end)
       + (if ($head | test("^[0-9a-f]{40}$")) then {head_sha:$head} else {} end)
       + $observed

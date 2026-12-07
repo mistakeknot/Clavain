@@ -52,7 +52,9 @@ done
 [[ -n "$WS" && -d "$WS" ]] || { echo "confine-agy-review: --workspace must be an existing directory" >&2; exit 64; }
 WS="$(cd "$WS" && pwd -P)"
 
-AGY="${CLAVAIN_ACP_AGY:-$(command -v agy || true)}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PINNED_AGY="$(python3 -I "$HERE/acp-review-worker.py" --runtime-path agy)"
+AGY="${CLAVAIN_ACP_AGY:-${PINNED_AGY:-$(command -v agy || true)}}"
 [[ -n "$AGY" && -x "$AGY" ]] || { echo "confine-agy-review: agy not found" >&2; exit 69; }
 REAL="${CLAVAIN_ACP_AGY_HOME:-${HOME:?}/.gemini}"
 A="$REAL/antigravity-cli"
@@ -85,13 +87,32 @@ trap 'exit 129' HUP
 
 H="$SB/home"
 mkdir -p "$H/.gemini/antigravity-cli" "$H/.gemini/config" "$H/.local/bin" "$SB/tmp"
-for f in antigravity-oauth-token settings.json installation_id jetski_state.pbtxt; do
-  [[ -e "$A/$f" ]] && cp -p "$A/$f" "$H/.gemini/antigravity-cli/$f"
-done
-[[ ! -d "$A/builtin" ]] || cp -a "$A/builtin" "$H/.gemini/antigravity-cli/builtin"
+[[ -f "$A/antigravity-oauth-token" && ! -L "$A/antigravity-oauth-token" && -s "$A/antigravity-oauth-token" ]] || {
+  echo 'confine-agy-review: subscription credential missing' >&2; exit 72;
+}
+if ! guard_out="$(python3 -I "$HERE/acp-review-worker.py" --check-config "$(dirname "$REAL")" 2>&1)"; then
+  [[ "$PROBE" != true ]] || echo 'CONFINE-PROBE: FAIL metered authentication setting in source configuration'
+  echo "confine-agy-review: $guard_out" >&2
+  exit 72
+fi
+# Validate the source settings without staging other config or builtin assets.
+# Unknown auth modes are refused, not interpreted as subscription credentials.
+SUBSCRIPTION_MODES='oauth-personal'
+python3 -I - "$A/settings.json" "$SUBSCRIPTION_MODES" "$H/.gemini/antigravity-cli/settings.json" <<'AUTH'
+import json, sys
+try:
+    settings = json.load(open(sys.argv[1]))
+    mode = settings.get('security', {}).get('auth', {}).get('selectedType')
+    if mode not in sys.argv[2].split(','):
+        raise ValueError('unsupported subscription mode')
+    with open(sys.argv[3], 'w') as staged:
+        json.dump({'security': {'auth': {'selectedType': mode}}}, staged)
+except (OSError, ValueError, TypeError, AttributeError):
+    print('confine-agy-review: supported subscription-only auth mode required', file=sys.stderr)
+    sys.exit(72)
+AUTH
+cp -p "$A/antigravity-oauth-token" "$H/.gemini/antigravity-cli/antigravity-oauth-token"
 for d in log brain conversations cache crashes mcp; do mkdir -p "$H/.gemini/antigravity-cli/$d"; done
-[[ ! -d "$REAL/config" ]] || cp -a "$REAL/config/." "$H/.gemini/config/"
-[[ ! -e "$REAL/installation_id" ]] || cp -p "$REAL/installation_id" "$H/.gemini/installation_id"
 cp -p "$AGY" "$H/.local/bin/agy"
 
 # The staged copy is what the agent will read: refuse a metered authentication
@@ -102,7 +123,8 @@ if ! guard_out="$(python3 -I "$HERE/acp-review-worker.py" --check-config "$H" 2>
   exit 72
 fi
 
-BWRAP="$(command -v bwrap || true)"
+PINNED_BWRAP="$(python3 -I "$HERE/acp-review-worker.py" --runtime-path bwrap)"
+BWRAP="${PINNED_BWRAP:-$(command -v bwrap || true)}"
 [[ -n "$BWRAP" && -x "$BWRAP" ]] || { echo "confine-agy-review: bwrap not found" >&2; exit 69; }
 BWRAP="$(readlink -f "$BWRAP")"
 
@@ -131,6 +153,7 @@ args=(
   --setenv SSH_CONNECTION "127.0.0.1 0 127.0.0.1 22"
 )
 
+runtime_info="CONFINE-INFO: bwrap=$BWRAP bwrap_sha256=$(sha256sum "$BWRAP" | cut -d' ' -f1) agy=$(readlink -f "$AGY") agy_sha256=$(sha256sum "$H/.local/bin/agy" | cut -d' ' -f1)"
 if [[ "$PROBE" == true ]]; then
   # Checks run inside the sandbox. Each prints a reason and exits 1 on failure.
   # shellcheck disable=SC2016  # the script text is meant for the inner shell
@@ -155,10 +178,10 @@ if [[ "$PROBE" == true ]]; then
     echo "CONFINE-PROBE: PASS"
   '
   # Binaries in use, for the caller's evidence (a report, not a proof).
-  echo "CONFINE-INFO: bwrap=$BWRAP bwrap_sha256=$(sha256sum "$BWRAP" | cut -d' ' -f1)" \
-    "agy=$(readlink -f "$AGY") agy_sha256=$(sha256sum "$AGY" | cut -d' ' -f1)"
+  echo "$runtime_info"
   # Not exec: the trap above must run after the sandbox exits.
   "$BWRAP" "${args[@]}" /bin/bash -c "$probe" probe "$WS"
 else
+  echo "$runtime_info" >&2
   "$BWRAP" "${args[@]}" "$SBHOME/.local/bin/agy" "$@"
 fi

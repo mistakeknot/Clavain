@@ -198,7 +198,7 @@ class RequestScopeTests(unittest.TestCase):
     OPTIONS = [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]
 
     def outcome(self, raw=None, **tool):
-        params = {"toolCall": dict({"rawInput": dict({"command": "ls"}, **(raw or {}))}, **tool), "options": self.OPTIONS}
+        params = {"toolCall": dict({"kind":"execute", "rawInput": dict({"command": "ls"}, **(raw or {}))}, **tool), "options": self.OPTIONS}
         result, allowed, reason = worker.permission_outcome(params, PROJECT)
         return result["outcome"].get("optionId"), allowed, reason
 
@@ -226,7 +226,7 @@ class PermissionOutcomeTests(unittest.TestCase):
                {"optionId": "no", "kind": "reject_once"}]
 
     def params(self, **raw):
-        return {"toolCall": {"rawInput": raw}, "options": self.OPTIONS}
+        return {"toolCall": {"kind":"execute", "rawInput": raw}, "options": self.OPTIONS}
 
     def selected(self, result):
         return result["outcome"].get("optionId")
@@ -255,11 +255,11 @@ class PermissionOutcomeTests(unittest.TestCase):
             self.assertEqual(reason, "non-command")
 
     def test_without_a_matching_option_the_request_is_cancelled(self):
-        only_always = {"toolCall": {"rawInput": {"command": "ls"}}, "options": [{"optionId": "a", "kind": "allow_always"}]}
+        only_always = {"toolCall": {"kind":"execute", "rawInput": {"command": "ls"}}, "options": [{"optionId": "a", "kind": "allow_always"}]}
         result, allowed, _ = worker.permission_outcome(only_always, PROJECT)
         self.assertFalse(allowed)
         self.assertEqual(result, {"outcome": {"outcome": "cancelled"}})
-        no_options = {"toolCall": {"rawInput": {"command": "rm x"}}}
+        no_options = {"toolCall": {"kind":"execute", "rawInput": {"command": "rm x"}}}
         self.assertEqual(worker.permission_outcome(no_options, PROJECT)[0], {"outcome": {"outcome": "cancelled"}})
 
 

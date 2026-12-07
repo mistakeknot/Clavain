@@ -8,6 +8,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     load test_helper
+    export CLAVAIN_ROUTING_POLICY="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)/config/routing.yaml"
     DISPATCH="$BATS_TEST_DIRNAME/../../scripts/dispatch.sh"
     FIX="$BATS_TEST_DIRNAME/fixtures"
     T="$(mktemp -d)"
@@ -22,7 +23,7 @@ setup() {
     # The routing-decision store is not under test; a stub ic accepts the records.
     printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"; chmod +x "$T/bin/ic"
     export PATH="$T/bin:$PATH"
-    RECEIPT="$T/reviews/o__r/7-$HEAD_SHA.json"
+    RECEIPT="$T/reviews/o__r/diagnostic/7-$HEAD_SHA.json"
 
     # fake bb: `push-notifications counts --thread T --json`; call N prints $T/counts.N
     cat > "$T/bin/bb" <<EOF
@@ -113,7 +114,9 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
 @test "acp: the launcher gets the repository, a probe first, then the telemetry-off ACP server" {
     run_seat claude-opus-5-5
     [ "$status" -eq 0 ]
-    real="$(cd "$R" && pwd -P)"
+    real="$(cut -d' ' -f1 "$T/log/launcher-calls" | head -1)"
+    [[ "$real" == */dispatch-acp-tree.* ]]
+    [ "$real" != "$(cd "$R" && pwd -P)" ]
     run cat "$T/log/launcher-calls"
     [ "${lines[0]}" = "$real | --probe" ]
     [ "${lines[1]}" = "$real | -- acp --disable-telemetry" ]
@@ -344,15 +347,15 @@ good_evidence() {
     ! _review_receipt_gate_eligible "$RECEIPT"
 }
 
-@test "acp receipt: the bundled launcher (same real path and sha256) yields an eligible receipt" {
+@test "acp receipt: a bundled launcher without recognized runtimes remains diagnostic" {
     bundled="$(readlink -f "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh")"
     good_evidence | jq --arg p "$bundled" --arg s "$(sha256sum < "$bundled" | awk '{print $1}')" \
       '.launcher = {path:$p,sha256:$s,bundled:true}' > "$T/ev.json"
     run write_acp_receipt
     [ "$status" -eq 0 ]
-    jq -e '.acp_launcher.bundled == true and (has("gate_review_eligible") | not)' "$RECEIPT"
+    jq -e '.acp_launcher.bundled == true and .gate_review_eligible == false' "$RECEIPT"
     source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
-    _review_receipt_gate_eligible "$RECEIPT"
+    ! _review_receipt_gate_eligible "$RECEIPT"
     # evidence that merely CLAIMS bundled with a different hash is not believed
     rm -rf "$T/reviews"
     good_evidence | jq --arg p "$bundled" '.launcher = {path:$p,sha256:("0"*64),bundled:true}' > "$T/ev.json"
@@ -455,8 +458,8 @@ good_evidence() {
     [ "$status" -eq 0 ]
     EVIDENCE_PATH="$T/evB.json" ATTEMPT_UNDER_TEST=att-B REVIEW_PATH="$T/revB.md" run write_acp_receipt
     [ "$status" -eq 0 ]
-    [ "$(jq -r .acp_attempt_id "$T/reviews/o__r/7-$HEAD_SHA.json")" = att-A ]
-    [ "$(jq -r .acp_attempt_id "$T/reviews/o__r/7-$HEAD_SHA.2.json")" = att-B ]
+    [ "$(jq -r .acp_attempt_id "$T/reviews/o__r/diagnostic/7-$HEAD_SHA.json")" = att-A ]
+    [ "$(jq -r .acp_attempt_id "$T/reviews/o__r/diagnostic/7-$HEAD_SHA.2.json")" = att-B ]
 }
 
 @test "acp receipt: for this engine only the exact final verdict line is accepted" {
@@ -495,8 +498,8 @@ good_evidence() {
     _review_receipt_prepare "$R"
     run _review_receipt_write "$T/rev.md" 0
     [ "$status" -eq 0 ]
-    jq -e 'has("engine") | not' "$RECEIPT"
-    jq -e 'has("push_counts_before") | not' "$RECEIPT"
+    jq -e 'has("engine") | not' "$T/reviews/o__r/7-$HEAD_SHA.json"
+    jq -e 'has("push_counts_before") | not' "$T/reviews/o__r/7-$HEAD_SHA.json"
 }
 
 # ---- 3. subscription only ----
@@ -618,8 +621,12 @@ good_evidence() {
 
 @test "acp: combined flags, links, sandbox-only paths, globs and cwd requests are refused over the wire" {
     ln -s /etc/passwd "$R/abs-link"
+    git -C "$R" add abs-link
+    git -C "$R" commit -qm fixture-link
+    HEAD_SHA="$(git -C "$R" rev-parse HEAD)"
+    RECEIPT="$T/reviews/o__r/diagnostic/7-$HEAD_SHA.json"
     export CLAVAIN_ACP_FAKE_MODE=perm-probe
-    CLAVAIN_ACP_FAKE_COMMANDS='["sort -u a.txt","sort -uo out a.txt","cat abs-link","cat /tmp/x","ls /home","cat *","grep -R x .",{"command":"ls","cwd":"/tmp"},{"command":"ls","cwd":"'"$(cd "$R" && pwd -P)"'"},{"command":"ls","env":{"X":"1"}}]' \
+    CLAVAIN_ACP_FAKE_COMMANDS='["sort -u a.txt","sort -uo out a.txt","cat abs-link","cat /tmp/x","ls /home","cat *","grep -R x .",{"command":"ls","cwd":"/tmp"},{"command":"ls","cwd":"__SESSION_CWD__"},{"command":"ls","env":{"X":"1"}}]' \
         run_seat claude-opus-5-5
     rm -f "$R/abs-link"
     [ "$status" -eq 0 ]
@@ -640,10 +647,13 @@ bwrap_usable() {
               --proc /proc --dev /dev /usr/bin/true >/dev/null 2>&1
 }
 signed_in_home() {
-    mkdir -p "$T/home/.gemini/antigravity-cli" "$T/home/.ssh" "$T/tmpd"
+    mkdir -p "$T/home/.gemini/antigravity-cli"
+    printf '%s' fixture-subscription-token > "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
+    mkdir -p "$T/home/.ssh" "$T/tmpd"
+    printf '%s' '{"security":{"auth":{"selectedType":"oauth-personal"}}}' > "$T/home/.gemini/antigravity-cli/settings.json"
     echo secret > "$T/home/.ssh/marker"
     echo real-token > "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
-    echo '{"theme":"dark","telemetry":false}' > "$T/home/.gemini/antigravity-cli/settings.json"
+    echo '{"security":{"auth":{"selectedType":"oauth-personal"}}}' > "$T/home/.gemini/antigravity-cli/settings.json"
     export HOME="$T/home" CLAVAIN_ACP_AGY="$FIX/acp-confined-agent.py" CLAVAIN_ACP_AGY_HOME="$T/home/.gemini" TMPDIR="$T/tmpd"
     unset CLAVAIN_ACP_LAUNCHER
 }
@@ -663,13 +673,13 @@ signed_in_home() {
     [ "$(cat "$T/home/.gemini/antigravity-cli/antigravity-oauth-token")" = real-token ]
     [ "$(cat "$T/home/.ssh/marker")" = secret ]
     # all staged credentials are gone, from the probe and from the session
-    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 \( -name 'clavain-acp-*' -o -name 'dispatch-acp-*' \))" ]
-    # real confinement ran, so this evidence is ordinary: bundled launcher recorded and eligible
+    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 \( -name 'clavain-acp-*' -o -name 'dispatch-acp-tree.*' \))" ]
+    # Real mount confinement ran; stand-in agent and counter remain diagnostic.
     [ -f "$RECEIPT" ]
-    jq -e '.acp_launcher.bundled == true and (has("gate_review_eligible") | not)
+    jq -e '.acp_launcher.bundled == true and .gate_review_eligible == false
       and .acp_confinement_binaries.bwrap != null' "$RECEIPT"
     source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
-    _review_receipt_gate_eligible "$RECEIPT"
+    ! _review_receipt_gate_eligible "$RECEIPT"
 }
 
 @test "acp: the bundled launcher refuses agy without --disable-telemetry and its probe fails on a writable repository" {
@@ -734,7 +744,7 @@ WRAPPER
     [ ! -s "$T/out.md" ]
     [[ "$output$stderr" != *sk-secret-1234* ]]
     [ "$(jq -r .failure_class "$(evidence_file)")" = confinement_probe_failed ]
-    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 \( -name 'clavain-acp-*' -o -name 'dispatch-acp-*' \))" ]
+    [ -z "$(find "$T/tmpd" -mindepth 1 -maxdepth 1 \( -name 'clavain-acp-*' -o -name 'dispatch-acp-tree.*' \))" ]
 }
 
 @test "acp: the launcher takes only an empty caller-owned staging directory and removes it on exit, with no writeback" {
@@ -755,7 +765,7 @@ WRAPPER
     [ "$status" -eq 72 ]
     [ ! -e "$T/stage-ok" ]
     # the launcher script has no path that writes a token back to the sign-in directory
-    ! grep -nE 'cp .*(\$A|\$REAL)/antigravity-oauth-token|cmp ' "$L"
+    ! grep -nE 'cp .* "(\$A|\$REAL)/antigravity-oauth-token"$|cmp ' "$L"
 }
 
 @test "acp: a probe that hangs after staging credentials leaves no token copy and no descendant" {
@@ -913,4 +923,55 @@ PY
     [[ "$output" == *"CLAVAIN_ACP_LAUNCHER"* ]]
     run bash "$DISPATCH" --to nonsense "p"
     [[ "$output" == *"must be codex, kimi, claude, flere, acp, claude-code or auto"* ]]
+}
+
+@test "acp: replacing public output after evidence hashing cannot change snapshot verdict" {
+    good_evidence > "$T/ev.json"
+    source "$BATS_TEST_DIRNAME/../../scripts/lib-review-receipt.sh"
+    RR_REPO=o/r RR_REPO_ID=R_abc123 RR_PR=7 RR_HEAD="$HEAD_SHA" RR_BASE="$BASE"
+    PRODUCER_IDENTITY=claude-opus-5-5 MODEL=gemini-4-neon ENGINE=acp ACP_EVIDENCE_FILE="$T/ev.json"
+    ATTEMPT_ID=att-1 RESOLVED_ROUTE_JSON="{\"policy_hash\":\"$HASH\"}" CAPACITY_SUBSTITUTE_JSON=""
+    _review_receipt_prepare "$R"
+    eval "$(declare -f _review_receipt_acp_evidence | sed '1s/_review_receipt_acp_evidence/_saved_evidence/')"
+    _review_receipt_acp_evidence() {
+        local result
+        result="$(_saved_evidence "$@")" || return 1
+        printf 'Second writer\n\nVERDICT: FAIL\n' > "$T/rev.md"
+        printf '%s\n' "$result"
+    }
+    _review_receipt_write "$T/rev.md" 0
+    jq -e '.verdict == "PASS"' "$RECEIPT"
+    [ "$(cat "$T/rev.md")" = "$(printf '%s' "$REVIEW_TEXT")" ]
+    [ "$(jq -r .acp_review_sha256 "$RECEIPT")" = "$(sha256sum < "$T/rev.md" | cut -d' ' -f1)" ]
+}
+
+@test "acp: custom FAIL and invalid evidence never enter ordinary run budget" {
+    CLAVAIN_ACP_FAKE_VERDICT=FAIL run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    jq -e 'select(.kind == "dispatch-run-receipt") | .gate_review_eligible == false and (.verdict_class // "") != "FAIL"' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    [ ! -e "$T/reviews/o__r/7-$HEAD_SHA.json" ]
+    rm -f "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    CLAVAIN_ACP_FAKE_MODELS=set-error run_seat claude-opus-5-5
+    [ "$status" -ne 0 ]
+    jq -e 'select(.kind == "dispatch-run-receipt") | .gate_review_eligible == false and (.verdict_class // "") != "FAIL"' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "acp: absent subscription credential and unknown auth mode refuse before agent launch" {
+    signed_in_home
+    rm "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
+    run --separate-stderr "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh" --workspace "$R" --probe
+    [ "$status" -eq 72 ]
+    [[ "$stderr" == *"subscription credential missing"* ]]
+    printf '%s' fixture-token > "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
+    printf '%s' '{"security":{"auth":{"selectedType":"unknown"}}}' > "$T/home/.gemini/antigravity-cli/settings.json"
+    run --separate-stderr "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh" --workspace "$R" --probe
+    [ "$status" -eq 72 ]
+    [[ "$stderr" == *"supported subscription-only auth mode required"* ]]
+}
+
+@test "acp: failure to publish output cannot leave a counted receipt" {
+    good_evidence > "$T/ev.json"
+    ACP_PUBLIC_OUTPUT="$T/nonexistent/out.md" run write_acp_receipt
+    [ "$status" -ne 0 ]
+    no_receipt
 }

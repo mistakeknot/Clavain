@@ -63,7 +63,7 @@ for line in sys.stdin:
             "currentModelId": "other", "availableModels": [{"modelId": "other"}, {"modelId": "gemini-4-neon"}]}}})
     elif method == "session/set_model":
         ok = msg["params"] == {"sessionId": "s", "modelId": "gemini-4-neon"}
-        send({"jsonrpc": "2.0", "id": rid, "result": {}} if ok
+        send({"jsonrpc": "2.0", "id": rid, "result": {"currentModelId":"gemini-4-neon"}} if ok
              else {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "bad model"}})
     elif method == "session/prompt":
         text = "Confinement: " + ",".join(probe(cwd)) + "\n\nVERDICT: PASS\n"

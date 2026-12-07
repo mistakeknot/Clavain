@@ -216,3 +216,15 @@ def test_no_ids_count_individual_receipts_and_summary_write_error_is_closed(tmp_
     (tmp_path / "reviews").mkdir()
     (tmp_path / "reviews" / "round-limits").write_text("dummy obstruction")
     assert invoke(tmp_path, rows).returncode == 26
+
+@pytest.mark.parametrize('extra', [
+    {'gate_review_eligible': False, 'exit_code': 0},
+    {'gate_review_eligible': False, 'exit_code': 74},
+    {'exit_code': 1},
+])
+def test_diagnostic_invalid_or_nonzero_runs_do_not_consume_budget(tmp_path, extra):
+    rows = [dict(receipt(attempt=str(i)), **extra) for i in range(4)]
+    result = invoke(tmp_path, rows)
+    assert result.returncode == 1, result.stderr
+    assert "could not resolve dispatch role" in result.stderr
+    assert not (tmp_path / 'reviews' / 'round-limits' / 'test-1.md').exists()

@@ -307,12 +307,18 @@ def path_problem(value, project):
     return None
 
 
-def token_path_candidates(token):
+# Value-bearing short flags; every attached value is checked as an operand.
+SHORT_VALUES = {"grep":"efmABCD", "egrep":"efmABCD", "fgrep":"efmABCD", "rg":"efgtrmABC", "head":"nc", "tail":"nc", "cut":"bcd", "sort":"ktS", "uniq":"fsw", "nl":"bdfhilnpsv", "diff":"ICDFLSWXx", "tree":"ILP", "ls":"IwT", "stat":"cf", "wc":"", "file":"fm"}
+
+def token_path_candidates(token, command=""):
     """Parts of one argument that the command may open as a path."""
     if token.startswith("--"):
         value = token.split("=", 1)[1] if "=" in token else ""
         return [value] if value else []
     if token.startswith("-") and len(token) > 1:
+        for i, letter in enumerate(token[1:], 1):
+            if letter in SHORT_VALUES.get(command, ""):
+                return [token[i+1:]] if token[i+1:] else []
         return [token[token.index("/"):]] if "/" in token else []
     return [token]
 
@@ -368,7 +374,7 @@ def command_allowed(cmd, project):
             if any(f != "-n" for f in flags) or not args or not SED_SCRIPT.match(args[0]):
                 return False, "sed-script"
         for t in rest:
-            for candidate in token_path_candidates(t):
+            for candidate in token_path_candidates(t, name):
                 problem = path_problem(candidate, project)
                 if problem:
                     return False, problem
@@ -420,7 +426,7 @@ def permission_outcome(params, project):
     if cmd is None:
         allowed, reason = False, "non-command"
     else:
-        problem = request_problem(params, project)
+        problem = ("tool-kind" if params.get("toolCall", {}).get("kind") != "execute" else request_problem(params, project))
         allowed, reason = (False, problem) if problem else command_allowed(cmd, project)
     wanted = "allow_once" if allowed else "reject_once"
     for option in options:
@@ -543,6 +549,8 @@ def run_helper(argv, deadline, cap, env=None):
         def drain(only_buffered):
             for stream in list(live):
                 while True:
+                    if time.monotonic() >= limit:
+                        raise subprocess.TimeoutExpired(argv, cap)
                     try:
                         data = os.read(stream.fileno(), 65536)
                     except BlockingIOError:
@@ -570,7 +578,11 @@ def run_helper(argv, deadline, cap, env=None):
         drain(True)
         return proc.returncode, streams[proc.stdout].decode("utf8", "replace"), streams[proc.stderr].decode("utf8", "replace")
     finally:
-        teardown(proc)
+        stopped = teardown(proc)
+        proc.stdout.close()
+        proc.stderr.close()
+        if not stopped:
+            raise Refusal(EXIT_PROTOCOL, "teardown_failed", "helper descendants survived teardown")
 
 
 def rm_tree(path):
@@ -629,6 +641,57 @@ def binary_identity(path):
     return {"path": real, "sha256": sha256_file(real) if real else None}
 
 
+def runtime_pin_file():
+    return os.environ.get("CLAVAIN_ACP_RUNTIME_PINS", os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "clavain", "acp-runtime-pins.json"))
+
+
+def read_runtime_pins():
+    try:
+        with open(runtime_pin_file()) as f:
+            pins = json.load(f)
+        return pins if pins.get("schema_version") == 1 else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def pinned_runtime_path(name):
+    binaries = read_runtime_pins().get("binaries", {})
+    value = binaries.get(name, {}) if isinstance(binaries, dict) else {}
+    path = value.get("path") if isinstance(value, dict) else None
+    return path if isinstance(path, str) and os.path.isabs(path) and os.path.realpath(path) == path else None
+
+
+def runtime_recognized(evidence, approved=None):
+    """Procedural operator recognition only, never inferred from PATH."""
+    try:
+        if evidence.get("runtime_overrides"):
+            return False
+        pins = read_runtime_pins() if approved is None else {}
+        if approved is None:
+            if pins.get("diagnostic", False):
+                return False
+            approved = [pins["binaries"]]
+        probe, session, bb = evidence["confinement_binaries"], evidence["session_binaries"], evidence["bb"]
+        if not probe or probe != session:
+            return False
+        runtime = {k: {"path": probe[k], "sha256": probe[k+"_sha256"]} for k in ("agy", "bwrap")}
+        runtime["bb"] = bb
+        if any(binary_identity(v["path"]) != v for v in runtime.values()):
+            return False
+        return runtime in approved
+    except (KeyError, ValueError, TypeError, OSError):
+        return False
+
+
+def parse_runtime_info(text):
+    info = {}
+    for line in text.splitlines():
+        match = INFO_LINE.match(line)
+        if match:
+            info = dict(pair.split("=", 1) for pair in match.group(1).split() if "=" in pair)
+    return {k: info[k] for k in INFO_KEYS if k in info}
+
+
 # ---- bb push counts ----
 def budget(deadline, cap):
     """Seconds a bounded step may use: its own cap, or less if the command deadline is nearer."""
@@ -669,6 +732,7 @@ def require_quiet(counts, when):
 def minimal_env():
     env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR") if k in os.environ}
     env.update({k: v for k, v in os.environ.items() if k.startswith("CLAVAIN_ACP_")})
+    env["CLAVAIN_ACP_RUNTIME_PINS"] = runtime_pin_file()
     return env
 
 
@@ -769,6 +833,23 @@ def final_review(raw):
     return text
 
 
+def validate_model_state(value, require=False):
+    """Reject explicit contradictory state; empty ACP acknowledgements carry no state."""
+    if not isinstance(value, dict):
+        raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "malformed model acknowledgement")
+    positive = False
+    for key in ("currentModelId", "modelId", "model_id"):
+        positive = positive or value.get(key) == MODEL
+        if key in value and value[key] != MODEL:
+            raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "agent reports a different selected model")
+    for key in ("models", "model", "state"):
+        if isinstance(value.get(key), dict):
+            positive = validate_model_state(value[key]) or positive
+    if require and not positive:
+        raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "agent has not positively confirmed the requested model")
+    return positive
+
+
 # ---- ACP session ----
 class Session:
     def __init__(self, launcher, project, stage, deadline, errlog):
@@ -858,6 +939,8 @@ class Session:
         if method == "session/update":
             params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
             update = params.get("update") if isinstance(params.get("update"), dict) else {}
+            if params.get("sessionId") == getattr(self, "selected_sid", None) and update.get("sessionUpdate") in ("current_model_update", "model_update", "model_state_update"):
+                self.model_state_confirmed = validate_model_state(update, require=True)
             # Review text counts only while the selected session's prompt request
             # is outstanding: chunks from initialization, model selection, after
             # the response or from any other session never reach the review.
@@ -871,7 +954,11 @@ class Session:
                         raise Refusal(EXIT_PROTOCOL, "output_too_large", "review output too large")
                     self.chunks.append(text)
         elif method == "session/request_permission" and "id" in msg:
-            result, allowed, _ = permission_outcome(msg.get("params") or {}, self.project)
+            params = msg.get("params") or {}
+            if not self.turn_sid or params.get("sessionId") != self.turn_sid:
+                result, allowed = {"outcome": {"outcome": "cancelled"}}, False
+            else:
+                result, allowed, _ = permission_outcome(params, self.project)
             self.approved += allowed
             self.denied += not allowed
             self.send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
@@ -895,7 +982,12 @@ class Session:
         if MODEL not in ids:
             raise Refusal(EXIT_PROTOCOL, "model_unavailable", f"agent does not offer {MODEL}")
         default = models.get("currentModelId")
-        self.request("session/set_model", {"sessionId": sid, "modelId": MODEL}, failure="model_selection_failed")
+        self.selected_sid = sid
+        self.model_state_confirmed = False
+        ack = self.request("session/set_model", {"sessionId": sid, "modelId": MODEL}, failure="model_selection_failed")
+        positive = validate_model_state(ack)
+        if not positive and not self.model_state_confirmed:
+            raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "model selection has no positive state confirmation")
         self.model_selection = {"method": "session/set_model", "session_id": sid, "model_id": MODEL,
                                 "default_model_id": default if isinstance(default, str) else None,
                                 "available_model_ids": sorted(ids), "confirmed": True}
@@ -922,7 +1014,8 @@ class Session:
         return final_review("".join(self.chunks)), stop
 
     def close(self):
-        teardown(self.proc)
+        if not teardown(self.proc):
+            raise Refusal(EXIT_PROTOCOL, "teardown_failed", "agent descendants survived teardown")
         for stream in (self.proc.stdin, self.proc.stdout):
             try:
                 stream.close()
@@ -957,6 +1050,7 @@ def run(args):
                 "failure_class": "unknown", "attempt_id": args.attempt_id, "diff_sha256": args.diff_sha256,
                 "diff_bytes": None, "review_sha256": None, "prompt_session_id": None,
                 "launcher": None, "bb": None, "confinement_binaries": None,
+                "runtime_overrides": [name for name in ("CLAVAIN_ACP_AGY", "CLAVAIN_ACP_AGY_HOME") if name in os.environ],
                 "confinement_probe": "not_run",
                 "push_counts_before": None, "push_counts_after": None,
                 "stop_reason": None, "model_selection": None, "approvals": {"approved": 0, "denied": 0},
@@ -995,7 +1089,7 @@ def run(args):
         thread = os.environ.get("BB_THREAD_ID", "")
         if not thread:
             raise Refusal(EXIT_PUSH, "push_count_unavailable", "BB_THREAD_ID is not set; push counts cannot be measured")
-        bb = shutil.which("bb")
+        bb = pinned_runtime_path("bb") or shutil.which("bb")
         if not bb:
             raise Refusal(EXIT_PUSH, "push_count_unavailable", "bb was not found on PATH; push counts cannot be measured")
         evidence["bb"] = binary_identity(bb)
@@ -1014,6 +1108,14 @@ def run(args):
         evidence["approvals"] = {"approved": session.approved, "denied": session.denied}
         session.close()
         session = None
+        errlog.seek(0)
+        evidence["session_binaries"] = parse_runtime_info(errlog.read().decode("utf8", "replace"))
+        probe_info = evidence["confinement_binaries"]
+        if probe_info and evidence["session_binaries"] != probe_info:
+            raise Refusal(EXIT_PROTOCOL, "runtime_changed", "session runtime differs from confinement probe")
+        if binary_identity(bb) != evidence["bb"]:
+            raise Refusal(EXIT_PROTOCOL, "runtime_changed", "counter runtime changed during review")
+        evidence["runtime_recognized"] = runtime_recognized(evidence)
         staging.discard(session_stage)
         evidence["push_counts_after"] = push_counts(bb, thread, deadline)
         require_quiet(evidence["push_counts_after"], "after the run")
@@ -1069,6 +1171,8 @@ def finite_positive(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--runtime-path", choices=("agy", "bwrap", "bb"))
+    parser.add_argument("--check-runtime-evidence")
     parser.add_argument("--check-env", action="store_true", help="exit 72 when a credential environment variable is set")
     parser.add_argument("--check-config", metavar="STAGED_HOME",
                         help="exit 72 when the staged agent configuration under this home selects metered authentication")
@@ -1080,6 +1184,17 @@ def main(argv=None):
     parser.add_argument("--diff-sha256")
     parser.add_argument("--timeout", type=finite_positive, default=1200)
     args = parser.parse_args(argv)
+    if args.runtime_path:
+        path = pinned_runtime_path(args.runtime_path)
+        if path:
+            print(path)
+        return 0
+    if args.check_runtime_evidence:
+        try:
+            with open(args.check_runtime_evidence) as f:
+                return 0 if runtime_recognized(json.load(f)) else 1
+        except (OSError, ValueError):
+            return 1
     if args.check_env:
         hits = credential_env_names(os.environ)
         if hits:

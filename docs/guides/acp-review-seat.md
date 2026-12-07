@@ -129,54 +129,30 @@ of the worker, whether or not the launcher already exited (the worker marks
 itself a child subreaper on Linux so orphans and `setsid` helpers stay
 reachable).
 
-**Seeded configuration.** The copied `settings.json`, `jetski_state.pbtxt` and
-every file under the copied `config/` are inspected before anything launches
-(`acp-review-worker.py --check-config`). A key or value that selects an API key,
-a cloud project or AI credits, an `auth_type`-style setting that names one, or
-Google API key material makes the launcher exit 72 (the probe prints
-`CONFINE-PROBE: FAIL`). Only a category and the file are reported, never a value
-or a key name. A linked or oversized config file is refused as unscannable. The
-sign-in token file itself is not scanned; the sign-in destination is unchanged.
-
-| Variable | Meaning |
-|---|---|
-| `CLAVAIN_ACP_LAUNCHER` | Launcher to run (default `scripts/confine-agy-review.sh`). A trusted operator seam: it must honor the same `--workspace`, `--staging`, `--probe` and `--` contract. See "Trust and limits". |
-| `CLAVAIN_ACP_AGY` | agy binary copied into the sandbox (default: `agy` on `PATH`). |
-| `CLAVAIN_ACP_AGY_HOME` | agy sign-in source directory (default `$HOME/.gemini`). |
-| `CLAVAIN_ACP_TIMEOUT` | Deadline in seconds (default 1200) for the whole worker run: prompt read, both push-count reads, the confinement probe and the ACP turn. Must be a finite number above zero; anything else is refused before anything starts. Each preflight subprocess gets at most the time that is left. Stopping the agent after expiry may take about 12 s more. |
-
-`bwrap` and `bb` have no override variables: both are found on `PATH`, and the
-resolved real path and sha256 of `bb` and of the launcher are recorded in the
-evidence.
+**Seeded configuration.** A nonempty subscription token and a supported auth
+selector are required. The source configuration is inspected for metered auth;
+only the token and minimal selector are staged. General config, state and builtin
+assets are not copied. `SUBSCRIPTION_MODES` is the launcher's one mode allowlist.
+Unknown or missing modes refuse. Its compatibility and billing behavior remain
+unverified pending the steward's live run.
 
 ## Trust and limits
 
-`CLAVAIN_ACP_LAUNCHER` is documented and kept as a trusted operator seam; the
-engine trusts the probe result of whatever launcher it is given. To keep that
-from silently counting as the normal sandbox proof, evidence records the
-launcher's real path and sha256, and the receipt re-derives whether it is the
-bundled `scripts/confine-agy-review.sh` of this checkout (same real path and
-sha256). A receipt from any other launcher is still written but carries
-`gate_review_eligible: false`, so it cannot satisfy an ordinary review gate; the
-offline tests that stand in for the launcher (a fake launcher and agent, a fake
-`bb` first on `PATH`) therefore produce ineligible receipts, while the
-real-`bwrap` test, where the bundled launcher really confines the stand-in
-agent, produces an ordinary one.
-
-Every script, the evidence and the receipt are files written by the same
-operating-system account that runs them. A caller under that account can edit
-any of them. The attempt id, digest and hash bindings, the exclusive evidence
-creation and the ineligibility mark are procedural integrity checks against
-mistakes, stale files and cross-wired runs; they are not operating-system
-authorization and not resistance to a malicious same-account caller. The `bb`
-counters are the invoking thread's own and are read from whichever `bb` is on
-`PATH`.
+`CLAVAIN_ACP_LAUNCHER` remains a trusted operator seam. Ordinary eligibility
+requires the bundled launcher plus a matching operator pin file for all three
+runtimes, matching probe/session identities, no agy/home override, and fresh
+attempt-bound evidence. Missing or mismatched pins, PATH fallbacks, custom
+launchers and stand-in runtimes produce diagnostic evidence. The real-bubblewrap
+fixture verifies mounts but its stand-in agent and counter are diagnostic.
+Diagnostic receipts are separate from ordinary numbered receipt chains and do
+not consume ordinary review rounds. These controls are procedural for a shared
+account, not a security boundary against the operator.
 
 ## Exact diff
 
-The reviewer's filesystem view has no git directory (a linked worktree keeps it
-outside the mounted path), so the current files are not evidence of the
-reviewed change. A counted run therefore requires the receipt flags (`--repo
+The reviewer's filesystem view is an archive of the requested head with no Git
+metadata or caller-local files. The exact base-to-head diff is delivered
+separately as the evidence of the reviewed change. A counted run therefore requires the receipt flags (`--repo
 --repo-id --pr --head --base`); dispatch runs `git diff --no-ext-diff
 --no-textconv --no-renames --binary BASE HEAD` on the host, requires its sha256
 to equal the receipt's `diff_sha256`, and places it in the prompt between
@@ -254,9 +230,55 @@ where possible with the failure class so the cause is visible.
   has been exercised only against an offline stand-in. A request the allowlist
   cannot read as a command is rejected, so an unexpected shape costs review
   depth, not safety.
-- A repository that is a linked git worktree has its git directory outside the
-  mounted path; the reviewer can read files but not run git history commands.
-  It gets the exact reviewed range as text in the prompt instead (see "Exact diff").
-- The host does not check that the checkout under review is at `--head`; the
-  exact diff is the evidence for the range, the current files are not.
+- Both ordinary clones and linked worktrees expose only the archived requested
+  head, without Git metadata or ignored/untracked files. Git history commands
+  are not available; the exact reviewed diff is in the prompt.
+- Archive export attributes may omit or substitute supplementary files. The
+  exact diff remains unfiltered and digest-bound.
 - The engine does not support held prompts, usage budgets or review scratch.
+
+## Round-two integrity and residual gates
+
+ACP parses, hashes and receipts one private review snapshot. Normal output is
+published atomically from those bytes. Diagnostic receipts live outside the
+ordinary numbered chain. Only validated, eligible, successful runs can consume
+the ordinary review budget; provider failure and rejected evidence cannot.
+
+The supplementary mount is an archive of the requested head. It excludes Git
+metadata, ignored/untracked files and changes from the caller's current tree.
+Archive export attributes may omit supplementary files; the exact diff remains
+in the prompt. Failure to prepare the archive refuses the run.
+
+Runtime recognition is procedural for processes sharing the account. The operator
+pins canonical paths and SHA256 hashes in `CLAVAIN_ACP_RUNTIME_PINS` (default
+`$XDG_CONFIG_HOME/clavain/acp-runtime-pins.json`, or
+`$HOME/.config/clavain/acp-runtime-pins.json`). No file or no match means
+ diagnostic evidence, not ordinary gate eligibility. The operator supplies the
+real pins during the steward's live run and records them in the PR; this change
+neither guesses those identities nor writes user configuration.
+
+The JSON format is `{"schema_version":1,"binaries":{"agy":{"path":"/canonical/agy",
+"sha256":"<64 lowercase hex>"},"bwrap":{"path":"/canonical/bwrap","sha256":"<64 lowercase hex>"},
+"bb":{"path":"/canonical/bb","sha256":"<64 lowercase hex>"}}}`. A fixture pin file
+can set `"diagnostic":true` to keep stand-in evidence diagnostic even when hashes
+match. Explicit agy/home overrides remain diagnostic. With pins, commands are
+selected by their canonical pinned paths; fallback PATH discovery is diagnostic.
+Probe and session identities must agree and live hashes must still match.
+These are same-account procedural checks, not an authorization boundary.
+
+Subscription preparation requires a nonempty OAuth credential and the explicit
+`oauth-personal` auth selector; unknown or missing selectors are refused. The
+launcher keeps the permitted selectors in the named `SUBSCRIPTION_MODES`
+constant so the steward can correct the allowlist after live verification. Only the token
+and minimal selector are staged, without builtin assets or copied general
+configuration. The real agy schema, confirmation extension, ability to operate
+with this minimal home, and subscription-only billing remain UNVERIFIED and are
+open gates for steward live acceptance. A model acknowledgement or model-state update must positively name the requested
+model. Missing, unparseable, default or contradictory state refuses the turn;
+empty acknowledgements alone never confirm selection. The real wire response
+shape remains unverified until the live run.
+
+Named residual risk — unrestricted network: the sandbox shares host networking.
+It can reach host-local services and arbitrary destinations, not just Google.
+No egress allowlist is implemented. Owner ruling on this surface is an OPEN GATE
+before ordinary production acceptance. Runtime recognition is not that ruling.

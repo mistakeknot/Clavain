@@ -111,6 +111,8 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None):
             return
         kind = row.get("kind")
         if kind == "dispatch-run-receipt":
+            if row.get("exit_code", 0) != 0:
+                return
             failed = row.get("verdict_class") == "FAIL"
         elif kind == "cross-lab-review-receipt":
             failed = row.get("verdict") in ("BLOCK", "FAIL")

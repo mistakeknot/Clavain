@@ -91,6 +91,7 @@ while True:
         chunks_from("CLAVAIN_ACP_FAKE_PRE")
         send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
     elif method == "session/new":
+        session_cwd = msg["params"]["cwd"]
         note("session_new", msg["params"])
         chunks_from("CLAVAIN_ACP_FAKE_PRE")
         send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s1", **model_state()}})
@@ -108,7 +109,7 @@ while True:
         else:
             current_model = msg["params"]["modelId"]
             chunks_from("CLAVAIN_ACP_FAKE_PRE")
-            send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"currentModelId":"gemini-4-neon"}})
             if mode == "no-read":
                 time.sleep(300)
     elif method == "session/prompt":
@@ -129,9 +130,11 @@ while True:
         update("agent_thought_chunk", content={"type": "text", "text": "private reasoning"})
         if mode == "perm-probe":
             for index, command in enumerate(json.loads(os.environ["CLAVAIN_ACP_FAKE_COMMANDS"])):
+                if isinstance(command, dict) and command.get("cwd") == "__SESSION_CWD__":
+                    command["cwd"] = session_cwd
                 send({"jsonrpc": "2.0", "id": 100 + index, "method": "session/request_permission",
                       "params": {"sessionId": "s1",
-                                 "toolCall": {"toolCallId": f"t{index}",
+                                 "toolCall": {"kind": "execute","toolCallId": f"t{index}",
                                               "rawInput": command if isinstance(command, dict) else {"command": command}},
                                  "options": [{"optionId": "always", "kind": "allow_always", "name": "Always"},
                                              {"optionId": "yes", "kind": "allow_once", "name": "Yes"},

@@ -1144,6 +1144,7 @@ _dispatch_cleanup_state() {
     _review_receipt_write "${OUTPUT:-}" "$_rc" || { [[ "$_rc" != 0 ]] || _rc=1; }
   fi
   _review_scratch_cleanup
+  if [[ -n "${ACP_REVIEW_TREE:-}" ]]; then rm -rf -- "$ACP_REVIEW_TREE"; fi
   # The kimi seat's disposable checkout copy (see _kimi_seat_prepare).
   if [[ -n "${KIMI_SANDBOX:-}" && "$(basename "$KIMI_SANDBOX")" == clavain-kimi-sandbox.* ]]; then
     rm -rf "$KIMI_SANDBOX" 2>/dev/null || true
@@ -2208,7 +2209,7 @@ PY
   fi
   head_line="EXACT-DIFF-BEGIN repo=$RR_REPO pr=$RR_PR base=$RR_BASE head=$RR_HEAD sha256=$RR_DIFF_SHA256 bytes=$(wc -c < "$f" | tr -d ' ')"
   # $(...; printf x) keeps the diff's own trailing newline exact.
-  ACP_DIFF_SECTION="$(printf 'Exact reviewed change (git diff --binary %s %s). It is the evidence for this review; the\ncheckout you can read is only the current files.\n%s\n' "$RR_BASE" "$RR_HEAD" "$head_line"; cat -- "$f"; printf 'EXACT-DIFF-END sha256=%s\n' "$RR_DIFF_SHA256"; printf x)"
+  ACP_DIFF_SECTION="$(printf 'Exact reviewed change (git diff --binary %s %s). It is the evidence for this review; the\ncheckout you can read is an archive of the reviewed head.\n%s\n' "$RR_BASE" "$RR_HEAD" "$head_line"; cat -- "$f"; printf 'EXACT-DIFF-END sha256=%s\n' "$RR_DIFF_SHA256"; printf x)"
   ACP_DIFF_SECTION="${ACP_DIFF_SECTION%x}"
   rm -f -- "$f"
 }
@@ -4281,6 +4282,12 @@ elif [[ "$ENGINE" == "acp" ]]; then
     _dispatch_write_failure_class terminal_configuration
     exit 1
   }
+  ACP_REVIEW_TREE="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-acp-tree.XXXXXX")" || exit 1
+  if ! (set -o pipefail; timeout 30 git -C "$ACP_PROJECT" archive --format=tar "$RR_HEAD" | timeout 30 tar --no-same-owner -xf - -C "$ACP_REVIEW_TREE"); then
+    echo 'Error: cannot prepare the reviewed tree' >&2
+    exit 1
+  fi
+  ACP_PROJECT="$ACP_REVIEW_TREE"
   CMD=(python3 -I "$DISPATCH_SCRIPT_DIR/acp-review-worker.py" --launcher "$ACP_LAUNCHER"
     --project "$ACP_PROJECT" --model "$MODEL" --evidence "$ACP_EVIDENCE_FILE"
     --attempt-id "$ATTEMPT_ID" --diff-sha256 "$RR_DIFF_SHA256"
@@ -6465,6 +6472,11 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" || "$ENGINE" == "acp" ]]; t
   # kimi carries its prompt in argv; claude reads it from PROMPT_STDIN_FILE
   # (see the claude CMD build). /dev/null for kimi so neither engine ever
   # inherits the orchestrator's stdin.
+  if [[ "$ENGINE" == acp ]]; then
+    ACP_PUBLIC_OUTPUT="$OUTPUT"
+    ACP_REVIEW_SNAPSHOT="$(umask 077; mktemp "${OUTPUT}.${ATTEMPT_ID}.snapshot.XXXXXX")" || exit 1
+    OUTPUT="$ACP_REVIEW_SNAPSHOT"
+  fi
   if [[ -n "$OUTPUT" ]]; then
     if [[ -n "$RUN_DIR" ]]; then
       _experiment_launch_check
