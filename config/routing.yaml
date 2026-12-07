@@ -843,8 +843,19 @@ dispatch:
       model: claude-opus-5-5
       reasoning_effort: medium
       service_tier: standard
-      fallbacks: [validation-kimi]
+      fallbacks: [validation-kimi, crosslab-neon]
       description: Sealed first-pass review by a provider/model other than the producer
+    crosslab-neon:
+      role: cross-lab-review
+      backend: acp
+      model: gemini-4-neon
+      reasoning_effort: medium
+      service_tier: standard
+      # Google-lab seat, last in the cross-lab-review chain and reached only
+      # from crosslab-opus; no other role lists it. Runs through the confined
+      # ACP engine (subscription sign-in only, repository read-only, no push
+      # notifications). A Gemini producer excludes it as a same-lab review.
+      description: Sealed first-pass review by Google gemini-4-neon, a lab other than OpenAI, Anthropic and Moonshot producers
 
   # Legacy aliases apply only when a requested tier is absent. Executable
   # fallback order lives on each DispatchProfile above.
