@@ -58,13 +58,20 @@ A review loop gets at most three fix rounds. Number the reviews per change, star
 
 ### Review by risk (trial)
 
-During the configured two-week window starting on the Pacific merge date, `config/routing.yaml` `reasoning.review_policy` lowers the cap for low-risk changes. Ask the helper before requesting a review: `git diff --no-renames --name-only BASE..HEAD | python3 scripts/review_policy.py decide`. It prints `action`:
+During the configured two-week window, classify the bound change with
+`git diff --no-relative --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z BASE HEAD | python3 scripts/review_policy.py decide --raw`.
 
-- **skip** (doc-only; every path a named safe path): no cross-lab review. The author's check, the tests and CI carry the change.
-- **one-round** (explicitly listed presentation files: styles/theme.css and ui/spacing.css): one review round. A second runs only when round 1 found a high-severity finding (P1 or High; a finding with no severity counts as high). Otherwise fix the findings with their covering tests and land.
-- **full** (tests and harnesses, the keep-list: spend, credentials, sign-ins, payments, save formats and migrations, releases and publishes, instruction files, hooks, CI workflows, routing policy; also any change with no path list and any path no safe class names; the helper is an allow-list): the three fix rounds and the confirming review below, unchanged.
+- **skip** applies to named documentation under the review-by-risk approval.
+- **one-round** applies outside the protected deny-list. A second round requires
+  high-severity findings, including unknown or missing severity.
+- **full** applies to protected paths, protected file modes, tests, harnesses
+  and unclassifiable changes. The three fix rounds and confirming review apply.
 
-`scripts/review-round-limit.py` enforces the one-round and two-round limits for routine changes only. One keep-list round on a bead keeps the whole bead on three. Frontier floors, reviewer independence and the seat tables are untouched, and a review that runs is dispatched as before. Roll back with `enabled: false` in the policy, `CLAVAIN_REVIEW_POLICY=off` for one dispatch, or by reverting the commit. The trial expires on its own after its last day.
+For PRs, retain a complete path list in the packaged receipt and freeze a
+passing exact head. File non-blocking findings as follow-up beads and send the
+passing head to the registrar when the applicable checks pass. The registrar
+routes instruction PRs to the repository owner for merge. This applies after the trial too.
+Frontier floors and reviewer independence apply whenever review runs.
 
 If the trial refuses another round, escalate to the review authority and record the decision. After approval, CLAVAIN_REVIEW_POLICY=off restores the baseline for one dispatch; the cumulative failure cap and signed decision requirements still apply. The refusal writes the private round-limit summary.
 

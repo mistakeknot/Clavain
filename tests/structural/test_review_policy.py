@@ -40,6 +40,8 @@ def test_shipped_policy_is_a_two_week_window():
     (["README.md", "tests/x/test_a.py"], "keep"),
     (["styles/theme.css"], "routine"),
     (["README.md", "styles/theme.css"], "routine"),
+    (["src/renderer.ts", "src/geometry.go", "art/player.png"], "routine"),
+    (["src/payload.ts", "src/index.mjs"], "routine"),
 ])
 def test_classes(paths, klass):
     assert act(paths)["class"] == klass
@@ -64,10 +66,16 @@ def test_keep_list_wins_over_every_skip_class(path):
     "scripts/pre-commit-hook.sh", "scripts/ci-package.sh", "tools/sync-ci-policy.py",
     "tools/sync-model-service-authorization.py", "cloud/pre-push-public-repo.sh", "cloud/pre-push.sh",
     "cloud/pre-commit.sh", "cloud/compose-hook.py", "common/.local/bin/vizier-autoallow",
-    "requirements.txt", "package.json", "go.mod", "notes/plan.md", "prompts/system.md", "main.sh",
+    "requirements.txt", "package.json", "go.mod", "prompts/system.md", "main.sh",
+    "services/payments.py", "db/save_format.rs", "frontend/package-lock.json", ".gitmodules",
+    ".envrc", "library/vendor/examples.py", "generated/query.go", "web/vite.config.ts",
+    "samples/go.sum", "tooling/pyproject.toml", "docs/policies/hold.md",
+    "src/pay.ts", "src/charge.py", "src/billing-ledger.ts", "src/wallet.ts",
+    "src/middleware.ts", "src/security.ts", "src/rbac.ts", "src/acl.py",
+    "src/key_store.py", "CODEOWNERS", "infra/main.tf", "infra/env.tfvars",
+    "docker/Dockerfile.prod", "project/Rakefile", "project/CMakeLists.txt", "build.mjs",
 ])
-def test_allow_list_unnamed_paths_keep_full_review(path):
-    """Only a path a safe class names is reduced; every other path, listed or not, keeps full review."""
+def test_protected_paths_keep_full_review(path):
     for kw in ({}, {"prototype": True}):
         for paths in ([path], ["docs/a.md", path], ["styles/theme.css", path]):
             got = act(paths, **kw)
@@ -75,23 +83,39 @@ def test_allow_list_unnamed_paths_keep_full_review(path):
 
 
 def test_prototype_does_not_widen_safe_paths():
-    assert act(["index.html", "game.js", "art/ship.png"], prototype=True)["action"] == "full"
+    assert act(["index.html", "game.js", "art/ship.png"], prototype=True)["action"] == "one-round"
     assert act(["index.html", "run.sh"], prototype=True)["action"] == "full"
 
 
-def test_cli_splits_only_on_newline(tmp_path):
-    """A path holding VT or FS must reach the classifier whole, not be split into two docs paths."""
+def test_cli_requires_raw_mode_evidence_and_preserves_control_characters(tmp_path):
+    """A path holding VT or FS must reach the classifier whole."""
     cfg = tmp_path / "r.yaml"
     policy = dict(POLICY, merge_day=rp.today_pacific().isoformat())
     cfg.write_text(yaml.safe_dump({"reasoning": {"review_policy": policy}}))
     for sep in ("\x0b", "\x1c", "\x0c", "\r"):
-        out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/review_policy.py"), "decide", "--config", str(cfg)],
-                             input=f"docs/a.md{sep}docs/b.md\n".encode(), capture_output=True, check=True).stdout
+        out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/review_policy.py"), "decide", "--raw", "--config", str(cfg)],
+                             input=f":000000 100644 0000000 bbbbbbb A\0docs/a.md{sep}docs/b.md\0".encode(),
+                             capture_output=True, check=True).stdout
         got = json.loads(out)
         assert (got["class"], got["action"]) == ("keep", "full"), sep
     out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/review_policy.py"), "decide", "--config", str(cfg)],
                          input=b"docs/a.md\ndocs/b.md\n", capture_output=True, check=True).stdout
-    assert json.loads(out)["action"] == "skip"
+    assert json.loads(out)["action"] == "full"  # no mode evidence
+
+
+@pytest.mark.parametrize("mode", [b"100755", b"120000", b"160000"])
+def test_raw_diff_protects_executable_symlink_and_gitlink(mode):
+    changes = rp.diff_paths(b":100644 " + mode + b" aaaaaaa bbbbbbb T\x00docs/looks-safe.md\x00")
+    assert changes["paths"] == ["docs/looks-safe.md"]
+    assert rp.decide(**changes, policy=POLICY, today=rp._day(IN))["action"] == "full"
+
+
+def test_raw_diff_preserves_unusual_names_and_both_sides_of_a_rename():
+    deletions = b":100644 000000 aaaaaaa 0000000 D\x00AGENTS.md\x00"
+    additions = b":000000 100644 0000000 bbbbbbb A\x00src/quoted\"\xff.go\x00"
+    changes = rp.diff_paths(deletions + additions)
+    assert changes["paths"] == ["AGENTS.md", 'src/quoted"\\xff.go']
+    assert act(changes["paths"])["class"] == "keep"
 
 
 def test_skip_and_one_round_actions():
@@ -131,7 +155,8 @@ def test_severity(sev, high):
 
 def failed(attempt, paths, severities=None, bead="b-1", **extra):
     row = dict(schema_version=1, kind="cross-lab-review-receipt", role="cross-lab-review", bead_id=bead,
-               verdict="BLOCK", dispatch_id="d", attempt_id=attempt, changed_paths=paths)
+               verdict="BLOCK", dispatch_id="d", attempt_id=attempt, changed_paths=paths,
+               changed_paths_protected_modes=False)
     if severities is not None:
         row["findings"] = [dict(severity=s) for s in severities]
     row.update(extra)
@@ -504,9 +529,9 @@ def test_incomplete_trial_evidence_does_not_allow_fourth_failure(tmp_path, monke
 
 @pytest.mark.parametrize('path', ['src/password_reset.ts', 'src/signup.tsx', 'src/apiKeys.ts',
     'app/settings.py', 'src/config.ts', 'src/subscription/refund.ts', 'src/pricing.ts',
-    'src/lib/crypto.ts', 'src/admin/users.ts', 'src/unknown.ts',
+    'src/lib/crypto.ts', 'src/admin/users.ts',
     'tests/structural/test_review_policy.py', 'tests/structural/test_review_round_limit.py'])
-def test_sensitive_and_unnamed_source_requires_full_review(path):
+def test_sensitive_source_requires_full_review(path):
     assert act([path])['action'] == 'full'
 
 @pytest.mark.parametrize('extra', [dict(findings=[], findings_total=0),
@@ -559,7 +584,8 @@ def test_report_flags_unavailable_classification(monkeypatch, unavailable, capsy
     "scripts/build.js", "deep/unknown/component.tsx", "game.js",
 ])
 def test_prototype_cannot_skip_unknown_code(path):
-    assert act([path], prototype=True)["action"] == "full"
+    assert act([path], prototype=True)["action"] == act([path])["action"]
+    assert act([path], prototype=True)["action"] != "skip"
 
 
 @pytest.mark.parametrize("path", [

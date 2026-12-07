@@ -182,14 +182,13 @@ def test_dispatch_passes_head_to_preflight_and_child(tmp_path, decision, monkeyp
     # Fake ic fails before launching a provider, so the outer preflight must
     # allow resolution while leaving the child claim available.
     rows = [receipt(attempt=str(i)) for i in range(3)]
-    result = invoke(tmp_path, rows, head=HEAD)
+    result = invoke(tmp_path, rows, round_head=HEAD)
     assert result.returncode != 25, result.stderr
-    assert "review receipt needs all" in result.stderr
-    child = invoke(tmp_path, rows, head=HEAD, child=True)
+    child = invoke(tmp_path, rows, round_head=HEAD, child=True)
     assert child.returncode == 1
     assert "accepting one extra review round" in child.stderr
     assert gate(tmp_path, decision).returncode == 25
-    assert invoke(tmp_path, rows, head=HEAD).returncode == 25
+    assert invoke(tmp_path, rows, round_head=HEAD).returncode == 25
 
 
 def test_key_bad_mode(tmp_path, decision):
@@ -412,12 +411,12 @@ def test_conflicting_round_head_flags_keep_decision(tmp_path, decision, child, f
     assert gate(tmp_path, decision).returncode == 0
 
 
-def test_matching_round_and_receipt_heads_claim_same_decision(tmp_path, decision):
+def test_matching_round_and_receipt_heads_without_other_receipt_flags_do_not_spend_decision(tmp_path, decision):
     dummy_python(tmp_path, decision[1])
     result = invoke(tmp_path, [receipt(attempt=str(i)) for i in range(3)],
                     head=HEAD, round_head=HEAD, child=True)
-    assert "accepting one extra review round" in result.stderr
-    assert gate(tmp_path, decision).returncode == 25
+    assert "review receipt needs all" in result.stderr
+    assert gate(tmp_path, decision).returncode == 0
 
 
 @pytest.mark.parametrize("role", ["plan-review", "validation"])
@@ -507,6 +506,6 @@ def test_unbound_plan_review_claim_blocks_cross_lab_review(tmp_path, decision):
     rows = [receipt(attempt=str(i)) for i in range(3)]
     first = invoke(tmp_path, rows, role="plan-review", review_head=HEAD, child=True)
     assert "accepting one extra review round" in first.stderr
-    later = invoke(tmp_path, rows, role="cross-lab-review", head=HEAD, child=True)
+    later = invoke(tmp_path, rows, role="cross-lab-review", round_head=HEAD, child=True)
     assert later.returncode == 25, later.stderr
     assert "consumed" in later.stderr

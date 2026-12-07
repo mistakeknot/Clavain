@@ -109,6 +109,8 @@ brief() { cat "$T/codex.argv" "$T/codex.stdin" 2>/dev/null; }
     run bash "$round" --repo "$R" --base "$BASE" --head "$HEAD_SHA" \
         --producer-identity claude-sonnet-5-5 --out-dir "$T/round" --dry-run
     [ "$status" -eq 0 ]
+    # review-round.sh dispatches each lens without PR receipt flags.
+    local -a RECEIPT_FLAGS=()
     local lens assembled
     for lens in general safety correctness; do
         REVIEW_PROMPT="$T/round/prompt-$lens.txt" run_review
@@ -121,6 +123,52 @@ brief() { cat "$T/codex.argv" "$T/codex.stdin" 2>/dev/null; }
             return 1
         }
     done
+}
+
+@test "review-round starts all lenses together even with a passing PR receipt for their head" {
+    commit_paths a
+    run_review
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .verdict "$T/reviews/o__r/7-$HEAD_SHA.json")" = PASS ]
+
+    # Keep the real dispatch path, with routing and the reviewer faked locally.
+    export PANEL_BIN="$T/bin" PANEL_DISPATCH="$DISPATCH" PANEL_ROUTE="$ROUTE_JSON"
+    export PANEL_STARTED="$T/started"
+    mkdir "$PANEL_STARTED"
+    cat > "$T/panel-dispatch" <<'SH'
+#!/usr/bin/env bash
+export PATH="$PANEL_BIN:$PATH"
+exec bash "$PANEL_DISPATCH" --role-resolved --to codex --model gpt-6.2-sol \
+    --resolved-route-json "$PANEL_ROUTE" "$@"
+SH
+    cat > "$T/bin/codex" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == exec ]] || { echo "codex-cli 0.166.0"; exit 0; }
+while [[ "$1" != -o ]]; do shift; done
+outfile="$2"
+cat >/dev/null
+touch "$PANEL_STARTED/${outfile##*/}"
+# A serial panel cannot return a verdict because its peers have not started.
+for ((attempt=0; attempt<400; attempt++)); do
+    if [[ -f "$PANEL_STARTED/lens-general.md" && -f "$PANEL_STARTED/lens-safety.md" \
+        && -f "$PANEL_STARTED/lens-correctness.md" ]]; then
+        printf 'Findings: none\n\nVERDICT: PASS\n' > "$outfile"
+        exit 0
+    fi
+    sleep 0.05
+done
+echo "review panel did not reach all three reviewers" >&2
+exit 1
+SH
+    chmod +x "$T/panel-dispatch"
+
+    REVIEW_ROUND_DISPATCH="$T/panel-dispatch" run bash "$BATS_TEST_DIRNAME/../../scripts/review-round.sh" \
+        --repo "$R" --base "$BASE" --head "$HEAD_SHA" \
+        --producer-identity claude-sonnet-5-5 --out-dir "$T/panel"
+    [ "$status" -eq 0 ] || { cat "$T"/panel/lens-*.log >&2; return 1; }
+    grep -qx 'VERDICT: PASS' "$T/panel/receipt.md"
+    [ "$(find "$T/reviews" -name '*.json' | wc -l)" -eq 1 ]
 }
 
 # ── file classification ─────────────────────────────────────────────────────

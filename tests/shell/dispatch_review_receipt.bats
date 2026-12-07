@@ -166,6 +166,24 @@ _P2S='### [P2] [style] naming (a.py:1)\nx\n\n### P2 another naming issue\nx\n\n'
     [ "$RR_HEAD_TREE" = "$(git -C "$R" rev-parse "$HEAD_SHA^{tree}")" ]
 }
 
+@test "prepare keeps repository-wide evidence from a subdirectory with diff.relative enabled" {
+    mkdir -p "$R/scripts" "$R/sub"
+    printf 'review gate\n' > "$R/scripts/review-extra.py"
+    printf 'ordinary change\n' > "$R/sub/a.txt"
+    git -C "$R" add scripts/review-extra.py sub/a.txt
+    git -C "$R" commit -qm "Change two directories"
+    RR_HEAD="$(git -C "$R" rev-parse HEAD)"
+
+    _review_receipt_prepare "$R"
+    local root_hash="$RR_DIFF_SHA256" root_stat="$RR_DIFF_STAT"
+
+    git -C "$R" config diff.relative true
+    _review_receipt_prepare "$R/sub"
+    [ "$(jq -c '.paths' <<<"$RR_CHANGED_PATHS_JSON")" = '["b","scripts/review-extra.py","sub/a.txt"]' ]
+    [ "$RR_DIFF_SHA256" = "$root_hash" ]
+    [ "$RR_DIFF_STAT" = "$root_stat" ]
+}
+
 @test "prepare rejects a missing flag, a short sha and an unknown commit" {
     RR_PR=""; run _review_receipt_prepare "$R"; [ "$status" -ne 0 ]
     RR_PR=7; RR_HEAD="${HEAD_SHA:0:12}"; run _review_receipt_prepare "$R"; [ "$status" -ne 0 ]
@@ -610,15 +628,15 @@ _reject_passing_suffix() {
     [ "$(jq -c .findings "$f")" = '[]' ]
 }
 
-@test "changed_paths is capped at 200 and flagged truncated" {
+@test "changed_paths includes paths past the old 200-path cap" {
     for i in $(seq 1 205); do echo x > "$R/f$i"; done
     git -C "$R" add -A; git -C "$R" commit -qm many
     RR_HEAD="$(git -C "$R" rev-parse HEAD)"
     _review_receipt_prepare "$R"
     _review_receipt_write "$OUT" 0
     f="$T/reviews/o__r/7-$RR_HEAD.json"
-    [ "$(jq '.changed_paths|length' "$f")" = 200 ]
-    [ "$(jq -r .changed_paths_truncated "$f")" = true ]
+    [ "$(jq '.changed_paths|length' "$f")" = 206 ]
+    [ "$(jq -r 'has("changed_paths_truncated")' "$f")" = false ]
     [ "$(jq -c '.changed_paths == (.changed_paths|sort)' "$f")" = true ]
 }
 
@@ -635,7 +653,7 @@ _reject_passing_suffix() {
     [ "$(jq -r '.changed_paths | index("qq") == null and index("rr") == null' "$f")" = true ]
 }
 
-@test "a 140000-byte changed-path list still writes a receipt capped at 200" {
+@test "a 140000-byte changed-path list is recorded in full" {
     pad="$(printf 'p%.0s' $(seq 1 230))"
     for i in $(seq 1 610); do echo x > "$R/${pad}$(printf '%04d' "$i")"; done
     git -C "$R" add -A; git -C "$R" commit -qm big
@@ -644,8 +662,57 @@ _reject_passing_suffix() {
     _review_receipt_prepare "$R"
     _review_receipt_write "$OUT" 0
     f="$T/reviews/o__r/7-$RR_HEAD.json"
-    [ "$(jq '.changed_paths|length' "$f")" = 200 ]
-    [ "$(jq -r .changed_paths_truncated "$f")" = true ]
+    [ "$(jq '.changed_paths|length' "$f")" = 611 ]
+    [ "$(jq -r 'has("changed_paths_truncated")' "$f")" = false ]
+}
+
+@test "a passing exact head stops dispatch before role resolution without a bead" {
+    _review_receipt_prepare "$R"
+    _review_receipt_write "$OUT" 0
+    run bash "$DISPATCH" --role cross-lab-review --producer-identity "$PRODUCER_IDENTITY" \
+        --repo "$RR_REPO" --repo-id "$RR_REPO_ID" --pr "$RR_PR" --head "$RR_HEAD" --base "$RR_BASE" \
+        -C "$R" -o "$T/another.md" --prompt hi
+    [ "$status" -eq 25 ]
+    [[ "$output" == *"registrar"* ]]
+}
+
+@test "a review holds the PR lock until its receipt can be read" {
+    ROLE_RESOLVED=true
+    _review_receipt_prepare "$R"
+    _review_receipt_admit
+    run _review_receipt_admit
+    [ "$status" -eq 75 ]
+    [[ "$output" == *"already in flight"* ]]
+    _review_receipt_write "$OUT" 0
+    exec {RR_LOCK_FD}>&-
+    run _review_receipt_admit
+    [ "$status" -eq 25 ]
+}
+
+@test "review admission uses the passing receipt only in its exact scope" {
+    ROLE_RESOLVED=false
+    _review_receipt_prepare "$R"
+    printf 'Findings: none\n\nVERDICT: PASS WITH NOTES\n' > "$OUT"
+    _review_receipt_write "$OUT" 0
+    run _review_receipt_admit
+    [ "$status" -eq 25 ]
+    RR_REPO_ID=another_repo
+    _review_receipt_admit
+    RR_REPO_ID=R_abc123
+    RR_BASE="$HEAD_SHA"
+    _review_receipt_prepare "$R"
+    _review_receipt_admit
+}
+
+@test "a historical block after a pass holds the head without another review" {
+    ROLE_RESOLVED=false
+    _review_receipt_prepare "$R"
+    _review_receipt_write "$OUT" 0
+    printf 'Findings unresolved\n\nVERDICT: BLOCK\n' > "$OUT"
+    _review_receipt_write "$OUT" 0
+    run _review_receipt_admit
+    [ "$status" -eq 25 ]
+    [[ "$output" == *"hold this head"* ]]
 }
 
 @test "old receipts without the new fields and new receipts coexist and read the same" {
@@ -656,12 +723,12 @@ _reject_passing_suffix() {
     _review_receipt_write "$OUT" 0
     new="$T/reviews/o__r/7-$HEAD_SHA.json"
     old="$T/old.json"
-    jq 'del(.findings,.findings_source,.findings_total,.changed_paths,.changed_paths_truncated)' "$new" > "$old"
+    jq 'del(.findings,.findings_source,.findings_total,.changed_paths,.changed_paths_protected_modes)' "$new" > "$old"
     cp "$old" "$new"   # an old-format receipt now holds the first slot
     run _review_receipt_write "$OUT" 0
     [ "$status" -eq 0 ]
     n2="$T/reviews/o__r/7-$HEAD_SHA.2.json"
-    [ "$(jq -S 'del(.created_at,.sequence,.supersedes,.supersedes_verdict,.verdict_raw,.findings,.findings_source,.findings_total,.changed_paths,.changed_paths_truncated)' "$n2")" = \
+    [ "$(jq -S 'del(.created_at,.sequence,.supersedes,.supersedes_verdict,.verdict_raw,.findings,.findings_source,.findings_total,.changed_paths,.changed_paths_protected_modes)' "$n2")" = \
       "$(jq -S 'del(.created_at,.sequence,.verdict_raw)' "$old")" ]
     for f in "$new" "$n2"; do
         [ "$(jq -r '.schema_version' "$f")" = 1 ]
