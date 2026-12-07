@@ -42,7 +42,8 @@ KEEP_RE = re.compile("|".join([
     r"settings[^/]*\.(json|ya?ml|toml)$", r"(^|/)permissions?[^/]*\.",
     r"(^|/)\.github/workflows/",                                    # CI workflows
     r"(^|/)(Makefile|Rakefile|CMakeLists\.txt|Dockerfile(\.[^/]+)?)$", r"(^|/)(ci|\.ci)/",
-    r"\.(dockerfile|tf|tfvars)$", r"(^|/)build\.(mjs|cjs)$",
+    r"(^|/)(setup\.py|build\.rs|noxfile\.py|nginx\.conf)$",
+    r"\.(dockerfile|tf|tfvars|hcl)$", r"(^|/)build\.(mjs|cjs)$",
     r"(^|/)(install|release|publish|deploy|bump|sign)[^/]*\.(sh|py|ts|js|ya?ml)$",
     r"(^|/)(scripts|bin)/[^/]*(release|publish|install|deploy|sign)[^/]*$",
     r"(^|/)plugin\.json$", r"(^|/)marketplace[^/]*\.json$",         # releases and publishes
