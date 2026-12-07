@@ -206,6 +206,80 @@ _review_receipt_lab() {
   esac
 }
 
+# Evidence file written by scripts/acp-review-worker.py for the acp engine
+# (crosslab-neon). Args: evidence file, reviewer model, attempt id, diff sha256
+# (the receipt's reviewed range), review output file. Prints a JSON object and
+# returns 0 only when this attempt's evidence says: the worker finished ok, its
+# confinement probe passed, the model matches the reviewer identity, a confirmed
+# session/set_model selection of that same model happened in the session that
+# produced the review (the top-level model is only what was asked for), every
+# push counter was 0 before and after, and it is bound to THIS attempt (attempt
+# id), THIS reviewed range (diff digest) and THESE review bytes (review digest).
+# A stale file from another attempt, an evidence file paired with different
+# output, or a replaced output all fail those bindings. Any other state prints
+# the reason on stderr and returns 1: no counted receipt.
+#
+# The launcher identity is recorded. A launcher other than the bundled
+# scripts/confine-agy-review.sh (same real path and sha256 as this checkout's)
+# is an operator-chosen seam, so the receipt is still written but marked
+# gate_review_eligible=false: it cannot satisfy an ordinary review gate. Same-
+# account callers can edit any script or evidence file; these are procedural
+# integrity checks, not an operating-system authorization boundary.
+_review_receipt_acp_evidence() {
+  local file="$1" model="$2" attempt="$3" diffsha="$4" outfile="$5" out revsha bundled bundled_sha
+  [[ -n "$file" && -f "$file" && ! -L "$file" && -O "$file" ]] || { echo "review receipt: not written (no acp evidence file for this attempt)" >&2; return 1; }
+  [[ "$attempt" =~ ^[A-Za-z0-9._-]{1,128}$ && "$diffsha" =~ ^[0-9a-f]{64}$ && -f "$outfile" && ! -L "$outfile" ]] || {
+    echo "review receipt: not written (acp evidence cannot be bound to this attempt, range and output)" >&2; return 1; }
+  revsha="$(sha256sum < "$outfile" | cut -d' ' -f1)"
+  bundled="$(readlink -f "$_rr_lib_dir/confine-agy-review.sh" 2>/dev/null || true)"
+  bundled_sha="$(sha256sum < "$bundled" 2>/dev/null | cut -d' ' -f1)"
+  local runtime_eligible=false
+  if python3 -I "$_rr_lib_dir/acp-review-worker.py" --check-runtime-evidence "$file"; then runtime_eligible=true; fi
+  out="$(jq -ce --argjson route_verified "${ACP_ROUTE_VERIFIED:-false}" --argjson runtime_eligible "$runtime_eligible" --arg m "$model" --arg attempt "$attempt" --arg diff "$diffsha" --arg rev "$revsha" \
+      --arg bundled "$bundled" --arg bundled_sha "$bundled_sha" '
+    def quiet: type == "object" and (keys | sort) == ["error","question","turn-end"]
+      and all(.[]; type == "number" and . == 0);
+    def selected: type == "object" and .method == "session/set_model" and .model_id == $m
+      and .confirmed == true and (.session_id | type == "string" and length > 0)
+      and (.available_model_ids | type == "array" and index($m) != null);
+    def ident: type == "object" and (.path | type == "string" and length > 0)
+      and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"));
+    select(.schema == "clavain.acp-review-evidence.v1" and .engine == "acp" and .model == $m
+      and .outcome == "ok" and .confinement_probe == "pass"
+      and .attempt_id == $attempt and .diff_sha256 == $diff and .review_sha256 == $rev
+      and (.model_selection | selected)
+      and .prompt_session_id == .model_selection.session_id
+      and (.launcher | ident) and (.bb | ident)
+      and (.push_counts_before | quiet) and (.push_counts_after | quiet))
+    | ($bundled != "" and .launcher.path == $bundled and .launcher.sha256 == $bundled_sha) as $bundled_launcher
+    | {engine, model, model_selection, push_counts_before, push_counts_after,
+       acp_route_verified: $route_verified,
+       acp_attempt_id: .attempt_id, acp_review_sha256: .review_sha256,
+       acp_launcher: {path: .launcher.path, sha256: .launcher.sha256, bundled: $bundled_launcher},
+       acp_bb: {path: .bb.path, sha256: .bb.sha256},
+       acp_confinement_binaries: (.confinement_binaries // null)}
+      + (if $bundled_launcher and $runtime_eligible and $route_verified then {} else {gate_review_eligible: false, acp_ineligible_reason: "unrecognized launcher or runtime; diagnostic only"} end)' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
+    echo "review receipt: not written (acp evidence is not ok for this attempt and review, is unconfined, lacks a confirmed model selection in the prompted session, or shows a nonzero push count)" >&2
+    return 1
+  }
+  printf '%s\n' "$out"
+}
+
+# ACP verdict, stricter than the shared parser and for this engine only: the
+# last non-blank line is exactly VERDICT: PASS, VERDICT: PASS WITH NOTES or
+# VERDICT: FAIL (no BLOCK or other alias, no markup), the line before it is
+# truly empty, and no verdict line opens the file.
+_review_receipt_acp_verdict_exact() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], "rb").read().decode("utf8", "replace")
+lines = text.rstrip("\n").split("\n")
+ok = (len(lines) >= 2 and lines[-2] == "" and re.fullmatch(r"VERDICT: (PASS|PASS WITH NOTES|FAIL)", lines[-1])
+      and not re.match(r"\s*\**\s*verdict\s*:", lines[0], re.I))
+sys.exit(0 if ok else 1)
+PY
+}
+
 # Effective receipt for the change reviewed by a receipt. Arg: the path of any
 # receipt in the chain (normally the first, <pr>-<head>.json). Prints the path
 # of the highest-numbered regular receipt with the same base_sha and
@@ -239,6 +313,31 @@ _review_receipt_effective() {
 # verdict word is not in the vocabulary is written as UNKNOWN and returns 3. Reviewer identity,
 # producer identity and policy hash come from the run, never from flags.
 _review_receipt_write() {
+  [[ "${ENGINE:-}" == acp ]] || { _review_receipt_write_body "$@"; return $?; }
+  ACP_VALIDATED_ELIGIBLE=false
+  ACP_VALIDATED_VERDICT=""
+  local original="$1" snapshot result=0 publish
+  [[ ! -d "${ACP_PUBLIC_OUTPUT:-$original}" ]] || return 1
+  local ACP_DEFER_RECEIPT=true
+  snapshot="$(umask 077; mktemp "${TMPDIR:-/tmp}/acp-receipt-snapshot.XXXXXX")" || return 1
+  cp -- "$original" "$snapshot" || { rm -f "$snapshot"; return 1; }
+  _review_receipt_write_body "$snapshot" "$2" || result=$?
+  if [[ "$result" == 0 ]]; then
+    publish="$(umask 077; mktemp "${original}.publish.XXXXXX")" || result=1
+    if [[ "$result" == 0 ]]; then
+      cp -- "$snapshot" "$publish" && mv -fT -- "$publish" "${ACP_PUBLIC_OUTPUT:-$original}" || result=1
+      rm -f -- "$publish"
+    fi
+  fi
+  if [[ "$result" == 0 ]]; then
+    _review_receipt_publish "$ACP_PENDING_DIR" "$ACP_PENDING_FILE" "$ACP_PENDING_JSON" "$snapshot" "$ACP_PENDING_VERDICT" "$ACP_PENDING_EVIDENCE" || result=$?
+  fi
+  [[ "$result" == 0 ]] || { ACP_VALIDATED_ELIGIBLE=false; ACP_VALIDATED_VERDICT=""; }
+  rm -f -- "$snapshot"
+  return "$result"
+}
+
+_review_receipt_write_body() {
   if _review_receipt_experiment_run; then
     echo 'review receipt: experimental evidence refused as an ordinary gate review receipt' >&2
     return 1
@@ -258,6 +357,16 @@ _review_receipt_write() {
     return 1
   fi
   [[ "${CAPACITY_SUBSTITUTE_JSON:-}" == "" ]] || { echo "review receipt: not written (capacity substitute review)" >&2; return 1; }
+  # Engine evidence (acp only): checked before the verdict so a run that was
+  # not confined or that pushed leaves no receipt of any verdict.
+  local acp_json="null"
+  if [[ "${ENGINE:-}" == acp ]]; then
+    _review_receipt_acp_verdict_exact "$out" || {
+      echo 'review receipt: not written (acp review must end with an empty line and exactly VERDICT: PASS, PASS WITH NOTES or FAIL)' >&2
+      return 1
+    }
+    acp_json="$(_review_receipt_acp_evidence "${ACP_EVIDENCE_FILE:-}" "$reviewer" "${ATTEMPT_ID:-}" "${RR_DIFF_SHA256:-}" "$out")" || return 1
+  fi
   local verdict verdict_raw
   verdict="$(_review_receipt_verdict "$out")" || { echo 'review receipt: not written (invalid review output format; see rule above)' >&2; return 1; }
   verdict_raw="$(_review_receipt_clean_word "$(_review_receipt_verdict_word "$out")")"
@@ -307,11 +416,14 @@ _review_receipt_write() {
   fi
   local dir file tmp
   dir="$(_review_receipt_dir)/${RR_REPO//\//__}"
+  if [[ "${ENGINE:-}" == acp ]] && ! jq -e '.gate_review_eligible != false' <<< "$acp_json" >/dev/null; then
+    dir="$dir/diagnostic"
+  fi
   file="$dir/${RR_PR}-${RR_HEAD}.json"
   (umask 077; mkdir -p "$dir") 2>/dev/null || { echo "review receipt: cannot create $dir" >&2; return 1; }
   chmod 700 "$dir" 2>/dev/null || true
   tmp="$(jq -n --arg repo "$RR_REPO" --arg repo_id "$RR_REPO_ID" --argjson pr "$RR_PR" \
-    --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" \
+    --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" --argjson acp "$acp_json" \
     --arg head "$RR_HEAD" --arg head_tree "$RR_HEAD_TREE" --arg base "$RR_BASE" \
     --arg merge_tree "$RR_MERGE_TREE" --arg stat "$RR_DIFF_STAT" --arg dsha "$RR_DIFF_SHA256" \
     --arg producer "$PRODUCER_IDENTITY" --arg reviewer "$reviewer" --arg verdict "$verdict" --arg verdict_raw "$verdict_raw" --argjson downgraded "$block_downgraded" \
@@ -334,10 +446,21 @@ _review_receipt_write() {
      findings_total: (if $fx.source == "unknown" then null else $fx.total end),
      changed_paths: ($cp[0].paths // [])}
     + (if $downgraded then {block_downgraded: true} else {} end)
+    + (if $acp != null then $acp else {} end)
     + (if $scratch_tree != "" then {scratch_tree: $scratch_tree} else {} end)
     + (if ($cp[0].total // 0) > 200 then {changed_paths_truncated: true} else {} end)
     + (if (($fx.findings // []) | length) > 200 then {findings_truncated: true} else {} end)
     + (if $fx.source == "conflict" then {findings_block_total: $fx.block_total} else {} end)')" || return 1
+  if [[ "${ACP_DEFER_RECEIPT:-false}" == true && "${ENGINE:-}" == acp ]]; then
+    ACP_PENDING_DIR="$dir" ACP_PENDING_FILE="$file" ACP_PENDING_JSON="$tmp"
+    ACP_PENDING_VERDICT="$verdict" ACP_PENDING_EVIDENCE="$acp_json"
+    return 0
+  fi
+  _review_receipt_publish "$dir" "$file" "$tmp" "$out" "$verdict" "$acp_json"
+}
+
+_review_receipt_publish() {
+  local dir="$1" file="$2" tmp="$3" out="$4" verdict="$5" acp_json="$6"
   # Append-only: the first receipt for a head is <pr>-<head>.json; a later run
   # on the same head is recorded as <pr>-<head>.2.json, .3.json, ... and nothing
   # is overwritten or deleted, so a reader that only reads <pr>-<head>.json sees
@@ -400,6 +523,10 @@ _review_receipt_write() {
   file="$cand"
   REVIEW_RECEIPT_PATH="$file"  # mk-ouz83: the dispatch token scan reads it
   rm -f "$tmpf"
+  if [[ "${ENGINE:-}" == acp ]]; then
+    ACP_VALIDATED_ELIGIBLE="$(jq -r '.gate_review_eligible != false' <<< "$acp_json")"
+    ACP_VALIDATED_VERDICT="$(verdict_strict_class "$out")"
+  fi
   echo "review receipt: $file" >&2
   # An UNKNOWN verdict is on record but is not a usable ruling: return 3 so the
   # dispatch still exits non-zero and the review is run again (mk-0qjva).

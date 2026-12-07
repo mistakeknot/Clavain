@@ -281,7 +281,7 @@ _hold_entry() {
   [[ "$REVIEW_SCRATCH" != true ]] || _hold_refuse 'review-scratch selects a disposable clone after the hold point'
   [[ -z "$HOLD_PROMPT" || -z "$SUBMIT_HELD" ]] || _hold_refuse 'hold and submit are exclusive'
   [[ -n "$ROLE" ]] || _hold_refuse 'a governed role is required'
-  [[ -z "$VIA" && "$ENGINE" != auto && "$ENGINE" != flere && "$REVIEW_PACKET_MODE" != true && -z "$REVIEW_INPUT$REVIEW_PACKET" && "$DRY_RUN" != true ]] || _hold_refuse 'unsupported transport or mode'
+  [[ -z "$VIA" && "$ENGINE" != auto && "$ENGINE" != flere && "$ENGINE" != acp && "$REVIEW_PACKET_MODE" != true && -z "$REVIEW_INPUT$REVIEW_PACKET" && "$DRY_RUN" != true ]] || _hold_refuse 'unsupported transport or mode'
   (( ${#EXTRA_ARGS[@]} == 0 )) || _hold_refuse 'passthrough is not allowed'
   [[ "$CLAUDE_UNSAFE" != true && "$KIMI_UNSAFE" != true ]] || _hold_refuse 'unsafe passthrough is not allowed'
   [[ "$HELD_MAX_AGE" =~ ^[0-9]+$ ]] || _hold_refuse 'max age must be seconds'
@@ -1136,6 +1136,7 @@ _dispatch_cleanup_state() {
     [[ -z "${PROMPT_STDIN_FILE:-}" ]] || rm -f -- "$PROMPT_STDIN_FILE"
   fi
   _token_leak_conclude || [[ "$_rc" != 0 ]] || _rc=1
+  [[ "${ENGINE:-}" != acp || -z "${PROMPT_STDIN_FILE:-}" ]] || rm -f -- "$PROMPT_STDIN_FILE"
   # Review receipt (mk-zek32): only the resolved child that ran the review
   # writes it. A requested receipt that cannot be written fails the run, so a
   # caller never mistakes "no file" for a clean review.
@@ -1143,6 +1144,7 @@ _dispatch_cleanup_state() {
     _review_receipt_write "${OUTPUT:-}" "$_rc" || { [[ "$_rc" != 0 ]] || _rc=1; }
   fi
   _review_scratch_cleanup
+  if [[ -n "${ACP_REVIEW_TREE:-}" ]]; then rm -rf -- "$ACP_REVIEW_TREE"; fi
   # The kimi seat's disposable checkout copy (see _kimi_seat_prepare).
   if [[ -n "${KIMI_SANDBOX:-}" && "$(basename "$KIMI_SANDBOX")" == clavain-kimi-sandbox.* ]]; then
     rm -rf "$KIMI_SANDBOX" 2>/dev/null || true
@@ -1186,6 +1188,10 @@ _dispatch_cleanup_state() {
   # even though a receipt already on record cannot be reissued.
   _token_leak_scan_all
   _token_leak_conclude || [[ "$_rc" != 0 ]] || _rc=1
+  if [[ "${ENGINE:-}" == acp && -n "${ACP_REVIEW_SNAPSHOT:-}" ]]; then
+    [[ ! -f "${ACP_REVIEW_SNAPSHOT}.verdict" ]] || cp -- "${ACP_REVIEW_SNAPSHOT}.verdict" "${ACP_PUBLIC_OUTPUT}.verdict"
+    python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.unlink(missing_ok=True); pathlib.Path(str(p)+".verdict").unlink(missing_ok=True)' "$ACP_REVIEW_SNAPSHOT"
+  fi
   [[ -z "$TOKEN_LEAK_HITS" ]] || rm -f "$TOKEN_LEAK_HITS" 2>/dev/null || true
   # The EXIT trap exits with this, so the status matches the committed receipt.
   DISPATCH_FINAL_RC="$_rc"
@@ -1227,7 +1233,7 @@ Usage:
   dispatch.sh [OPTIONS] --prompt-file <file>
 
 Options:
-  --to, --engine <codex|kimi|claude|flere|auto>   Dispatch backend (default: codex)
+  --to, --engine <codex|kimi|claude|flere|acp|auto>   Dispatch backend (default: codex)
                                   codex — codex exec (full sandbox/JSONL/statusline support)
                                   claude — claude -p one-shot (review seat: reads + runs
                                           commands, file mutation disallowed unless
@@ -1243,6 +1249,24 @@ Options:
                                   flere — explicit admitted read-only worker; requires
                                           CLAVAIN_FLERE_BIN, CLAVAIN_FLERE_PROFILE,
                                           provider/model and Intercore attempt identity
+                                  acp   — confined ACP review seat (gemini-4-neon, the
+                                          crosslab-neon profile); only for the resolved
+                                          --role cross-lab-review child. Repository mounted
+                                          read-only, subscription sign-in only (any API-key,
+                                          cloud-project or AI-credit variable in the
+                                          environment refuses the run), push counts read
+                                          through bb before and after. Needs BB_THREAD_ID,
+                                          a pinned bb path for counted output (PATH-only is diagnostic),
+                                          runtime pins plus network_scope_ruling, and the launcher (CLAVAIN_ACP_LAUNCHER,
+                                          a trusted operator seam, default
+                                          scripts/confine-agy-review.sh; a receipt from any other
+                                          launcher is ineligible for ordinary gates);
+                                          CLAVAIN_ACP_TIMEOUT sets the deadline (default
+                                          1200 s). Counted runs need the receipt flags: the
+                                          exact reviewed diff is placed in the prompt and bound
+                                          to the receipt digest. A missing launcher, failed
+                                          confinement probe, nonzero push count, timeout or
+                                          unwritable attempt evidence writes no review receipt.
   --timeout <SECONDS>            Positive Flere or BB worker deadline (default: 120)
   --via bb                      Governed role seat in an enrolled BB
                                   host; requires a clean source checkout and -o.
@@ -1967,7 +1991,7 @@ _dispatch_role_profile() {
       --role-resolved
       --role "$role"
       --resolved-profile-ref "$profile_ref"
-      --resolved-route-json "$resolved"
+      --resolved-route-json "$(if [[ "$backend" == acp ]]; then jq -c --argjson walk "$HELD_SKIPPED_CANDIDATES" '. + {candidate_walk:$walk}' <<< "$resolved"; else printf '%s' "$resolved"; fi)"
       --resolved-profile-json "$candidate"
       --to "$backend"
       --model "$model"
@@ -2132,6 +2156,67 @@ _dispatch_prepare_review_packet() {
   # --add-dir for --to claude so the seat can read the packet under dontAsk.
   PLAN_FILE="$REVIEW_PACKET"
   REVIEW_PACKET_MODE=true
+}
+
+# Exact reviewed range for the acp engine. The confined reviewer reads the
+# checkout read-only but has no git directory (a linked worktree keeps it
+# outside the mount), so its only evidence of the reviewed change would be the
+# current files. Compute the exact `git diff --binary BASE HEAD` here, on the
+# host, require its sha256 to equal the digest the receipt will carry
+# (RR_DIFF_SHA256, derived earlier from the same range), and put it in the
+# prompt between EXACT-DIFF markers the worker re-verifies before any model
+# runs. Refuses (no counted run) when the diff is empty, too large, not UTF-8,
+# holds a NUL byte or does not match the digest. Sets ACP_DIFF_SECTION.
+ACP_DIFF_MAX_BYTES=4194304
+_acp_diff_section() {
+  local f="" rc=0 head_line
+  ACP_DIFF_SECTION=""
+  if [[ ! "${RR_DIFF_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Error: acp engine: no reviewed-range digest; refusing a counted run without the exact diff" >&2
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  fi
+  f="$(mktemp "${TMPDIR:-/tmp}/dispatch-acp-diff.XXXXXX")" || return 1
+  if ! git -C "${WORKDIR:-.}" diff --no-ext-diff --no-textconv --no-renames --binary "$RR_BASE" "$RR_HEAD" > "$f" 2>/dev/null; then
+    rm -f -- "$f"
+    echo "Error: acp engine: git diff of the reviewed range failed; refusing a counted run" >&2
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  fi
+  python3 -I - "$f" "$RR_DIFF_SHA256" "$ACP_DIFF_MAX_BYTES" <<'PY' || rc=$?
+import hashlib, sys
+path, want, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+data = open(path, "rb").read()
+problem = None
+if not data:
+    problem = "the reviewed range has an empty diff"
+elif len(data) > limit:
+    problem = f"the reviewed diff is {len(data)} bytes, over the {limit}-byte limit for exact delivery"
+elif b"\0" in data:
+    problem = "the reviewed diff holds a NUL byte"
+elif hashlib.sha256(data).hexdigest() != want:
+    problem = "the reviewed diff does not match the receipt digest"
+else:
+    try:
+        data.decode("utf8")
+    except UnicodeDecodeError:
+        problem = "the reviewed diff is not valid UTF-8"
+if problem is None and not data.endswith(b"\n"):
+    problem = "the reviewed diff does not end in a newline"
+if problem:
+    print("Error: acp engine: " + problem + "; refusing a counted run", file=sys.stderr)
+    sys.exit(1)
+PY
+  if [[ "$rc" != 0 ]]; then
+    rm -f -- "$f"
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  fi
+  head_line="EXACT-DIFF-BEGIN repo=$RR_REPO pr=$RR_PR base=$RR_BASE head=$RR_HEAD sha256=$RR_DIFF_SHA256 bytes=$(wc -c < "$f" | tr -d ' ')"
+  # $(...; printf x) keeps the diff's own trailing newline exact.
+  ACP_DIFF_SECTION="$(printf 'Exact reviewed change (git diff --binary %s %s). It is the evidence for this review; the\ncheckout you can read is an archive of the reviewed head.\n%s\n' "$RR_BASE" "$RR_HEAD" "$head_line"; cat -- "$f"; printf 'EXACT-DIFF-END sha256=%s\n' "$RR_DIFF_SHA256"; printf x)"
+  ACP_DIFF_SECTION="${ACP_DIFF_SECTION%x}"
+  rm -f -- "$f"
 }
 
 # Walk a bare --tier's declared `fallbacks:` chain (config/routing.yaml
@@ -2483,9 +2568,9 @@ while [[ $# -gt 0 ]]; do
       ENGINE="$2"
       ENGINE_SET=true
       case "$ENGINE" in
-        codex|kimi|claude|claude-code|flere|auto) ;;
+        codex|kimi|claude|claude-code|flere|acp|auto) ;;
         *)
-          echo "Error: $1 must be codex, kimi, claude, flere, claude-code or auto (got '$ENGINE')" >&2
+          echo "Error: $1 must be codex, kimi, claude, flere, acp, claude-code or auto (got '$ENGINE')" >&2
           exit 1
           ;;
       esac
@@ -2997,6 +3082,47 @@ if [[ "$REVIEW_SCRATCH" == true ]]; then
   SANDBOX="workspace-write"
 fi
 
+# ACP review seat (crosslab-neon, gemini-4-neon): governed cross-lab-review
+# child only. Every refusal here happens before any process starts, so none of
+# them can leave a counted receipt.
+if [[ "$ENGINE" == acp ]]; then
+  _acp_refuse() {
+    echo "Error: acp engine: $1" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  }
+  [[ "$ROLE_RESOLVED" == true && "$ROLE" == cross-lab-review ]] ||
+    _acp_refuse "runs only as the resolved --role cross-lab-review seat"
+  ACP_ROUTE_VERIFIED=false
+  if jq -cn --argjson route "$RESOLVED_ROUTE_JSON" --argjson candidate "$RESOLVED_PROFILE_JSON" --arg selected "$RESOLVED_PROFILE_REF" \
+      '{route:$route,candidate:$candidate,selected:$selected,walk:($route.candidate_walk // [])}' |
+      python3 -I "$DISPATCH_SCRIPT_DIR/acp-route.py" "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" "$PRODUCER_IDENTITY"; then
+    ACP_ROUTE_VERIFIED=true
+  fi
+  [[ "$MODEL" == gemini-4-neon ]] || _acp_refuse "runs only gemini-4-neon (got '${MODEL:-<none>}')"
+  [[ -z "$VIA" && -z "$TIER" && ${#IMAGES[@]} -eq 0 && ${#EXTRA_ARGS[@]} -eq 0 && "$KIMI_UNSAFE" != true && "$CLAUDE_UNSAFE" != true && "$REVIEW_SCRATCH" != true ]] ||
+    _acp_refuse "rejects --via, --tier, images, passthrough flags, unsafe modes and --review-scratch"
+  [[ "$SANDBOX_SET" != true || "$SANDBOX" == read-only ]] ||
+    _acp_refuse "the repository is read-only; -s $SANDBOX is refused"
+  SANDBOX=read-only
+  [[ -n "$OUTPUT" ]] || _acp_refuse "needs -o <file> for the retained review body"
+  # A counted run is bound to one reviewed range: the exact diff of that range
+  # is delivered to the reviewer in the prompt, and the receipt, the worker's
+  # evidence and the prompt all carry the same digest.
+  _review_receipt_requested ||
+    _acp_refuse "is the counted review seat and needs the receipt flags --repo --repo-id --pr --head --base"
+  # A Google-lab reviewer never reviews Google-lab work, and an unidentifiable
+  # producer cannot be shown to be a different lab.
+  case "$(_review_receipt_lab "${PRODUCER_IDENTITY:-}")" in
+    google) _acp_refuse "Neon cannot review gemini/google-produced work (same-lab self-review)" ;;
+    unknown:*) _acp_refuse "needs a --producer-identity from a known lab (got '${PRODUCER_IDENTITY:-}')" ;;
+  esac
+  python3 -I "$DISPATCH_SCRIPT_DIR/acp-review-worker.py" --check-env || {
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  }
+fi
+
 # Review receipt (mk-zek32): all five flags or none, cross-lab-review only.
 # Validated and derived before any model runs, so a bad flag fails fast.
 if _review_receipt_requested; then
@@ -3429,7 +3555,7 @@ $PROMPT"
       ;;
   esac
   case "$ENGINE" in
-    codex|claude|claude-code|kimi)
+    codex|claude|claude-code|kimi|acp)
       contract_host="${ENGINE/claude-code/claude}"
       contract_policy="$(jq -r '.policy_source // empty' <<< "$RESOLVED_ROUTE_JSON")"
       contract_policy="${contract_policy:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}"
@@ -3444,6 +3570,16 @@ $PROMPT"
           echo 'Error: cannot deliver the selected reasoning contract to the governed child' >&2
           exit 1
         }
+      task_body="$PROMPT"
+      if [[ "$ENGINE" == acp ]]; then
+        # The reviewer's filesystem view has no git directory (a linked
+        # worktree keeps it outside the mount), so the exact reviewed range is
+        # delivered inside the prompt, verified against the receipt digest.
+        _acp_diff_section || exit 1
+        task_body="$PROMPT
+
+$ACP_DIFF_SECTION"
+      fi
       PROMPT="$reasoning_contract
 
 This dispatch was resolved under the following decision. Preserve its
@@ -3451,7 +3587,7 @@ policy, classification, profile, review and handoff requirements:
 $RESOLVED_ROUTE_JSON
 
 Task:
-$PROMPT"
+$task_body"
       if [[ "$ROLE" == cross-lab-review ]]; then
         # UI lens (mk-kvwc9): when the diff touches UI files, add the ui-craft
         # standards before the format and verdict rules below, so the brief's
@@ -4140,6 +4276,34 @@ elif [[ "$ENGINE" == "claude" ]]; then
   fi
   # WORKDIR via cd and OUTPUT via tee at execution time, same as kimi
   # (claude -p prints the response on stdout; no -C/-o flags used).
+elif [[ "$ENGINE" == "acp" ]]; then
+  # The worker prints the review on stdout only when every acceptance check
+  # passed (stdout is teed to OUTPUT), and writes its evidence next to OUTPUT.
+  # CLAVAIN_ACP_LAUNCHER is a trusted operator seam: whoever sets it chooses
+  # what confines the agent. Its path and hash go into the evidence, and a
+  # receipt from any launcher other than the bundled one is marked ineligible
+  # for ordinary gates. bb and bwrap are found on PATH only.
+  ACP_LAUNCHER="${CLAVAIN_ACP_LAUNCHER:-$DISPATCH_SCRIPT_DIR/confine-agy-review.sh}"
+  _prepare_role_audit || exit 4
+  # Evidence is private to this attempt: its name carries the attempt id, the
+  # worker creates it exclusively, and the receipt checks what is inside.
+  OUTPUT="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$OUTPUT")"
+  ACP_EVIDENCE_FILE="${OUTPUT}.${ATTEMPT_ID}.acp-evidence.json"
+  ACP_PROJECT="$(cd "${WORKDIR:-.}" 2>/dev/null && pwd -P)" || {
+    echo "Error: acp engine: -C must name an existing directory" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  }
+  ACP_REVIEW_TREE="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-acp-tree.XXXXXX")" || exit 1
+  if ! (set -o pipefail; timeout 30 git -C "$ACP_PROJECT" archive --format=tar "$RR_HEAD" | timeout 30 tar --no-same-owner -xf - -C "$ACP_REVIEW_TREE"); then
+    echo 'Error: cannot prepare the reviewed tree' >&2
+    exit 1
+  fi
+  ACP_PROJECT="$ACP_REVIEW_TREE"
+  CMD=(python3 -I "$DISPATCH_SCRIPT_DIR/acp-review-worker.py" --launcher "$ACP_LAUNCHER"
+    --project "$ACP_PROJECT" --model "$MODEL" --evidence "$ACP_EVIDENCE_FILE"
+    --attempt-id "$ATTEMPT_ID" --diff-sha256 "$RR_DIFF_SHA256"
+    --timeout "${CLAVAIN_ACP_TIMEOUT:-1200}")
 else
   # Build codex exec command
   CMD=(codex exec)
@@ -4383,6 +4547,11 @@ if [[ "$DRY_RUN" == true ]]; then
     printf '%q ' "${DISPLAY_CMD[@]}"
     if [[ -n "$OUTPUT" ]]; then printf '> %q' "$OUTPUT"; fi
     echo ""
+  elif [[ "$ENGINE" == "acp" ]]; then
+    DISPLAY_CMD=("${CMD[@]}")
+    printf '%q ' "${DISPLAY_CMD[@]}"
+    printf '< <prompt, %s bytes>' "${#PROMPT}"
+    printf ' > %q\n' "$OUTPUT"
   elif [[ "$ENGINE" == "claude" ]]; then
     # Claude receives the prompt on stdin, so display the complete command
     # (including its trailing -p) followed by the prompt preview as input.
@@ -4445,6 +4614,11 @@ fi
 if [[ "$ENGINE" == "claude" ]] && ! command -v claude >/dev/null 2>&1; then
   _dispatch_write_failure_class model_unavailable
   echo "Error: claude CLI not found on PATH (required for --to claude)." >&2
+  exit 1
+fi
+if [[ "$ENGINE" == "acp" && ( ! -f "$ACP_LAUNCHER" || ! -x "$ACP_LAUNCHER" ) ]]; then
+  _dispatch_write_failure_class terminal_configuration
+  echo "Error: acp engine: confined launcher missing or not executable (set CLAVAIN_ACP_LAUNCHER); no unconfined fallback" >&2
   exit 1
 fi
 if [[ "$ENGINE" == "codex" ]] && ! command -v codex >/dev/null 2>&1; then
@@ -6255,7 +6429,7 @@ if [[ "$VIA" == bb ]]; then
   if ! _token_leak_conclude; then [[ "$BB_EXIT" != 0 ]] || BB_EXIT=1; fi
   if ! _finalize_dispatch_result "$BB_EXIT"; then BB_EXIT=1; fi
   exit "$BB_EXIT"
-elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
+elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" || "$ENGINE" == "acp" ]]; then
   _render_backend_response() {
     if [[ "$ENGINE" == claude && "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]]; then
       tee "$PROVIDER_EVENTS" | python3 "$DISPATCH_SCRIPT_DIR/claude-response.py"
@@ -6292,8 +6466,16 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   fi
   # mk-1w54d: start the child without secret-named variables, except the ones
   # the engine authenticates with (the dispatch shell keeps its own).
-  _seat_env_collect "$ENGINE"
-  if [[ ${#SEAT_ENV_UNSET[@]} -gt 0 ]]; then
+  # The acp worker runs no model and starts its confined child with a minimal
+  # environment of its own, so it keeps the bb variables it needs.
+  [[ "$ENGINE" == acp ]] || _seat_env_collect "$ENGINE"
+  if [[ "$ENGINE" == acp ]]; then
+    # Prompt on stdin from a private file outside the (read-only) repository;
+    # removed after the run and by the exit trap.
+    PROMPT_STDIN_FILE=$(mktemp "${TMPDIR:-/tmp}/dispatch-acp-prompt.XXXXXX")
+    printf '%s' "$PROMPT" > "$PROMPT_STDIN_FILE"
+  fi
+  if [[ "$ENGINE" != acp && ${#SEAT_ENV_UNSET[@]} -gt 0 ]]; then
     RUN_CMD=(env "${SEAT_ENV_UNSET[@]}" "${RUN_CMD[@]}")
   fi
   _experiment_start
@@ -6302,6 +6484,11 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   # kimi carries its prompt in argv; claude reads it from PROMPT_STDIN_FILE
   # (see the claude CMD build). /dev/null for kimi so neither engine ever
   # inherits the orchestrator's stdin.
+  if [[ "$ENGINE" == acp ]]; then
+    ACP_PUBLIC_OUTPUT="$OUTPUT"
+    ACP_REVIEW_SNAPSHOT="$(umask 077; mktemp "${OUTPUT}.${ATTEMPT_ID}.snapshot.XXXXXX")" || exit 1
+    OUTPUT="$ACP_REVIEW_SNAPSHOT"
+  fi
   if [[ -n "$OUTPUT" ]]; then
     if [[ -n "$RUN_DIR" ]]; then
       _experiment_launch_check
