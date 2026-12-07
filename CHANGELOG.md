@@ -9,8 +9,10 @@
   subscription sign-in only (any API-key, cloud-project or AI-credit variable
   refuses the run) and records push counts read through `bb` before and after.
   A missing launcher, failed confinement probe, nonzero push count or timeout
-  writes no review receipt. Receipts for the engine add `engine`, `model` and
-  `push_counts_before`/`push_counts_after`. See `docs/guides/acp-review-seat.md`.
+  writes no review receipt. The worker selects `gemini-4-neon` explicitly with ACP `session/set_model`
+  before any prompt and fails closed if the model is not offered or not selected;
+  one deadline covers the whole worker run. Receipts for the engine add `engine`,
+  `model`, `model_selection` and `push_counts_before`/`push_counts_after`. See `docs/guides/acp-review-seat.md`.
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.

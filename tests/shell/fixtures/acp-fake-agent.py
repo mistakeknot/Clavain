@@ -4,7 +4,18 @@
 CLAVAIN_ACP_FAKE_MODE selects the behaviour, CLAVAIN_ACP_FAKE_LOG a directory
 for what the agent saw. Modes: ok, hang, bad-stop, empty, no-verdict-gap,
 perm-probe (asks permission for several commands and logs each decision),
-die (exits after the prompt arrives), malformed.
+die (exits after the prompt arrives), malformed, no-read (stops reading stdin
+once the session model is set, so a large prompt can never be accepted), flood
+(answers the prompt with an endless unterminated line).
+
+CLAVAIN_ACP_FAKE_MODELS selects what the agent advertises and accepts for model
+selection: ok (default; starts on gemini-default, offers gemini-4-neon),
+missing-model (offers other models only), no-metadata (session/new carries no
+model list), set-error (session/set_model answers with a JSON-RPC error),
+set-unknown (session/set_model is not a method it knows), set-no-result and
+set-bad-result (session/set_model is answered without a result object). The agent logs the
+model it is on when the prompt arrives (model_at_prompt) and every request
+method in order (events).
 """
 import json
 import os
@@ -40,6 +51,18 @@ def read():
     return json.loads(line) if line else None
 
 
+models_mode = os.environ.get("CLAVAIN_ACP_FAKE_MODELS", "ok")
+current_model = "gemini-default"
+
+
+def model_state():
+    if models_mode == "no-metadata":
+        return {}
+    offered = ["gemini-default", "gemini-3-pro"] + ([] if models_mode == "missing-model" else ["gemini-4-neon"])
+    return {"models": {"currentModelId": current_model,
+                       "availableModels": [{"modelId": m, "name": m} for m in offered]}}
+
+
 note("argv", sys.argv[1:])
 note("pid", str(os.getpid()))
 note("env", sorted(os.environ))
@@ -48,18 +71,41 @@ while True:
     if msg is None:
         break
     method, rid = msg.get("method"), msg.get("id")
+    note("events", str(method))
     if method == "initialize":
         note("initialize", msg["params"])
         send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
     elif method == "session/new":
         note("session_new", msg["params"])
-        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s1"}})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s1", **model_state()}})
+    elif method == "session/set_model":
+        note("set_model", msg["params"])
+        if models_mode == "set-no-result":
+            send({"jsonrpc": "2.0", "id": rid})
+        elif models_mode == "set-bad-result":
+            send({"jsonrpc": "2.0", "id": rid, "result": "ok"})
+        elif models_mode == "set-unknown":
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}})
+        elif models_mode == "set-error" or msg["params"].get("sessionId") != "s1" or \
+                msg["params"].get("modelId") not in ("gemini-default", "gemini-3-pro", "gemini-4-neon"):
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "cannot select model"}})
+        else:
+            current_model = msg["params"]["modelId"]
+            send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            if mode == "no-read":
+                time.sleep(300)
     elif method == "session/prompt":
+        note("model_at_prompt", current_model)
         note("prompt", msg["params"]["prompt"][0]["text"])
         if mode == "die":
             sys.exit(3)
         if mode == "hang":
             time.sleep(300)
+        if mode == "flood":
+            sys.stdout.write("x" * (1 << 20))
+            while True:
+                sys.stdout.write("x" * (1 << 20))
+                sys.stdout.flush()
         if mode == "malformed":
             print("not json", flush=True)
             continue

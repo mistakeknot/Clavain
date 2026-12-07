@@ -90,7 +90,7 @@ For x-high: set `CLAVAIN_DISPATCH_PROFILE=interserve` when invoking — then fas
 
 ## Backend Selection (`--to`)
 
-`dispatch.sh --to <codex|kimi>` picks the dispatch backend. **Codex is the default** — existing invocations are unchanged.
+`dispatch.sh --to <codex|kimi|claude|flere|acp|auto>` picks the dispatch backend. **Codex is the default** — existing invocations are unchanged. The table and notes below cover `codex` and `kimi`, the two for ordinary delegation. `claude` is a one-shot review seat; `flere` is an explicit admitted read-only worker ([guide](../../docs/guides/flere-worker.md)); `acp` is the confined cross-lab review seat (`gemini-4-neon`, `crosslab-neon`) and runs only as the resolved `--role cross-lab-review` child ([guide](../../docs/guides/acp-review-seat.md)); `auto` is ordered executor failover by task class. Never pick `acp` or `flere` by hand for delegation.
 
 | Backend | Command built | Use for |
 |---------|---------------|---------|

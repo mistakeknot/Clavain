@@ -208,9 +208,11 @@ _review_receipt_lab() {
 
 # Evidence file written by scripts/acp-review-worker.py for the acp engine
 # (crosslab-neon). Args: evidence file, reviewer model. Prints a JSON object
-# {engine, model, push_counts_before, push_counts_after} and returns 0 only when
-# the worker finished ok, its confinement probe passed, the model matches the
-# reviewer identity, and every push counter was 0 both before and after. Any
+# {engine, model, model_selection, push_counts_before, push_counts_after} and
+# returns 0 only when the worker finished ok, its confinement probe passed, the
+# model matches the reviewer identity, the worker recorded a confirmed
+# session/set_model selection of that same model (the top-level model is only
+# what was asked for), and every push counter was 0 both before and after. Any
 # other state prints the reason on stderr and returns 1: no counted receipt.
 _review_receipt_acp_evidence() {
   local file="$1" model="$2" out
@@ -218,11 +220,15 @@ _review_receipt_acp_evidence() {
   out="$(jq -ce --arg m "$model" '
     def quiet: type == "object" and (keys | sort) == ["error","question","turn-end"]
       and all(.[]; type == "number" and . == 0);
+    def selected: type == "object" and .method == "session/set_model" and .model_id == $m
+      and .confirmed == true and (.session_id | type == "string" and length > 0)
+      and (.available_model_ids | type == "array" and index($m) != null);
     select(.schema == "clavain.acp-review-evidence.v1" and .engine == "acp" and .model == $m
       and .outcome == "ok" and .confinement_probe == "pass"
+      and (.model_selection | selected)
       and (.push_counts_before | quiet) and (.push_counts_after | quiet))
-    | {engine, model, push_counts_before, push_counts_after}' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
-    echo "review receipt: not written (acp evidence is not ok, unconfined, or shows a nonzero push count)" >&2
+    | {engine, model, model_selection, push_counts_before, push_counts_after}' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
+    echo "review receipt: not written (acp evidence is not ok, unconfined, lacks a confirmed model selection, or shows a nonzero push count)" >&2
     return 1
   }
   printf '%s\n' "$out"

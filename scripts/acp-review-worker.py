@@ -11,8 +11,16 @@ Fail-closed conditions (each exits with its own status, none prints a review):
   70 confinement probe did not pass
   71 push counts unavailable, or any count was nonzero before or after
   72 an API-key, cloud-project or AI-credit environment variable is set
-  73 ACP protocol error, refusal, or a stop reason other than end_turn
+  73 ACP protocol error, refusal, a stop reason other than end_turn, or the
+     model gemini-4-neon not advertised or not selected (session/set_model)
   124 deadline expired
+
+One deadline (--timeout, a finite positive number of seconds) covers the whole
+command: reading the prompt, both push-count reads, the confinement probe and
+the ACP turn. Each preflight subprocess gets at most the time that is left, and
+the agent process group is stopped on expiry (teardown itself may take up to
+about 10 s more). A nonfinite or nonpositive --timeout is refused before
+anything starts.
 
 Push counts are measured with `bb push-notifications counts --thread
 "$BB_THREAD_ID" --json` before the run and again after it. The result is the
@@ -28,6 +36,7 @@ second layer, not the boundary.
 """
 import argparse
 import json
+import math
 import os
 import re
 import select
@@ -43,6 +52,10 @@ SCHEMA = "clavain.acp-review-evidence.v1"
 MODEL = "gemini-4-neon"
 PUSH_KINDS = ("question", "turn-end", "error")
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
+# One agent line, or all unparsed bytes at once, may not exceed this. A larger
+# buffer means the agent is not speaking line-delimited JSON-RPC.
+MAX_BUFFER_BYTES = 8 * 1024 * 1024
+MAX_PROMPT_BYTES = 16 * 1024 * 1024
 
 # Subscription sign-in is the only accepted credential. A set variable of any of
 # these shapes selects a metered API, a cloud project or AI credits: refuse.
@@ -151,11 +164,22 @@ def permission_outcome(params, project):
 
 
 # ---- bb push counts ----
-def push_counts(bb, thread):
+def budget(deadline, cap):
+    """Seconds a bounded step may use: its own cap, or less if the command deadline is nearer."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired")
+    return min(cap, remaining)
+
+
+def push_counts(bb, thread, deadline=None):
+    deadline = time.monotonic() + 30 if deadline is None else deadline
     try:
         done = subprocess.run([bb, "push-notifications", "counts", "--thread", thread, "--json"],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=budget(deadline, 30))
     except (OSError, subprocess.SubprocessError) as error:
+        if time.monotonic() >= deadline:
+            raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired")
         raise Refusal(EXIT_PUSH, "push_count_unavailable", f"cannot read push counts: {type(error).__name__}")
     try:
         data = json.loads(done.stdout) if done.returncode == 0 else None
@@ -183,15 +207,35 @@ def minimal_env():
     return env
 
 
-def probe_confinement(launcher, project):
+def probe_confinement(launcher, project, deadline=None):
+    deadline = time.monotonic() + 60 if deadline is None else deadline
     try:
         done = subprocess.run([launcher, "--workspace", project, "--probe"], capture_output=True, text=True,
-                              timeout=60, env=minimal_env(), stdin=subprocess.DEVNULL)
+                              timeout=budget(deadline, 60), env=minimal_env(), stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as error:
+        if time.monotonic() >= deadline:
+            raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired")
         raise Refusal(EXIT_PROBE, "confinement_probe_failed", f"confinement probe could not run: {type(error).__name__}")
     lines = [l for l in done.stdout.splitlines() if l.strip()]
     if done.returncode != 0 or not lines or lines[-1].strip() != "CONFINE-PROBE: PASS":
         raise Refusal(EXIT_PROBE, "confinement_probe_failed", "confinement probe did not pass")
+
+
+def read_prompt(deadline, fd=0):
+    """Read the whole prompt from stdin: bounded in size and by the deadline."""
+    chunks, size = [], 0
+    while True:
+        ready, _, _ = select.select([fd], [], [], budget(deadline, 1.0))
+        if not ready:
+            continue
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > MAX_PROMPT_BYTES:
+            raise Refusal(EXIT_USAGE, "terminal_configuration", "prompt is too large")
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf8", "replace")
 
 
 # ---- ACP session ----
@@ -202,19 +246,51 @@ class Session:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
                                      env=minimal_env(), start_new_session=True)
         os.set_blocking(self.proc.stdout.fileno(), False)
+        os.set_blocking(self.proc.stdin.fileno(), False)
         self.next_id = 0
         self.segments, self.in_message = [], False
         self.approved = self.denied = 0
         self.size = 0
+        self.model_selection = None
 
     def send(self, obj):
+        """Write one request without ever blocking past the deadline.
+
+        stdin is nonblocking: bytes go out only when select() says the pipe has
+        room, and while a write is pending the agent's output is drained into the
+        bounded buffer, so neither side can stall the other.
+        """
+        data = memoryview((json.dumps(obj) + "\n").encode())
+        while len(data):
+            data = data[self.pump(data[:65536]):]
+
+    def pump(self, outgoing=None):
+        """Wait once (bounded by the deadline); read what arrived and, when
+        `outgoing` is given, write what the agent will take. Returns bytes written."""
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired")
+        writers = [self.proc.stdin] if outgoing is not None else []
+        ready, can_write, _ = select.select([self.proc.stdout], writers, [], min(remaining, 1.0))
+        if ready:
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+            if not chunk:
+                raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "agent exited before finishing the turn")
+            self.buf += chunk
+            if len(self.buf) > MAX_BUFFER_BYTES:
+                raise Refusal(EXIT_PROTOCOL, "acp_message_too_large", "agent message exceeds the protocol buffer limit")
+        elif outgoing is None and self.proc.poll() is not None and b"\n" not in self.buf:
+            raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "agent exited before finishing the turn")
+        if not can_write:
+            return 0
         try:
-            self.proc.stdin.write((json.dumps(obj) + "\n").encode())
-            self.proc.stdin.flush()
-        except (BrokenPipeError, OSError):
+            return os.write(self.proc.stdin.fileno(), outgoing)
+        except BlockingIOError:
+            return 0
+        except OSError:
             raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "agent closed its input")
 
-    def request(self, method, params):
+    def request(self, method, params, failure="acp_protocol_error"):
         self.next_id += 1
         rid = self.next_id
         self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
@@ -222,8 +298,12 @@ class Session:
             msg = self.read()
             if msg.get("id") == rid and "method" not in msg:
                 if "error" in msg:
-                    raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", f"{method} failed")
-                return msg.get("result") or {}
+                    raise Refusal(EXIT_PROTOCOL, failure, f"{method} failed")
+                result = msg.get("result", False)
+                if result is not None and not isinstance(result, dict):
+                    # No result at all, or one that is not an object, is not a success.
+                    raise Refusal(EXIT_PROTOCOL, failure, f"{method} returned no result object")
+                return result or {}
             self.handle(msg)
 
     def read(self):
@@ -239,17 +319,7 @@ class Session:
                 if not isinstance(msg, dict):
                     raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "malformed agent message")
                 return msg
-            remaining = self.deadline - time.monotonic()
-            if remaining <= 0:
-                raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired")
-            ready, _, _ = select.select([self.proc.stdout], [], [], min(remaining, 1.0))
-            if ready:
-                chunk = os.read(self.proc.stdout.fileno(), 65536)
-                if not chunk:
-                    raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "agent exited before finishing the turn")
-                self.buf += chunk
-            elif self.proc.poll() is not None and b"\n" not in self.buf:
-                raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "agent exited before finishing the turn")
+            self.pump()
 
     def handle(self, msg):
         method = msg.get("method")
@@ -278,6 +348,27 @@ class Session:
             # No filesystem, terminal or other client capability was advertised.
             self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
 
+    def select_model(self, session, sid):
+        """Select MODEL on the wire (ACP session/set_model) before any prompt.
+
+        The agent starts on its own default model. The reviewer identity is only
+        true if the session was explicitly switched, so a model that is not
+        advertised, advertised metadata that is missing or malformed, or a
+        selection the agent refuses all fail closed before session/prompt.
+        """
+        models = session.get("models")
+        offered = models.get("availableModels") if isinstance(models, dict) else None
+        if not isinstance(offered, list):
+            raise Refusal(EXIT_PROTOCOL, "model_unavailable", "agent advertised no model list; cannot select " + MODEL)
+        ids = [m.get("modelId") for m in offered if isinstance(m, dict) and isinstance(m.get("modelId"), str)]
+        if MODEL not in ids:
+            raise Refusal(EXIT_PROTOCOL, "model_unavailable", f"agent does not offer {MODEL}")
+        default = models.get("currentModelId")
+        self.request("session/set_model", {"sessionId": sid, "modelId": MODEL}, failure="model_selection_failed")
+        self.model_selection = {"method": "session/set_model", "session_id": sid, "model_id": MODEL,
+                                "default_model_id": default if isinstance(default, str) else None,
+                                "available_model_ids": sorted(ids), "confirmed": True}
+
     def review(self, prompt):
         init = self.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
             "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
@@ -287,6 +378,7 @@ class Session:
         sid = session.get("sessionId")
         if not isinstance(sid, str) or not sid:
             raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "no session id")
+        self.select_model(session, sid)
         result = self.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]})
         stop = result.get("stopReason")
         if stop != "end_turn":
@@ -332,11 +424,13 @@ def write_atomic(path, value):
 
 
 def run(args):
+    deadline = time.monotonic() + args.timeout
     started = time.time()
     evidence = {"schema": SCHEMA, "engine": "acp", "model": args.model, "outcome": "error",
                 "failure_class": "unknown", "confinement_probe": "not_run",
                 "push_counts_before": None, "push_counts_after": None,
-                "stop_reason": None, "approvals": {"approved": 0, "denied": 0}, "started_at": started}
+                "stop_reason": None, "model_selection": None, "approvals": {"approved": 0, "denied": 0},
+                "started_at": started}
     review, session, errlog = None, None, None
 
     def interrupted(signum, _frame):
@@ -356,24 +450,27 @@ def run(args):
             raise Refusal(EXIT_LAUNCHER, "launcher_missing", "confined launcher is missing or not executable")
         if not os.path.isdir(project):
             raise Refusal(EXIT_USAGE, "terminal_configuration", "project directory is not a directory")
-        prompt = sys.stdin.read()
+        prompt = read_prompt(deadline)
         if not prompt.strip():
             raise Refusal(EXIT_USAGE, "terminal_configuration", "empty prompt")
         thread = os.environ.get("BB_THREAD_ID", "")
         if not thread:
             raise Refusal(EXIT_PUSH, "push_count_unavailable", "BB_THREAD_ID is not set; push counts cannot be measured")
         bb = os.environ.get("CLAVAIN_ACP_BB_BIN", "bb")
-        evidence["push_counts_before"] = push_counts(bb, thread)
+        evidence["push_counts_before"] = push_counts(bb, thread, deadline)
         require_quiet(evidence["push_counts_before"], "before the run")
-        probe_confinement(launcher, project)
+        probe_confinement(launcher, project, deadline)
         evidence["confinement_probe"] = "pass"
         errlog = tempfile.TemporaryFile()
-        session = Session(launcher, project, time.monotonic() + args.timeout, errlog)
-        review, evidence["stop_reason"] = session.review(prompt)
+        session = Session(launcher, project, deadline, errlog)
+        try:
+            review, evidence["stop_reason"] = session.review(prompt)
+        finally:
+            evidence["model_selection"] = session.model_selection
         evidence["approvals"] = {"approved": session.approved, "denied": session.denied}
         session.close()
         session = None
-        evidence["push_counts_after"] = push_counts(bb, thread)
+        evidence["push_counts_after"] = push_counts(bb, thread, deadline)
         require_quiet(evidence["push_counts_after"], "after the run")
         evidence.update(outcome="ok", failure_class=None)
         return 0, review
@@ -401,6 +498,16 @@ def run(args):
                 print(f"acp-review-worker: cannot write evidence: {error}", file=sys.stderr)
 
 
+def finite_positive(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}")
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number of seconds above zero: {text!r}")
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check-env", action="store_true", help="exit 72 when a credential environment variable is set")
@@ -408,7 +515,7 @@ def main(argv=None):
     parser.add_argument("--project")
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--evidence")
-    parser.add_argument("--timeout", type=float, default=1200)
+    parser.add_argument("--timeout", type=finite_positive, default=1200)
     args = parser.parse_args(argv)
     if args.check_env:
         hits = credential_env_names(os.environ)
@@ -416,8 +523,8 @@ def main(argv=None):
             print("subscription sign-in only; refusing credential environment variable(s): " + ", ".join(hits), file=sys.stderr)
             return EXIT_CREDENTIAL
         return 0
-    if not args.project or args.timeout <= 0:
-        parser.error("--project and a positive --timeout are required")
+    if not args.project:
+        parser.error("--project is required")
     status, review = run(args)
     if status == 0 and review is not None:
         sys.stdout.write(review)

@@ -231,7 +231,10 @@ at the end of this section say where it stops.
 either. `ANTHROPIC_AUTH_TOKEN` is kept for a Claude-backed dispatch and for a
 zaka agent named `claude` or `claude-code`; every other backend (codex, kimi,
 flere, other zaka agents) has it unset in its own child, after the pooled-Codex
-alias has been built. The `codex --version` probe (including its `sed` and `tail`
+alias has been built. The acp worker (`--to acp`) is a Python process that
+inherits it, but it starts the confined agent with a minimal environment
+(`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR` and `CLAVAIN_ACP_*`), so the
+agent never sees it. The `codex --version` probe (including its `sed` and `tail`
 helpers) and the `codex sandbox` preflight run without it, and without
 `CODEX_POOL_AUTH_TOKEN`; the sandbox preflight is a probe and makes no model
 call. In a Codex run the unset happens right after the pooled alias is built,

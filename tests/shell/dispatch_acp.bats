@@ -256,6 +256,28 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
     [ -z "$(pgrep -f 'acp-fake-agent.py acp --disable-telemetry' || true)" ]
 }
 
+@test "acp: dispatch selects gemini-4-neon on the wire before the prompt and the receipt carries the selection" {
+    run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . "$T/log/set_model")" = '{"modelId":"gemini-4-neon","sessionId":"s1"}' ]
+    [ "$(sed -n '1,4p' "$T/log/events" | tr '\n' ' ')" = 'initialize session/new session/set_model session/prompt ' ]
+    [ "$(cat "$T/log/model_at_prompt")" = gemini-4-neon ]
+    jq -e '.model_selection.method == "session/set_model" and .confirmed != false' "$T/out.md.acp-evidence.json"
+    jq -e '.model_selection.model_id == "gemini-4-neon" and .model_selection.default_model_id == "gemini-default"' "$RECEIPT"
+}
+
+@test "acp: a model the agent does not offer or will not select fails closed, no prompt, no receipt" {
+    for models in missing-model no-metadata set-error set-unknown set-no-result; do
+        rm -f "$T/log/prompt" "$T/log/events" "$T/log/set_model"
+        CLAVAIN_ACP_FAKE_MODELS=$models run_seat claude-opus-5-5
+        [ "$status" -ne 0 ]
+        no_receipt
+        [ ! -s "$T/out.md" ]
+        [ ! -e "$T/log/prompt" ]
+        ! grep -q session/prompt "$T/log/events"
+    done
+}
+
 @test "acp: bad stop reason, empty review, agent death and malformed output all fail closed" {
     for mode in bad-stop empty die malformed; do
         rm -f "$T/log/prompt"
@@ -280,7 +302,9 @@ write_acp_receipt() {
 good_evidence() {
     jq -n '{schema:"clavain.acp-review-evidence.v1",engine:"acp",model:"gemini-4-neon",outcome:"ok",
       confinement_probe:"pass",push_counts_before:{question:0,"turn-end":0,error:0},
-      push_counts_after:{question:0,"turn-end":0,error:0}}'
+      push_counts_after:{question:0,"turn-end":0,error:0},
+      model_selection:{method:"session/set_model",session_id:"s1",model_id:"gemini-4-neon",
+        default_model_id:"gemini-default",available_model_ids:["gemini-4-neon","gemini-default"],confirmed:true}}'
 }
 
 @test "acp receipt: good evidence is copied into the receipt" {
@@ -288,6 +312,28 @@ good_evidence() {
     run write_acp_receipt
     [ "$status" -eq 0 ]
     jq -e '.engine == "acp" and .model == "gemini-4-neon" and .push_counts_before.question == 0' "$RECEIPT"
+    jq -e '.model_selection.method == "session/set_model" and .model_selection.model_id == "gemini-4-neon"' "$RECEIPT"
+}
+
+@test "acp receipt: evidence without the actual wire model selection leaves no receipt" {
+    # args.model alone (the top-level .model) is not proof the session ran on Neon.
+    good_evidence | jq 'del(.model_selection)' > "$T/m1.json"
+    good_evidence | jq '.model_selection = null' > "$T/m2.json"
+    good_evidence | jq '.model_selection.method = "session/new"' > "$T/m3.json"
+    good_evidence | jq '.model_selection.model_id = "gemini-default"' > "$T/m4.json"
+    good_evidence | jq '.model_selection.confirmed = false' > "$T/m5.json"
+    good_evidence | jq 'del(.model_selection.confirmed)' > "$T/m6.json"
+    good_evidence | jq '.model_selection.available_model_ids = ["gemini-default"]' > "$T/m7.json"
+    good_evidence | jq 'del(.model_selection.available_model_ids)' > "$T/m8.json"
+    good_evidence | jq '.model_selection = "gemini-4-neon"' > "$T/m9.json"
+    good_evidence | jq '.model_selection.confirmed = "true"' > "$T/m10.json"
+    good_evidence | jq 'del(.model_selection.session_id)' > "$T/m11.json"
+    for n in 1 2 3 4 5 6 7 8 9 10 11; do
+        cp "$T/m$n.json" "$T/ev.json"
+        run write_acp_receipt
+        [ "$status" -ne 0 ]
+        no_receipt
+    done
 }
 
 @test "acp receipt: any evidence defect leaves no receipt even with a clean exit status" {
@@ -466,7 +512,13 @@ def send(o): print(json.dumps(o), flush=True)
 for line in sys.stdin:
     m = json.loads(line); r = m.get("id"); k = m.get("method")
     if k == "initialize": send({"jsonrpc": "2.0", "id": r, "result": {"protocolVersion": 1}})
-    elif k == "session/new": send({"jsonrpc": "2.0", "id": r, "result": {"sessionId": "s"}}); cwd = m["params"]["cwd"]
+    elif k == "session/new":
+        cwd = m["params"]["cwd"]
+        send({"jsonrpc": "2.0", "id": r, "result": {"sessionId": "s", "models": {"currentModelId": "other",
+              "availableModels": [{"modelId": "other"}, {"modelId": "gemini-4-neon"}]}}})
+    elif k == "session/set_model":
+        send({"jsonrpc": "2.0", "id": r, "result": {}} if m["params"] == {"sessionId": "s", "modelId": "gemini-4-neon"}
+             else {"jsonrpc": "2.0", "id": r, "error": {"code": -32602, "message": "bad model"}})
     elif k == "session/prompt":
         out = []
         try: open(os.path.join(cwd, "agent-wrote-this"), "w").close(); out.append("workspace-writable")

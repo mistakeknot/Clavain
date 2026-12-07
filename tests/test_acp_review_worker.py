@@ -4,10 +4,15 @@ No network, model, bb thread or agy process: the worker's decision functions are
 imported directly, and the one subprocess used is a throwaway fake `bb`.
 """
 import importlib.util
+import json
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "acp-review-worker.py"
@@ -16,6 +21,8 @@ worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 
 PROJECT = "/work/repo"
+FIXTURES = Path(__file__).resolve().parent / "shell" / "fixtures"
+LAUNCHER = FIXTURES / "acp-fake-launcher.sh"
 
 
 class AllowlistTests(unittest.TestCase):
@@ -199,6 +206,150 @@ class PushCountTests(unittest.TestCase):
             with self.assertRaises(worker.Refusal) as caught:
                 worker.require_quiet(counts, "after")
             self.assertEqual(caught.exception.failure, "push_count_nonzero")
+
+
+class WorkerRun:
+    """The worker run as a real process against the fake launcher, agent and bb."""
+
+    def __init__(self, case, *, mode="ok", models="ok", prompt="Review this change.\n", timeout="30",
+                 bb_body='{"question":0,"turn-end":0,"error":0}', bb_sleep=0, extra_env=None,
+                 stdin=None, outer_timeout=60):
+        self.dir = Path(tempfile.mkdtemp())
+        case.addCleanup(shutil.rmtree, self.dir, True)
+        self.log = self.dir / "log"
+        self.log.mkdir()
+        project = self.dir / "repo"
+        project.mkdir()
+        bb = self.dir / "bb"
+        bb.write_text(f"#!/bin/sh\nsleep {bb_sleep}\necho '{bb_body}'\n")
+        bb.chmod(0o755)
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.dir), "BB_THREAD_ID": "fixture-thread",
+               "CLAVAIN_ACP_BB_BIN": str(bb), "CLAVAIN_ACP_FAKE_LOG": str(self.log),
+               "CLAVAIN_ACP_FAKE_MODE": mode, "CLAVAIN_ACP_FAKE_MODELS": models}
+        env.update(extra_env or {})
+        self.evidence_path = self.dir / "evidence.json"
+        command = [sys.executable, "-I", str(SCRIPT), "--launcher", str(LAUNCHER), "--project", str(project),
+                   "--model", "gemini-4-neon", "--evidence", str(self.evidence_path), "--timeout", timeout]
+        begun = time.monotonic()
+        data = prompt.encode() if stdin is None else None
+        self.proc = subprocess.run(command, input=data, stdin=stdin, env=env, capture_output=True,
+                                   timeout=outer_timeout)
+        self.elapsed = time.monotonic() - begun
+        self.status, self.stdout = self.proc.returncode, self.proc.stdout.decode()
+        self.stderr = self.proc.stderr.decode()
+
+    def evidence(self):
+        return json.loads(self.evidence_path.read_text())
+
+    def logged(self, name):
+        path = self.log / name
+        return path.read_text().splitlines() if path.exists() else []
+
+
+class ModelSelectionTests(unittest.TestCase):
+    NEON = "gemini-4-neon"
+
+    def test_the_model_is_selected_over_the_wire_before_the_prompt(self):
+        run = WorkerRun(self)
+        self.assertEqual(run.status, 0, run.stderr)
+        self.assertIn("VERDICT", run.stdout)
+        self.assertEqual([json.loads(l) for l in run.logged("set_model")],
+                         [{"modelId": self.NEON, "sessionId": "s1"}])
+        events = run.logged("events")
+        self.assertLess(events.index("session/set_model"), events.index("session/prompt"))
+        self.assertLess(events.index("session/new"), events.index("session/set_model"))
+        self.assertEqual(run.logged("model_at_prompt"), [self.NEON])
+
+    def test_the_wire_selection_is_recorded_in_the_evidence(self):
+        run = WorkerRun(self)
+        self.assertEqual(run.status, 0, run.stderr)
+        selection = run.evidence()["model_selection"]
+        self.assertEqual(selection["method"], "session/set_model")
+        self.assertEqual(selection["model_id"], self.NEON)
+        self.assertEqual(selection["session_id"], "s1")
+        self.assertEqual(selection["default_model_id"], "gemini-default")
+        self.assertIn(self.NEON, selection["available_model_ids"])
+        self.assertIs(selection["confirmed"], True)
+
+    def test_an_unavailable_model_or_a_refused_selection_fails_closed_without_a_prompt(self):
+        cases = [("missing-model", "model_unavailable", False), ("no-metadata", "model_unavailable", False),
+                 ("set-error", "model_selection_failed", True), ("set-unknown", "model_selection_failed", True),
+                 ("set-no-result", "model_selection_failed", True), ("set-bad-result", "model_selection_failed", True)]
+        for models, failure, asked in cases:
+            with self.subTest(models=models):
+                run = WorkerRun(self, models=models)
+                self.assertEqual(run.status, worker.EXIT_PROTOCOL, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertEqual(run.logged("prompt"), [])
+                self.assertNotIn("session/prompt", run.logged("events"))
+                self.assertEqual(bool(run.logged("set_model")), asked)
+                evidence = run.evidence()
+                self.assertEqual((evidence["outcome"], evidence["failure_class"]), ("error", failure))
+                self.assertIsNone(evidence.get("model_selection"))
+
+
+class DeadlineTests(unittest.TestCase):
+    def assert_closed(self, run, status, failure):
+        self.assertEqual(run.status, status, run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertEqual(run.logged("prompt"), [])
+        evidence = run.evidence()
+        self.assertEqual((evidence["outcome"], evidence["failure_class"]), ("error", failure))
+
+    def test_an_agent_that_stops_reading_cannot_hang_the_prompt_write(self):
+        big = ("review " * 1_200_000)[:8 * 1024 * 1024] + "\n"
+        try:
+            run = WorkerRun(self, mode="no-read", prompt=big, timeout="3", outer_timeout=25)
+        except subprocess.TimeoutExpired:
+            self.fail("worker hung writing the prompt past its 3 s deadline")
+        self.assertEqual(run.status, worker.EXIT_TIMEOUT, run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertLess(run.elapsed, 20)
+        self.assertEqual(run.evidence()["failure_class"], "timeout")
+        for pid in run.logged("pid"):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid), 0)
+
+    def test_an_endless_unterminated_agent_line_is_refused_not_buffered(self):
+        try:
+            run = WorkerRun(self, mode="flood", timeout="20", outer_timeout=40)
+        except subprocess.TimeoutExpired:
+            self.fail("worker kept buffering an unterminated agent line")
+        self.assertEqual(run.status, worker.EXIT_PROTOCOL, run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertEqual(run.evidence()["failure_class"], "acp_message_too_large")
+        self.assertLess(run.elapsed, 15)
+
+    def test_nonfinite_and_nonpositive_timeouts_are_refused_before_anything_starts(self):
+        for value in ("nan", "inf", "-inf", "NaN", "Infinity", "0", "-1", "1e999", "abc"):
+            with self.subTest(timeout=value):
+                run = WorkerRun(self, timeout=value)
+                self.assertNotEqual(run.status, 0)
+                self.assertEqual(run.stdout, "")
+                self.assertEqual(run.logged("launcher-calls"), [])
+                self.assertEqual(run.logged("prompt"), [])
+
+    def test_the_deadline_covers_the_push_count_preflight(self):
+        run = WorkerRun(self, timeout="2", bb_sleep=8, outer_timeout=30)
+        self.assert_closed(run, worker.EXIT_TIMEOUT, "timeout")
+        self.assertEqual(run.logged("launcher-calls"), [])
+        self.assertLess(run.elapsed, 6)
+
+    def test_the_deadline_covers_the_confinement_probe(self):
+        run = WorkerRun(self, mode="probe-slow", timeout="2", outer_timeout=30)
+        self.assert_closed(run, worker.EXIT_TIMEOUT, "timeout")
+        self.assertLess(run.elapsed, 6)
+
+    def test_the_deadline_covers_reading_the_prompt(self):
+        # A stdin that is never written and never closed must not stall the worker.
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        try:
+            run = WorkerRun(self, timeout="2", stdin=reader, outer_timeout=30)
+        finally:
+            os.close(reader)
+        self.assert_closed(run, worker.EXIT_TIMEOUT, "timeout")
+        self.assertLess(run.elapsed, 8)
 
 
 if __name__ == "__main__":
