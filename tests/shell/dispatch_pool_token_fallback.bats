@@ -223,8 +223,7 @@ run_pooled_pr_review() {
     cmp "$T/expected-stat" "$T/capture/diffstat.txt"
 }
 
-@test "claude: pooled PR staging ignores configured external diff and textconv drivers" {
-    pooled_pr_fixture
+configure_fixture_diff_drivers() {
     export FAKE_DRIVER_HITS="$T/driver-hits"
     cat > "$T/bin/fixture-driver" <<'SH'
 #!/bin/sh
@@ -235,9 +234,14 @@ SH
     chmod +x "$T/bin/fixture-driver" "$T/bin/fixture-textconv"
     git -C "$T/repo" config diff.facet-external.command "$T/bin/fixture-driver"
     git -C "$T/repo" config diff.facet-text.textconv "$T/bin/fixture-textconv"
+}
+
+@test "claude: pooled PR staging ignores configured external diff and textconv drivers" {
+    pooled_pr_fixture
+    configure_fixture_diff_drivers
     git -C "$T/repo" diff "$REVIEW_BASE" "$REVIEW_HEAD" > /dev/null
-    grep -qx fixture-driver "$FAKE_DRIVER_HITS"
-    grep -qx fixture-textconv "$FAKE_DRIVER_HITS"
+    [ "$(grep -cFx fixture-driver "$FAKE_DRIVER_HITS")" -eq 1 ]
+    [ "$(grep -cFx fixture-textconv "$FAKE_DRIVER_HITS")" -gt 0 ]
     : > "$FAKE_DRIVER_HITS"
 
     run_pooled_pr_review
@@ -247,8 +251,7 @@ SH
         "$(sha256sum < "$T/capture/diff.txt" | awk '{print $1}')" ]
 }
 
-@test "claude: pooled PR staging failure or digest drift refuses before launch" {
-    pooled_pr_fixture
+install_staging_diff_fixture() {
     export FIXTURE_REAL_GIT="$(command -v git)" FIXTURE_REPO="$T/repo"
     cat > "$T/bin/git" <<'SH'
 #!/usr/bin/env bash
@@ -262,7 +265,11 @@ fi
 exec "$FIXTURE_REAL_GIT" "$@"
 SH
     chmod +x "$T/bin/git"
+}
 
+@test "claude: pooled PR staging failure or digest drift refuses before launch" {
+    pooled_pr_fixture
+    install_staging_diff_fixture
     local mode
     for mode in fail drift; do
         FIXTURE_STAGE="$mode" run_pooled_pr_review
