@@ -35,7 +35,9 @@ on stdout, which dispatch writes to the `-o` file like any other review. Steps:
 2. Read the prompt from stdin (bounded in size and by the deadline) and require
    it to carry exactly one `EXACT-DIFF-BEGIN ... EXACT-DIFF-END` block whose
    bytes hash to the `--diff-sha256` dispatch passed (see "Exact diff"). Then
-   read the push counters through `bb` (found on `PATH`), which must all be 0.
+   read the push counters through the operator-pinned `bb` path, which must all
+   be 0. PATH-only fallback is diagnostic. Counted eligibility also requires
+   the recorded network-scope ruling and a re-verified resolver/candidate walk.
 3. Run the confinement probe: `launcher --workspace DIR --staging DIR --probe`
    must exit 0 and print `CONFINE-PROBE: PASS` as its last line. The probe's
    staging directory is deleted when it ends.
@@ -47,7 +49,8 @@ on stdout, which dispatch writes to the `-o` file like any other review. Steps:
    to 8 MiB and a larger unparsed buffer fails the run.
 5. Read the model list from the `session/new` result, then send `session/set_model`
    with the session id and `modelId` `gemini-4-neon` and require a successful
-   response before any `session/prompt`. A missing model list, a list that does
+   response naming the requested model in the same session before any
+   `session/prompt`. A missing model list, a list that does
    not offer the model, or a refused or malformed selection ends the run with
    no prompt sent (failure class `model_unavailable` or `model_selection_failed`).
 6. Answer the agent's permission requests from an allowlist (see "Permission
@@ -282,3 +285,28 @@ Named residual risk — unrestricted network: the sandbox shares host networking
 It can reach host-local services and arbitrary destinations, not just Google.
 No egress allowlist is implemented. Owner ruling on this surface is an OPEN GATE
 before ordinary production acceptance. Runtime recognition is not that ruling.
+
+## Final-round eligibility and deadline rules
+
+Installing runtime pins alone never enables counted output. The operator pin
+file must additionally contain `network_scope_ruling` with a nonempty
+`ruling_id` naming the recorded owner ruling and `scope` equal to
+`host-shared-network`. This field is absent by default; no real ruling is
+provided or inferred here. Tests use fixture-only values, never installed data.
+Until the owner rules, every ACP receipt remains diagnostic.
+
+Dispatch re-resolves the captured routing decision and checks that the selected
+`crosslab-neon` candidate follows an exhausted prefix. A Boolean resolved flag
+or a policy hash alone cannot qualify. These are procedural consistency checks
+for a shared account, not caller authentication.
+
+Public output paths are made absolute before changing workdir. Atomic
+publication treats the destination as a file, refusing directories and links to
+directories. The public verdict sidecar uses the same basename, and private
+snapshots and staging are removed at exit.
+
+Stderr is captured through a pipe with a 128 KiB cap and bounded reads. The
+whole-worker timer covers evidence fsync and output delivery; stdout writes are
+nonblocking and deadline-aware. Stalled consumers refuse the run. Teardown is
+attempted once per session, with independent staging/log/failure-evidence
+cleanup and the documented separate teardown grace.

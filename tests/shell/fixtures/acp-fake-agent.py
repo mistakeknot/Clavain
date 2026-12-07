@@ -143,6 +143,13 @@ while True:
                 note("decisions", {"command": command, "answer": answer.get("result")})
             send({"jsonrpc": "2.0", "id": 200, "method": "fs/read_text_file", "params": {"path": "/etc/passwd"}})
             note("fs_answer", read())
+        if mode == "stderr-flood":
+            sys.stderr.write("e" * 1048576)
+            sys.stderr.flush()
+        if mode == "large-review":
+            chunk("x" * 1048576 + "\n\nVERDICT: PASS\n")
+            send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+            continue
         if mode == "empty":
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
             continue

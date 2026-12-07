@@ -366,15 +366,31 @@ def command_allowed(cmd, project):
                     return False, reason
         if name == "file" and any(t.startswith("-") and t not in FILE_OPTIONS for t in rest):
             return False, "file-option"
-        if name == "uniq" and len([t for t in rest if not t.startswith("-") and not t.isdigit()]) > 1:
-            return False, "uniq-output"
+        if name == "uniq":
+            operands, ended, skip = [], False, False
+            for token in rest:
+                if skip:
+                    skip = False
+                    continue
+                if not ended and token == "--":
+                    ended = True
+                elif not ended and token in ("-f", "-s", "-w"):
+                    skip = True
+                elif ended or not token.startswith("-"):
+                    operands.append(token)
+            if len(operands) > 1:
+                return False, "uniq-output"
         if name == "sed":
             args = [t for t in rest if not t.startswith("-")]
             flags = [t for t in rest if t.startswith("-")]
             if any(f != "-n" for f in flags) or not args or not SED_SCRIPT.match(args[0]):
                 return False, "sed-script"
+        options_ended = False
         for t in rest:
-            for candidate in token_path_candidates(t, name):
+            if t == "--" and not options_ended:
+                options_ended = True
+                continue
+            for candidate in ([t] if options_ended else token_path_candidates(t, name)):
                 problem = path_problem(candidate, project)
                 if problem:
                     return False, problem
@@ -668,7 +684,10 @@ def runtime_recognized(evidence, approved=None):
             return False
         pins = read_runtime_pins() if approved is None else {}
         if approved is None:
-            if pins.get("diagnostic", False):
+            ruling = pins.get("network_scope_ruling")
+            if (pins.get("diagnostic", False) or not isinstance(ruling, dict)
+                    or ruling.get("scope") != "host-shared-network"
+                    or not isinstance(ruling.get("ruling_id"), str) or not ruling["ruling_id"].strip()):
                 return False
             approved = [pins["binaries"]]
         probe, session, bb = evidence["confinement_binaries"], evidence["session_binaries"], evidence["bb"]
@@ -833,10 +852,12 @@ def final_review(raw):
     return text
 
 
-def validate_model_state(value, require=False):
+def validate_model_state(value, require=False, session_id=None):
     """Reject explicit contradictory state; empty ACP acknowledgements carry no state."""
     if not isinstance(value, dict):
         raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "malformed model acknowledgement")
+    if session_id is not None and "sessionId" in value and value["sessionId"] != session_id:
+        raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "model state names a different session")
     positive = False
     for key in ("currentModelId", "modelId", "model_id"):
         positive = positive or value.get(key) == MODEL
@@ -844,7 +865,7 @@ def validate_model_state(value, require=False):
             raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "agent reports a different selected model")
     for key in ("models", "model", "state"):
         if isinstance(value.get(key), dict):
-            positive = validate_model_state(value[key]) or positive
+            positive = validate_model_state(value[key], session_id=session_id) or positive
     if require and not positive:
         raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "agent has not positively confirmed the requested model")
     return positive
@@ -855,16 +876,31 @@ class Session:
     def __init__(self, launcher, project, stage, deadline, errlog):
         self.project, self.deadline, self.buf = project, deadline, b""
         self.proc = subprocess.Popen([launcher, "--workspace", project, "--staging", stage, "--", "acp", "--disable-telemetry"],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errlog,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env=minimal_env(), start_new_session=True)
         os.set_blocking(self.proc.stdout.fileno(), False)
         os.set_blocking(self.proc.stdin.fileno(), False)
+        os.set_blocking(self.proc.stderr.fileno(), False)
+        self.stderr_log, self.stderr_size = errlog, 0
         self.next_id = 0
         self.chunks, self.turn_sid = [], None
         self.approved = self.denied = 0
         self.size = 0
         self.model_selection = None
         self.prompt_session_id = None
+
+    def drain_stderr(self):
+        try:
+            chunk = os.read(self.proc.stderr.fileno(), 65536)
+        except BlockingIOError:
+            return False
+        if not chunk:
+            return False
+        self.stderr_size += len(chunk)
+        if self.stderr_size > MAX_STDERR:
+            raise Refusal(EXIT_PROTOCOL, "stderr_too_large", "agent stderr exceeds capture limit")
+        self.stderr_log.write(chunk)
+        return True
 
     def send(self, obj):
         """Write one request without ever blocking past the deadline.
@@ -884,8 +920,11 @@ class Session:
         if remaining <= 0:
             raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired")
         writers = [self.proc.stdin] if outgoing is not None else []
-        ready, can_write, _ = select.select([self.proc.stdout], writers, [], min(remaining, 1.0))
-        if ready:
+        readers = [self.proc.stdout] + ([self.proc.stderr] if self.proc.stderr is not None else [])
+        ready, can_write, _ = select.select(readers, writers, [], min(remaining, 1.0))
+        if self.proc.stderr in ready:
+            self.drain_stderr()
+        if self.proc.stdout in ready:
             chunk = os.read(self.proc.stdout.fileno(), 65536)
             if not chunk:
                 raise Refusal(EXIT_PROTOCOL, "acp_protocol_error", "agent exited before finishing the turn")
@@ -940,7 +979,7 @@ class Session:
             params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
             update = params.get("update") if isinstance(params.get("update"), dict) else {}
             if params.get("sessionId") == getattr(self, "selected_sid", None) and update.get("sessionUpdate") in ("current_model_update", "model_update", "model_state_update"):
-                self.model_state_confirmed = validate_model_state(update, require=True)
+                self.model_state_confirmed = validate_model_state(update, require=True, session_id=self.selected_sid)
             # Review text counts only while the selected session's prompt request
             # is outstanding: chunks from initialization, model selection, after
             # the response or from any other session never reach the review.
@@ -985,7 +1024,9 @@ class Session:
         self.selected_sid = sid
         self.model_state_confirmed = False
         ack = self.request("session/set_model", {"sessionId": sid, "modelId": MODEL}, failure="model_selection_failed")
-        positive = validate_model_state(ack)
+        if "sessionId" in ack and ack["sessionId"] != sid:
+            raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "model acknowledgement names a different session")
+        positive = validate_model_state(ack, session_id=sid)
         if not positive and not self.model_state_confirmed:
             raise Refusal(EXIT_PROTOCOL, "model_selection_failed", "model selection has no positive state confirmation")
         self.model_selection = {"method": "session/set_model", "session_id": sid, "model_id": MODEL,
@@ -1014,16 +1055,42 @@ class Session:
         return final_review("".join(self.chunks)), stop
 
     def close(self):
-        if not teardown(self.proc):
+        stopped = teardown(self.proc)
+        try:
+            if stopped and hasattr(self, "stderr_log"):
+                while self.drain_stderr():
+                    pass
+        finally:
+            for stream in (self.proc.stdin, self.proc.stdout, getattr(self.proc, "stderr", None)):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        if not stopped:
             raise Refusal(EXIT_PROTOCOL, "teardown_failed", "agent descendants survived teardown")
-        for stream in (self.proc.stdin, self.proc.stdout):
+
+
+
+MAX_STDERR = 131072
+
+
+def emit_review(text, deadline, fd=1):
+    data = memoryview(text.encode("utf8"))
+    os.set_blocking(fd, False)
+    while data:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Refusal(EXIT_TIMEOUT, "timeout", "deadline expired writing review output")
+        _, writable, _ = select.select([], [fd], [], min(remaining, 0.1))
+        if writable:
             try:
-                stream.close()
-            except OSError:
+                data = data[os.write(fd, data[:65536]):]
+            except BlockingIOError:
                 pass
 
 
-def write_evidence(path, value):
+def write_evidence(path, value, replace=False, sync=True):
     """Create `path` exclusively with the evidence. Anything already there (a stale
     file, a planted link) is an error, never overwritten and never reused."""
     directory = os.path.dirname(os.path.abspath(path))
@@ -1032,9 +1099,13 @@ def write_evidence(path, value):
         with os.fdopen(fd, "w", encoding="utf8") as handle:
             handle.write(json.dumps(value, sort_keys=True) + "\n")
             handle.flush()
-            os.fsync(handle.fileno())
+            if sync:
+                os.fsync(handle.fileno())
         os.chmod(tmp, 0o600)
-        os.link(tmp, path)
+        if replace:
+            os.replace(tmp, path)
+        else:
+            os.link(tmp, path)
     finally:
         try:
             os.unlink(tmp)
@@ -1106,10 +1177,10 @@ def run(args):
             evidence["model_selection"] = session.model_selection
         evidence["prompt_session_id"] = session.prompt_session_id
         evidence["approvals"] = {"approved": session.approved, "denied": session.denied}
-        session.close()
-        session = None
+        closing, session = session, None
+        closing.close()
         errlog.seek(0)
-        evidence["session_binaries"] = parse_runtime_info(errlog.read().decode("utf8", "replace"))
+        evidence["session_binaries"] = parse_runtime_info(errlog.read(MAX_STDERR).decode("utf8", "replace"))
         probe_info = evidence["confinement_binaries"]
         if probe_info and evidence["session_binaries"] != probe_info:
             raise Refusal(EXIT_PROTOCOL, "runtime_changed", "session runtime differs from confinement probe")
@@ -1127,7 +1198,8 @@ def run(args):
         except OSError as error:
             raise Refusal(EXIT_EVIDENCE, "evidence_unwritable",
                           f"cannot persist fresh evidence for this attempt: {type(error).__name__}")
-        return 0, review
+        emit_review(review, deadline)
+        return 0, None
     except Refusal as refusal:
         evidence.update(outcome="error", failure_class=refusal.failure, review_sha256=None)
         print(f"acp-review-worker: {refusal.message}", file=sys.stderr)
@@ -1135,26 +1207,37 @@ def run(args):
             evidence["approvals"] = {"approved": session.approved, "denied": session.denied}
             if errlog is not None:
                 errlog.seek(0)
-                tail = errlog.read()[-2000:].decode("utf8", "replace").strip()
+                tail = errlog.read(MAX_STDERR)[-2000:].decode("utf8", "replace").strip()
                 if tail:
                     print("acp-review-worker: agent stderr tail:\n" + tail, file=sys.stderr)
         return refusal.status, None
     finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
         # Teardown must finish: later signals are ignored until it has.
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
-        if session is not None:
-            session.close()
-        if staging is not None:
-            staging.discard()
-        if errlog is not None:
-            errlog.close()
-        if not written:
+        try:
+            if session is not None:
+                closing, session = session, None
+                try:
+                    closing.close()
+                except Refusal as cleanup_error:
+                    evidence["cleanup_failure_class"] = cleanup_error.failure
+                    if evidence.get("failure_class") in (None, "unknown"):
+                        evidence.update(outcome="error", failure_class=cleanup_error.failure)
+        finally:
+            try:
+                if staging is not None:
+                    staging.discard()
+            finally:
+                if errlog is not None:
+                    errlog.close()
+        if not written or evidence["outcome"] != "ok":
             evidence["ended_at"] = time.time()
             if evidence["outcome"] == "ok":
                 evidence.update(outcome="error", failure_class="evidence_unwritable", review_sha256=None)
             try:
-                write_evidence(args.evidence, evidence)
+                write_evidence(args.evidence, evidence, replace=written, sync=False)
             except OSError as error:
                 print(f"acp-review-worker: cannot write evidence: {error}", file=sys.stderr)
 
@@ -1214,11 +1297,18 @@ def main(argv=None):
         parser.error("--attempt-id is required (letters, digits, . _ -)")
     if not args.diff_sha256 or not re.fullmatch(r"[0-9a-f]{64}", args.diff_sha256):
         parser.error("--diff-sha256 is required (64 lowercase hex digits)")
-    status, review = run(args)
-    if status == 0 and review is not None:
-        sys.stdout.buffer.write(review.encode("utf8"))
-        sys.stdout.flush()
-    return status
+    def alarm_timeout(_signal, _frame):
+        raise Refusal(EXIT_TIMEOUT, "timeout", "whole-worker deadline expired")
+    signal.signal(signal.SIGALRM, alarm_timeout)
+    signal.setitimer(signal.ITIMER_REAL, args.timeout)
+    try:
+        status, _ = run(args)
+        return status
+    except Refusal as refusal:
+        print("acp-review-worker: " + refusal.message, file=sys.stderr)
+        return refusal.status
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 if __name__ == "__main__":

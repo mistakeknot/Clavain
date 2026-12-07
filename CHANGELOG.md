@@ -7,7 +7,10 @@
   seat and never for a Gemini or Google producer. The seat runs `agy acp` through
   a read-only bwrap launcher (`scripts/confine-agy-review.sh`), accepts
   subscription sign-in only (any API-key, cloud-project or AI-credit variable
-  refuses the run) and records push counts read through `bb` before and after.
+  refuses the run) and records push counts read through the operator-pinned
+  `bb` path before and after. PATH-only lookup is diagnostic; counted output
+  requires matching runtime pins, a recorded `host-shared-network` ruling and
+  a verified resolver/candidate walk. No network ruling is supplied here.
   A missing launcher, failed confinement probe, nonzero push count or timeout
   writes no review receipt. The worker selects `gemini-4-neon` explicitly with ACP `session/set_model`
   before any prompt and fails closed if the model is not offered or not selected;

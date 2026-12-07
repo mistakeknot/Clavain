@@ -1188,6 +1188,10 @@ _dispatch_cleanup_state() {
   # even though a receipt already on record cannot be reissued.
   _token_leak_scan_all
   _token_leak_conclude || [[ "$_rc" != 0 ]] || _rc=1
+  if [[ "${ENGINE:-}" == acp && -n "${ACP_REVIEW_SNAPSHOT:-}" ]]; then
+    [[ ! -f "${ACP_REVIEW_SNAPSHOT}.verdict" ]] || cp -- "${ACP_REVIEW_SNAPSHOT}.verdict" "${ACP_PUBLIC_OUTPUT}.verdict"
+    python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.unlink(missing_ok=True); pathlib.Path(str(p)+".verdict").unlink(missing_ok=True)' "$ACP_REVIEW_SNAPSHOT"
+  fi
   [[ -z "$TOKEN_LEAK_HITS" ]] || rm -f "$TOKEN_LEAK_HITS" 2>/dev/null || true
   # The EXIT trap exits with this, so the status matches the committed receipt.
   DISPATCH_FINAL_RC="$_rc"
@@ -1252,7 +1256,8 @@ Options:
                                           cloud-project or AI-credit variable in the
                                           environment refuses the run), push counts read
                                           through bb before and after. Needs BB_THREAD_ID,
-                                          bb on PATH and the launcher (CLAVAIN_ACP_LAUNCHER,
+                                          a pinned bb path for counted output (PATH-only is diagnostic),
+                                          runtime pins plus network_scope_ruling, and the launcher (CLAVAIN_ACP_LAUNCHER,
                                           a trusted operator seam, default
                                           scripts/confine-agy-review.sh; a receipt from any other
                                           launcher is ineligible for ordinary gates);
@@ -1986,7 +1991,7 @@ _dispatch_role_profile() {
       --role-resolved
       --role "$role"
       --resolved-profile-ref "$profile_ref"
-      --resolved-route-json "$resolved"
+      --resolved-route-json "$(if [[ "$backend" == acp ]]; then jq -c --argjson walk "$HELD_SKIPPED_CANDIDATES" '. + {candidate_walk:$walk}' <<< "$resolved"; else printf '%s' "$resolved"; fi)"
       --resolved-profile-json "$candidate"
       --to "$backend"
       --model "$model"
@@ -3088,6 +3093,12 @@ if [[ "$ENGINE" == acp ]]; then
   }
   [[ "$ROLE_RESOLVED" == true && "$ROLE" == cross-lab-review ]] ||
     _acp_refuse "runs only as the resolved --role cross-lab-review seat"
+  ACP_ROUTE_VERIFIED=false
+  if jq -cn --argjson route "$RESOLVED_ROUTE_JSON" --argjson candidate "$RESOLVED_PROFILE_JSON" --arg selected "$RESOLVED_PROFILE_REF" \
+      '{route:$route,candidate:$candidate,selected:$selected,walk:($route.candidate_walk // [])}' |
+      python3 -I "$DISPATCH_SCRIPT_DIR/acp-route.py" "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" "$PRODUCER_IDENTITY"; then
+    ACP_ROUTE_VERIFIED=true
+  fi
   [[ "$MODEL" == gemini-4-neon ]] || _acp_refuse "runs only gemini-4-neon (got '${MODEL:-<none>}')"
   [[ -z "$VIA" && -z "$TIER" && ${#IMAGES[@]} -eq 0 && ${#EXTRA_ARGS[@]} -eq 0 && "$KIMI_UNSAFE" != true && "$CLAUDE_UNSAFE" != true && "$REVIEW_SCRATCH" != true ]] ||
     _acp_refuse "rejects --via, --tier, images, passthrough flags, unsafe modes and --review-scratch"
@@ -4276,6 +4287,7 @@ elif [[ "$ENGINE" == "acp" ]]; then
   _prepare_role_audit || exit 4
   # Evidence is private to this attempt: its name carries the attempt id, the
   # worker creates it exclusively, and the receipt checks what is inside.
+  OUTPUT="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$OUTPUT")"
   ACP_EVIDENCE_FILE="${OUTPUT}.${ATTEMPT_ID}.acp-evidence.json"
   ACP_PROJECT="$(cd "${WORKDIR:-.}" 2>/dev/null && pwd -P)" || {
     echo "Error: acp engine: -C must name an existing directory" >&2

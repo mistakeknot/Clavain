@@ -235,7 +235,7 @@ _review_receipt_acp_evidence() {
   bundled_sha="$(sha256sum < "$bundled" 2>/dev/null | cut -d' ' -f1)"
   local runtime_eligible=false
   if python3 -I "$_rr_lib_dir/acp-review-worker.py" --check-runtime-evidence "$file"; then runtime_eligible=true; fi
-  out="$(jq -ce --argjson runtime_eligible "$runtime_eligible" --arg m "$model" --arg attempt "$attempt" --arg diff "$diffsha" --arg rev "$revsha" \
+  out="$(jq -ce --argjson route_verified "${ACP_ROUTE_VERIFIED:-false}" --argjson runtime_eligible "$runtime_eligible" --arg m "$model" --arg attempt "$attempt" --arg diff "$diffsha" --arg rev "$revsha" \
       --arg bundled "$bundled" --arg bundled_sha "$bundled_sha" '
     def quiet: type == "object" and (keys | sort) == ["error","question","turn-end"]
       and all(.[]; type == "number" and . == 0);
@@ -253,11 +253,12 @@ _review_receipt_acp_evidence() {
       and (.push_counts_before | quiet) and (.push_counts_after | quiet))
     | ($bundled != "" and .launcher.path == $bundled and .launcher.sha256 == $bundled_sha) as $bundled_launcher
     | {engine, model, model_selection, push_counts_before, push_counts_after,
+       acp_route_verified: $route_verified,
        acp_attempt_id: .attempt_id, acp_review_sha256: .review_sha256,
        acp_launcher: {path: .launcher.path, sha256: .launcher.sha256, bundled: $bundled_launcher},
        acp_bb: {path: .bb.path, sha256: .bb.sha256},
        acp_confinement_binaries: (.confinement_binaries // null)}
-      + (if $bundled_launcher and $runtime_eligible then {} else {gate_review_eligible: false, acp_ineligible_reason: "unrecognized launcher or runtime; diagnostic only"} end)' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
+      + (if $bundled_launcher and $runtime_eligible and $route_verified then {} else {gate_review_eligible: false, acp_ineligible_reason: "unrecognized launcher or runtime; diagnostic only"} end)' "$file" 2>/dev/null)" && [[ -n "$out" ]] || {
     echo "review receipt: not written (acp evidence is not ok for this attempt and review, is unconfined, lacks a confirmed model selection in the prompted session, or shows a nonzero push count)" >&2
     return 1
   }
@@ -316,6 +317,7 @@ _review_receipt_write() {
   ACP_VALIDATED_ELIGIBLE=false
   ACP_VALIDATED_VERDICT=""
   local original="$1" snapshot result=0 publish
+  [[ ! -d "${ACP_PUBLIC_OUTPUT:-$original}" ]] || return 1
   local ACP_DEFER_RECEIPT=true
   snapshot="$(umask 077; mktemp "${TMPDIR:-/tmp}/acp-receipt-snapshot.XXXXXX")" || return 1
   cp -- "$original" "$snapshot" || { rm -f "$snapshot"; return 1; }
@@ -323,7 +325,7 @@ _review_receipt_write() {
   if [[ "$result" == 0 ]]; then
     publish="$(umask 077; mktemp "${original}.publish.XXXXXX")" || result=1
     if [[ "$result" == 0 ]]; then
-      cp -- "$snapshot" "$publish" && mv -f -- "$publish" "${ACP_PUBLIC_OUTPUT:-$original}" || result=1
+      cp -- "$snapshot" "$publish" && mv -fT -- "$publish" "${ACP_PUBLIC_OUTPUT:-$original}" || result=1
       rm -f -- "$publish"
     fi
   fi

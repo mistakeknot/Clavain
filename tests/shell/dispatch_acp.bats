@@ -13,6 +13,7 @@ setup() {
     FIX="$BATS_TEST_DIRNAME/fixtures"
     T="$(mktemp -d)"
     mkdir -p "$T/bin" "$T/log" "$T/state"
+    export CLAVAIN_ACP_RUNTIME_PINS="$T/fixture-runtime-pins.json"
     R="$T/repo"; git init -q -b main "$R"
     git -C "$R" config user.email t@t; git -C "$R" config user.name t
     echo a > "$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -qm base
@@ -20,8 +21,11 @@ setup() {
     echo b > "$R/b.txt"; git -C "$R" add b.txt; git -C "$R" commit -qm head
     HEAD_SHA="$(git -C "$R" rev-parse HEAD)"
     HASH="$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | awk '{print $1}')"
+    printf '%s' '{"reasons":[],"rationale":"offline Neon fixture","available_models":["gemini-4-neon"]}' > "$T/context.json"
+    ic --json route dispatch --policy="$CLAVAIN_ROUTING_POLICY" --role=cross-lab-review --producer-identity=claude-opus-5-5 --context-file="$T/context.json" > "$T/route.json"
+    NEON_PROFILE="$(jq -c '{profile_ref,profile}' "$T/route.json")"
     # The routing-decision store is not under test; a stub ic accepts the records.
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"; chmod +x "$T/bin/ic"
+    printf '#!/usr/bin/env bash\nif [[ "$*" == *"route dispatch"* ]]; then cat %q; fi\nexit 0\n' "$T/route.json" > "$T/bin/ic"; chmod +x "$T/bin/ic"
     export PATH="$T/bin:$PATH"
     RECEIPT="$T/reviews/o__r/diagnostic/7-$HEAD_SHA.json"
 
@@ -62,8 +66,8 @@ run_seat() {
     local producer="$1"; shift
     run --separate-stderr bash "$DISPATCH" --role cross-lab-review --role-resolved \
         --resolved-profile-ref crosslab-neon \
-        --resolved-route-json "{\"policy_hash\":\"$HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"crosslab-neon"}' \
+        --resolved-route-json "$(cat "$T/route.json")" \
+        --resolved-profile-json "$NEON_PROFILE" \
         --to acp --model gemini-4-neon --reasoning-effort medium --service-tier standard \
         --producer-identity "$producer" -C "$R" -o "$T/out.md" \
         --repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE" "$@" "review the change"
@@ -81,7 +85,7 @@ no_launch() { [[ ! -e "$T/log/launcher-calls" ]]; }
     [ "$status" -eq 0 ]
     grep -q '^VERDICT: PASS$' "$T/out.md"
     [ -f "$RECEIPT" ]
-    jq -e '.kind == "cross-lab-review-receipt" and .role == "cross-lab-review" and .verdict == "PASS"
+    jq -e '.acp_route_verified == true and .kind == "cross-lab-review-receipt" and .role == "cross-lab-review" and .verdict == "PASS"
       and .reviewer_identity == "gemini-4-neon" and .producer_identity == "claude-opus-5-5"
       and .engine == "acp" and .model == "gemini-4-neon"
       and .push_counts_before == {question:0,"turn-end":0,error:0}
@@ -865,6 +869,10 @@ PY
 @test "acp: a well-formed but stale policy hash fails before the launcher, bb or any receipt" {
     cp "$BATS_TEST_DIRNAME/../../config/routing.yaml" "$T/policy.yaml"
     echo "# drifted after resolution" >> "$T/policy.yaml"
+    # Faithful decisions name their selected source. Drift that source, not an
+    # unrelated environment fallback which the selected source correctly overrides.
+    jq --arg source "$T/policy.yaml" '.policy_source=$source' "$T/route.json" > "$T/drift-route.json"
+    mv "$T/drift-route.json" "$T/route.json"
     CLAVAIN_ROUTING_POLICY="$T/policy.yaml" run_seat claude-opus-5-5
     [ "$status" -ne 0 ]
     [[ "$stderr" == *"cannot deliver the selected reasoning contract"* ]]
@@ -974,4 +982,61 @@ PY
     ACP_PUBLIC_OUTPUT="$T/nonexistent/out.md" run write_acp_receipt
     [ "$status" -ne 0 ]
     no_receipt
+}
+
+@test "acp: a policy-hash-only route remains diagnostic" {
+    jq -n --arg hash "$HASH" '{policy_hash:$hash}' > "$T/route.json"
+    run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    jq -e '.gate_review_eligible == false and .acp_route_verified == false' "$RECEIPT"
+}
+
+@test "acp: directories and symlinks to directories are not output files" {
+    good_evidence > "$T/ev.json"
+    mkdir "$T/destination"
+    ln -s "$T/destination" "$T/destination-link"
+    for dest in "$T/destination" "$T/destination-link"; do
+        ACP_PUBLIC_OUTPUT="$dest" run write_acp_receipt
+        [ "$status" -ne 0 ]
+        no_receipt
+        [ -z "$(ls -A "$T/destination")" ]
+    done
+}
+
+@test "acp: relative output with another workdir keeps evidence and verdict beside public output" {
+    run --separate-stderr bash -c 'cd "$1" && shift && exec "$@"' _ "$T" \
+        bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref crosslab-neon \
+        --resolved-route-json "$(cat "$T/route.json")" --resolved-profile-json "$NEON_PROFILE" \
+        --to acp --model gemini-4-neon --producer-identity claude-opus-5-5 -C "$R" -o review.md \
+        --repo o/r --repo-id fixture --pr 7 --head "$HEAD_SHA" --base "$BASE" 'review the change'
+    [ "$status" -eq 0 ]
+    [ -s "$T/review.md" ]; [ -s "$T/review.md.verdict" ]
+    [ -n "$(find "$T" -maxdepth 1 -name 'review.md.*.acp-evidence.json')" ]
+    [ -z "$(find "$R" -name '*acp-evidence*' -o -name '*snapshot*')" ]
+    [ -z "$(find "$T" -maxdepth 1 -name '*snapshot*')" ]
+}
+
+@test "acp receipt: runtime pins alone are diagnostic; a recorded fixture network ruling enables eligibility" {
+    good_evidence > "$T/ev.json"
+    export CLAVAIN_ACP_RUNTIME_PINS="$T/pins.json"
+    python3 - "$T/ev.json" "$T/pins.json" "$FIX/acp-fake-agent.py" "$T/bin/bb" "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh" <<'PY'
+import hashlib,json,pathlib,sys
+record,pins,agy,bb,launcher=sys.argv[1:]
+def ident(path):
+    p=pathlib.Path(path).resolve()
+    return {'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+paths={'agy':ident(agy),'bb':ident(bb),'bwrap':ident('/bin/true')}
+info={key:value for name in ('agy','bwrap') for key,value in ((name,paths[name]['path']),(name+'_sha256',paths[name]['sha256']))}
+e=json.load(open(record));e.update(launcher=ident(launcher),bb=paths['bb'],confinement_binaries=info,session_binaries=info)
+json.dump(e,open(record,'w'));json.dump({'schema_version':1,'binaries':paths},open(pins,'w'))
+PY
+    ACP_ROUTE_VERIFIED=true run write_acp_receipt
+    [ "$status" -eq 0 ]
+    jq -e '.gate_review_eligible == false' "$RECEIPT"
+    # This test-only value is not a real owner ruling and is never installed.
+    jq '.network_scope_ruling={ruling_id:"fixture-only",scope:"host-shared-network"}' "$T/pins.json" > "$T/pins-next.json"
+    mv "$T/pins-next.json" "$T/pins.json"
+    ACP_ROUTE_VERIFIED=true run write_acp_receipt
+    [ "$status" -eq 0 ]
+    jq -e '.gate_review_eligible != false and .acp_route_verified == true' "$T/reviews/o__r/7-$HEAD_SHA.json"
 }

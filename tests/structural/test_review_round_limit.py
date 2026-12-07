@@ -223,8 +223,14 @@ def test_no_ids_count_individual_receipts_and_summary_write_error_is_closed(tmp_
     {'exit_code': 1},
 ])
 def test_diagnostic_invalid_or_nonzero_runs_do_not_consume_budget(tmp_path, extra):
-    rows = [dict(receipt(attempt=str(i)), **extra) for i in range(4)]
+    rows = [dict(receipt(attempt=str(i)), backend="acp", **extra) for i in range(4)]
     result = invoke(tmp_path, rows)
     assert result.returncode == 1, result.stderr
     assert "could not resolve dispatch role" in result.stderr
     assert not (tmp_path / 'reviews' / 'round-limits' / 'test-1.md').exists()
+
+
+@pytest.mark.parametrize("role", ["plan-review", "validation"])
+def test_non_acp_nonzero_fail_history_retains_cap(tmp_path, role):
+    rows = [dict(receipt(attempt=str(i), role=role), backend="claude", exit_code=1) for i in range(3)]
+    assert invoke(tmp_path, rows, role=role).returncode == 25

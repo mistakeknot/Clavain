@@ -82,10 +82,11 @@ class Additional(unittest.TestCase):
         started = time.monotonic()
         code = "import os; p=os.fork(); os._exit(0) if p else None;\nwhile True: os.write(1,b'x'*65536)"
         import sys, subprocess
-        try:
-            w.run_helper([sys.executable, "-c", code], started+0.3, 0.3)
-        except subprocess.TimeoutExpired:
-            pass
+        with patch.object(w, "TERM_GRACE", 0.2), patch.object(w, "KILL_GRACE", 0.2):
+            try:
+                w.run_helper([sys.executable, "-c", code], started+0.3, 0.3)
+            except subprocess.TimeoutExpired:
+                pass
         self.assertLess(time.monotonic()-started, 3)
 
 class PinFileAndPositiveState(unittest.TestCase):
@@ -102,7 +103,7 @@ class PinFileAndPositiveState(unittest.TestCase):
             pinfile = Path(d)/"pins.json"
             with patch.dict(os.environ, {"CLAVAIN_ACP_RUNTIME_PINS":str(pinfile)}):
                 self.assertFalse(w.runtime_recognized(evidence))
-                pinfile.write_text(json.dumps({"schema_version":1, "binaries":paths}))
+                pinfile.write_text(json.dumps({"schema_version":1, "network_scope_ruling":{"ruling_id":"fixture-only","scope":"host-shared-network"}, "binaries":paths}))
                 self.assertTrue(w.runtime_recognized(evidence))
                 self.assertEqual(w.pinned_runtime_path("bb"), paths["bb"]["path"])
                 evidence["runtime_overrides"] = ["CLAVAIN_ACP_AGY"]
@@ -110,7 +111,7 @@ class PinFileAndPositiveState(unittest.TestCase):
                 evidence["runtime_overrides"] = []
                 pinfile.write_text(json.dumps({"schema_version":1, "diagnostic":True, "binaries":paths}))
                 self.assertFalse(w.runtime_recognized(evidence))
-                pinfile.write_text(json.dumps({"schema_version":1, "binaries":paths}))
+                pinfile.write_text(json.dumps({"schema_version":1, "network_scope_ruling":{"ruling_id":"fixture-only","scope":"host-shared-network"}, "binaries":paths}))
                 (Path(d)/"agy").write_text("changed")
                 self.assertFalse(w.runtime_recognized(evidence))
 
