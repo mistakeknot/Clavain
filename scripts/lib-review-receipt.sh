@@ -34,8 +34,11 @@ _review_receipt_dir() {
 }
 
 # Experiment evidence cannot satisfy an ordinary review gate (mk-47vtm.10).
+# A confined Neon review is advisory: it never satisfies the same-head prior-pass
+# check or counts toward merge, so a later Claude or Codex review still runs.
 _review_receipt_gate_eligible() {
   jq -e '.experimental != true and .gate_review_eligible != false and .experiment_arm == null and
+    (.reviewer_route // "") != "neon-confined" and
     ([.policy_profile, .resolved_route.policy_profile] | map(select(type=="string")) |
       any(startswith("experiment-")) | not)' "$1" >/dev/null 2>&1
 }

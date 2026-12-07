@@ -122,18 +122,23 @@ else
   PROMPT_FILE="$OWN_PROMPT_FILE"
 fi
 
+# neon-executor creates the evidence directory itself (mode 0700) and refuses a
+# path that already exists, so --out-dir names a NEW path under an existing,
+# non-symlink parent. Without --out-dir the wrapper makes a private parent and
+# uses a fresh child of it.
 if [[ -n "$OUT_DIR" ]]; then
-  if [[ ! -d "$OUT_DIR" || -L "$OUT_DIR" ]]; then
-    echo "Error: neon-review: --out-dir must be an existing non-symlink directory: $OUT_DIR" >&2
+  OUT_PARENT="$(dirname -- "$OUT_DIR")"
+  if [[ -e "$OUT_DIR" || -L "$OUT_DIR" ]]; then
+    echo "Error: neon-review: --out-dir must be a new path (neon-executor creates it): $OUT_DIR" >&2
     exit 1
   fi
-  if [[ -n "$(find "$OUT_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
-    echo "Error: neon-review: --out-dir must be a fresh empty directory: $OUT_DIR" >&2
+  if [[ ! -d "$OUT_PARENT" || -L "$OUT_PARENT" ]]; then
+    echo "Error: neon-review: --out-dir parent must be an existing non-symlink directory: $OUT_PARENT" >&2
     exit 1
   fi
 else
   OWN_OUT_DIR="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/clavain-neon-out.XXXXXX")"
-  OUT_DIR="$OWN_OUT_DIR"
+  OUT_DIR="$OWN_OUT_DIR/run"
 fi
 
 EXECUTOR="${CLAVAIN_NEON_EXECUTOR:-neon-executor}"
@@ -158,14 +163,24 @@ if [[ ! -s "$REVIEW_MD" ]]; then
   exit 1
 fi
 
-(
-  umask 077
-  cat -- "$REVIEW_MD" > "$OUTPUT"
-) || {
-  echo "Error: neon-review: failed to copy $REVIEW_MD to $OUTPUT" >&2
+# Stage the review privately beside the destination and publish it with one
+# rename, so the destination never holds partial or wider-mode content.
+STAGED=""
+trap '_neon_review_cleanup; [[ -z "$STAGED" ]] || rm -f -- "$STAGED" 2>/dev/null || true' EXIT
+STAGED="$(umask 077; mktemp "$(dirname -- "$OUTPUT")/.neon-review-stage.XXXXXX")" || {
+  echo "Error: neon-review: cannot stage output beside $OUTPUT" >&2
   exit 1
 }
-chmod 0600 -- "$OUTPUT" || {
-  echo "Error: neon-review: failed to set mode 0600 on $OUTPUT" >&2
+cat -- "$REVIEW_MD" > "$STAGED" || {
+  echo "Error: neon-review: failed to copy $REVIEW_MD to staging file" >&2
   exit 1
 }
+chmod 0600 -- "$STAGED" || {
+  echo "Error: neon-review: failed to set mode 0600 on staged output" >&2
+  exit 1
+}
+mv -f -- "$STAGED" "$OUTPUT" || {
+  echo "Error: neon-review: failed to publish review to $OUTPUT" >&2
+  exit 1
+}
+STAGED=""

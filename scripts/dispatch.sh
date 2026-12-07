@@ -1674,6 +1674,28 @@ _dispatch_model_lab() {
   esac
 }
 
+# True when $1 is a regular executable file owned by root or the current user,
+# not writable by group or other, inside a directory with the same properties.
+_neon_trusted_executable() {
+  python3 -I - "$1" <<'PY' 2>/dev/null
+import os, stat, sys
+path = os.path.realpath(sys.argv[1])
+try:
+    st = os.stat(path)
+    dst = os.stat(os.path.dirname(path))
+except OSError:
+    sys.exit(1)
+ok_owner = {0, os.geteuid()}
+if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
+    sys.exit(1)
+if st.st_uid not in ok_owner or st.st_mode & 0o022:
+    sys.exit(1)
+if dst.st_uid not in ok_owner or dst.st_mode & 0o022:
+    sys.exit(1)
+sys.exit(0)
+PY
+}
+
 # Confined Neon pilot seat gate (cross-lab-review only).
 # Runs $CLAVAIN_NEON_GATE_CMD (default: executor-headroom neon-gate --json)
 # and fails closed on kill-switch, missing binary, nonzero exit, invalid JSON,
@@ -1705,7 +1727,24 @@ for p in parts:
       ;;
   esac
   (( ${#gate_cmd[@]} > 0 )) || return 1
-  command -v "${gate_cmd[0]}" >/dev/null 2>&1 || return 1
+  # The gate decides whether paid, confined review work leaves this host, so it
+  # is never resolved through PATH: a bare name is looked up only in fixed
+  # operator directories, and the file must be a regular executable owned by
+  # root or the current user that no group or other user can write.
+  local gate_bin="${gate_cmd[0]}" gate_dir
+  if [[ "$gate_bin" != /* ]]; then
+    local resolved=""
+    for gate_dir in "${HOME:-/nonexistent}/.local/bin" /usr/local/bin; do
+      if [[ -f "$gate_dir/$gate_bin" ]]; then
+        resolved="$gate_dir/$gate_bin"
+        break
+      fi
+    done
+    [[ -n "$resolved" ]] || return 1
+    gate_bin="$resolved"
+  fi
+  _neon_trusted_executable "$gate_bin" || return 1
+  gate_cmd[0]="$gate_bin"
   local out=""
   out="$(
     unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN BB_ACCOUNT_POOL_PARENT_TOKEN CLAUDE_CODE_MESSAGING_TOKEN
@@ -1873,6 +1912,9 @@ if existed:
     ):
         fail_terminal()
 
+# A replaced or truncated log cannot be tied to this run: never scan old rows.
+if existed and st.st_ino != prev_ino:
+    fail_terminal()
 if existed and st.st_ino == prev_ino and isinstance(prev_size, int) and 0 <= prev_size <= len(data):
     if len(data) > prev_size:
         search_bytes = data[prev_size:]
@@ -1892,6 +1934,11 @@ lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
 if not lines:
     fail_terminal()
 
+# neon-executor admits one slice at a time, so a single new row belongs to this
+# run. More than one means another run wrote too and the outcome is ambiguous:
+# stay terminal rather than let another run's refusal trigger fallback spend.
+if len(lines) != 1:
+    fail_terminal()
 try:
     row = json.loads(lines[-1])
 except Exception:
@@ -1902,6 +1949,8 @@ if not isinstance(row, dict):
 
 start_sec = snap["start_ns"] // 1_000_000_000
 ts_keys = ("ts", "timestamp", "created_at", "recorded_at", "time", "at")
+if not any(row.get(k) is not None for k in ts_keys):
+    fail_terminal()
 for key in ts_keys:
     if key not in row or row[key] is None:
         continue
@@ -3082,6 +3131,17 @@ if [[ "$ENGINE" == "neon" ]]; then
     _dispatch_write_failure_class unsupported_adapter
     exit 1
   fi
+  _neon_child_producer_model="$(jq -r '.producer_model // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null || true)"
+  if _neon_producer_excluded "$PRODUCER_IDENTITY" "$_neon_child_producer_model"; then
+    echo "Error: --to neon refused: producer identity is not independent of the Neon reviewer" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  if ! _neon_gate_offered; then
+    echo "Error: --to neon refused: the Neon pilot gate is closed" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
   if [[ -n "$VIA" ]]; then
     echo "Error: --to neon does not support --via '$VIA'" >&2
     _dispatch_write_failure_class unsupported_adapter
@@ -3113,7 +3173,10 @@ _hold_entry "${1:-}"
 # Replayed resolved decisions are a separate governed entry point. Derive the
 # role from the decision, never from a caller's --role alone. Keep all parsing
 # and evidence work inside the opt-in boundary so unset dispatch is unchanged.
-if [[ "$ROLE_RESOLVED" == true && "${CLAVAIN_ROUTING_PRECHECK:-}" != "" && "${CLAVAIN_ROUTING_PRECHECK:-}" != 0 ]]; then
+# The synthetic crosslab-neon candidate is not declared in the policy file; its
+# admission is the gate and producer-independence checks above, and the parent
+# dispatch already prechecked the policy for the role it resolved.
+if [[ "$ROLE_RESOLVED" == true && "$ENGINE" != neon && "${CLAVAIN_ROUTING_PRECHECK:-}" != "" && "${CLAVAIN_ROUTING_PRECHECK:-}" != 0 ]]; then
   precheck_decision="$(python3 - "$RESOLVED_ROUTE_JSON" "$ROLE" "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" <<'PY'
 import json
 import sys
@@ -4511,6 +4574,16 @@ elif [[ "$ENGINE" == "neon" ]]; then
     echo "Error: neon review seat requires a git checkout (-C <dir>; got '$NEON_CHECKOUT')" >&2
     _dispatch_write_failure_class terminal_configuration
     exit 1
+  fi
+  # The executor reviews the checkout's HEAD; the receipt names RR_HEAD. They
+  # must be the same commit or the receipt would vouch for unseen content.
+  if [[ -n "${RR_HEAD:-}" ]]; then
+    _neon_checkout_head="$(GIT_TERMINAL_PROMPT=0 git -C "$NEON_CHECKOUT" rev-parse HEAD 2>/dev/null || true)"
+    if [[ "$_neon_checkout_head" != "$RR_HEAD" ]]; then
+      echo "Error: neon review seat: checkout HEAD ($_neon_checkout_head) is not the receipted --head ($RR_HEAD)" >&2
+      _dispatch_write_failure_class terminal_configuration
+      exit 1
+    fi
   fi
   CMD=(bash "$DISPATCH_SCRIPT_DIR/neon-review.sh" --checkout "$NEON_CHECKOUT" --output "$OUTPUT" --effort xhigh)
 else
@@ -6662,7 +6735,9 @@ elif [[ "$ENGINE" == "neon" ]]; then
   chmod 600 -- "$NEON_PROMPT_FILE"
   chmod 700 -- "$NEON_OUT_DIR"
   printf '%s' "$PROMPT" > "$NEON_PROMPT_FILE"
-  RUN_CMD=("${CMD[@]}" --prompt-file "$NEON_PROMPT_FILE" --out-dir "$NEON_OUT_DIR")
+  # neon-executor creates its output directory itself and refuses an existing
+  # one, so hand it a fresh child path inside the private 0700 directory.
+  RUN_CMD=("${CMD[@]}" --prompt-file "$NEON_PROMPT_FILE" --out-dir "$NEON_OUT_DIR/run")
   _experiment_start
   _hold_before_launch
   NEON_QUOTA_SNAPSHOT="$(_neon_quota_snapshot "$(_neon_quota_file)")"

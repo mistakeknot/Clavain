@@ -277,10 +277,24 @@ resolved route for every role is byte-identical.
 - **Independence rule.** Injection is skipped whenever the producer identity
   starts with `gemini-4-neon` or maps to lab `google`: Neon never reviews its
   own work.
+- **Trusted gate command.** The gate executable is never resolved through
+  `PATH`: a bare name is looked up only in `~/.local/bin` and `/usr/local/bin`,
+  and the file (and its directory) must be owned by root or the current user
+  and not writable by group or other. The resolved child repeats the gate and
+  independence checks, so a caller-set `--role-resolved --to neon` cannot skip
+  them.
+- **Advisory only.** A receipt with `reviewer_route: neon-confined` is never
+  gate-eligible: it does not satisfy the same-head prior-pass check, and a
+  Claude or Codex cross-lab review is still required before a merge ask.
+  Readers outside this repository (for example the merge-ask watcher) must
+  also ignore that route marker.
 - **Execution and fallback.** The resolved child runs `scripts/neon-review.sh`,
   invoking `${CLAVAIN_NEON_EXECUTOR:-neon-executor} review <checkout>
-  <prompt-file> <fresh-out-dir> --effort xhigh` with no write-capable flags and
-  copying `<out-dir>/review.md` to `-o OUTPUT` with mode `0600`. On nonzero
+  <prompt-file> <new-out-dir> --effort xhigh` (the executor creates the output
+  directory itself, so dispatch passes a fresh path inside its private 0700
+  directory; the checkout's HEAD must equal the receipted `--head`) with no
+  write-capable flags, staging `<out-dir>/review.md` beside `-o OUTPUT` and
+  publishing it with one rename at mode `0600`. On nonzero
   exit, dispatch reads only the last row of
   `${XDG_STATE_HOME:-$HOME/.local/state}/neon-executor/quota.jsonl` written at
   or after the run start: `quota_exhausted` and `rate_limited` (and a missing

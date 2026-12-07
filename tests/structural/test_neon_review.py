@@ -193,6 +193,7 @@ def _run_neon_helper(
         dispatch_path.read_text(),
         [
             "_dispatch_model_lab",
+            "_neon_trusted_executable",
             "_neon_gate_offered",
             "_neon_producer_excluded",
             "_neon_inject_candidates",
@@ -454,6 +455,15 @@ with open({str(invoke_log)!r}, "a", encoding="utf-8") as fh:
         "prompt": prompt_text,
         "seen_tokens": seen_tokens,
     }}) + "\\n")
+
+# Real neon-executor contract: it creates the output directory itself (mode
+# 0700) and refuses a path that already exists.
+if len(args) >= 4:
+    try:
+        Path(args[3]).mkdir(mode=0o700)
+    except FileExistsError:
+        sys.stderr.write("neon-executor: output directory already exists\\n")
+        sys.exit(1)
 
 quota_row = {quota_row!r}
 if quota_row is not None:
@@ -823,7 +833,9 @@ def test_d_gate_called_exactly_once_per_cross_lab_review_dispatch(tmp_path: Path
         timeout=60,
     )
     assert res.returncode == 0, res.stderr
-    assert count_file.read_text().strip() == "1"
+    # Once when the candidate is injected and once when the resolved child
+    # re-admits it; fallback to later candidates never re-runs the gate.
+    assert count_file.read_text().strip() == "2"
 
 
 # ---------------------------------------------------------------------------
@@ -1520,3 +1532,156 @@ def test_mutation_check_a_gate_closed_and_c_producer_excluded(tmp_path: Path):
     assert res_c.returncode == 0
     assert res_c.stdout != golden, "mutation (c) was not detected by producer exclusion check"
     assert "crosslab-neon" in res_c.stdout
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 follow-ups (PR 269): trust boundary, resolved-child admission,
+# receipt exclusion, head pin, ambiguous quota rows
+# ---------------------------------------------------------------------------
+
+def _inject(tmp_path: Path, bindir: Path, gate: Path | str, **extra: str) -> str:
+    golden = _jsonl([CAND_CROSSLAB_OPUS, CAND_CROSSLAB_ASTRA])
+    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(gate), **extra)
+    res = _run_neon_helper(
+        DISPATCH_SH,
+        f"existing={shlex.quote(golden)}\n"
+        '_neon_inject_candidates cross-lab-review "$existing" gpt-6.2-sol gpt-6.2-sol',
+        env,
+    )
+    assert res.returncode == 0, res.stderr
+    return res.stdout
+
+
+def test_r1_gate_executable_must_be_trusted(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    open_json = json.dumps({"offered": True, "reason": "pilot", "expires_at": None})
+    gate = _make_gate(tmp_path / "gate-open.py", open_json)
+    assert "crosslab-neon" in _inject(tmp_path, bindir, gate)
+
+    gate.chmod(0o777)  # group/other writable: refused
+    assert "crosslab-neon" not in _inject(tmp_path, bindir, gate)
+    gate.chmod(0o755)
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared_gate = _make_gate(shared / "gate-open.py", open_json)
+    shared.chmod(0o777)  # writable parent directory: refused
+    assert "crosslab-neon" not in _inject(tmp_path, bindir, shared_gate)
+
+    # A bare name is never resolved through PATH.
+    _make_gate(bindir / "path-only-gate", open_json)
+    assert "crosslab-neon" not in _inject(tmp_path, bindir, "path-only-gate", PATH=f"{bindir}:{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize("producer", ["gemini-4-neon", "gemini-3-pro", "google/gemini-3"])
+def test_r1_resolved_child_checks_producer_independence(tmp_path: Path, producer: str):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    invoke_log = tmp_path / "invocations.jsonl"
+    _install_fake_neon_executor(bindir, invoke_log)
+    open_gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": True, "reason": "pilot", "expires_at": None}))
+    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    res = subprocess.run(
+        ["bash", str(DISPATCH_SH), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+         "--producer-identity", producer, "-C", str(repo), "-o", str(tmp_path / "out.md"), "Review"],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert res.returncode != 0
+    assert "not independent" in res.stderr
+    assert _read_jsonl(invoke_log) == []
+
+
+@pytest.mark.parametrize("closure", ["kill-switch", "closed-gate"])
+def test_r1_resolved_child_refuses_when_gate_is_closed(tmp_path: Path, closure: str):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    invoke_log = tmp_path / "invocations.jsonl"
+    _install_fake_neon_executor(bindir, invoke_log)
+    if closure == "kill-switch":
+        gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": True, "reason": "x", "expires_at": None}))
+        extra = {"CLAVAIN_NEON_ROUTE": "0"}
+    else:
+        gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": False, "reason": "x", "expires_at": None}))
+        extra = {}
+    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(gate), **extra)
+    res = subprocess.run(
+        ["bash", str(DISPATCH_SH), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+         "--producer-identity", "gpt-6.2-sol", "-C", str(repo), "-o", str(tmp_path / "out.md"), "Review"],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert res.returncode != 0
+    assert "gate is closed" in res.stderr
+    assert _read_jsonl(invoke_log) == []
+
+
+def test_r1_neon_receipt_never_satisfies_the_gate(tmp_path: Path):
+    receipt = tmp_path / "r.json"
+    base = {"schema_version": 1, "kind": "cross-lab-review-receipt", "verdict": "PASS"}
+    receipt.write_text(json.dumps({**base, "reviewer_route": "neon-confined"}))
+    plain = tmp_path / "plain.json"
+    plain.write_text(json.dumps(base))
+    lib = ROOT / "scripts" / "lib-review-receipt.sh"
+    def eligible(p: Path) -> bool:
+        return subprocess.run(
+            ["bash", "-c", f'source {shlex.quote(str(lib))}; _review_receipt_gate_eligible {shlex.quote(str(p))}'],
+            capture_output=True, text=True, timeout=30,
+        ).returncode == 0
+    assert eligible(plain)
+    assert not eligible(receipt)
+
+
+def test_r1_checkout_head_must_match_receipted_head(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    repo = tmp_path / "repo"
+    base_sha, head_sha = _init_git_repo(repo)
+    invoke_log = tmp_path / "invocations.jsonl"
+    _install_fake_ic(bindir)
+    _install_fake_claude(bindir, invoke_log)
+    _install_fake_neon_executor(bindir, invoke_log)
+    open_gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": True, "reason": "p", "expires_at": None}))
+    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    res = subprocess.run(
+        ["bash", str(DISPATCH_SH), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+         "--producer-identity", "gpt-6.2-sol", "-C", str(repo), "-o", str(tmp_path / "out.md"),
+         "--repo", "owner/proj", "--repo-id", "repo-42", "--pr", "9", "--head", base_sha, "--base", base_sha, "Review"],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert res.returncode != 0
+    assert "not the receipted --head" in res.stderr
+    assert not [c for c in _read_jsonl(invoke_log) if c["tool"] == "neon-executor"]
+
+
+def test_r1_two_new_quota_rows_are_ambiguous_and_terminal(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    env = _clean_env(tmp_path, bindir)
+    qfile = Path(env["XDG_STATE_HOME"]) / "neon-executor" / "quota.jsonl"
+    qfile.parent.mkdir(parents=True, exist_ok=True)
+    qfile.write_text("")
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    row_a = tmp_path / "row-a.json"
+    row_a.write_text(json.dumps({"ts": now, "refusal_class": "quota_exhausted"}) + "\n")
+    row_b = tmp_path / "row-b.json"
+    row_b.write_text(json.dumps({"ts": now, "outcome": "success"}) + "\n")
+    q = shlex.quote(str(qfile))
+    snap = f'snap="$(_neon_quota_snapshot {q})"\n'
+    one = _run_neon_helper(
+        DISPATCH_SH,
+        snap + f"cat {shlex.quote(str(row_a))} >> {q}\n" + f'_neon_classify_failure {q} "$snap"\n',
+        env,
+    )
+    assert one.stdout.strip() == "quota_exhausted", one.stderr
+    qfile.write_text("")
+    two = _run_neon_helper(
+        DISPATCH_SH,
+        snap + f"cat {shlex.quote(str(row_a))} {shlex.quote(str(row_b))} >> {q}\n"
+        + f'_neon_classify_failure {q} "$snap"\n',
+        env,
+    )
+    assert two.stdout.strip() == "terminal_error", two.stderr
