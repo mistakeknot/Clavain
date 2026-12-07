@@ -2857,21 +2857,6 @@ if _review_receipt_requested && [[ "$ROLE" != cross-lab-review ]]; then
 fi
 
 _resolve_dispatch_bead
-# Review budgets belong to beads, never PR heads. Check both the outer call
-# and resolved children, before role resolution or any provider launch.
-case "${ROLE:-}" in
-  cross-lab-review|plan-review|validation)
-    if [[ -n "${CLAVAIN_BEAD_ID:-}" ]]; then
-      round_limit_args=()
-      # The outer call checks before resolution; only the resolved child
-      # consumes the one-use decision, including across capacity fallbacks.
-      [[ "$ROLE_RESOLVED" == true ]] || round_limit_args+=(--check-only)
-      python3 "$DISPATCH_SCRIPT_DIR/review-round-limit.py" "$CLAVAIN_BEAD_ID" \
-        "${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/clavain/dispatch-receipts.jsonl}" \
-        "$(_review_receipt_dir)" --head "${ROUND_HEAD:-${REVIEW_HEAD:-${RR_HEAD:-}}}" --role "$ROLE" "${round_limit_args[@]}" || exit "$?"
-    fi
-    ;;
-esac
 _experiment_entry
 [[ -z "$RESOLVED_PROFILE_REF" ]] || _experiment_tier_guard "$RESOLVED_PROFILE_REF"
 [[ -z "$TIER" ]] || _experiment_tier_guard "$TIER"
@@ -3001,7 +2986,28 @@ fi
 # Validated and derived before any model runs, so a bad flag fails fast.
 if _review_receipt_requested; then
   _review_receipt_prepare "${WORKDIR:-.}" || exit 1
+  _review_receipt_admit || exit "$?"
 fi
+
+# Review budgets belong to beads, never PR heads. Check both the outer call
+# and resolved children, before role resolution or any provider launch.
+case "${ROLE:-}" in
+  cross-lab-review|plan-review|validation)
+    if [[ -n "${CLAVAIN_BEAD_ID:-}" ]]; then
+      round_limit_args=()
+      # The outer call checks before resolution; only the resolved child
+      # consumes the one-use decision, including across capacity fallbacks.
+      [[ "$ROLE_RESOLVED" == true ]] || round_limit_args+=(--check-only)
+      if _review_receipt_requested; then
+        round_limit_args+=(--current-paths /dev/stdin)
+      fi
+      python3 "$DISPATCH_SCRIPT_DIR/review-round-limit.py" "$CLAVAIN_BEAD_ID" \
+        "${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/clavain/dispatch-receipts.jsonl}" \
+        "$(_review_receipt_dir)" --head "${ROUND_HEAD:-${REVIEW_HEAD:-${RR_HEAD:-}}}" --role "$ROLE" "${round_limit_args[@]}" \
+        <<< "${RR_CHANGED_PATHS_JSON:-null}" || exit "$?"
+    fi
+    ;;
+esac
 
 # All cross-lab reviews require a retained body, across backends and entry
 # modes, even without PR receipt flags. Validate those flags first so partial

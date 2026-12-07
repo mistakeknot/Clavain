@@ -132,19 +132,14 @@ _review_receipt_derive() {
   [[ "${dsum##* }" == 0 ]] || { echo "Error: git diff failed; no diff hash" >&2; return 1; }
   RR_DIFF_SHA256="${dsum%% *}"
   [[ "$RR_DIFF_SHA256" =~ ^[0-9a-f]{64}$ ]] || return 1
-  # Repo-relative changed paths. git emits NUL-separated names; NUL boundaries are
-  # kept until JSON encoding (a name may contain a newline). The result is a JSON
-  # object {"total": N, "paths": [first 200, sorted]}, so no later step ever
-  # handles the full list.
+  # Retain the full path list and mode evidence from the bound diff. A rename
+  # or copy cannot hide an old protected pathname behind a new pathname.
   local pj
-  pj="$("${g[@]}" diff --no-ext-diff --no-textconv --no-renames --name-only -z "$RR_BASE" "$RR_HEAD" 2>/dev/null \
-    | python3 -c '
-import json, sys
-names = sorted(n.decode("utf-8", "replace") for n in sys.stdin.buffer.read().split(b"\0") if n)
-json.dump({"total": len(names), "paths": names[:200]}, sys.stdout)
-'; printf ' %s' "${PIPESTATUS[0]}${PIPESTATUS[1]}")"
-  [[ "${pj##* }" == 00 ]] || { echo "Error: git diff --name-only failed" >&2; return 1; }
-  RR_CHANGED_PATHS_JSON="${pj% *}"
+  pj="$(set -o pipefail
+    "${g[@]}" diff --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z "$RR_BASE" "$RR_HEAD" \
+      | python3 "$_rr_lib_dir/review_policy.py" paths)" || {
+    echo "Error: cannot derive review paths from the bound diff" >&2; return 1; }
+  RR_CHANGED_PATHS_JSON="$pj"
 }
 
 # Verdict from the reviewer's final line, in two steps that share one word list
@@ -232,6 +227,61 @@ _review_receipt_effective() {
     fi
   done
   printf '%s\n' "$best"
+}
+
+# The resolved child holds the local PR lock through its EXIT receipt write.
+# The outer call can report a known pass before role resolution. A busy lock
+# describes an in-flight review, which never spends a failed round.
+_review_receipt_admit() {
+  local root dir stem path suffix sequence best=0 verdict="" candidate lock passed=false
+  root="$(_review_receipt_dir)"
+  if [[ "$ROLE_RESOLVED" == true ]]; then
+    (umask 077; mkdir -p "$root/.locks") || return 26
+    lock="$root/.locks/$RR_REPO_ID-$RR_PR.lock"
+    [[ ! -L "$lock" && ( ! -e "$lock" || -f "$lock" ) ]] || return 26
+    (umask 077; : >>"$lock") || return 26
+    exec {RR_LOCK_FD}>>"$lock" || return 26
+    flock -n -E 75 "$RR_LOCK_FD" || {
+      if [[ "$?" == 75 ]]; then
+        echo "dispatch: a review for $RR_REPO#$RR_PR is already in flight" >&2
+        return 75
+      fi
+      return 26
+    }
+  fi
+  dir="$root/${RR_REPO//\//__}"
+  stem="$dir/$RR_PR-$RR_HEAD"
+  for path in "$stem.json" "$stem".*.json; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    [[ -f "$path" && ! -L "$path" ]] || return 26
+    sequence=1
+    if [[ "$path" != "$stem.json" ]]; then
+      suffix="${path#"$stem."}"; suffix="${suffix%.json}"
+      [[ "$suffix" =~ ^([2-9]|[1-9][0-9]{1,2})$ ]] || continue
+      sequence="$suffix"
+    fi
+    candidate="$(jq -r --arg repo "$RR_REPO" --arg id "$RR_REPO_ID" --argjson pr "$RR_PR" \
+      --arg head "$RR_HEAD" --arg base "$RR_BASE" --arg diff "$RR_DIFF_SHA256" '
+      select(.schema_version == 1 and .kind == "cross-lab-review-receipt" and .role == "cross-lab-review"
+        and .repo == $repo and .repo_id == $id and .pr == $pr and .head_sha == $head
+        and .base_sha == $base and .diff_sha256 == $diff)
+      | .verdict // "UNKNOWN"' "$path")" || return 26
+    [[ -n "$candidate" ]] && _review_receipt_gate_eligible "$path" || continue
+    case "$candidate" in PASS|"PASS WITH NOTES") passed=true ;; esac
+    (( sequence > best )) || continue
+    verdict="$candidate"
+    best="$sequence"
+  done
+  case "$verdict" in
+    PASS|"PASS WITH NOTES")
+      echo "dispatch: $RR_REPO#$RR_PR already passed at $RR_HEAD; send that head to the registrar once its other gates pass" >&2
+      return 25 ;;
+  esac
+  if [[ "$passed" == true ]]; then
+    echo "dispatch: $RR_REPO#$RR_PR has a later $verdict after a pass at $RR_HEAD; hold this head and resolve the finding on a new head" >&2
+    return 25
+  fi
+  return 0
 }
 
 # Writes the receipt. Args: output file, exit code. Echoes the path on success;
@@ -332,10 +382,9 @@ _review_receipt_write() {
      findings: (($fx.findings // [])[:200]),
      findings_source: (if $fx.source == "unknown" then "unknown" elif $fx.source == "conflict" then "conflict" else "body" end),
      findings_total: (if $fx.source == "unknown" then null else $fx.total end),
-     changed_paths: ($cp[0].paths // [])}
+     changed_paths: $cp[0].paths, changed_paths_protected_modes: $cp[0].protected_modes}
     + (if $downgraded then {block_downgraded: true} else {} end)
     + (if $scratch_tree != "" then {scratch_tree: $scratch_tree} else {} end)
-    + (if ($cp[0].total // 0) > 200 then {changed_paths_truncated: true} else {} end)
     + (if (($fx.findings // []) | length) > 200 then {findings_truncated: true} else {} end)
     + (if $fx.source == "conflict" then {findings_block_total: $fx.block_total} else {} end)')" || return 1
   # Append-only: the first receipt for a head is <pr>-<head>.json; a later run

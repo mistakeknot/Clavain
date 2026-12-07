@@ -334,7 +334,7 @@ _ic_stderr_reason() {
 
 # Per-run attribution receipt: one JSON object per line appended to a single
 # JSONL file, so "tokens by role this week" is a jq over one file. Fields are
-# identifiers and counts only: never prompt text, secrets or file contents.
+# identifiers, counts and bound PR path evidence: never prompt text or file contents.
 # Best-effort by contract: callers ignore failure. Two steps so a caller can
 # make the exit status final before the record is built: the record is built
 # first, outside any lock, and only the short lock+append runs with INT and TERM
@@ -389,6 +389,7 @@ _build_dispatch_run_receipt() {
       --arg dispatch "${DISPATCH_ID:-}" --arg attempt "${ATTEMPT_ID:-}" \
       --arg tin "$tokens_in" --arg tout "$tokens_out" --arg outcome "$outcome" \
       --arg verdict_class "$review_verdict_class" \
+      --slurpfile changes <(printf '%s' "${RR_CHANGED_PATHS_JSON:-null}") \
       --argjson rc "$exit_code" --argjson s "${STARTED_TS:-$ended_ts}" --argjson e "$ended_ts" '
       def nn: if . == "" then null else . end;
       {schema_version: 1, kind: "dispatch-run-receipt",
@@ -402,6 +403,9 @@ _build_dispatch_run_receipt() {
        tokens_out: (if $tout == "" then null else ($tout|tonumber) end)}
       + (if $verdict_class != "" then {verdict_class:$verdict_class} else {} end)
       + (if ($head | test("^[0-9a-f]{40}$")) then {head_sha:$head} else {} end)
+      + (if (["cross-lab-review","plan-review","validation"] | index($role)) != null
+          then {changed_paths: $changes[0].paths, changed_paths_protected_modes: $changes[0].protected_modes}
+          else {} end)
       + $observed
       + (if $pool_receipt != null then {pool_receipt:$pool_receipt} else {} end)
       + ($usage | {usage_status, usage_basis, usage_note, tokens_in, tokens_out, tokens_cached_in,

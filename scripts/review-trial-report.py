@@ -107,10 +107,19 @@ def per_change(rows, policy):
             rounds.setdefault((row.get("dispatch_id"), row.get("attempt_id"), row.get("head_sha")), row)
         ordered = list(rounds.values())
         paths = sorted({p for r in ordered for p in (r.get("changed_paths") or []) if isinstance(p, str)})
-        decision = review_policy.decide(paths, {**policy, "enabled": True, "merge_day": today.isoformat()}, today=today) if classification_available else None
-        klass = decision["action"] if decision else "unknown"
-        if not paths:
-            klass = "no-paths"
+        klass = "no-paths" if not paths else "unknown"
+        if paths and classification_available:
+            active_policy = {**policy, "enabled": True, "merge_day": today.isoformat()}
+            actions = []
+            for row in ordered:
+                modes = row.get("changed_paths_protected_modes")
+                if row.get("changed_paths_truncated") or (modes is not None and type(modes) is not bool):
+                    actions.append("full")
+                    continue
+                actions.append(review_policy.decide(
+                    row.get("changed_paths"), active_policy, today=today,
+                    protected_modes=modes is True, legacy=modes is None)["action"])
+            klass = max(actions, key=("skip", "one-round", "full").index)
         heads = [r.get("head_sha") for r in ordered]
         changed = with_findings = without = unknown_heads = 0
         for n, row in enumerate(ordered):

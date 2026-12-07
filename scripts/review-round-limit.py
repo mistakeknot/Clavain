@@ -53,7 +53,7 @@ def downgraded(row, source):
                     for f in findings))
 
 
-def routine_allowance(policy, rounds):
+def routine_allowance(policy, rounds, current=None):
     """Total code-review rounds allowed for this bead under the trial, or None for the full cap.
 
     The full 3-fix-round + 1-confirm cap (counted on failed rounds) applies unless
@@ -70,6 +70,10 @@ def routine_allowance(policy, rounds):
     if not code or any(seen["failed"] and not seen["code"] for seen in rounds.values()):
         return None  # a failed plan-review or validation round keeps the full cap
     paths = []
+    if current is not None:
+        if current.get("protected_modes") is not False or not current.get("paths"):
+            return None
+        paths.extend(current["paths"])
     for seen in code:
         if not seen["paths"] or seen["truncated"]:
             return None
@@ -80,7 +84,7 @@ def routine_allowance(policy, rounds):
     return 2 if high else 1
 
 
-def check(bead, ledger, reviews, head=None, check_only=False, role=None):
+def check(bead, ledger, reviews, head=None, check_only=False, role=None, current=None):
     failures = set()
     malformed = 0
     rounds = {}
@@ -132,7 +136,8 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None):
             paths = row.get("changed_paths")
             if (not isinstance(paths, list) or not paths
                     or not all(isinstance(p, str) and p for p in paths)
-                    or row.get("changed_paths_truncated")):
+                    or row.get("changed_paths_truncated")
+                    or row.get("changed_paths_protected_modes") is not False):
                 seen["truncated"] = True
             else:
                 seen["paths"].update(paths)
@@ -226,7 +231,7 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None):
                     and all(row.get("verdict_class") == "FAIL" for row in runs)
                     and all(downgraded(row, source) for row, source in prs)):
                 failures.remove(key)
-    allowance = routine_allowance(policy, rounds) if role == "cross-lab-review" and not malformed and not cancellation_off else None
+    allowance = routine_allowance(policy, rounds, current) if role == "cross-lab-review" and not malformed and not cancellation_off else None
     # The trial can only tighten admission; baseline cancellation and authority stay intact.
     trial_refused = allowance is not None and sum(seen["code"] for seen in rounds.values()) >= allowance
     if not trial_refused and len(failures) < 3:
@@ -277,8 +282,10 @@ if __name__ == "__main__":
         parser.add_argument("--head")
         parser.add_argument("--role", choices=sorted(REVIEW_ROLES))
         parser.add_argument("--check-only", action="store_true", help="outer dispatch preflight; resolved child must claim")
+        parser.add_argument("--current-paths", type=Path, help="raw Git path evidence for this PR review")
         args = parser.parse_args()
-        sys.exit(check(args.bead, args.ledger, args.reviews, args.head, args.check_only, args.role))
+        current = json.loads(args.current_paths.read_text()) if args.current_paths else None
+        sys.exit(check(args.bead, args.ledger, args.reviews, args.head, args.check_only, args.role, current))
     except (OSError, ValueError, TypeError, RecursionError):
         # No input bytes or exception text: receipts may contain private data.
         print("dispatch: cannot verify review round history or write summary (exit 26)", file=sys.stderr)

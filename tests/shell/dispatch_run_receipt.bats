@@ -346,7 +346,8 @@ FAKE
                 [ "$status" -eq 0 ]
             done
             jq -e 'has("project") and has("repository") and has("pr_number")' "$T/current.json"
-            jq -c 'del(.project, .repository, .pr_number)' "$T/current.json" > "$T/legacy-fields.json"
+            jq -e 'has("changed_paths") and .changed_paths == null and .changed_paths_protected_modes == null' "$T/current.json"
+            jq -c 'del(.project, .repository, .pr_number, .changed_paths, .changed_paths_protected_modes)' "$T/current.json" > "$T/legacy-fields.json"
             cmp -s "$T/main.json" "$T/legacy-fields.json"
         done
     done

@@ -8,9 +8,11 @@ which seat reviews, the frontier floors or reviewer independence.
 The window is in Pacific time (America/Los_Angeles). Outside the trial window, or with enabled: false, or CLAVAIN_REVIEW_POLICY=off,
 every change is `full` and the 3-fix-round + 1-confirm cap applies as before.
 
-  review_policy.py decide [--prototype] [--config FILE] < paths
+  review_policy.py decide --raw [--config FILE] < git-diff-raw-z
       prints JSON: {"class", "action", "max_rounds", "trial_active", "reason"}
       action: full | one-round | skip
+  review_policy.py paths < git-diff-raw-z
+      prints JSON with changed paths and whether any protected file modes changed
 """
 import argparse
 import datetime
@@ -62,20 +64,42 @@ KEEP_RE = re.compile("|".join([
     r"sudoers", r"cron", r"(^|/)[^/]*ssh", r"converge", r"allow", r"denylist", r"autoMode",       # permission and host-control writers
     r"jev", r"egress", r"fleet", r"approv", r"entitle", r"selector",
     r"billing", r"payment", r"stripe", r"invoice", r"checkout", r"spend", r"quota", r"budget",
+    r"(^|/)\.[^/]+$",                                              # hidden metadata
+    r"(^|/)(scripts|tools|vendor|generated|node_modules)/",
+    r"(^|/)cmd/clavain-cli/", r"(^|/)(prompts|skills)/",
+    r"(^|/)(GEMINI|SOUL|USER|MEMORY)\.md$",
+    r"(^|/)(Justfile|Taskfile|Procfile|Containerfile|Gemfile|Pipfile|go\.(mod|sum|work)|Cargo\.(lock|toml)|requirements[^/]*\.txt)$",
+    r"\.(sh|bash|zsh|fish|ps1|bat|cmd|jsonc?|ya?ml|toml|lock)$",
+    r"(^|/)(gradle(?:w|\.properties)|build\.gradle(?:\.kts)?|pom\.xml|composer\.lock|bun\.lockb)$",
+    r"(^|/)(vite|webpack|rollup|esbuild|babel|eslint|prettier|jest|vitest|playwright|postcss|tailwind)\.config\.",
+    r"(^|/)(password|sign[-_]?up|api[-_]?keys?|settings|config|crypto|admin|subscription|refund|pricing|server|api)([./_-]|$)",
+    r"[-_]hook\.", r"(^|/)(conftest\.py|pytest\.ini|tox\.ini)$",
+    r"(^|/)(README|LICENSE|CHANGELOG)\.(py|js|ts|rb|go|rs)$",
 ]), re.IGNORECASE)
 
-# Allow-list (rework): reduced review is for paths a named safe class names, and
-# only when no keep-list pattern matches either. A path no class names keeps full review, so a
-# surface nobody listed is never reviewed less by accident.
-#   docs: prose under a docs/ directory, or a root README/CHANGELOG/LICENSE
-#   tests and harnesses always keep full review
-#   routine: explicit presentation files; unknown source files retain full review
 DOC_RE = re.compile(r"(^|/)docs?/.*\.(md|mdx|rst|adoc|txt)$|^(README|CHANGELOG|LICENSE)(\.(md|rst|txt|adoc))?$", re.IGNORECASE)
 TEST_RE = re.compile(r"(^|/)(tests?|__tests__|e2e)/[^/]+(/[^/]+)*\.[a-z0-9]+$|\.(test|spec)\.[a-z]+$|(^|/)test_[^/]*\.py$|_test\.(go|py)$", re.IGNORECASE)
-# Design choice: begin with two named presentation files, never a source-directory wildcard.
-ROUTINE_RE = re.compile(r"^(styles/theme\.css|ui/spacing\.css)$")
+LEGACY_ROUTINE = {"styles/theme.css", "ui/spacing.css"}
+REGULAR_MODES = {b"000000", b"100644"}
 
 
+def diff_paths(raw):
+    """Read git diff --raw -z --no-renames for two commits."""
+    fields = raw.split(b"\0")
+    if fields.pop() or len(fields) % 2:
+        raise ValueError("invalid Git raw diff")
+    paths = []
+    protected_modes = False
+    for header, name in zip(fields[::2], fields[1::2]):
+        match = re.fullmatch(rb":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [ADMT]", header)
+        if not match or not name:
+            raise ValueError("invalid Git raw diff entry")
+        # Preserve the bytes of non-UTF-8 names as escapes. The classifier
+        # treats backslashes as ambiguous, so the escaped names get full review.
+        paths.append(name.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace"))
+        old, new = match.groups()
+        protected_modes |= not {old, new} <= REGULAR_MODES
+    return {"paths": sorted(paths), "protected_modes": protected_modes}
 
 def load_policy(config=None):
     import yaml
@@ -159,10 +183,10 @@ def ambiguous(path):
             or any(ord(c) < 32 or ord(c) == 127 for c in path) or path != path.strip())
 
 
-def classify_paths(paths, prototype=False):
+def classify_paths(paths, prototype=False, *, protected_modes=False, legacy=False):
     """Return (class, reason). Classes: keep, routine, doc-only.
 
-    A change is reduced only when every path is a named safe path and none is on the keep-list."""
+    Legacy name-only evidence cannot admit paths newly eligible for routine review."""
     if not isinstance(paths, (list, tuple)):
         return "keep", "path list is not a list; unclassifiable changes keep full review"
     if any(not isinstance(p, str) for p in paths):
@@ -173,24 +197,23 @@ def classify_paths(paths, prototype=False):
     odd = [p for p in paths if ambiguous(p)]
     if odd:
         return "keep", f"ambiguous path (backslash, absolute, dot segment or control character): {odd[0]!r}; unclassifiable changes keep full review"
+    if protected_modes:
+        return "keep", "symlink, submodule or executable mode change"
     # Test and harness changes can disable verification; path names cannot prove
     # that they are independent of the review gate. Keep them all in full review.
     hit = [p for p in paths if KEEP_RE.search(p) or TEST_RE.search(p)]
     if hit:
         return "keep", f"keep-list path: {hit[0]}"
-    named = lambda p: bool(DOC_RE.search(p) or ROUTINE_RE.search(p))
-    # Legacy --prototype is accepted for compatibility but grants no reduction.
-    unnamed = [p for p in paths if not named(p)]
-    if unnamed:
-        return "keep", f"path no safe class names: {unnamed[0]}; full review"
+    if legacy and any(p not in LEGACY_ROUTINE and not DOC_RE.search(p) for p in paths):
+        return "keep", "name-only evidence outside the original review-by-risk classes"
     if all(DOC_RE.search(p) for p in paths):
         return "doc-only", "every path is documentation"
-    return "routine", "every path is documentation or an explicitly listed presentation file"
+    return "routine", "no changed path or file mode matched the protected list"
 
 
-def decide(paths, policy, prototype=False, today=None):
+def decide(paths, policy, prototype=False, today=None, *, protected_modes=False, legacy=False):
     policy = policy or {}
-    klass, why = classify_paths(paths, prototype)
+    klass, why = classify_paths(paths, prototype, protected_modes=protected_modes, legacy=legacy)
     active = trial_active(policy, today)
     if not active:
         return dict(**{"class": klass}, action="full", max_rounds=3, trial_active=False,
@@ -223,11 +246,21 @@ def main(argv=None):
     d = sub.add_parser("decide")
     d.add_argument("--prototype", action="store_true", help="legacy compatibility flag; does not change review classification")
     d.add_argument("--config")
+    d.add_argument("--raw", action="store_true", help="read git diff --raw -z --no-renames")
+    sub.add_parser("paths", help="extract changed paths and mode evidence from a raw Git diff")
     args = parser.parse_args(argv)
-    policy = load_policy(args.config)
-    # Split only on "\n": str.splitlines() also splits on VT, FS and other separators a path may hold.
-    raw = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-    print(json.dumps(decide(raw.split("\n"), policy, args.prototype), sort_keys=True))
+    raw = sys.stdin.buffer.read()
+    if args.cmd == "paths" or args.raw:
+        try:
+            changes = diff_paths(raw)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.cmd == "paths":
+            print(json.dumps(changes))
+            return 0
+    else:
+        changes = {"paths": [], "protected_modes": False}
+    print(json.dumps(decide(**changes, policy=load_policy(args.config), prototype=args.prototype), sort_keys=True))
     return 0
 
 

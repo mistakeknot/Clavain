@@ -14,22 +14,19 @@ review seat starts).
 | Change class | Review |
 |---|---|
 | doc-only, when every path is a named safe path | none; the author's check, tests and CI carry it |
-| routine: `styles/theme.css` and `ui/spacing.css`, optionally with docs | one cross-lab round; a second only after a P1/High finding (no severity counts as high) |
-| everything else: the keep-list (spend, credentials, sign-ins, payments, save formats and migrations, releases and publishes, instruction files, hooks, CI workflows, routing policy) and any path no safe class names | unchanged: three fix rounds and a confirming review |
+| routine: all paths and file modes outside the protected deny-list | one independent review at the exact head; a second requires a high-severity finding |
+| protected: keep-list paths, tests, harnesses, protected file modes or incomplete evidence | full review with the 3+1 cap |
 
-Reduced review is an allow-list. A change is reduced only when every changed path is a named safe path
-and no keep-list pattern matches any path. The named safe paths are: prose under a `docs/` directory and
-an exact root README, CHANGELOG or LICENSE (bare or with `.md`, `.rst`, `.txt`, `.adoc`);
-and the two exact presentation paths `styles/theme.css` and `ui/spacing.css`.
-Tests and test harnesses always keep full review, including files under test directories,
-files named like tests, and their configuration. Declaring `--prototype` grants no reduction;
-unknown source and asset paths keep full review. Anything else, for example scripts, tools,
-`cmd/`, shell, JSON or YAML, dependency manifests, or markdown outside `docs/`, keeps full
-review, whether or not a keep-list pattern names it. The keep-list still wins over every safe path.
+The protected deny-list supersedes the two-file allow-list under bead
+mk-3uyp.14.9. It covers sensitive paths such as credentials, gates and
+instructions, as well as symlinks, submodules and executable file modes.
+Full review applies outside the original trial window ending December 8,
+2026 PST.
 
-A change with no changed-path list is unclassifiable and keeps full review. One
-keep-list round on a bead keeps the whole bead on the full cap. Frontier floors,
-reviewer independence and the seat tables are not touched.
+Packaged PR receipts include the complete Git path list and mode risk. Freeze
+the first passing head and send it to the registrar once its other gates pass.
+File non-blocking findings as follow-up beads. Instruction PRs go to mk for
+merge. The receipt and handoff rules apply after the trial.
 
 ## Roll back
 
@@ -55,7 +52,7 @@ Merges in the final week lack seven follow-up days at the first report. They sta
 after the last day with the same `--since` and `--until`, plus
 `--tokens-from trial.json --out trial-final.json`, to retain the original token share.
 
-The policy helper reads paths from `git diff --no-renames --name-only`, because a rename hides its old path
+Run `git diff --no-ext-diff --no-textconv --no-renames --ignore-submodules=none --raw -z BASE HEAD | python3 scripts/review_policy.py decide --raw`. The helper reads the raw diff, because a rename hides its old path
 (a protected file renamed to a `.md` name would otherwise look like a doc). A path it cannot trust
 (backslash, absolute, `.` or `..` segment, control character) is keep-list. An incomplete or invalid
 `review_policy` block means no trial: full review. The trial date can only come from the clock, read in

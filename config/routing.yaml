@@ -144,21 +144,20 @@ reasoning:
     # Set to the actual America/Los_Angeles merge date during the merge step.
     # Null keeps full review; end is derived as merge_day + 13 days inclusive.
     merge_day: "2026-11-25"
-    # Routine = only styles/theme.css and ui/spacing.css, optionally with docs.
-    # Tests and harnesses keep full review. Unknown paths keep full review;
-    # declaring a prototype never widens the safe-file list.
+    # During this window, paths and modes outside the protected deny-list
+    # get routine review. Tests, harnesses and ambiguous evidence stay full.
+    # Declaring a prototype does not change its class (mk-3uyp.14.9).
     routine:
       max_rounds: 1
       # A second round runs only when the first found one of these. A failed
       # round with no severity on record counts as high, so a missing label can
       # only add a round, never remove one.
-      second_round_if_severity: [P1, High, Critical, Blocker]
+      second_round_if_severity: [P0, P1, High, Critical, Blocker]
     # Skip class: no cross-lab review. The author's check, tests and CI carry
     # the change. Only doc-only is emitted; legacy class names remain schema-compatible.
     skip_classes: [text-only, doc-only, test-only, one-shot-prototype]
     # Keep-list: full review, the 3-fix-round + 1-confirm cap, unchanged.
-    # A keep-list path wins over every other rule. An unclassifiable change
-    # (no path list) and any path no safe class names are treated as keep-list.
+    # A protected path or unclassifiable change keeps full review.
     keep_list: [spend, credentials, sign-ins, payments, save-formats-and-migrations, releases-and-publishes, instruction-files, hooks, ci-workflows]
   profiles:
     # mk ruling 2026-09-27 (mk-h73i): all coordinator seats run Sonnet 5 (Sonnet 5.5, claude-sonnet-5-5, from 2026-09-28: mk-hpwq).
