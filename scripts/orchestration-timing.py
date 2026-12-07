@@ -6,6 +6,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -38,9 +39,12 @@ def read_rows(path):
 
 
 @contextmanager
-def event_writer(path):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+def event_writer(path, *, create=True):
+    flags = os.O_RDWR | os.O_APPEND
+    if create:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags |= os.O_CREAT
+    fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "a+") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         yield stream
@@ -52,7 +56,7 @@ def append(path, row):
 
 
 def end_interval(path, ident):
-    with event_writer(path) as stream:
+    with event_writer(path, create=False) as stream:
         stream.seek(0)
         rows = [json.loads(line) for line in stream if line.strip()]
         if not any(row["kind"] == "begin" and row["id"] == ident for row in rows):
@@ -92,13 +96,15 @@ def card_rows(path):
         )]
 
 
-def review_intervals(receipt_file, review_dir, unreadable):
+def review_intervals(receipt_file, review_dir, unreadable, acknowledgments, acknowledged):
     prs = defaultdict(set)
     if review_dir:
         for path in sorted(review_dir.glob("*/*.json")):
             try:
                 row = json.loads(path.read_text())
-            except json.JSONDecodeError:
+            except (UnicodeError, json.JSONDecodeError):
+                row = None
+            if not isinstance(row, dict):
                 unreadable.append(str(path))
                 continue
             if (row.get("kind") == "cross-lab-review-receipt" and row.get("attempt_id")
@@ -108,19 +114,34 @@ def review_intervals(receipt_file, review_dir, unreadable):
     # before reading so a live append cannot produce a partial review record.
     with receipt_file.with_name(receipt_file.name + ".lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
-        with receipt_file.open() as stream:
+        with receipt_file.open("rb") as stream:
             rows = []
             for number, line in enumerate(stream, 1):
                 if not line.strip():
                     continue
+                location = f"{receipt_file}:{number}"
                 try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    unreadable.append(f"{receipt_file}:{number}")
-    for row in rows:
+                    row = json.loads(line.decode("utf-8"))
+                except (UnicodeError, json.JSONDecodeError):
+                    token = f"{location}:{sha256(line).hexdigest()}"
+                    (acknowledged if token in acknowledgments else unreadable).append(token)
+                    continue
+                if not isinstance(row, dict):
+                    unreadable.append(location)
+                    continue
+                rows.append((location, row))
+    for location, row in rows:
         if (row.get("kind") != "dispatch-run-receipt" or row.get("role") not in REVIEW_ROLES
                 or row.get("verdict_class") not in {"PASS", "PASS WITH NOTES", "FAIL", "BLOCK"}
                 or not row.get("started_at") or not row.get("ended_at")):
+            continue
+        try:
+            started, ended = time(row["started_at"]), time(row["ended_at"])
+        except (TypeError, ValueError):
+            unreadable.append(location)
+            continue
+        if ended < started:
+            unreadable.append(location)
             continue
         interval = {key: row.get(key) for key in ("started_at", "ended_at", "attempt_id")}
         interval.update(stage="review", bead=row.get("bead_id"), source="dispatch")
@@ -182,9 +203,13 @@ def report(args):
         raise ValueError("report end must follow start")
     events = read_rows(args.events) if args.events.exists() else []
     unreadable = []
+    acknowledged = []
+    acknowledgments = set(args.acknowledge_unreadable)
     observations = list(read_intervals(events))
     if args.dispatch:
-        observations.extend(review_intervals(args.dispatch, args.reviews, unreadable))
+        observations.extend(review_intervals(args.dispatch, args.reviews, unreadable,
+                                             acknowledgments, acknowledged))
+    unmatched_acknowledgments = sorted(acknowledgments.difference(acknowledged))
     cards = card_rows(args.home_db) if args.home_db else []
     card_links = defaultdict(set)
     for row in events:
@@ -206,12 +231,26 @@ def report(args):
         by_bead[row.get("bead")].append(row)
         by_pr[row.get("pr")].append(row)
     beads = {}
-    for row in json.loads(args.closed.read_text()):
-        if not row.get("closed_at"):
-            raise ValueError(f'closed bead {row["id"]} has no cohort timestamp')
-        closed = time(row["closed_at"])
+    unreadable_closed = []
+    closed_rows = json.loads(args.closed.read_text())
+    if not isinstance(closed_rows, list):
+        raise ValueError("closed export must be a JSON array")
+    for number, row in enumerate(closed_rows, 1):
+        location = f"{args.closed}:{number}"
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            unreadable_closed.append(location)
+            continue
+        try:
+            closed = time(row.get("closed_at"))
+        except (TypeError, ValueError):
+            unreadable_closed.append(location)
+            continue
         if start <= closed < end:
-            created = time(row["created_at"]) if row.get("created_at") else None
+            try:
+                created = time(row["created_at"]) if row.get("created_at") else None
+            except (TypeError, ValueError):
+                unreadable_closed.append(location)
+                created = None
             if created and created <= closed:
                 beads[row["id"]] = split_time(created, closed, by_bead[row["id"]])
             else:
@@ -240,19 +279,23 @@ def report(args):
                        timing=timing, intervals=intervals)
 
     complete = sum(row["complete"] for row in beads.values())
-    passed = not unreadable and bool(beads) and complete * 10 >= len(beads) * 9
+    input_error = bool(unreadable or unreadable_closed or unmatched_acknowledgments)
+    passed = not input_error and bool(beads) and complete * 10 >= len(beads) * 9
     window_cards = [row for row in cards if
                     any(row.get(key) and start <= time(row[key]) < end for key in ("filed_at", "picked_at"))]
     print(json.dumps({"start": args.start, "end": args.end, "closed_count": len(beads),
                       "complete_count": complete, "coverage": complete / len(beads) if beads else None,
-                      "passes_90_percent": passed, "unreadable_receipts": unreadable, "beads": beads, "prs": prs,
+                      "passes_90_percent": passed, "unreadable_receipts": unreadable,
+                      "unreadable_closed_rows": unreadable_closed,
+                      "acknowledged_unreadable_receipts": acknowledged,
+                      "unmatched_acknowledgments": unmatched_acknowledgments, "beads": beads, "prs": prs,
                       "cards": window_cards, "card_source_read": bool(args.home_db),
                       "pr_snapshots_observed": len(snapshots),
                       "merged_prs_missing_actor": sum(bool(row.get("merged_at")) and not row.get("merged_by")
                                                       for row in prs.values()),
                       "merged_prs_missing_visibility": sum(bool(row.get("merged_at")) and row["user_visible"] is None
                                                            for row in prs.values())}, indent=2))
-    if unreadable:
+    if input_error:
         return 2
     return 0 if passed else 1
 
@@ -280,6 +323,9 @@ def main():
     for name in ("closed", "home-db", "dispatch", "reviews"):
         check.add_argument("--" + name, type=Path, required=name == "closed")
     check.add_argument("--operator", default="mk")
+    check.add_argument("--acknowledge-unreadable", action="append", default=[],
+                       metavar="PATH:LINE:SHA256",
+                       help="acknowledge an exact malformed dispatch line listed by report")
     check.add_argument("--start", required=True)
     check.add_argument("--end", required=True)
     args = parser.parse_args()
@@ -287,6 +333,8 @@ def main():
         if args.command == "report":
             if args.reviews and not args.dispatch:
                 parser.error("--reviews requires --dispatch")
+            if args.acknowledge_unreadable and not args.dispatch:
+                parser.error("--acknowledge-unreadable requires --dispatch")
             return report(args)
         if args.command == "begin":
             ident = str(uuid.uuid4())
@@ -306,7 +354,8 @@ def main():
                 raise ValueError("observed PR head differs from expected head")
             append(args.events, dict(row, kind="pr", observed_at=now(),
                                      user_visible={"yes": True, "no": False}.get(args.user_visible)))
-    except (OSError, KeyError, TypeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
+    except (AttributeError, OSError, KeyError, TypeError, ValueError, sqlite3.Error,
+            subprocess.SubprocessError) as exc:
         print(f"orchestration-timing: {exc}", file=sys.stderr)
         return 2
     return 0

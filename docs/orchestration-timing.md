@@ -9,7 +9,11 @@ Bead mk-3uyp.14.8 calls for a seven-day measurement of build, review, seat or qu
 
 Here `capture` is the path to the script and `pr` is `OWNER/REPO#NUMBER`. Dispatch intervals include dispatch overhead. Linking a dispatch interval to a PR requires matching the attempt and head in both receipts. Same-stage observations are unioned. Conflicts between different stages and gaps contribute unknown time. Intervals are clipped to the bead or PR lifetime. A missing interval endpoint contributes no duration.
 
+Dispatch attempts without a recognized structured review verdict contribute no review interval. Their elapsed time stays unknown wherever there is no other observation. The `--dispatch` ledger requires its adjacent `<ledger>.lock` file. The report opens that file read-only and takes a shared lock while reading the ledger.
+
 ## Day-seven coverage check
+
+The fleet's seven-day observation and acceptance check are still owed. Preliminary smoke runs do not establish seven-day coverage.
 
 Set `window_start` and `window_end` to timezone-aware timestamps seven days apart. Set `export_start` earlier than the reporting start and `export_end` later than the reporting end. From the canonical Beads hub, export the full closed cohort and run the report.
 
@@ -21,4 +25,8 @@ python3 "$capture" --events "$ledger" report \
   > "$timing_report"
 ```
 
-Keep the source exports and report together. The check uses the half-open interval `[start, end)` and includes every closed bead in it regardless of whether there is any timing evidence. Exit 0 means at least 90% of a nonempty cohort has a fully observed split. Exit 1 means the cohort is empty or coverage is below 90%. Exit 2 means the check could not read or interpret an input. A missing duration is JSON null. An absent stage counts as zero only for a fully observed lifetime. The output includes exact denominators, cards filed or picked in the window, and missing attributes for observed merged PRs. Compare the observed PR list and card decisions against their inventories before making a fleet-wide coverage claim.
+Keep the source exports and report together. The check uses the half-open interval `[start, end)` and includes every closed bead in it regardless of whether there is any timing evidence. Exit 0 means at least 90% of a nonempty cohort has a fully observed split. Exit 1 means the cohort is empty or coverage is below 90%. Exit 2 means an input could not be read or interpreted, or an acknowledgment did not match. A missing duration is JSON null. An absent stage counts as zero only for a fully observed lifetime. When a lifetime has unknown time, its numeric stage totals are lower bounds.
+
+Cards are scoped to those filed or picked in the window. The PR inventory and `merged_prs_missing_*` counts cover all PR observations in the supplied sources, regardless of the report window. Compare the PR list and card decisions against their inventories before making a fleet-wide coverage claim.
+
+Malformed dispatch JSON or invalid UTF-8 produces an entry of the form `PATH:LINE:SHA256` in `unreadable_receipts`. The digest covers the exact raw line bytes, including any line ending. After inspecting the historical failure, pass the exact entry with `--acknowledge-unreadable PATH:LINE:SHA256` to report around that line while preserving the source ledger. Repeat the flag for each acknowledged line. The report lists matches in `acknowledged_unreadable_receipts`. An unmatched acknowledgment, a non-object row, or any remaining unreadable input keeps exit 2. Acknowledgment supplies no timing evidence.
