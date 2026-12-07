@@ -453,6 +453,73 @@ good_evidence() {
     jq -e '.approvals == {approved:2,denied:4}' "$T/out.md.acp-evidence.json"
 }
 
+# ---- 5b. the bundled launcher with real bwrap (still offline: the agent is a stand-in) ----
+
+@test "acp: through the bundled launcher an agent sees a read-only repository, no host home and a clean environment" {
+    command -v bwrap >/dev/null || skip "bwrap not installed"
+    mkdir -p "$T/home/.gemini/antigravity-cli" "$T/home/.ssh"
+    echo secret > "$T/home/.ssh/marker"; echo token > "$T/home/.gemini/antigravity-cli/antigravity-oauth-token"
+    cat > "$T/agy" <<'AGENT'
+#!/usr/bin/env python3
+import json, os, sys
+def send(o): print(json.dumps(o), flush=True)
+for line in sys.stdin:
+    m = json.loads(line); r = m.get("id"); k = m.get("method")
+    if k == "initialize": send({"jsonrpc": "2.0", "id": r, "result": {"protocolVersion": 1}})
+    elif k == "session/new": send({"jsonrpc": "2.0", "id": r, "result": {"sessionId": "s"}}); cwd = m["params"]["cwd"]
+    elif k == "session/prompt":
+        out = []
+        try: open(os.path.join(cwd, "agent-wrote-this"), "w").close(); out.append("workspace-writable")
+        except OSError: out.append("workspace-readonly")
+        try: open(os.path.join(cwd, "a.txt"), "a").close(); out.append("file-writable")
+        except OSError: out.append("file-readonly")
+        out.append("ssh-visible" if os.path.exists(os.path.expanduser("~/.ssh")) else "ssh-hidden")
+        out.append("env-secret" if any(w in n for n in os.environ for w in ("KEY", "TOKEN", "SECRET")) else "env-clean")
+        out.append("read-ok" if open(os.path.join(cwd, "a.txt")).read() == "a\n" else "read-bad")
+        text = "Confinement: " + ",".join(out) + "\n\nVERDICT: PASS\n"
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        send({"jsonrpc": "2.0", "id": r, "result": {"stopReason": "end_turn"}})
+AGENT
+    chmod +x "$T/agy"
+    export HOME="$T/home" CLAVAIN_ACP_AGY="$T/agy" CLAVAIN_ACP_AGY_HOME="$T/home/.gemini"
+    unset CLAVAIN_ACP_LAUNCHER
+    run --separate-stderr "$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh" --workspace "$R" --probe
+    [ "$status" -eq 0 ] || skip "bwrap cannot create the sandbox here"
+    SOME_TOKEN=leak-me run_seat claude-opus-5-5
+    [ "$status" -eq 0 ]
+    grep -q 'Confinement: workspace-readonly,file-readonly,ssh-hidden,env-clean,read-ok' "$T/out.md"
+    [ ! -e "$R/agent-wrote-this" ]
+    [ -f "$RECEIPT" ]
+    [ "$(cat "$T/home/.ssh/marker")" = secret ]
+}
+
+@test "acp: the bundled launcher refuses agy without --disable-telemetry and its probe fails on a writable repository" {
+    command -v bwrap >/dev/null || skip "bwrap not installed"
+    mkdir -p "$T/home/.gemini/antigravity-cli"
+    export HOME="$T/home" CLAVAIN_ACP_AGY=/bin/true CLAVAIN_ACP_AGY_HOME="$T/home/.gemini"
+    L="$BATS_TEST_DIRNAME/../../scripts/confine-agy-review.sh"
+    run --separate-stderr "$L" --workspace "$R" -- acp
+    [ "$status" -eq 65 ]
+    run --separate-stderr "$L" --workspace "$R" --probe
+    [ "$status" -eq 0 ] || skip "bwrap cannot create the sandbox here"
+    # A bwrap wrapper that mounts the repository writable must fail the probe.
+    cat > "$T/bin/bwrap-rw" <<'WRAPPER'
+#!/usr/bin/env bash
+args=("$@")
+for i in "${!args[@]}"; do
+  if [[ "${args[$i]}" == --ro-bind && "${args[$((i+1))]}" == "${args[$((i+2))]}" && "${args[$((i+1))]}" == */repo ]]; then
+    args[$i]=--bind
+  fi
+done
+exec bwrap "${args[@]}"
+WRAPPER
+    chmod +x "$T/bin/bwrap-rw"
+    CLAVAIN_ACP_BWRAP="$T/bin/bwrap-rw" run --separate-stderr "$L" --workspace "$R" --probe
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CONFINE-PROBE: FAIL workspace writable"* ]]
+}
+
 # ---- 6. help, docs ----
 
 @test "acp: --help and the engine error list name the engine and its guards" {
