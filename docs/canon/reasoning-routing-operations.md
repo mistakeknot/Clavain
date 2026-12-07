@@ -250,6 +250,50 @@ review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
 policy order.
 
+### Neon review route (pilot)
+
+Packaged dispatch can route `--role cross-lab-review` to a confined Neon
+reviewer (`gemini-4-neon`, effort `xhigh`) only while an external gate says
+Neon is offered. Dispatch never enables Neon on its own, and
+`config/routing.yaml` declares no Neon seat: with the gate closed, every
+resolved route for every role is byte-identical.
+
+- **External gate (fail closed).** Once per `cross-lab-review` dispatch,
+  `scripts/dispatch.sh` runs `$CLAVAIN_NEON_GATE_CMD` (default
+  `executor-headroom neon-gate --json`) and expects a single JSON object
+  `{"offered": true|false, "reason": "...", "expires_at": "..."|null}` on
+  stdout. Only exit 0 with boolean `offered == true` opens the route; a missing
+  command, nonzero exit, unparseable output, or `offered != true` stays closed.
+  `CLAVAIN_NEON_ROUTE=0` forces the route closed without calling the gate.
+- **Seat position and scope.** When the gate is open for `cross-lab-review`,
+  dispatch inserts one synthetic candidate (`crosslab-neon`, backend `neon`,
+  model `gemini-4-neon`, effort `xhigh`) immediately before the first existing
+  candidate whose model is `gpt-6.2-astra` or `claude-opus-5-5`, or appends it
+  if neither is present. Roles other than `cross-lab-review` (`validation`,
+  `plan-review`, execution roles) never consult the gate and stay unchanged.
+  Bare `--to neon` outside a resolved `cross-lab-review` child is refused;
+  `--review-scratch` and non-git workdirs are refused; `CLAVAIN_REQUIRE_USAGE=1`
+  skips the candidate with `usage_reporting_unavailable`.
+- **Independence rule.** Injection is skipped whenever the producer identity
+  starts with `gemini-4-neon` or maps to lab `google`: Neon never reviews its
+  own work.
+- **Execution and fallback.** The resolved child runs `scripts/neon-review.sh`,
+  invoking `${CLAVAIN_NEON_EXECUTOR:-neon-executor} review <checkout>
+  <prompt-file> <fresh-out-dir> --effort xhigh` with no write-capable flags and
+  copying `<out-dir>/review.md` to `-o OUTPUT` with mode `0600`. On nonzero
+  exit, dispatch reads only the last row of
+  `${XDG_STATE_HOME:-$HOME/.local/state}/neon-executor/quota.jsonl` written at
+  or after the run start: `quota_exhausted` and `rate_limited` (and a missing
+  `neon-executor` binary as `unsupported_adapter`) fall back to the declared
+  Astra/Opus candidates; any other failure, including a confinement violation,
+  is terminal.
+- **Receipts and acceptance.** Neon review receipts record
+  `reviewer_identity: "gemini-4-neon"` (lab `google`) and add
+  `"reviewer_route": "neon-confined"` (absent for every other engine so
+  existing receipts remain byte-identical). Whether a Neon receipt counts
+  toward a review gate is decided by the seats policy and the registrar, not by
+  dispatch.
+
 ### Capacity-substitute reviews are provisional, never blocking
 
 A `plan-review`, `validation` or
