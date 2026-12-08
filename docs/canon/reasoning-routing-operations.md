@@ -259,12 +259,24 @@ Neon is offered. Dispatch never enables Neon on its own, and
 resolved route for every role is byte-identical.
 
 - **External gate (fail closed).** Once per `cross-lab-review` dispatch,
-  `scripts/dispatch.sh` runs `$CLAVAIN_NEON_GATE_CMD` (default
-  `executor-headroom neon-gate --json`) and expects a single JSON object
-  `{"offered": true|false, "reason": "...", "expires_at": "..."|null}` on
-  stdout. Only exit 0 with boolean `offered == true` opens the route; a missing
-  command, nonzero exit, unparseable output, or `offered != true` stays closed.
-  `CLAVAIN_NEON_ROUTE=0` forces the route closed without calling the gate.
+  `scripts/dispatch.sh` runs the pinned gate `executor-headroom neon-gate
+  --json` from `.local/bin` in the operator's own home. The home comes from the
+  account database, never from `$HOME`, and no environment variable, option or
+  `PATH` lookup selects another command. The gate must be a regular
+  executable that only root or the current user can change, reached through
+  directories with the same property; it runs in a cleared environment. It
+  must print a single JSON object `{"offered": true|false, "reason": "...",
+  "expires_at": "..."|null}`. Only exit 0 with boolean `offered == true` opens
+  the route; a missing or untrusted command, nonzero exit, unparseable output,
+  or `offered != true` stays closed. `CLAVAIN_NEON_ROUTE=0` forces the route
+  closed without calling the gate.
+- **Resolved child and receipts.** A resolved Neon child re-checks the gate
+  and re-checks independence against the producer the verified review packet is
+  bound to; a missing producer is refused. The executor reviews a private
+  snapshot pinned to the receipted head, and the output is scanned for tokens
+  before it is published to the `-o` path. Neon reviews write receipts marked
+  `reviewer_route: neon-confined` and `gate_review_eligible: false`, so they
+  never satisfy the review gate or count in the round budget.
 - **Seat position and scope.** When the gate is open for `cross-lab-review`,
   dispatch inserts one synthetic candidate (`crosslab-neon`, backend `neon`,
   model `gemini-4-neon`, effort `xhigh`) immediately before the first existing

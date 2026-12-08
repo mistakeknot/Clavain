@@ -1674,81 +1674,127 @@ _dispatch_model_lab() {
   esac
 }
 
-# True when $1 is a regular executable file owned by root or the current user,
-# not writable by group or other, inside a directory with the same properties.
+# Account-database home of the effective user. Never taken from $HOME, which
+# the caller controls.
+_neon_operator_home() {
+  python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.geteuid()).pw_dir)' 2>/dev/null
+}
+
+# The one admission gate for the paid, confined Neon seat: a fixed location in
+# the operator's own bin directory, run with fixed arguments. No environment
+# variable, option or PATH lookup can select another command. The marker on the
+# function head is how the structural suite substitutes a fake gate inside a
+# copied script tree; production never reads it.
+_neon_gate_path() { # NEON-GATE-PIN
+  local home
+  home="$(_neon_operator_home)" || return 1
+  [[ "$home" == /* ]] || return 1
+  printf '%s/.local/bin/executor-headroom\n' "$home"
+}
+
+# True when $1 is a regular executable that only root or the current user can
+# change, reached through directories that only root or the current user can
+# change. Every ancestor of the path, and of the path after resolving symlinks,
+# is checked. A directory writable by others is refused unless it is sticky.
+# Group write is accepted only when the group is the user's own group and has
+# no other members.
 _neon_trusted_executable() {
   python3 -I - "$1" <<'PY' 2>/dev/null
-import os, stat, sys
-path = os.path.realpath(sys.argv[1])
-try:
+import grp, os, pwd, stat, sys
+
+me = os.geteuid()
+me_name = pwd.getpwuid(me).pw_name
+owners = {0, me}
+
+
+def private_group(gid):
+    if gid != os.getegid():
+        return False
+    try:
+        members = grp.getgrgid(gid).gr_mem
+    except KeyError:
+        return False
+    return all(m == me_name for m in members)
+
+
+def writable_by_others(st, directory):
+    if st.st_mode & 0o002:
+        return not (directory and st.st_mode & stat.S_ISVTX)
+    if st.st_mode & 0o020:
+        return not private_group(st.st_gid)
+    return False
+
+
+def dir_ok(path):
     st = os.stat(path)
-    dst = os.stat(os.path.dirname(path))
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid in owners
+        and not writable_by_others(st, True)
+    )
+
+
+def chain_ok(path):
+    parts = [p for p in path.split("/") if p]
+    cur = "/"
+    if not dir_ok(cur):
+        return False
+    for part in parts[:-1]:
+        cur = os.path.join(cur, part)
+        lst = os.lstat(cur)
+        if stat.S_ISLNK(lst.st_mode):
+            if lst.st_uid not in owners:
+                return False
+            continue
+        if not dir_ok(cur):
+            return False
+    last = os.path.join(cur, parts[-1]) if parts else cur
+    if os.path.islink(last) and os.lstat(last).st_uid not in owners:
+        return False
+    return True
+
+
+try:
+    lexical = os.path.abspath(sys.argv[1])
+    real = os.path.realpath(sys.argv[1])
+    st = os.stat(real)
+    if not stat.S_ISREG(st.st_mode) or not os.access(real, os.X_OK):
+        sys.exit(1)
+    if st.st_uid not in owners or writable_by_others(st, False):
+        sys.exit(1)
+    if not (chain_ok(lexical) and chain_ok(real)):
+        sys.exit(1)
+    # the real file's own directories, including the resolved parent
+    parent = os.path.dirname(real)
+    cur = "/"
+    for part in [p for p in parent.split("/") if p]:
+        cur = os.path.join(cur, part)
+        if not dir_ok(cur):
+            sys.exit(1)
 except OSError:
-    sys.exit(1)
-ok_owner = {0, os.geteuid()}
-if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
-    sys.exit(1)
-if st.st_uid not in ok_owner or st.st_mode & 0o022:
-    sys.exit(1)
-if dst.st_uid not in ok_owner or dst.st_mode & 0o022:
     sys.exit(1)
 sys.exit(0)
 PY
 }
 
 # Confined Neon pilot seat gate (cross-lab-review only).
-# Runs $CLAVAIN_NEON_GATE_CMD (default: executor-headroom neon-gate --json)
-# and fails closed on kill-switch, missing binary, nonzero exit, invalid JSON,
-# or anything other than a single JSON object with boolean offered == true.
+# Runs the pinned gate (`executor-headroom neon-gate --json` in the operator's
+# own bin directory) in a cleared environment, and fails closed on the kill
+# switch, a missing or untrusted binary, a nonzero exit, invalid JSON, or
+# anything other than a single JSON object with boolean offered == true.
 _neon_gate_offered() {
   if [[ "${CLAVAIN_NEON_ROUTE:-1}" == "0" ]]; then
     return 1
   fi
-  local raw_cmd="${CLAVAIN_NEON_GATE_CMD-executor-headroom neon-gate --json}"
-  [[ -n "$raw_cmd" ]] || return 1
-  local -a gate_cmd=()
-  case "$raw_cmd" in
-    *\'*|*\"*|*\\*)
-      local arg
-      while IFS= read -r -d '' arg; do
-        gate_cmd+=("$arg")
-      done < <(python3 -I -c '
-import shlex, sys
-try:
-    parts = shlex.split(sys.argv[1])
-except ValueError:
-    sys.exit(1)
-for p in parts:
-    sys.stdout.buffer.write(p.encode("utf-8") + b"\0")
-' "$raw_cmd" 2>/dev/null)
-      ;;
-    *)
-      IFS=$' \t\n' read -r -a gate_cmd <<< "$raw_cmd" || true
-      ;;
-  esac
-  (( ${#gate_cmd[@]} > 0 )) || return 1
-  # The gate decides whether paid, confined review work leaves this host, so it
-  # is never resolved through PATH: a bare name is looked up only in fixed
-  # operator directories, and the file must be a regular executable owned by
-  # root or the current user that no group or other user can write.
-  local gate_bin="${gate_cmd[0]}" gate_dir
-  if [[ "$gate_bin" != /* ]]; then
-    local resolved=""
-    for gate_dir in "${HOME:-/nonexistent}/.local/bin" /usr/local/bin; do
-      if [[ -f "$gate_dir/$gate_bin" ]]; then
-        resolved="$gate_dir/$gate_bin"
-        break
-      fi
-    done
-    [[ -n "$resolved" ]] || return 1
-    gate_bin="$resolved"
-  fi
+  local gate_bin home
+  gate_bin="$(_neon_gate_path)" || return 1
+  [[ "$gate_bin" == /* ]] || return 1
   _neon_trusted_executable "$gate_bin" || return 1
-  gate_cmd[0]="$gate_bin"
+  home="$(_neon_operator_home)" || return 1
   local out=""
   out="$(
-    unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN BB_ACCOUNT_POOL_PARENT_TOKEN CLAUDE_CODE_MESSAGING_TOKEN
-    "${gate_cmd[@]}" 2>/dev/null
+    env -i HOME="$home" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 \
+      "$gate_bin" neon-gate --json 2>/dev/null
   )" || return 1
   jq -se 'length == 1 and (.[0] | type == "object" and .offered == true)' <<< "$out" >/dev/null 2>&1
 }
@@ -1772,6 +1818,23 @@ _neon_producer_excluded() {
     [[ "$lab" != "google" ]] || return 0
   done
   return 1
+}
+
+# A resolved Neon child re-checks independence against the producer the verified
+# review packet is bound to, not only the flag the caller passed: a packet built
+# from a Google-lab producer must never reach the Neon reviewer, and a missing
+# producer identity is refused rather than assumed independent.
+_neon_bound_producer_admitted() {
+  local packet_model packet_identity
+  [[ -n "${PRODUCER_IDENTITY:-}" ]] || return 1
+  if [[ -n "${REVIEW_PACKET_JSON:-}" ]]; then
+    packet_model="$(jq -r '.producer_identity.model // empty' <<< "$REVIEW_PACKET_JSON" 2>/dev/null)" || return 1
+    packet_identity="$(jq -r '.producer_identity.model_identity // empty' <<< "$REVIEW_PACKET_JSON" 2>/dev/null)" || return 1
+  fi
+  if _neon_producer_excluded "$PRODUCER_IDENTITY" "${packet_model:-}" "${packet_identity:-}"; then
+    return 1
+  fi
+  return 0
 }
 
 # Insert the synthetic crosslab-neon candidate immediately before the first
@@ -1912,16 +1975,18 @@ if existed:
     ):
         fail_terminal()
 
-# A replaced or truncated log cannot be tied to this run: never scan old rows.
-if existed and st.st_ino != prev_ino:
-    fail_terminal()
-if existed and st.st_ino == prev_ino and isinstance(prev_size, int) and 0 <= prev_size <= len(data):
-    if len(data) > prev_size:
-        search_bytes = data[prev_size:]
-    elif cur_tail != prev_tail:
-        search_bytes = data
-    else:
+# Only a pure append can be tied to this run: the same file, grown, with the
+# bytes that were its tail at launch still in place. A replaced, truncated or
+# rewritten log is never rescanned, because old rows would look fresh.
+if existed:
+    if st.st_ino != prev_ino or not isinstance(prev_size, int) or prev_size < 0:
         fail_terminal()
+    if len(data) <= prev_size:
+        fail_terminal()
+    prefix_tail = data[max(0, prev_size - 4096):prev_size]
+    if hashlib.sha256(prefix_tail).hexdigest() != prev_tail:
+        fail_terminal()
+    search_bytes = data[prev_size:]
 else:
     search_bytes = data
 
@@ -3336,6 +3401,12 @@ if [[ -n "$REVIEW_INPUT" || -n "$REVIEW_PACKET" ]]; then
   _dispatch_prepare_review_packet "${1:-}" || exit 1
 fi
 
+if [[ "$ENGINE" == "neon" ]] && ! _neon_bound_producer_admitted; then
+  echo "Error: --to neon refused: the bound producer identity is missing or not independent of the Neon reviewer" >&2
+  _dispatch_write_failure_class terminal_configuration
+  exit 1
+fi
+
 # Review scratch mode (mk-fdj7h): cross-lab-review only, with the receipt flags,
 # a -C checkout, and never a wider sandbox than workspace-write.
 if [[ "$REVIEW_SCRATCH" == true ]]; then
@@ -4577,15 +4648,16 @@ elif [[ "$ENGINE" == "neon" ]]; then
   fi
   # The executor reviews the checkout's HEAD; the receipt names RR_HEAD. They
   # must be the same commit or the receipt would vouch for unseen content.
-  if [[ -n "${RR_HEAD:-}" ]]; then
-    _neon_checkout_head="$(GIT_TERMINAL_PROMPT=0 git -C "$NEON_CHECKOUT" rev-parse HEAD 2>/dev/null || true)"
-    if [[ "$_neon_checkout_head" != "$RR_HEAD" ]]; then
-      echo "Error: neon review seat: checkout HEAD ($_neon_checkout_head) is not the receipted --head ($RR_HEAD)" >&2
-      _dispatch_write_failure_class terminal_configuration
-      exit 1
-    fi
+  _neon_checkout_head="$(GIT_TERMINAL_PROMPT=0 git -C "$NEON_CHECKOUT" rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "${RR_HEAD:-}" && "$_neon_checkout_head" != "$RR_HEAD" ]]; then
+    echo "Error: neon review seat: checkout HEAD ($_neon_checkout_head) is not the receipted --head ($RR_HEAD)" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
   fi
-  CMD=(bash "$DISPATCH_SCRIPT_DIR/neon-review.sh" --checkout "$NEON_CHECKOUT" --output "$OUTPUT" --effort xhigh)
+  # The wrapper snapshots the checkout and verifies the snapshot is exactly this
+  # commit before the executor sees it, so a checkout that moves after this check
+  # cannot change what is reviewed.
+  CMD=(bash "$DISPATCH_SCRIPT_DIR/neon-review.sh" --checkout "$NEON_CHECKOUT" --output "$OUTPUT" --expect-head "${RR_HEAD:-$_neon_checkout_head}" --effort xhigh)
 else
   # Build codex exec command
   CMD=(codex exec)
@@ -6676,6 +6748,18 @@ fi
 # Role output paths are fresh attempt artifacts. Both the body and its sidecar
 # must be reset: clearing only the verdict would re-extract the previous body
 # if a successful process failed to write its requested output file.
+if [[ "$ENGINE" == neon && -n "$OUTPUT" ]]; then
+  # Validate the destination before any write: the truncation below follows
+  # symlinks, so a symlinked path or parent, or a non-regular existing file, is
+  # refused first.
+  _neon_out_parent="$(dirname -- "$OUTPUT")"
+  if [[ -L "$OUTPUT" || -L "$_neon_out_parent" || ! -d "$_neon_out_parent" ]] \
+     || [[ -e "$OUTPUT" && ! -f "$OUTPUT" ]]; then
+    echo "Error: neon review output path is not a plain file under a real directory: $OUTPUT" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+fi
 if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && -n "$OUTPUT" ]]; then
   if ! { : > "$OUTPUT" && : > "${OUTPUT}.verdict"; }; then
     echo "Error: cannot prepare fresh role output at '$OUTPUT'" >&2
@@ -6737,7 +6821,21 @@ elif [[ "$ENGINE" == "neon" ]]; then
   printf '%s' "$PROMPT" > "$NEON_PROMPT_FILE"
   # neon-executor creates its output directory itself and refuses an existing
   # one, so hand it a fresh child path inside the private 0700 directory.
-  RUN_CMD=("${CMD[@]}" --prompt-file "$NEON_PROMPT_FILE" --out-dir "$NEON_OUT_DIR/run")
+  # The wrapper writes the review into this private staging path, never to the
+  # published output: the review is token-scanned in place below and published
+  # by one rename only after the scan.
+  NEON_STAGED_OUTPUT="$NEON_OUT_DIR/staged-review.md"
+  RUN_CMD=()
+  _neon_prev=""
+  for _neon_arg in "${CMD[@]}"; do
+    if [[ "$_neon_prev" == "--output" ]]; then
+      RUN_CMD+=("$NEON_STAGED_OUTPUT")
+    else
+      RUN_CMD+=("$_neon_arg")
+    fi
+    _neon_prev="$_neon_arg"
+  done
+  RUN_CMD+=(--prompt-file "$NEON_PROMPT_FILE" --out-dir "$NEON_OUT_DIR/run")
   _experiment_start
   _hold_before_launch
   NEON_QUOTA_SNAPSHOT="$(_neon_quota_snapshot "$(_neon_quota_file)")"
@@ -6752,6 +6850,21 @@ elif [[ "$ENGINE" == "neon" ]]; then
   _token_leak_scan_all
   _emit_provider_stderr "$STDERR_FILE"
   set -e
+
+  # Publish the scanned staged review with one rename beside the destination.
+  if [[ "$NEON_EXIT" == 0 && -n "$OUTPUT" ]]; then
+    if [[ -f "$NEON_STAGED_OUTPUT" && ! -L "$NEON_STAGED_OUTPUT" && -s "$NEON_STAGED_OUTPUT" ]] \
+       && _neon_publish_tmp="$(umask 077; mktemp "$(dirname -- "$OUTPUT")/.neon-publish.XXXXXX")" \
+       && cat -- "$NEON_STAGED_OUTPUT" > "$_neon_publish_tmp" \
+       && chmod 0600 -- "$_neon_publish_tmp" \
+       && mv -f -- "$_neon_publish_tmp" "$OUTPUT"; then
+      :
+    else
+      [[ -z "${_neon_publish_tmp:-}" ]] || rm -f -- "$_neon_publish_tmp" 2>/dev/null || true
+      echo "Error: neon review could not be published to $OUTPUT" >&2
+      NEON_EXIT=1
+    fi
+  fi
 
   if [[ -n "$SUMMARY_FILE" ]]; then
     ELAPSED=$(( $(date +%s) - STARTED_TS ))

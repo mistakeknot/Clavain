@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -144,6 +145,55 @@ def _jsonl(items: list[dict]) -> str:
     return "\n".join(json.dumps(item, separators=(",", ":")) for item in items)
 
 
+GATE_PIN_RE = re.compile(
+    r"^_neon_gate_path\(\) \{ # NEON-GATE-PIN\n.*?^\}\n", re.S | re.M
+)
+
+
+def _patch_gate_pin(text: str, gate: str) -> str:
+    """Return dispatch.sh text whose pinned gate location is `gate`.
+
+    Production reads no variable to find the gate; the structural suite swaps
+    the one marked function inside a copied tree instead.
+    """
+    repl = "_neon_gate_path() { # NEON-GATE-PIN\n  printf '%s\\n' " + shlex.quote(gate) + "\n}\n"
+    new, n = GATE_PIN_RE.subn(lambda _m: repl, text, count=1)
+    assert n == 1, "NEON-GATE-PIN function not found"
+    return new
+
+
+_TREE_CACHE: dict[str, Path] = {}
+
+
+def _dispatch_for(env: dict[str, str]) -> Path:
+    """dispatch.sh to run for `env`: the real one, or a copied tree whose
+    pinned gate location is the fake named by the TEST_NEON_GATE_PIN carrier."""
+    gate = env.get("TEST_NEON_GATE_PIN")
+    if not gate:
+        return DISPATCH_SH
+    cached = _TREE_CACHE.get(gate)
+    if cached is not None and cached.exists():
+        return cached
+    base = Path(gate).parent / ("tree-" + re.sub(r"\W", "_", Path(gate).name))
+    skip_top = {".git", ".tldrs", "bin", "tests", "cmd", "docs", "galiana", "upstreams.json"}
+    base.mkdir(parents=True, exist_ok=True)
+    for entry in ROOT.iterdir():
+        if entry.name in skip_top or entry.name.startswith(".tldrs"):
+            continue
+        dest = base / entry.name
+        if entry.is_dir():
+            shutil.copytree(
+                entry, dest, symlinks=True,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+        else:
+            shutil.copy2(entry, dest, follow_symlinks=False)
+    target = base / "scripts" / "dispatch.sh"
+    target.write_text(_patch_gate_pin(DISPATCH_SH.read_text(), gate))
+    _TREE_CACHE[gate] = target
+    return target
+
+
 def _extract_bash_functions(script_text: str, names: list[str]) -> str:
     """Extract top-level bash function definitions, handling heredocs."""
     wanted = set(names)
@@ -193,15 +243,20 @@ def _run_neon_helper(
         dispatch_path.read_text(),
         [
             "_dispatch_model_lab",
+            "_neon_operator_home",
+            "_neon_gate_path",
             "_neon_trusted_executable",
             "_neon_gate_offered",
             "_neon_producer_excluded",
+            "_neon_bound_producer_admitted",
             "_neon_inject_candidates",
             "_neon_quota_file",
             "_neon_quota_snapshot",
             "_neon_classify_failure",
         ],
     )
+    if env.get("TEST_NEON_GATE_PIN"):
+        defs = _patch_gate_pin(defs + "\n", env["TEST_NEON_GATE_PIN"])
     script = f"set -euo pipefail\n{defs}\n{bash_body}\n"
     return subprocess.run(
         ["bash", "-c", script],
@@ -508,7 +563,7 @@ def _clean_env(tmp_path: Path, bindir: Path, **extra: str) -> dict[str, str]:
         "BB_PROJECT_ID",
         "BB_CLI",
         "CLAVAIN_NEON_ROUTE",
-        "CLAVAIN_NEON_GATE_CMD",
+        "TEST_NEON_GATE_PIN",
         "CLAVAIN_NEON_EXECUTOR",
         "CLAVAIN_ROUTING_PRECHECK",
         "CLAVAIN_POLICY_PROFILE",
@@ -570,8 +625,8 @@ def test_a_gate_closed_candidates_byte_identical_to_golden(tmp_path: Path):
     ]
 
     for extra_env in (
-        {"CLAVAIN_NEON_GATE_CMD": str(closed_gate)},
-        {"CLAVAIN_NEON_ROUTE": "0", "CLAVAIN_NEON_GATE_CMD": str(closed_gate)},
+        {"TEST_NEON_GATE_PIN": str(closed_gate)},
+        {"CLAVAIN_NEON_ROUTE": "0", "TEST_NEON_GATE_PIN": str(closed_gate)},
     ):
         env = _clean_env(tmp_path, bindir, **extra_env)
         for role, prod, golden in goldens:
@@ -594,10 +649,10 @@ def test_a_gate_closed_candidates_byte_identical_to_golden(tmp_path: Path):
     _install_fake_neon_executor(bindir, invoke_log)
 
     out = tmp_path / "dry-closed.md"
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(closed_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(closed_gate))
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -626,7 +681,7 @@ def test_b_gate_open_injection_position_and_schema(tmp_path: Path):
         tmp_path / "gate-open.py",
         json.dumps({"offered": True, "reason": "pilot active", "expires_at": "2099-01-01T00:00:00Z"}),
     )
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
 
     cases = [
         # Claude producer: Sol -> Neon -> Astra -> Opus
@@ -687,7 +742,7 @@ def test_c_producer_gemini_or_google_excludes_neon(tmp_path: Path, producer: str
         json.dumps({"offered": True, "reason": "pilot active", "expires_at": None}),
     )
     golden = _jsonl([CAND_CROSSLAB_OPUS, CAND_CROSSLAB_ASTRA])
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = _run_neon_helper(
         DISPATCH_SH,
         f"existing={shlex.quote(golden)}\n"
@@ -713,10 +768,10 @@ def test_c_end_to_end_gemini_producer_never_invokes_neon(tmp_path: Path):
     )
 
     out = tmp_path / "review.md"
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gemini-4-neon",
             "-C", str(repo),
@@ -766,9 +821,9 @@ def test_d_gate_failure_modes_all_fail_closed(
     extra: dict[str, str] = {}
 
     if case_name == "missing_command":
-        extra["CLAVAIN_NEON_GATE_CMD"] = str(tmp_path / "definitely-missing-gate-cmd")
+        extra["TEST_NEON_GATE_PIN"] = str(tmp_path / "definitely-missing-gate-cmd")
     elif case_name == "empty_command":
-        extra["CLAVAIN_NEON_GATE_CMD"] = ""
+        extra["TEST_NEON_GATE_PIN"] = ""
     else:
         gate = _make_gate(
             tmp_path / f"gate-{case_name}.py",
@@ -776,7 +831,7 @@ def test_d_gate_failure_modes_all_fail_closed(
             exit_code=exit_code,
             count_file=count_file,
         )
-        extra["CLAVAIN_NEON_GATE_CMD"] = str(gate)
+        extra["TEST_NEON_GATE_PIN"] = str(gate)
 
     if route_kill_switch:
         extra["CLAVAIN_NEON_ROUTE"] = "0"
@@ -817,10 +872,10 @@ def test_d_gate_called_exactly_once_per_cross_lab_review_dispatch(tmp_path: Path
     )
 
     out = tmp_path / "review.md"
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -860,10 +915,10 @@ def test_e_full_fake_dispatch_writes_neon_receipt_and_cleans_up(tmp_path: Path):
     )
 
     out = tmp_path / "neon-review.md"
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -889,7 +944,10 @@ def test_e_full_fake_dispatch_writes_neon_receipt_and_cleans_up(tmp_path: Path):
     argv = calls[0]["argv"]
     assert len(argv) == 6
     assert argv[0] == "review"
-    assert argv[1] == str(repo)
+    # the executor reviews a private pinned snapshot, never the caller's checkout
+    assert argv[1] != str(repo)
+    assert Path(argv[1]).name == "repo"
+    assert Path(argv[1]).parent.name.startswith("clavain-neon-pin.")
     assert argv[4:] == ["--effort", "xhigh"]
 
     # Prompt includes review preamble + VERDICT rules, excludes governed host contract
@@ -923,6 +981,7 @@ def test_e_full_fake_dispatch_writes_neon_receipt_and_cleans_up(tmp_path: Path):
     receipt = json.loads(receipt_path.read_text())
     assert receipt["reviewer_identity"] == "gemini-4-neon"
     assert receipt["reviewer_route"] == "neon-confined"
+    assert receipt["gate_review_eligible"] is False
     assert receipt["sandbox"] == "read-only"
     assert receipt["verdict"] == "PASS"
     assert receipt["producer_identity"] == "gpt-6.2-sol"
@@ -931,6 +990,8 @@ def test_e_full_fake_dispatch_writes_neon_receipt_and_cleans_up(tmp_path: Path):
     run_receipts = _read_jsonl(Path(env["CLAVAIN_DISPATCH_RECEIPT_FILE"]))
     assert len(run_receipts) == 1
     assert run_receipts[0]["backend"] == "neon"
+    assert run_receipts[0]["reviewer_route"] == "neon-confined"
+    assert run_receipts[0]["gate_review_eligible"] is False
     assert run_receipts[0]["model"] == "gemini-4-neon"
     assert run_receipts[0]["effort"] == "xhigh"
     assert run_receipts[0]["verdict_class"] == "PASS"
@@ -948,10 +1009,10 @@ def test_e_full_fake_dispatch_writes_neon_receipt_and_cleans_up(tmp_path: Path):
         json.dumps({"offered": False, "reason": "off", "expires_at": None}),
     )
     out2 = tmp_path / "claude-review.md"
-    env_closed = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(closed_gate))
+    env_closed = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(closed_gate))
     res2 = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env_closed)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1002,10 +1063,10 @@ def test_f_quota_or_rate_limited_falls_back_to_next_candidate(tmp_path: Path, re
     )
 
     out = tmp_path / "review.md"
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1045,10 +1106,10 @@ def test_f_confinement_failure_is_terminal_no_fallback(tmp_path: Path):
     )
 
     out = tmp_path / "review.md"
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1081,7 +1142,7 @@ def test_f_stale_or_backdated_quota_row_is_terminal(tmp_path: Path):
 
     # Case 1: Pre-existing quota_exhausted row, neon-executor crashes without writing a new row
     _install_fake_neon_executor(bindir, invoke_log, exit_code=1, quota_row=None, stderr_text="crash")
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     qfile = Path(env["XDG_STATE_HOME"]) / "neon-executor" / "quota.jsonl"
     qfile.parent.mkdir(parents=True, exist_ok=True)
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1089,7 +1150,7 @@ def test_f_stale_or_backdated_quota_row_is_terminal(tmp_path: Path):
 
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1114,7 +1175,7 @@ def test_f_stale_or_backdated_quota_row_is_terminal(tmp_path: Path):
     )
     res2 = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1147,12 +1208,12 @@ def test_f_missing_neon_executor_emits_unsupported_adapter_and_falls_back(tmp_pa
     env = _clean_env(
         tmp_path,
         bindir,
-        CLAVAIN_NEON_GATE_CMD=str(open_gate),
+        TEST_NEON_GATE_PIN=str(open_gate),
         CLAVAIN_NEON_EXECUTOR=str(tmp_path / "missing-neon-executor"),
     )
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1193,7 +1254,7 @@ def test_g_to_neon_rejected_outside_resolved_cross_lab_review(tmp_path: Path, ex
     env = _clean_env(tmp_path, bindir)
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             *extra_args,
             "-C", str(repo),
             "-o", str(tmp_path / "out.md"),
@@ -1273,11 +1334,11 @@ def test_g_neon_review_wrapper_refuses_scratch_nongit_and_write_flags(tmp_path: 
     )
     invoke_log = tmp_path / "invocations-g.jsonl"
     _install_fake_neon_executor(bindir, invoke_log)
-    env_open = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env_open = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
 
     r5 = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env_open)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "--review-scratch",
@@ -1301,7 +1362,7 @@ def test_g_neon_review_wrapper_refuses_scratch_nongit_and_write_flags(tmp_path: 
 
     r6 = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env_open)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(non_git),
@@ -1340,7 +1401,7 @@ def test_h_other_roles_unchanged_with_gate_open(tmp_path: Path, role: str, golde
         json.dumps({"offered": True, "reason": "pilot", "expires_at": None}),
         count_file=count_file,
     )
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
 
     # Helper level: unchanged byte-for-byte, gate never called
     golden = _jsonl(golden_items)
@@ -1358,7 +1419,7 @@ def test_h_other_roles_unchanged_with_gate_open(tmp_path: Path, role: str, golde
     _install_fake_ic(bindir)
     res_dispatch = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", role,
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1398,13 +1459,13 @@ def test_require_usage_skips_neon_with_usage_reporting_unavailable(tmp_path: Pat
     env = _clean_env(
         tmp_path,
         bindir,
-        CLAVAIN_NEON_GATE_CMD=str(open_gate),
+        TEST_NEON_GATE_PIN=str(open_gate),
         CLAVAIN_REQUIRE_USAGE="1",
         CLAVAIN_REVIEW_EVENTS=str(events),
     )
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1449,13 +1510,13 @@ def test_token_leak_scan_covers_neon_output_and_scrubs_env(tmp_path: Path):
     env = _clean_env(
         tmp_path,
         bindir,
-        CLAVAIN_NEON_GATE_CMD=str(open_gate),
+        TEST_NEON_GATE_PIN=str(open_gate),
         ANTHROPIC_AUTH_TOKEN=canary,
         CODEX_POOL_AUTH_TOKEN=codex_canary,
     )
     res = subprocess.run(
         [
-            "bash", str(DISPATCH_SH),
+            "bash", str(_dispatch_for(env)),
             "--role", "cross-lab-review",
             "--producer-identity", "gpt-6.2-sol",
             "-C", str(repo),
@@ -1501,7 +1562,7 @@ def test_mutation_check_a_gate_closed_and_c_producer_excluded(tmp_path: Path):
         tmp_path / "gate-closed.py",
         json.dumps({"offered": False, "reason": "closed", "expires_at": None}),
     )
-    env_a = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(closed_gate))
+    env_a = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(closed_gate))
     res_a = _run_neon_helper(
         mutated_a,
         f"existing={shlex.quote(golden)}\n"
@@ -1522,7 +1583,7 @@ def test_mutation_check_a_gate_closed_and_c_producer_excluded(tmp_path: Path):
         tmp_path / "gate-open.py",
         json.dumps({"offered": True, "reason": "open", "expires_at": None}),
     )
-    env_c = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env_c = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res_c = _run_neon_helper(
         mutated_c,
         f"existing={shlex.quote(golden)}\n"
@@ -1541,7 +1602,7 @@ def test_mutation_check_a_gate_closed_and_c_producer_excluded(tmp_path: Path):
 
 def _inject(tmp_path: Path, bindir: Path, gate: Path | str, **extra: str) -> str:
     golden = _jsonl([CAND_CROSSLAB_OPUS, CAND_CROSSLAB_ASTRA])
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(gate), **extra)
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(gate), **extra)
     res = _run_neon_helper(
         DISPATCH_SH,
         f"existing={shlex.quote(golden)}\n"
@@ -1583,9 +1644,9 @@ def test_r1_resolved_child_checks_producer_independence(tmp_path: Path, producer
     invoke_log = tmp_path / "invocations.jsonl"
     _install_fake_neon_executor(bindir, invoke_log)
     open_gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": True, "reason": "pilot", "expires_at": None}))
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
-        ["bash", str(DISPATCH_SH), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+        ["bash", str(_dispatch_for(env)), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
          "--producer-identity", producer, "-C", str(repo), "-o", str(tmp_path / "out.md"), "Review"],
         env=env, capture_output=True, text=True, timeout=30,
     )
@@ -1608,9 +1669,9 @@ def test_r1_resolved_child_refuses_when_gate_is_closed(tmp_path: Path, closure: 
     else:
         gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": False, "reason": "x", "expires_at": None}))
         extra = {}
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(gate), **extra)
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(gate), **extra)
     res = subprocess.run(
-        ["bash", str(DISPATCH_SH), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+        ["bash", str(_dispatch_for(env)), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
          "--producer-identity", "gpt-6.2-sol", "-C", str(repo), "-o", str(tmp_path / "out.md"), "Review"],
         env=env, capture_output=True, text=True, timeout=30,
     )
@@ -1645,9 +1706,9 @@ def test_r1_checkout_head_must_match_receipted_head(tmp_path: Path):
     _install_fake_claude(bindir, invoke_log)
     _install_fake_neon_executor(bindir, invoke_log)
     open_gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": True, "reason": "p", "expires_at": None}))
-    env = _clean_env(tmp_path, bindir, CLAVAIN_NEON_GATE_CMD=str(open_gate))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
     res = subprocess.run(
-        ["bash", str(DISPATCH_SH), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+        ["bash", str(_dispatch_for(env)), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
          "--producer-identity", "gpt-6.2-sol", "-C", str(repo), "-o", str(tmp_path / "out.md"),
          "--repo", "owner/proj", "--repo-id", "repo-42", "--pr", "9", "--head", base_sha, "--base", base_sha, "Review"],
         env=env, capture_output=True, text=True, timeout=30,
@@ -1685,3 +1746,193 @@ def test_r1_two_new_quota_rows_are_ambiguous_and_terminal(tmp_path: Path):
         env,
     )
     assert two.stdout.strip() == "terminal_error", two.stderr
+
+
+# ---------------------------------------------------------------------------
+# Review round 3 follow-ups: pinned gate, bound producer, quota append rule,
+# receipt exclusion, head pin, output validation
+# ---------------------------------------------------------------------------
+
+def _pw_home() -> str:
+    import pwd
+    return pwd.getpwuid(os.geteuid()).pw_dir
+
+
+def test_r3_gate_location_is_pinned_and_ignores_caller_environment(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_home = tmp_path / "fakehome"
+    (fake_home / ".local" / "bin").mkdir(parents=True)
+    other = _make_gate(tmp_path / "other-gate.py", json.dumps({"offered": True, "reason": "x", "expires_at": None}))
+    _make_gate(bindir / "executor-headroom", json.dumps({"offered": True, "reason": "x", "expires_at": None}))
+    env = _clean_env(
+        tmp_path, bindir,
+        CLAVAIN_NEON_GATE_CMD=str(other), NEON_GATE_CMD=str(other), HOME=str(fake_home),
+    )
+    assert "TEST_NEON_GATE_PIN" not in env
+    res = _run_neon_helper(DISPATCH_SH, "_neon_gate_path\n_neon_operator_home\n", env)
+    assert res.returncode == 0, res.stderr
+    gate_path, home = res.stdout.split("\n")[:2]
+    assert home == _pw_home()
+    assert gate_path == f"{_pw_home()}/.local/bin/executor-headroom"
+    assert str(fake_home) not in res.stdout and str(other) not in res.stdout
+
+
+def test_r3_missing_pinned_gate_is_closed_despite_path_and_env(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _make_gate(bindir / "executor-headroom", json.dumps({"offered": True, "reason": "x", "expires_at": None}))
+    missing = tmp_path / "no-such-gate"
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(missing), CLAVAIN_NEON_GATE_CMD=str(bindir / "executor-headroom"))
+    res = _run_neon_helper(DISPATCH_SH, "if _neon_gate_offered; then echo open; else echo closed; fi", env)
+    assert res.stdout.strip() == "closed", res.stderr
+
+
+@pytest.mark.parametrize(
+    "producer,packet,expected",
+    [
+        ("gpt-6.2-sol", None, "admit"),
+        ("", None, "refuse"),
+        ("gpt-6.2-sol", {"producer_identity": {"model": "gemini-3-pro", "model_identity": "gemini-3-pro"}}, "refuse"),
+        ("gpt-6.2-sol", {"producer_identity": {"model": "gpt-6.2-sol", "model_identity": "gemini-4-neon"}}, "refuse"),
+        ("gpt-6.2-sol", {"producer_identity": {"model": "gpt-6.2-sol", "model_identity": "gpt-6.2-sol"}}, "admit"),
+    ],
+)
+def test_r3_bound_producer_is_checked_against_the_packet(tmp_path: Path, producer: str, packet: dict | None, expected: str):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    env = _clean_env(tmp_path, bindir)
+    body = (
+        f"PRODUCER_IDENTITY={shlex.quote(producer)}\n"
+        f"REVIEW_PACKET_JSON={shlex.quote(json.dumps(packet) if packet else '')}\n"
+        "if _neon_bound_producer_admitted; then echo admit; else echo refuse; fi\n"
+    )
+    res = _run_neon_helper(DISPATCH_SH, body, env)
+    assert res.stdout.strip() == expected, res.stderr
+
+
+def _quota_case(tmp_path: Path, mutate) -> str:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    env = _clean_env(tmp_path, bindir)
+    qfile = Path(env["XDG_STATE_HOME"]) / "neon-executor" / "quota.jsonl"
+    qfile.parent.mkdir(parents=True, exist_ok=True)
+    now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+    old = json.dumps({"time": now_ms - 3_600_000, "outcome": "ok"}) + "\n"
+    qfile.write_text(old * 3)
+    q = shlex.quote(str(qfile))
+    snap = _run_neon_helper(DISPATCH_SH, f"_neon_quota_snapshot {q}\n", env)
+    assert snap.returncode == 0, snap.stderr
+    new_row = json.dumps({"time": now_ms + 1000, "outcome": "refused", "refusal_class": "quota_exhausted"}) + "\n"
+    mutate(qfile, old, new_row)
+    res = _run_neon_helper(
+        DISPATCH_SH, f"_neon_classify_failure {q} {shlex.quote(snap.stdout.strip())}\n", env
+    )
+    return res.stdout.strip()
+
+
+def test_r3_quota_pure_append_is_classified(tmp_path: Path):
+    def append(q, old, new):
+        with open(q, "a") as fh:
+            fh.write(new)
+    assert _quota_case(tmp_path, append) == "quota_exhausted"
+
+
+def test_r3_quota_truncate_then_write_is_terminal(tmp_path: Path):
+    def trunc(q, old, new):
+        q.write_text(new)
+    assert _quota_case(tmp_path, trunc) == "terminal_error"
+
+
+def test_r3_quota_same_inode_rewrite_is_terminal(tmp_path: Path):
+    def rewrite(q, old, new):
+        # same inode, grown, but the earlier bytes changed
+        q.write_text(old.replace("ok", "xx") * 3 + new)
+    assert _quota_case(tmp_path, rewrite) == "terminal_error"
+
+
+def test_r3_quota_replaced_file_is_terminal(tmp_path: Path):
+    def replace(q, old, new):
+        # a different inode: build the replacement beside it, then rename over
+        fresh = q.with_name("quota.jsonl.new")
+        fresh.write_text(old * 3 + new)
+        os.replace(fresh, q)
+    assert _quota_case(tmp_path, replace) == "terminal_error"
+
+
+def test_r3_quota_unchanged_prior_row_is_terminal(tmp_path: Path):
+    def nothing(q, old, new):
+        pass
+    assert _quota_case(tmp_path, nothing) == "terminal_error"
+
+
+def test_r3_round_budget_reader_ignores_neon_rows():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("review_round_limit_t", ROOT / "scripts" / "review-round-limit.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.eligible({"verdict": "FAIL"})
+    assert not mod.eligible({"verdict": "FAIL", "reviewer_route": "neon-confined"})
+    assert not mod.eligible({"verdict": "FAIL", "gate_review_eligible": False})
+
+
+def test_r3_output_path_is_validated_before_any_executor_spend(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    repo = tmp_path / "repo"
+    base_sha, head_sha = _init_git_repo(repo)
+    invoke_log = tmp_path / "invocations.jsonl"
+    _install_fake_ic(bindir)
+    _install_fake_neon_executor(bindir, invoke_log)
+    open_gate = _make_gate(tmp_path / "gate.py", json.dumps({"offered": True, "reason": "p", "expires_at": None}))
+    env = _clean_env(tmp_path, bindir, TEST_NEON_GATE_PIN=str(open_gate))
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me\n")
+    link = tmp_path / "out-link.md"
+    link.symlink_to(victim)
+    directory = tmp_path / "out-dir"
+    directory.mkdir()
+    for bad in (link, directory, tmp_path / "missing-parent" / "out.md"):
+        res = subprocess.run(
+            ["bash", str(_dispatch_for(env)), "--to", "neon", "--role-resolved", "--role", "cross-lab-review",
+             "--producer-identity", "gpt-6.2-sol", "-C", str(repo), "-o", str(bad),
+             "--repo", "owner/proj", "--repo-id", "repo-42", "--pr", "9", "--head", head_sha, "--base", base_sha, "Review"],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert res.returncode != 0, bad
+    assert victim.read_text() == "keep me\n"
+    assert not [c for c in _read_jsonl(invoke_log) if c["tool"] == "neon-executor"]
+
+
+def test_r3_wrapper_pins_the_expected_head(tmp_path: Path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    repo = tmp_path / "repo"
+    base_sha, head_sha = _init_git_repo(repo)
+    invoke_log = tmp_path / "invocations.jsonl"
+    _install_fake_neon_executor(bindir, invoke_log)
+    prompt_file = tmp_path / "prompt.txt"
+    prompt_file.write_text("Review this\n")
+    env = _clean_env(tmp_path, bindir)
+
+    def run(expect: str, out: Path):
+        return subprocess.run(
+            ["bash", str(NEON_REVIEW_SH), "-C", str(repo), "-o", str(out), "--prompt-file", str(prompt_file),
+             "--expect-head", expect],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    bad = run(base_sha, tmp_path / "bad.md")
+    assert bad.returncode != 0
+    assert "not the expected commit" in bad.stderr
+    assert not (tmp_path / "bad.md").exists()
+    assert _read_jsonl(invoke_log) == []
+
+    notsha = run("HEAD", tmp_path / "bad2.md")
+    assert notsha.returncode != 0
+    assert "full lowercase commit id" in notsha.stderr
+
+    good = run(head_sha, tmp_path / "good.md")
+    assert good.returncode == 0, good.stderr
+    argv = _read_jsonl(invoke_log)[0]["argv"]
+    assert argv[1] != str(repo)

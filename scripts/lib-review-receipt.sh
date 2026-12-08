@@ -392,7 +392,7 @@ _review_receipt_write() {
      findings_source: (if $fx.source == "unknown" then "unknown" elif $fx.source == "conflict" then "conflict" else "body" end),
      findings_total: (if $fx.source == "unknown" then null else $fx.total end),
      changed_paths: $cp[0].paths, changed_paths_protected_modes: $cp[0].protected_modes}
-    + (if $reviewer_route != "" then {reviewer_route: $reviewer_route} else {} end)
+    + (if $reviewer_route != "" then {reviewer_route: $reviewer_route, gate_review_eligible: false} else {} end)
     + (if $downgraded then {block_downgraded: true} else {} end)
     + (if $scratch_tree != "" then {scratch_tree: $scratch_tree} else {} end)
     + (if (($fx.findings // []) | length) > 200 then {findings_truncated: true} else {} end)

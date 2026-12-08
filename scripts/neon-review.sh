@@ -14,8 +14,17 @@ OUT_DIR=""
 EFFORT="xhigh"
 OWN_PROMPT_FILE=""
 OWN_OUT_DIR=""
+STAGED=""
+EXPECT_HEAD=""
+OWN_PIN_DIR=""
 
 _neon_review_cleanup() {
+  if [[ -n "$OWN_PIN_DIR" ]]; then
+    rm -rf -- "$OWN_PIN_DIR" 2>/dev/null || true
+  fi
+  if [[ -n "$STAGED" ]]; then
+    rm -f -- "$STAGED" 2>/dev/null || true
+  fi
   if [[ -n "$OWN_PROMPT_FILE" ]]; then
     rm -f -- "$OWN_PROMPT_FILE" 2>/dev/null || true
   fi
@@ -59,6 +68,11 @@ while [[ $# -gt 0 ]]; do
       EFFORT="$2"
       shift 2
       ;;
+    --expect-head)
+      require_arg "$1" "${2:-}"
+      EXPECT_HEAD="$2"
+      shift 2
+      ;;
     --review-scratch)
       echo "Error: neon-review: --review-scratch is refused (confined Neon reviews are strictly read-only)" >&2
       exit 1
@@ -72,6 +86,11 @@ done
 
 if [[ "${REVIEW_SCRATCH:-false}" == true ]]; then
   echo "Error: neon-review: --review-scratch is refused (confined Neon reviews are strictly read-only)" >&2
+  exit 1
+fi
+
+if [[ -n "$EXPECT_HEAD" && ! "$EXPECT_HEAD" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+  echo "Error: neon-review: --expect-head must be a full lowercase commit id" >&2
   exit 1
 fi
 
@@ -98,6 +117,24 @@ if [[ -L "$OUTPUT" ]]; then
   echo "Error: neon-review: refusing symlink output path: $OUTPUT" >&2
   exit 1
 fi
+# Validate the destination before any spend or write: an existing non-regular
+# file or a missing/symlinked parent is refused here, and a private staging file
+# beside the destination proves it is writable. The review is published only by
+# the final rename; nothing touches $OUTPUT until then.
+OUTPUT_PARENT="$(dirname -- "$OUTPUT")"
+if [[ ! -d "$OUTPUT_PARENT" || -L "$OUTPUT_PARENT" ]]; then
+  echo "Error: neon-review: output parent must be an existing non-symlink directory: $OUTPUT_PARENT" >&2
+  exit 1
+fi
+if [[ -e "$OUTPUT" && ! -f "$OUTPUT" ]]; then
+  echo "Error: neon-review: output path exists and is not a regular file: $OUTPUT" >&2
+  exit 1
+fi
+STAGED="$(umask 077; mktemp "$OUTPUT_PARENT/.neon-review-stage.XXXXXX")" || {
+  STAGED=""
+  echo "Error: neon-review: cannot stage output beside $OUTPUT" >&2
+  exit 1
+}
 
 if [[ -n "$PROMPT_FILE" ]]; then
   if [[ ! -f "$PROMPT_FILE" || -L "$PROMPT_FILE" || ! -r "$PROMPT_FILE" ]]; then
@@ -147,8 +184,35 @@ if ! command -v "$EXECUTOR" >/dev/null 2>&1; then
   exit 127
 fi
 
+# The executor reviews whatever HEAD its source path has when it clones. Hand it
+# a private snapshot instead of the live checkout, taken at the expected commit
+# and verified to be that commit, so the review cannot be made against a commit
+# that changed after the caller checked it.
+REVIEW_SOURCE="$CHECKOUT"
+if [[ -n "$EXPECT_HEAD" ]]; then
+  OWN_PIN_DIR="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/clavain-neon-pin.XXXXXX")"
+  PIN_REPO="$OWN_PIN_DIR/repo"
+  export GIT_TERMINAL_PROMPT=0
+  if ! git init -q -- "$PIN_REPO" >/dev/null 2>&1 \
+     || ! git -C "$PIN_REPO" fetch -q --no-tags -- "$CHECKOUT" HEAD >/dev/null 2>&1; then
+    echo "Error: neon-review: could not snapshot the checkout at its HEAD" >&2
+    exit 1
+  fi
+  fetched="$(git -C "$PIN_REPO" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null || true)"
+  if [[ "$fetched" != "$EXPECT_HEAD" ]]; then
+    echo "Error: neon-review: checkout HEAD ($fetched) is not the expected commit ($EXPECT_HEAD)" >&2
+    exit 1
+  fi
+  if ! git -C "$PIN_REPO" checkout -q --detach "$EXPECT_HEAD" >/dev/null 2>&1 \
+     || [[ "$(git -C "$PIN_REPO" rev-parse HEAD 2>/dev/null || true)" != "$EXPECT_HEAD" ]]; then
+    echo "Error: neon-review: pinned snapshot is not at the expected commit" >&2
+    exit 1
+  fi
+  REVIEW_SOURCE="$PIN_REPO"
+fi
+
 rc=0
-"$EXECUTOR" review "$CHECKOUT" "$PROMPT_FILE" "$OUT_DIR" --effort xhigh < /dev/null >&2 || rc=$?
+"$EXECUTOR" review "$REVIEW_SOURCE" "$PROMPT_FILE" "$OUT_DIR" --effort xhigh < /dev/null >&2 || rc=$?
 if [[ "$rc" -ne 0 ]]; then
   exit "$rc"
 fi
@@ -163,14 +227,9 @@ if [[ ! -s "$REVIEW_MD" ]]; then
   exit 1
 fi
 
-# Stage the review privately beside the destination and publish it with one
-# rename, so the destination never holds partial or wider-mode content.
-STAGED=""
-trap '_neon_review_cleanup; [[ -z "$STAGED" ]] || rm -f -- "$STAGED" 2>/dev/null || true' EXIT
-STAGED="$(umask 077; mktemp "$(dirname -- "$OUTPUT")/.neon-review-stage.XXXXXX")" || {
-  echo "Error: neon-review: cannot stage output beside $OUTPUT" >&2
-  exit 1
-}
+# The review is copied into the private staging file created above and
+# published with one rename, so the destination never holds partial or
+# wider-mode content.
 cat -- "$REVIEW_MD" > "$STAGED" || {
   echo "Error: neon-review: failed to copy $REVIEW_MD to staging file" >&2
   exit 1
