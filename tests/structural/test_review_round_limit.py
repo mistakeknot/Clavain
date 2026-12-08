@@ -52,8 +52,10 @@ def test_three_failures_across_heads_refuse_before_resolver(tmp_path):
     assert len(summaries) == 1
     body = summaries[0].read_text()
     assert [line for line in body.splitlines() if line[:2] in ("1.", "2.", "3.")] == [
-        "1. Park the bead.", "2. Redesign on a frontier seat.",
-        "3. Accept a stated limit (record the limit and its consequences)."]
+        "1. Redesign the change; the next round reviews the new design as a whole.",
+        "2. Narrow the change to the part with no open P1 or P2 finding; move the rest to a new bead.",
+        "3. Park the bead with the findings and the reason recorded."]
+    assert "Do not escalate to the vizier or mk" in body
     assert invoke(tmp_path, rows).returncode == 25
     assert summaries[0].read_text() == body
 

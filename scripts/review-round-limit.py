@@ -251,15 +251,17 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None, current
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     summary = directory / f"{bead}.md"
     body = (f"# Review round limit: {bead}\n\n"
-            + ("Review-by-risk routine round limit reached. Escalate to the review authority; "
-               "after a recorded decision, CLAVAIN_REVIEW_POLICY=off restores the baseline for one dispatch. "
+            + ("Review-by-risk routine round limit reached. The coordinator decides: redesign, narrow or park the change, "
+               "with no escalation. After a recorded decision, CLAVAIN_REVIEW_POLICY=off restores the baseline for one dispatch. "
                "The baseline failure cap and signed decision requirements still apply.\n\n" if trial_refused else "") +
             f"{len(failures)} failed review rounds recorded across all heads and review roles.\n"
             "PASS and neutral rounds do not reset this cumulative count.\n"
-            "Another review round is refused. Choose one option and record the decision on the bead.\n\n"
-            "1. Park the bead.\n"
-            "2. Redesign on a frontier seat.\n"
-            "3. Accept a stated limit (record the limit and its consequences).\n")
+            "Another review round is refused. Review rounds end in redesign (bead mk-79wn6): the coordinator\n"
+            "chooses one option and records the decision on the bead. Do not escalate to the vizier or mk,\n"
+            "and do not file an extra-round card.\n\n"
+            "1. Redesign the change; the next round reviews the new design as a whole.\n"
+            "2. Narrow the change to the part with no open P1 or P2 finding; move the rest to a new bead.\n"
+            "3. Park the bead with the findings and the reason recorded.\n")
     try:
         # Exclusive create leaves exactly one summary even on concurrent refusal.
         fd = os.open(summary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
