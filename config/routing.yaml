@@ -144,6 +144,10 @@ reasoning:
     # Set to the actual America/Los_Angeles merge date during the merge step.
     # Null keeps full review; end is derived as merge_day + 13 days inclusive.
     merge_day: "2026-11-25"
+    # Optional. Extends the last trial day (inclusive, America/Los_Angeles) past
+    # merge_day + 13. A malformed value, or one before merge_day, means no trial.
+    # mk ruling 2026-12-09 (bead mk-fcrb7): extend 14 days after the Dec 8 lapse.
+    extended_through: "2026-12-22"
     # During this window, paths and modes outside the protected deny-list
     # get routine review. Tests, harnesses and ambiguous evidence stay full.
     # Declaring a prototype does not change its class (mk-3uyp.14.9).

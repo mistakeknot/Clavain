@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import review_policy as rp  # noqa: E402
 
 SHIPPED_POLICY = yaml.safe_load((ROOT / "config/routing.yaml").read_text())["reasoning"]["review_policy"]
-POLICY = dict(SHIPPED_POLICY, merge_day="2026-11-18")
+POLICY = dict(SHIPPED_POLICY, merge_day="2026-11-18", extended_through=None)
 IN = "2026-11-20"
 
 
@@ -28,9 +28,27 @@ def test_shipped_policy_is_a_two_week_window():
     assert rp.valid_policy(SHIPPED_POLICY)
     assert rp.trial_active(SHIPPED_POLICY, today=datetime.date(2026, 11, 25))
     assert rp.trial_active(SHIPPED_POLICY, today=datetime.date(2026, 12, 8))
-    assert not rp.trial_active(SHIPPED_POLICY, today=datetime.date(2026, 12, 9))
+    assert rp.trial_active(SHIPPED_POLICY, today=datetime.date(2026, 12, 22))
+    assert not rp.trial_active(SHIPPED_POLICY, today=datetime.date(2026, 12, 23))
     assert not rp.trial_active(SHIPPED_POLICY, today=datetime.date(2026, 11, 24))
     assert POLICY['routine']['max_rounds'] == 1
+
+
+def test_extended_through_only_extends():
+    base = dict(POLICY, merge_day="2026-11-18")
+    assert not rp.trial_active(base, today=datetime.date(2026, 12, 2))
+    longer = dict(base, extended_through="2026-12-05")
+    assert rp.trial_active(longer, today=datetime.date(2026, 12, 2))
+    assert rp.trial_active(longer, today=datetime.date(2026, 12, 5))
+    assert not rp.trial_active(longer, today=datetime.date(2026, 12, 6))
+    shorter = dict(base, extended_through="2026-11-20")
+    assert rp.trial_active(shorter, today=datetime.date(2026, 11, 30))
+
+
+@pytest.mark.parametrize("value", ["soon", "2026-11-01", 20261205, ""])
+def test_malformed_or_early_extension_means_full_review(value):
+    policy = dict(POLICY, merge_day="2026-11-18", extended_through=value)
+    assert not rp.trial_active(policy, today=datetime.date(2026, 11, 20))
 
 
 
