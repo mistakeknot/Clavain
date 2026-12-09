@@ -63,7 +63,8 @@ without a cited source; they do not authenticate the source.
 2. **Questions go out in batches.** Grilling sends one round at a time,
    holding only questions that don't depend on each other, each with options
    and a recommendation. If the owner is present, ask in the thread. If not,
-   send the round as one escalation through the project's usual channel.
+   write each question on its ticket as a decision card (rule 7) and send the
+   round as one escalation through the project's usual channel.
 3. **One HITL ticket per map at a time.** Grilling, prototype and revisit
    tickets run one after another; `wayfind ready` holds the rest. Research
    and task tickets may run in parallel.
@@ -74,6 +75,11 @@ without a cited source; they do not authenticate the source.
 6. **Reverse with a revisit ticket.** Never edit a closed ticket. Open a
    `revisit` ticket, block the affected work on it, and resolve it with the
    owner's answer as `--source` and `--supersedes <old ticket>`.
+7. **A recommendation is not an answer.** When the owner is not in the
+   session, put a decision card on the grilling ticket with `bd note`: the
+   question, the options, the recommended answer and why. Leave the ticket
+   open for the owner's answer. Never pass the recommendation to `resolve`,
+   and never cite it as `--source`.
 </BEHAVIORAL-RULES>
 
 ## Pick the mode
@@ -81,6 +87,18 @@ without a cited source; they do not authenticate the source.
 - An argument that is a bead ID labelled `wayfinder:map`: **work mode**.
 - Anything else: **chart mode**.
 - No argument: run `bd list --label wayfinder:map` and ask which map to work.
+
+To see a map's frontier in bd itself (an owner checking the map, or a
+session without the script), run `bd ready --parent <map> -u`: the open,
+unblocked, unassigned tickets under it. `wayfind ready` runs the same query and adds
+the one-HITL-ticket rule, so claim through `wayfind ready --claim`, not
+`bd update --claim`.
+
+Create map tickets with `wayfind chart`. A ticket made by hand with
+`bd create --parent <map>` copies the map's labels, `wayfinder:map` included,
+unless you pass `--no-inherit-labels`; the copy makes the ticket look like a
+second map to `bd list --label wayfinder:map`. `wayfind chart` already passes
+the flag.
 
 ## Chart mode
 
@@ -121,6 +139,9 @@ without a cited source; they do not authenticate the source.
    actor claim twice, so parallel sessions need distinct `--actor` names.
 3. **Resolve it by type:**
    - `grilling`: send the round (rule 2). Resolve only on the owner's answer.
+     If the owner is away, write the decision card (rule 7) and stop. The
+     ticket keeps its claim, so the next `wayfind ready --claim` by the same
+     actor resumes it once the owner answers.
    - `prototype`: use `/clavain:prototype <ticket-id>` to build and exercise
      disposable code, record evidence, and remove or quarantine it. Wait for
      the owner's pick, then return here to resolve the ticket.
