@@ -164,7 +164,8 @@ def today_pacific():
 
 
 def trial_active(policy, today=None):
-    """True only from merge_day through merge_day + 13 days inclusive with the trial enabled and the block complete."""
+    """True only from merge_day through merge_day + 13 days inclusive (or through extended_through, if later)
+    with the trial enabled and the block complete. A malformed extended_through means no trial."""
     if not valid_policy(policy) or policy.get("enabled") is not True:
         return False
     if os.environ.get("CLAVAIN_REVIEW_POLICY", "").lower() in ("off", "0", "false", "no"):
@@ -172,6 +173,11 @@ def trial_active(policy, today=None):
     try:
         first = _day(policy["merge_day"])
         last = first + datetime.timedelta(days=13)
+        if policy.get("extended_through") is not None:
+            extended = _day(policy["extended_through"])
+            if extended < first:
+                return False  # an extension before the start is malformed: full review
+            last = max(last, extended)
     except (KeyError, ValueError, TypeError):
         return False  # an unreadable window is never an active trial
     today = today or today_pacific()
