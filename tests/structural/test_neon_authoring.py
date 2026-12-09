@@ -11,6 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 AUTHOR_ROLES = ("routine-execution", "deep-execution", "planning", "frontier-planning")
+CONFINED_ROLES = ("routine-execution", "deep-execution", "planning")
 ALL_ROLES = yaml.safe_load((ROOT / "config/routing.yaml").read_text())["dispatch"]["roles"]
 REVIEW_ROLES = ("cross-lab-review", "validation", "plan-review")
 DISABLED = '{"provider":"codex","spawn":true,"coordinator":"thr_authorfixture"}'
@@ -97,7 +98,7 @@ cp -- "$PATCH" "$4/patch.diff"
     return dispatch, output, calls, source, base
 
 
-@pytest.mark.parametrize("role", AUTHOR_ROLES)
+@pytest.mark.parametrize("role", CONFINED_ROLES)
 def test_authoring_returns_confined_branch(slice_dispatch, role):
     dispatch, output, calls, source, base = slice_dispatch
     result = dispatch(role)
@@ -141,10 +142,33 @@ def test_busy_is_terminal_and_retains_original_checkout(slice_dispatch):
 
 def test_dry_run_resolves_neon_without_launching(slice_dispatch):
     dispatch, output, calls, _, _ = slice_dispatch
-    result = dispatch("frontier-planning", "--dry-run")
+    result = dispatch("planning", "--dry-run")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["backend"] == "neon-executor"
     assert "launcher" not in calls.read_text()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("role, elevated", [
+    ("frontier-planning", False),
+    ("planning", True),
+    ("routine-execution", True),
+])
+def test_frontier_required_keeps_the_canonical_route(slice_dispatch, role, elevated):
+    dispatch, output, calls, _, _ = slice_dispatch
+    options = []
+    if elevated:
+        context = output.parent / "frontier.json"
+        context.write_text(json.dumps({
+            "reasons": ["foundational-invariants"],
+            "rationale": "The fixture requires a frontier model.",
+        }))
+        options = ["--context-file", str(context)]
+    ordinary = dispatch(role, "--dry-run", *options, neon=False)
+    opted_in = dispatch(role, "--dry-run", *options)
+    assert ordinary.returncode == opted_in.returncode == 0, opted_in.stderr
+    assert (opted_in.stdout, opted_in.stderr) == (ordinary.stdout, ordinary.stderr)
+    assert not calls.exists()
     assert not output.exists()
 
 

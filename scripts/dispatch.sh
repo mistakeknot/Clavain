@@ -1337,6 +1337,7 @@ Options:
   --neon-code-slice             Offer confined Neon for one authoring or planning code slice.
                                 Use -C, --prompt-file and -o. An accepted Neon slice returns a JSON result.
                                 Set CLAVAIN_NEON_SCRATCH_DIR to an existing private scratch directory.
+                                Frontier-required work uses its canonical route.
   --kimi-unsafe                 Use the unrestricted kimi -p form (trusted input only)
   --context-gateway <MODE>      tldrs context policy: off | auto | required
                                   (default: CLAVAIN_CONTEXT_GATEWAY_MODE or auto)

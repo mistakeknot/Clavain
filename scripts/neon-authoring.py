@@ -84,6 +84,9 @@ def main():
     policy_hash = route.get("policy_hash")
     if route.get("requested_role") != role or not policy_hash:
         raise ValueError("canonical role resolution is missing its role or policy hash")
+    # The canonical resolver determines the frontier floor before the picker can offer Neon.
+    if route.get("frontier_required") is not False:
+        return DECLINED
     effort = profile.get("reasoning_effort")
     if effort not in ("medium", "high", "xhigh"):
         return DECLINED
