@@ -153,8 +153,20 @@ def test_writer(tmp_path, decision):
             "--accepted-failures", "3", "--ruling", "dummy stated limit"]
     result = dummy_run(args, decision[1])
     assert result.returncode == 0, result.stderr
+    path, key = decision
+    original = path.read_bytes()
+    assert dummy_run(args, key).returncode == 26
+    assert path.read_bytes() == original
+    assert not (path.parent / "archive").exists()
+
     assert gate(tmp_path, decision).returncode == 0
-    assert dummy_run(args, decision[1]).returncode != 0
+    args[-1] = "next ruling"
+    assert dummy_run(args, key).returncode == 0
+    archived, = (path.parent / "archive").glob("test-1.dummy%20stated%20limit.*Z.json")
+    assert archived.read_bytes() == original
+    assert json.loads(path.read_bytes())["ruling"] == "next ruling"
+    assert gate(tmp_path, decision).returncode == 0
+    assert gate(tmp_path, decision).returncode == 25
 
 
 def test_outer_preflight_does_not_spend_child_claim(tmp_path, decision):
