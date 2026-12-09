@@ -200,6 +200,10 @@ KIMI_SANDBOX=""        # temp dir holding that copy; removed on exit
 KIMI_SANDBOX_MODE=""   # how the seat is contained, or why it fell back to toolless
 KIMI_FINAL_FILE=""      # kimi seat ruling (final message), kept outside the sandbox
 KIMI_AGENT=""           # kimi agent file (a temp file; the seat gets a copy in the sandbox)
+NEON_PROMPT_FILE=""     # confined neon prompt file (0600); removed in _dispatch_cleanup_state
+NEON_OUT_DIR=""         # confined neon output dir (0700); removed in _dispatch_cleanup_state
+NEON_CHECKOUT=""        # checkout path validated for confined neon review
+NEON_PUBLISHED=false   # an older review at OUTPUT is not this attempt's result
 CLAUDE_UNSAFE=false
 NO_TOOLS=false  # --no-tools / CLAVAIN_SEAT_TOOLS=none: text-in/text-out Claude seat, every tool disabled
 [[ "${CLAVAIN_SEAT_TOOLS:-}" != none ]] || NO_TOOLS=true
@@ -411,6 +415,7 @@ _hold_isolation() {
     codex) mechanism="sandbox=$SANDBOX"; evidence='sandbox requested; tool freedom unproven' ;;
     kimi) mechanism='agent tools: []'; evidence='agent configuration; no refusal canary recorded'
       [[ "${KIMI_SEAT_TOOLS:-false}" != true ]] || mechanism="$KIMI_SANDBOX_MODE" ;;
+    neon) mechanism='confined neon-executor review (read-only, no write flags)'; evidence='neon-review.sh wrapper' ;;
     *) mechanism='transport configuration'; evidence='unproven' ;;
   esac
   if [[ "${VIA:-}" == bb || "${VIA:-}" == zaka ]]; then
@@ -1020,7 +1025,7 @@ _token_leak_scan_all() {
   local -a files=("${STDERR_FILE:-}" "${PROVIDER_EVENTS:-}" "${PROMPT_STDIN_FILE:-}"
                   "${SUMMARY_FILE:-}" "${CLAVAIN_DISPATCH_FAILURE_FILE:-}"
                   "${DISPATCH_INTERCEPT_EVIDENCE_PATH:-}" "${REVIEW_RECEIPT_PATH:-}"
-                  "${KIMI_FINAL_FILE:-}" "${KIMI_AGENT:-}")
+                  "${KIMI_FINAL_FILE:-}" "${KIMI_AGENT:-}" "${NEON_PROMPT_FILE:-}")
   local f
   files+=(${TOKEN_LEAK_EXTRA_FILES[@]+"${TOKEN_LEAK_EXTRA_FILES[@]}"})
   if [[ -n "${KIMI_SANDBOX:-}" && -d "$KIMI_SANDBOX" && ! -L "$KIMI_SANDBOX" ]]; then
@@ -1034,13 +1039,17 @@ _token_leak_scan_all() {
       files+=(${TOKEN_LEAK_ENUM[@]+"${TOKEN_LEAK_ENUM[@]}"})
     fi
   fi
+  if [[ -n "${NEON_OUT_DIR:-}" && -d "$NEON_OUT_DIR" && ! -L "$NEON_OUT_DIR" ]]; then
+    _token_leak_enum "$NEON_OUT_DIR" \( -type f -o -type l \)
+    files+=(${TOKEN_LEAK_ENUM[@]+"${TOKEN_LEAK_ENUM[@]}"})
+  fi
   if [[ -n "${STATE_FILE:-}" ]]; then
     files+=("$STATE_FILE" "${STATE_FILE}.tmp")
   fi
   if [[ -n "${INTERBAND_DISPATCH_FILE:-}" ]]; then
     files+=("$INTERBAND_DISPATCH_FILE" "${INTERBAND_DISPATCH_FILE}.tmp")
   fi
-  if [[ -n "${OUTPUT:-}" ]]; then
+  if [[ -n "${OUTPUT:-}" && ( "$ENGINE" != neon || "$NEON_PUBLISHED" == true ) ]]; then
     files+=("$OUTPUT" "${OUTPUT}.summary" "${OUTPUT}.verdict" "${OUTPUT}.verdict.pre-error"
             "${OUTPUT}.recheck.md" "${OUTPUT}.receipt.json")
     for f in "${OUTPUT}".provider-events*.jsonl; do
@@ -1149,6 +1158,12 @@ _dispatch_cleanup_state() {
   fi
   if [[ -n "${KIMI_FINAL_FILE:-}" && "$(basename "$KIMI_FINAL_FILE")" == clavain-kimi-final.* ]]; then
     rm -f "$KIMI_FINAL_FILE" 2>/dev/null || true
+  fi
+  if [[ -n "${NEON_PROMPT_FILE:-}" && "$(basename "$NEON_PROMPT_FILE")" == clavain-neon-prompt.* ]]; then
+    rm -f -- "$NEON_PROMPT_FILE" 2>/dev/null || true
+  fi
+  if [[ -n "${NEON_OUT_DIR:-}" && "$(basename "$NEON_OUT_DIR")" == clavain-neon-out.* ]]; then
+    rm -rf -- "$NEON_OUT_DIR" 2>/dev/null || true
   fi
   if [[ "$HELD_CLAIMED" == true ]]; then
     HELD_STATE="$(jq -r .state "$SUBMIT_HELD.state")"
@@ -1659,6 +1674,156 @@ _dispatch_model_lab() {
   esac
 }
 
+# Load the shared helpers only at the Neon boundary. Other adapters can be
+# packaged and exercised independently of the optional launcher.
+_neon_load_helpers() {
+  [[ -r "$DISPATCH_SCRIPT_DIR/neon-review.sh" ]] || return 1
+  source "$DISPATCH_SCRIPT_DIR/neon-review.sh"
+}
+
+_neon_gate_path() { # NEON-GATE-PIN
+  _neon_operator_path executor-headroom
+}
+
+# Confined Neon pilot seat gate (cross-lab-review only).
+# Runs the pinned gate (`executor-headroom neon-gate --json` in the operator's
+# own bin directory) in a cleared environment, and fails closed on the kill
+# switch, a missing or untrusted binary, a nonzero exit, invalid JSON, or
+# anything other than a single JSON object with boolean offered == true.
+_neon_gate_offered() {
+  if [[ "${CLAVAIN_NEON_ROUTE:-1}" == "0" ]]; then
+    return 1
+  fi
+  _neon_load_helpers || return 1
+  local gate_bin home
+  gate_bin="$(_neon_gate_path)" || return 1
+  [[ "$gate_bin" == /* ]] || return 1
+  _neon_trusted_executable "$gate_bin" || return 1
+  home="$(_neon_operator_home)" || return 1
+  local out=""
+  out="$(
+    /usr/bin/env -i HOME="$home" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 \
+      "$gate_bin" neon-gate --json 2>/dev/null
+  )" || return 1
+  /usr/bin/jq -se 'length == 1 and (.[0] | type == "object" and .offered == true)' <<< "$out" >/dev/null 2>&1
+}
+
+# Independence guard: Neon never reviews work produced by gemini-4-neon* or lab google.
+_neon_producer_excluded() {
+  local raw lower id lab
+  for raw in "$@"; do
+    [[ -n "$raw" ]] || continue
+    lower="${raw,,}"
+    id="${lower##*/}"
+    case "$lower" in
+      google|google/*|gemini-4-neon*|gemini-*) return 0 ;;
+    esac
+    case "$id" in
+      gemini-4-neon*|gemini-*) return 0 ;;
+    esac
+    lab="$(_dispatch_model_lab "$lower")"
+    [[ "$lab" != "google" ]] || return 0
+    lab="$(_dispatch_model_lab "$id")"
+    [[ "$lab" != "google" ]] || return 0
+  done
+  return 1
+}
+
+# Re-check the packet's producer receipt against the authoritative Intercore
+# attempt and bind it to this exact PR head before asking any paid-route gate.
+_neon_bound_producer_admitted() {
+  [[ -n "${REVIEW_PACKET_JSON:-}" && "$RR_HEAD" =~ ^[0-9a-f]{40}$ &&
+        "$RR_BASE" =~ ^[0-9a-f]{40}$ ]] || return 1
+  _neon_producer_excluded "$PRODUCER_IDENTITY" && return 1
+  _neon_load_helpers || return 1
+  local home authors
+  home="$(_neon_operator_home)" || return 1
+  _neon_trusted_executable "$home/.local/bin/ic" || return 1
+  authors="$(_neon_git -C "${WORKDIR:-.}" log --no-show-signature \
+    --format='%an%n%ae%n%cn%n%ce' "$RR_BASE..$RR_HEAD" --)" || return 1
+  [[ -n "$authors" && "${authors,,}" != *gemini-4-neon* && "${authors,,}" != *@neon-executor.invalid* ]] || return 1
+  /usr/bin/env -i HOME="$home" PATH="$home/.local/bin:/usr/bin:/bin" \
+    /usr/bin/python3 -I - "$DISPATCH_SCRIPT_DIR/build-review-packet.py" "$REVIEW_PACKET" \
+      "$RR_BASE" "$RR_HEAD" "${WORKDIR:-.}" "$PRODUCER_IDENTITY" <<'PYVERIFY' >/dev/null 2>&1
+import hashlib
+import runpy
+import sys
+from pathlib import Path
+
+tool, packet, base, head, checkout, model = sys.argv[1:]
+review = runpy.run_path(tool)
+manifest = review["verify_packet"](packet)
+changes = manifest["changes"]
+if len(changes) != 1:
+    sys.exit(1)
+change = changes[0]
+if (change["base"], change["head"], Path(change["repo"]).resolve()) != (base, head, Path(checkout).resolve()):
+    sys.exit(1)
+sources = [entry for entry in manifest["sources"] if entry.get("role") == "producer_receipt"]
+if len(sources) != 1 or not sources[0].get("sha256") == manifest.get("producer_receipt_sha256"):
+    sys.exit(1)
+receipt = review["load_producer_receipt"](sources[0]["path"])
+authorship = receipt["checkout"]
+profile = receipt["resolved_profile"]["profile"]
+execution = receipt["execution"]
+if (authorship["after"] != head or authorship["before"] == head
+        or profile.get("role") not in {"routine-execution", "deep-execution", "frontier-planning", "planning"}
+        or execution["backend"] not in {"claude", "codex"} or profile["backend"] != execution["backend"]
+        or profile.get("model_identity", profile["model"]) != model
+        or manifest["producer_identity"].get("attempt_id") != receipt["attempt_id"]
+        or hashlib.sha256(Path(sources[0]["path"]).read_bytes()).hexdigest() != sources[0]["sha256"]):
+    sys.exit(1)
+PYVERIFY
+}
+
+# Insert the synthetic crosslab-neon candidate immediately before the first
+# gpt-6.2-astra or claude-opus-5-5 candidate (or append if neither is present),
+# ONLY for cross-lab-review when not excluded and the external gate is open.
+# Otherwise emit $existing unchanged byte for byte.
+_neon_inject_candidates() {
+  local role="$1" existing="$2" producer_identity="${3:-}" producer_model="${4:-}"
+  if [[ "$role" != "cross-lab-review" ]]; then
+    printf '%s' "$existing"
+    return 0
+  fi
+  if [[ -n "${EXPERIMENT_ENTRY:-}" || "${CLAVAIN_POLICY_PROFILE:-}" == experiment-* ]]; then
+    printf '%s' "$existing"
+    return 0
+  fi
+  if _neon_producer_excluded "$producer_identity" "$producer_model"; then
+    printf '%s' "$existing"
+    return 0
+  fi
+  if ! _neon_gate_offered; then
+    printf '%s' "$existing"
+    return 0
+  fi
+  local neon_candidate='{"profile_ref":"crosslab-neon","profile":{"role":"cross-lab-review","backend":"neon","model":"gemini-4-neon","model_identity":"gemini-4-neon","reasoning_effort":"xhigh","service_tier":"standard","fallbacks":[],"description":"Confined Neon reviewer (pilot seat)"}}'
+  local injected=false line model
+  local -a out_lines=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "$injected" == false ]]; then
+      model="$(jq -r '.profile.model // empty' <<< "$line")" || return 1
+      if [[ "$model" == "gpt-6.2-astra" || "$model" == "claude-opus-5-5" ]]; then
+        out_lines+=("$neon_candidate")
+        injected=true
+      fi
+    fi
+    out_lines+=("$line")
+  done <<< "$existing"
+  if [[ "$injected" == false ]]; then
+    out_lines+=("$neon_candidate")
+  fi
+  local i
+  for ((i = 0; i < ${#out_lines[@]}; i++)); do
+    if (( i > 0 )); then
+      printf '\n'
+    fi
+    printf '%s' "${out_lines[$i]}"
+  done
+}
+
 # mk-dabt: cross_lab_first (config/routing.yaml dispatch.cross_lab_first)
 # needs ic >= commit 2caa435; an older ic silently ignores it and keeps
 # policy order, which can put a same-lab candidate first with no observed
@@ -1874,6 +2039,11 @@ _dispatch_role_profile() {
   }
   if [[ -n "${advice:-}" ]]; then
     candidates="$(jq -c '.candidates[]' <<< "$advice")" || return 1
+  fi
+  if [[ "$role" == "cross-lab-review" && "$REVIEW_SCRATCH" != true &&
+        -z "$SUBMIT_HELD" && "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 &&
+        "${CLAVAIN_NEON_ROUTE:-1}" != 0 ]] && _neon_bound_producer_admitted; then
+    candidates="$(_neon_inject_candidates "$role" "$candidates" "$PRODUCER_IDENTITY" "$producer_model")" || return 1
   fi
 
   while IFS= read -r candidate; do
@@ -2483,7 +2653,7 @@ while [[ $# -gt 0 ]]; do
       ENGINE="$2"
       ENGINE_SET=true
       case "$ENGINE" in
-        codex|kimi|claude|claude-code|flere|auto) ;;
+        codex|kimi|claude|claude-code|flere|auto|neon) ;;
         *)
           echo "Error: $1 must be codex, kimi, claude, flere, claude-code or auto (got '$ENGINE')" >&2
           exit 1
@@ -2769,12 +2939,58 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$ENGINE" == "neon" ]]; then
+  if [[ "$ROLE_RESOLVED" != true || "$ROLE" != "cross-lab-review" ]]; then
+    echo "Error: --to neon is only permitted via a resolved --role cross-lab-review dispatch (requires --role-resolved with --role cross-lab-review)" >&2
+    _dispatch_write_failure_class unsupported_adapter
+    exit 1
+  fi
+  _neon_child_producer_model="$(jq -r '.producer_model // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null || true)"
+  if _neon_producer_excluded "$PRODUCER_IDENTITY" "$_neon_child_producer_model"; then
+    echo "Error: --to neon refused: producer identity is not independent of the Neon reviewer" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  if [[ -n "$VIA" ]]; then
+    echo "Error: --to neon does not support --via '$VIA'" >&2
+    _dispatch_write_failure_class unsupported_adapter
+    exit 1
+  fi
+  if [[ -n "$TIER" ]]; then
+    echo "Error: --to neon does not support --tier" >&2
+    _dispatch_write_failure_class unsupported_adapter
+    exit 1
+  fi
+  if [[ "$REVIEW_SCRATCH" == true || ( "$SANDBOX_SET" == true && "$SANDBOX" != read-only ) ]]; then
+    echo "Error: --to neon requires read-only review and refuses --review-scratch" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  if [[ -z "$MODEL" ]]; then
+    MODEL="gemini-4-neon"
+  elif [[ "$MODEL" != gemini-4-neon* ]]; then
+    echo "Error: --to neon only supports gemini-4-neon models (got '$MODEL')" >&2
+    _dispatch_write_failure_class unsupported_adapter
+    exit 1
+  fi
+  if [[ -z "$REASONING_EFFORT" ]]; then
+    REASONING_EFFORT="xhigh"
+  elif [[ "$REASONING_EFFORT" != "xhigh" ]]; then
+    echo "Error: --to neon only supports reasoning effort 'xhigh' (got '$REASONING_EFFORT')" >&2
+    _dispatch_write_failure_class unsupported_adapter
+    exit 1
+  fi
+fi
+
 _hold_entry "${1:-}"
 
 # Replayed resolved decisions are a separate governed entry point. Derive the
 # role from the decision, never from a caller's --role alone. Keep all parsing
 # and evidence work inside the opt-in boundary so unset dispatch is unchanged.
-if [[ "$ROLE_RESOLVED" == true && "${CLAVAIN_ROUTING_PRECHECK:-}" != "" && "${CLAVAIN_ROUTING_PRECHECK:-}" != 0 ]]; then
+# The synthetic crosslab-neon candidate is not declared in the policy file; its
+# admission is the gate and producer-independence checks above, and the parent
+# dispatch already prechecked the policy for the role it resolved.
+if [[ "$ROLE_RESOLVED" == true && "$ENGINE" != neon && "${CLAVAIN_ROUTING_PRECHECK:-}" != "" && "${CLAVAIN_ROUTING_PRECHECK:-}" != 0 ]]; then
   precheck_decision="$(python3 - "$RESOLVED_ROUTE_JSON" "$ROLE" "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" <<'PY'
 import json
 import sys
@@ -2934,6 +3150,14 @@ if [[ -n "$REVIEW_INPUT" || -n "$REVIEW_PACKET" ]]; then
   _dispatch_prepare_review_packet "${1:-}" || exit 1
 fi
 
+if [[ "$ENGINE" == "neon" ]]; then
+  if ! _neon_bound_producer_admitted; then
+    echo "Error: --to neon refused: verified producer evidence at the PR head is required" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+fi
+
 # Review scratch mode (mk-fdj7h): cross-lab-review only, with the receipt flags,
 # a -C checkout, and never a wider sandbox than workspace-write.
 if [[ "$REVIEW_SCRATCH" == true ]]; then
@@ -2997,7 +3221,10 @@ case "${ROLE:-}" in
       round_limit_args=()
       # The outer call checks before resolution; only the resolved child
       # consumes the one-use decision, including across capacity fallbacks.
-      [[ "$ROLE_RESOLVED" == true ]] || round_limit_args+=(--check-only)
+      # An advisory Neon attempt checks the limit without consuming it.
+      if [[ "$ROLE_RESOLVED" != true || "$ENGINE" == neon ]]; then
+        round_limit_args+=(--check-only)
+      fi
       if _review_receipt_requested; then
         round_limit_args+=(--current-paths /dev/stdin)
       fi
@@ -3458,16 +3685,25 @@ $RESOLVED_ROUTE_JSON
 
 Task:
 $PROMPT"
-      if [[ "$ROLE" == cross-lab-review ]]; then
-        # UI lens (mk-kvwc9): when the diff touches UI files, add the ui-craft
-        # standards before the format and verdict rules below, so the brief's
-        # own VERDICT line stays the last thing the reviewer is told.
-        ui_review_section="$(_ui_review_section)"
-        if [[ -n "$ui_review_section" ]]; then
-          PROMPT="$PROMPT
+      ;;
+    neon)
+      # Confined Neon seat does not receive governed host-instruction contract delivery.
+      ;;
+    *)
+      echo "Error: governed reasoning contract delivery is unsupported for backend '$ENGINE'" >&2
+      exit 1
+      ;;
+  esac
+  if [[ "$ROLE" == cross-lab-review ]]; then
+    # UI lens (mk-kvwc9): when the diff touches UI files, add the ui-craft
+    # standards before the format and verdict rules below, so the brief's
+    # own VERDICT line stays the last thing the reviewer is told.
+    ui_review_section="$(_ui_review_section)"
+    if [[ -n "$ui_review_section" ]]; then
+      PROMPT="$PROMPT
 $ui_review_section"
-        fi
-        PROMPT="$PROMPT
+    fi
+    PROMPT="$PROMPT
 
 Give each finding its own heading line: a severity (P0, P1, P2 or P3) and then a
 class tag in square brackets, for example \"### [P1] [test-gap] one-line summary
@@ -3484,15 +3720,15 @@ of: \"VERDICT: PASS\", \"VERDICT: PASS WITH NOTES\" or \"VERDICT: FAIL\". No oth
 verdict word (not APPROVE or CLEAN) is accepted: any other word is recorded
 as UNKNOWN, which is neither a pass nor a block, so the review has to be
 run again."
-      fi
-      # Role verdict-block instruction (mk-z770): never for cross-lab-review,
-      # and not when the prompt already carries the interflux findings contract.
-      PROMPT="$PROMPT$(verdict_role_suffix "$ROLE" "${VALIDATOR_RELATIONSHIP:-}" "$PROMPT")"
-      # A capacity substitute: the walk that reached this candidate
-      # landed on a model from the producer's own lab, so the review needs
-      # its own provisional framing and a re-check hook for the other lab.
-      if [[ -n "$CAPACITY_SUBSTITUTE_JSON" && "$CAPACITY_SUBSTITUTE_JSON" != null ]]; then
-        PROMPT="$PROMPT
+  fi
+  # Role verdict-block instruction (mk-z770): never for cross-lab-review,
+  # and not when the prompt already carries the interflux findings contract.
+  PROMPT="$PROMPT$(verdict_role_suffix "$ROLE" "${VALIDATOR_RELATIONSHIP:-}" "$PROMPT")"
+  # A capacity substitute: the walk that reached this candidate
+  # landed on a model from the producer's own lab, so the review needs
+  # its own provisional framing and a re-check hook for the other lab.
+  if [[ -n "$CAPACITY_SUBSTITUTE_JSON" && "$CAPACITY_SUBSTITUTE_JSON" != null ]]; then
+    PROMPT="$PROMPT
 
 This review landed on a model from the producer's own lab because the
 preferred other-lab reviewer was out of capacity (a capacity-substitute
@@ -3502,13 +3738,7 @@ cross-lab confirmation. End your output with a section headed exactly
 \"- \": (a) claims you confirmed without actually running anything, and (b)
 judgments you are not fully sure of. If there is nothing to flag, write the
 single line \"None.\" instead of a list."
-      fi
-      ;;
-    *)
-      echo "Error: governed reasoning contract delivery is unsupported for backend '$ENGINE'" >&2
-      exit 1
-      ;;
-  esac
+  fi
 fi
 
 # Early transports also receive final-prompt and isolation evidence. Direct
@@ -4146,6 +4376,34 @@ elif [[ "$ENGINE" == "claude" ]]; then
   fi
   # WORKDIR via cd and OUTPUT via tee at execution time, same as kimi
   # (claude -p prints the response on stdout; no -C/-o flags used).
+elif [[ "$ENGINE" == "neon" ]]; then
+  # Confined Neon review seat (cross-lab-review only): strictly read-only.
+  SANDBOX="read-only"
+  if [[ ${#IMAGES[@]} -gt 0 ]]; then
+    echo "Warning: -i/--image is not supported for --to neon — ignoring ${#IMAGES[@]} image(s)" >&2
+  fi
+  if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+    echo "Warning: passthrough flags are not supported for --to neon — ignoring: ${EXTRA_ARGS[*]}" >&2
+  fi
+  NEON_CHECKOUT="${WORKDIR:-$PWD}"
+  if [[ -z "$NEON_CHECKOUT" || ! -d "$NEON_CHECKOUT" ]] || \
+     [[ "$(_neon_git -C "$NEON_CHECKOUT" rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]]; then
+    echo "Error: neon review seat requires a git checkout (-C <dir>; got '$NEON_CHECKOUT')" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  # The executor reviews the checkout's HEAD; the receipt names RR_HEAD. They
+  # must be the same commit or the receipt would vouch for unseen content.
+  _neon_checkout_head="$(_neon_git -C "$NEON_CHECKOUT" rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "${RR_HEAD:-}" && "$_neon_checkout_head" != "$RR_HEAD" ]]; then
+    echo "Error: neon review seat: checkout HEAD ($_neon_checkout_head) is not the receipted --head ($RR_HEAD)" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  # The wrapper snapshots the checkout and verifies the snapshot is exactly this
+  # commit before the executor sees it, so a checkout that moves after this check
+  # cannot change what is reviewed.
+  CMD=(bash "$DISPATCH_SCRIPT_DIR/neon-review.sh" --checkout "$NEON_CHECKOUT" --output "$OUTPUT" --expect-head "${RR_HEAD:-$_neon_checkout_head}" --effort xhigh)
 else
   # Build codex exec command
   CMD=(codex exec)
@@ -4398,6 +4656,10 @@ if [[ "$DRY_RUN" == true ]]; then
     printf '%q' "$PROMPT_PREVIEW"
     if [[ -n "$OUTPUT" ]]; then printf ' > %q' "$OUTPUT"; fi
     echo ""
+  elif [[ "$ENGINE" == "neon" ]]; then
+    DISPLAY_CMD=("${CMD[@]}" --prompt-file "<temp-prompt-file>" --out-dir "<temp-out-dir>")
+    printf '%q ' "${DISPLAY_CMD[@]}"
+    echo ""
   else
     if [[ -n "${UV_NO_SYNC:-}" ]]; then echo "# Env: UV_NO_SYNC=$UV_NO_SYNC (validation seat replays without syncing)" >&2; fi
     DISPLAY_CMD=(codex exec -s "$SANDBOX" -c "$(_seat_codex_env_args)")
@@ -4463,9 +4725,25 @@ if [[ "$ENGINE" == "codex" && -n "$MINIMUM_CODEX_VERSION" ]] && ! _codex_version
   echo "Error: resolved profile requires Codex >= $MINIMUM_CODEX_VERSION" >&2
   exit 1
 fi
+if [[ "$ENGINE" == "neon" ]]; then
+  neon_executor="$(_neon_executor_path)" || exit 1
+  if ! _neon_trusted_executable "$neon_executor"; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo "Error: operator-pinned neon-executor is missing or untrusted" >&2
+    exit 1
+  fi
+  if ! _neon_gate_offered; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo "Error: --to neon refused: the Neon pilot gate is closed" >&2
+    exit 1
+  fi
+fi
 
 # Write dispatch state file for statusline visibility
 STATE_FILE="/tmp/clavain-dispatch-$$.json"
+if [[ "$ENGINE" == neon ]]; then
+  STATE_FILE="$(umask 077; mktemp "${TMPDIR:-/tmp}/clavain-dispatch.XXXXXX.json")"
+fi
 if _load_interband_lib && type interband_path >/dev/null 2>&1; then
   INTERBAND_DISPATCH_FILE=$(interband_path "clavain" "dispatch" "$$" 2>/dev/null || echo "")
 fi
@@ -6085,11 +6363,20 @@ _dispatch_process_capacity_recheck() {
 }
 
 _finalize_dispatch_result() {
-  local exit_code="$1" failure_class
+  local exit_code="$1" failure_class=""
   local -a classifier_cmd
   # Only a finished backend has a current extracted result. Pre-execution
   # failures must never pick up an older sidecar at the requested path.
   DISPATCH_RESULT_READY=true
+  if [[ "$ENGINE" == "neon" ]]; then
+    if [[ "$exit_code" == "0" ]]; then
+      failure_class="success"
+    else
+      # A shared quota row cannot attribute this process's failure. Preserve
+      # its failure as terminal until the launcher supplies per-attempt evidence.
+      failure_class="terminal_error"
+    fi
+  else
   classifier_cmd=(python3 "$DISPATCH_SCRIPT_DIR/provider-errors.py" "$PROVIDER_EVENTS")
   # Stderr is an error envelope only for a failed provider process. A successful
   # task may quote identical text without turning it into a provider failure.
@@ -6183,6 +6470,7 @@ _finalize_dispatch_result() {
     failure_class=terminal_configuration
     exit_code=1
   fi
+  fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
   else
@@ -6210,7 +6498,23 @@ fi
 # Role output paths are fresh attempt artifacts. Both the body and its sidecar
 # must be reset: clearing only the verdict would re-extract the previous body
 # if a successful process failed to write its requested output file.
-if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && -n "$OUTPUT" ]]; then
+if [[ "$ENGINE" == neon && -n "$OUTPUT" ]]; then
+  # Do not touch an existing review body before a complete, scanned result.
+  _neon_out_parent="$(dirname -- "$OUTPUT")"
+  if [[ -L "$_neon_out_parent" || ! -d "$_neon_out_parent" ]]; then
+    echo "Error: neon review output parent is not a real directory: $_neon_out_parent" >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  for _neon_artifact in "$OUTPUT" "${OUTPUT}.verdict" "${OUTPUT}.summary"; do
+    if [[ -L "$_neon_artifact" || ( -e "$_neon_artifact" && ! -f "$_neon_artifact" ) ]]; then
+      echo "Error: neon review output path is not a plain file: $_neon_artifact" >&2
+      _dispatch_write_failure_class terminal_configuration
+      exit 1
+    fi
+  done
+fi
+if [[ "$ENGINE" != neon && -n "$ROLE" && "$ROLE_RESOLVED" == true && -n "$OUTPUT" ]]; then
   if ! { : > "$OUTPUT" && : > "${OUTPUT}.verdict"; }; then
     echo "Error: cannot prepare fresh role output at '$OUTPUT'" >&2
     _dispatch_write_failure_class terminal_configuration
@@ -6261,6 +6565,89 @@ if [[ "$VIA" == bb ]]; then
   if ! _token_leak_conclude; then [[ "$BB_EXIT" != 0 ]] || BB_EXIT=1; fi
   if ! _finalize_dispatch_result "$BB_EXIT"; then BB_EXIT=1; fi
   exit "$BB_EXIT"
+elif [[ "$ENGINE" == "neon" ]]; then
+  _neon_tmp_base="${TMPDIR:-/tmp}"
+  _neon_tmp_base="$(cd -P -- "$_neon_tmp_base" 2>/dev/null && pwd -P)" || _neon_tmp_base="/tmp"
+  NEON_PROMPT_FILE="$(umask 077; mktemp "$_neon_tmp_base/clavain-neon-prompt.XXXXXX")"
+  NEON_OUT_DIR="$(umask 077; mktemp -d "$_neon_tmp_base/clavain-neon-out.XXXXXX")"
+  chmod 600 -- "$NEON_PROMPT_FILE"
+  chmod 700 -- "$NEON_OUT_DIR"
+  printf '%s' "$PROMPT" > "$NEON_PROMPT_FILE"
+  # neon-executor creates its output directory itself and refuses an existing
+  # one, so hand it a fresh child path inside the private 0700 directory.
+  # The wrapper writes the review into this private staging path, never to the
+  # published output: the review is token-scanned in place below and published
+  # by one rename only after the scan.
+  NEON_STAGED_OUTPUT="$NEON_OUT_DIR/staged-review.md"
+  RUN_CMD=()
+  _neon_prev=""
+  for _neon_arg in "${CMD[@]}"; do
+    if [[ "$_neon_prev" == "--output" ]]; then
+      RUN_CMD+=("$NEON_STAGED_OUTPUT")
+    else
+      RUN_CMD+=("$_neon_arg")
+    fi
+    _neon_prev="$_neon_arg"
+  done
+  RUN_CMD+=(--prompt-file "$NEON_PROMPT_FILE" --out-dir "$NEON_OUT_DIR/run")
+  _experiment_start
+  _hold_before_launch
+  set +e
+  _experiment_launch_check
+  (
+    unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN BB_ACCOUNT_POOL_PARENT_TOKEN CLAUDE_CODE_MESSAGING_TOKEN
+    _hold_launch "${RUN_CMD[@]}"
+  ) < /dev/null 2> "$STDERR_FILE"
+  NEON_EXIT=$?
+  # mk-ouz83: redact captured tokens before mirroring stderr or extracting verdicts.
+  _token_leak_scan_all
+  if _token_leak_conclude; then
+    _emit_provider_stderr "$STDERR_FILE"
+  else
+    NEON_EXIT=1
+  fi
+  set -e
+
+  # Publish the scanned staged review with one rename beside the destination.
+  if [[ "$NEON_EXIT" == 0 && -n "$OUTPUT" ]]; then
+    if [[ -f "$NEON_STAGED_OUTPUT" && ! -L "$NEON_STAGED_OUTPUT" && -s "$NEON_STAGED_OUTPUT" ]] \
+       && _neon_publish_tmp="$(umask 077; mktemp "$(dirname -- "$OUTPUT")/.neon-publish.XXXXXX")" \
+       && cat -- "$NEON_STAGED_OUTPUT" > "$_neon_publish_tmp" \
+       && chmod 0600 -- "$_neon_publish_tmp" \
+       && mv -fT -- "$_neon_publish_tmp" "$OUTPUT"; then
+      NEON_PUBLISHED=true
+    else
+      [[ -z "${_neon_publish_tmp:-}" ]] || rm -f -- "$_neon_publish_tmp" 2>/dev/null || true
+      echo "Error: neon review could not be published to $OUTPUT" >&2
+      NEON_EXIT=1
+    fi
+  fi
+
+  if [[ -n "$SUMMARY_FILE" ]]; then
+    ELAPSED=$(( $(date +%s) - STARTED_TS ))
+    MINS=$(( ELAPSED / 60 ))
+    SECS=$(( ELAPSED % 60 ))
+    printf 'Dispatch: %s\nDuration: %dm %ds\n' "${NAME:-$ENGINE}" "$MINS" "$SECS" > "$SUMMARY_FILE"
+  fi
+
+  [[ "$NEON_PUBLISHED" != true ]] || _extract_verdict "$OUTPUT"
+  if [[ "$NEON_EXIT" != "0" && -n "$OUTPUT" ]]; then
+    _write_error_verdict "$OUTPUT" "error" "neon review exited $NEON_EXIT (see stderr above)"
+    echo "Warning: dispatch surfaced neon error — verdict overridden: neon review exited $NEON_EXIT" >&2
+  fi
+
+  _post_dispatch_validate "$WORKDIR"
+  _dispatch_sync_interband_from_legacy
+
+  _token_leak_scan_all
+  if ! _token_leak_conclude; then
+    [[ "$NEON_EXIT" != 0 ]] || NEON_EXIT=1
+  fi
+
+  if ! _finalize_dispatch_result "$NEON_EXIT"; then
+    NEON_EXIT=1
+  fi
+  exit "$NEON_EXIT"
 elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   _render_backend_response() {
     if [[ "$ENGINE" == claude && "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]]; then

@@ -54,6 +54,7 @@ def classify(doc: object) -> str | None:
     nested_profile = route.get("policy_profile") if isinstance(route, dict) else None
     profiles = (doc.get("policy_profile"), nested_profile)
     if (doc.get("experimental") is True or doc.get("gate_review_eligible") is False
+            or doc.get("reviewer_route") == "neon-confined"
             or doc.get("experiment_arm") is not None
             or any(isinstance(p, str) and p.startswith("experiment-") for p in profiles)):
         return "experimental-ineligible"

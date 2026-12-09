@@ -250,6 +250,43 @@ review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
 policy order.
 
+### Neon review route (pilot)
+
+During the pilot, the general plan-and-code review rule and the Codex-built
+review rule can use Neon (`gemini-4-neon`, `xhigh`) for an independent findings
+pass through `--role cross-lab-review`. The role inserts Neon before the first
+available Astra or Opus 5.5 candidate, or at the end if neither is present.
+Other roles retain their ordinary routes. An unavailable gate leaves the
+existing route byte-identical.
+
+- **Admission.** Provide a verified review packet and the five PR receipt
+  flags. The packet must name the same checkout, base and head. Dispatch checks
+  the authoring attempt against Intercore and the recorded checkout head before
+  querying `executor-headroom neon-gate --json`. Google-family producers and
+  ranges with Neon-authored commits are ineligible. The resolved child repeats
+  both checks. Usage-required, experimental and scratch-write runs use the
+  ordinary route.
+- **Gate.** Dispatch uses the operator's installed gate and launcher under
+  `.local/bin`, with ownership checks and a cleared environment. The gate
+  requires an enabled, unexpired operator window, an available route, no
+  cooldown, and current quota windows above the floor. It must exit zero and
+  return a single object with boolean `offered: true`. Set
+  `CLAVAIN_NEON_ROUTE=0` to close the route for one dispatch.
+- **Execution.** The launcher receives a private checkout pinned to the
+  reviewed commit, runs its input scan and confinement checks, and returns
+  findings. Dispatch publishes a complete scanned result at mode `0600`. An
+  unsuccessful Neon invocation preserves the prior review body. Dispatch
+  treats the failure as terminal because the shared quota log cannot identify
+  which invocation wrote a refusal. An unavailable launcher detected before
+  invocation leaves the ordinary candidates available.
+- **Counting.** Neon receipts use the ordinary schema and identify the reviewer
+  as `gemini-4-neon`, with `reviewer_route: neon-confined` and
+  `gate_review_eligible: false`. Dispatch stores them under the advisory
+  receipt directory, outside the counted lookup. The round gate checks the
+  current budget without consuming a one-use review decision. For a required
+  Claude or Codex review, close the Neon route for that dispatch and retain
+  its output separately.
+
 ### Capacity-substitute reviews are provisional, never blocking
 
 A `plan-review`, `validation` or

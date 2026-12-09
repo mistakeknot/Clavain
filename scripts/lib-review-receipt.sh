@@ -34,8 +34,11 @@ _review_receipt_dir() {
 }
 
 # Experiment evidence cannot satisfy an ordinary review gate (mk-47vtm.10).
+# A confined Neon review is advisory: it never satisfies the same-head prior-pass
+# check or counts toward merge, so a later Claude or Codex review still runs.
 _review_receipt_gate_eligible() {
   jq -e '.experimental != true and .gate_review_eligible != false and .experiment_arm == null and
+    (.reviewer_route // "") != "neon-confined" and
     ([.policy_profile, .resolved_route.policy_profile] | map(select(type=="string")) |
       any(startswith("experiment-")) | not)' "$1" >/dev/null 2>&1
 }
@@ -80,7 +83,7 @@ _review_receipt_prepare() {
   # alternates, so no repo-local config or attributes are ever consulted. Every
   # object these commands write lands in that throwaway, not in the real repo.
   local shim="" rc
-  if [[ "${REVIEW_SCRATCH:-false}" == true ]]; then
+  if [[ "${REVIEW_SCRATCH:-false}" == true || "${ENGINE:-}" == neon ]]; then
     shim="$(_review_receipt_shim "${workdir:-.}")" || {
       echo "Error: cannot open the -C checkout object store read-only for the review receipt" >&2; return 1; }
   fi
@@ -357,8 +360,17 @@ _review_receipt_write() {
     [[ -n "$scratch_tree" && "$scratch_tree" == "$RR_HEAD_TREE" ]] || {
       echo "review receipt: not written (scratch tree does not match head tree)" >&2; return 1; }
   fi
+  local reviewer_route=""
+  if [[ "${ENGINE:-}" == "neon" ]]; then
+    reviewer_route="neon-confined"
+  fi
   local dir file tmp
-  dir="$(_review_receipt_dir)/${RR_REPO//\//__}"
+  dir="$(_review_receipt_dir)"
+  if [[ "$reviewer_route" == neon-confined ]]; then
+    # Keep advisory files out of the ordinary per-repository merge lookup.
+    dir="$dir/advisory"
+  fi
+  dir="$dir/${RR_REPO//\//__}"
   file="$dir/${RR_PR}-${RR_HEAD}.json"
   (umask 077; mkdir -p "$dir") 2>/dev/null || { echo "review receipt: cannot create $dir" >&2; return 1; }
   chmod 700 "$dir" 2>/dev/null || true
@@ -366,7 +378,7 @@ _review_receipt_write() {
     --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" \
     --arg head "$RR_HEAD" --arg head_tree "$RR_HEAD_TREE" --arg base "$RR_BASE" \
     --arg merge_tree "$RR_MERGE_TREE" --arg stat "$RR_DIFF_STAT" --arg dsha "$RR_DIFF_SHA256" \
-    --arg producer "$PRODUCER_IDENTITY" --arg reviewer "$reviewer" --arg verdict "$verdict" --arg verdict_raw "$verdict_raw" --argjson downgraded "$block_downgraded" \
+    --arg producer "$PRODUCER_IDENTITY" --arg reviewer "$reviewer" --arg reviewer_route "$reviewer_route" --arg verdict "$verdict" --arg verdict_raw "$verdict_raw" --argjson downgraded "$block_downgraded" \
     --arg temp_root "${REVIEW_CODEX_TMPDIR:-}" \
     --arg bead "${CLAVAIN_BEAD_ID:-}" \
     --arg policy "$policy_hash" --arg did "${DISPATCH_ID:-}" --arg aid "${ATTEMPT_ID:-}" \
@@ -385,6 +397,7 @@ _review_receipt_write() {
      findings_source: (if $fx.source == "unknown" then "unknown" elif $fx.source == "conflict" then "conflict" else "body" end),
      findings_total: (if $fx.source == "unknown" then null else $fx.total end),
      changed_paths: $cp[0].paths, changed_paths_protected_modes: $cp[0].protected_modes}
+    + (if $reviewer_route != "" then {reviewer_route: $reviewer_route, gate_review_eligible: false} else {} end)
     + (if $downgraded then {block_downgraded: true} else {} end)
     + (if $scratch_tree != "" then {scratch_tree: $scratch_tree} else {} end)
     + (if (($fx.findings // []) | length) > 200 then {findings_truncated: true} else {} end)
