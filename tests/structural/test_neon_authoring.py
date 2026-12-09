@@ -1,4 +1,4 @@
-"""Run authoring dispatch with real Git and local launcher and picker doubles."""
+"""Exercise authoring dispatch with real Git and local service doubles."""
 
 import json
 import os
@@ -17,13 +17,50 @@ REVIEW_ROLES = ("cross-lab-review", "validation", "plan-review")
 DISABLED = '{"provider":"codex","spawn":true,"coordinator":"thr_authorfixture"}'
 EXPIRED = '{"provider":"none","spawn":false,"reason":"neon-expired"}'
 
+FIXTURE_IC = """#!/usr/bin/env python3
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["route", "record"]:
+    sys.exit(0)
+if args[:3] != ["--json", "route", "dispatch"]:
+    sys.exit(1)
+flags = dict(arg[2:].split("=", 1) for arg in args[3:] if arg.startswith("--") and "=" in arg)
+role = flags["role"]
+policy = Path(flags["policy"])
+context = json.loads(Path(flags["context-file"]).read_text()) if "context-file" in flags else {}
+frontier = role == "frontier-planning" or "foundational-invariants" in (context.get("reasons") or [])
+profile = {
+    "role": "frontier-planning" if frontier else role,
+    "backend": "claude",
+    "model": "claude-opus-5-5",
+    "model_identity": "claude-opus-5-5",
+    "reasoning_effort": "high",
+}
+print(json.dumps({
+    "requested_role": role,
+    "profile_ref": "fixture-opus",
+    "profile": profile,
+    "policy_source": str(policy),
+    "policy_hash": hashlib.sha256(policy.read_bytes()).hexdigest(),
+    "frontier_required": frontier,
+    "fallback_chain": [],
+}))
+"""
+
 
 def git(path, *args):
     return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
 
 
-@pytest.fixture
-def slice_dispatch(tmp_path):
+@pytest.fixture(params=[
+    pytest.param(False, id="resolver-fixture"),
+    pytest.param(True, id="real-ic", marks=pytest.mark.requires_ic),
+])
+def slice_dispatch(tmp_path, request):
     source = tmp_path / "source"
     source.mkdir()
     git(source, "init", "-q")
@@ -68,6 +105,8 @@ cp -- "$PATCH" "$4/patch.diff"
         "claude": "#!/bin/bash\n[[ \"$1\" != --version ]] || echo '2.1.317 (Claude Code)'\nexit 1\n",
         "codex": "#!/bin/bash\n[[ \"$1\" != --version ]] || echo 'codex-cli 0.153.3'\nexit 1\n",
     }
+    if not request.param:
+        scripts["ic"] = FIXTURE_IC
     for name, body in scripts.items():
         path = bin_dir / name
         path.write_text(body)
