@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -20,12 +21,15 @@ EXPIRED = '{"provider":"none","spawn":false,"reason":"neon-expired"}'
 FIXTURE_IC = """#!/usr/bin/env python3
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 args = sys.argv[1:]
 if args[:2] == ["route", "record"]:
     sys.exit(0)
+if real_ic := os.environ.get("FIXTURE_REAL_IC"):
+    os.execv(real_ic, [real_ic, *args])
 if args[:3] != ["--json", "route", "dispatch"]:
     sys.exit(1)
 flags = dict(arg[2:].split("=", 1) for arg in args[3:] if arg.startswith("--") and "=" in arg)
@@ -86,6 +90,7 @@ def slice_dispatch(tmp_path, request):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     scripts = {
+        "ic": FIXTURE_IC,
         "executor-headroom": """#!/bin/bash
 printf 'pick %s\n' "$*" >> "$CALLS"
 if [[ "${EXPIRE_AFTER_PICK:-0}" == 1 && $(wc -l < "$CALLS") -gt 1 ]]; then
@@ -102,11 +107,16 @@ if [[ "${LAUNCHER_EXIT:-0}" != 0 ]]; then exit "$LAUNCHER_EXIT"; fi
 mkdir -- "$4"
 cp -- "$PATCH" "$4/patch.diff"
 """,
-        "claude": "#!/bin/bash\n[[ \"$1\" != --version ]] || echo '2.1.317 (Claude Code)'\nexit 1\n",
+        "claude": """#!/bin/bash
+if [[ "$1" == --version ]]; then
+    echo '2.1.317 (Claude Code)'
+    exit 0
+fi
+echo 'ordinary claude' >> "$CALLS"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ordinary Claude result"}'
+""",
         "codex": "#!/bin/bash\n[[ \"$1\" != --version ]] || echo 'codex-cli 0.153.3'\nexit 1\n",
     }
-    if not request.param:
-        scripts["ic"] = FIXTURE_IC
     for name, body in scripts.items():
         path = bin_dir / name
         path.write_text(body)
@@ -121,6 +131,7 @@ cp -- "$PATCH" "$4/patch.diff"
         CALLS=str(calls), PATCH=str(patch), PROMPT=str(prompt),
         BB_THREAD_ID="thr_authorfixture", CLAVAIN_NEON_SCRATCH_DIR=str(tmp_path),
         CLAVAIN_POOL_HEADROOM="0", CLAVAIN_CONTEXT_GATEWAY_MODE="off",
+        FIXTURE_REAL_IC=shutil.which("ic") if request.param else "",
         PICK='{"provider":"neon","spawn":true,"coordinator":"thr_authorfixture"}',
     )
 
@@ -214,9 +225,13 @@ def test_frontier_required_keeps_the_canonical_route(slice_dispatch, role, eleva
 def test_expiry_during_snapshot_declines_before_launch(slice_dispatch):
     dispatch, output, calls, _, _ = slice_dispatch
     result = dispatch("planning", state={"EXPIRE_AFTER_PICK": "1"})
-    assert len(calls.read_text().splitlines()) == 2, result.stderr
-    assert "launcher" not in calls.read_text()
-    assert not output.exists()
+    assert result.returncode == 0, result.stderr
+    events = calls.read_text().splitlines()
+    assert len(events) == 3
+    assert all(event.startswith("pick ") for event in events[:2])
+    assert events[2] == "ordinary claude"
+    assert "ordinary Claude result" in output.read_text()
+    assert not list(output.parent.glob("neon-authoring-*"))
 
 
 @pytest.mark.parametrize("flags", [
