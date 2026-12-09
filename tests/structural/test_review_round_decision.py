@@ -146,11 +146,12 @@ def test_concurrent_claim(tmp_path, decision):
     assert sorted(r.returncode for r in results) == [0, 25]
 
 
-def test_writer(tmp_path, decision):
+@pytest.mark.parametrize("ruling", ["dummy stated limit", "長/" * 200])
+def test_writer(tmp_path, decision, ruling):
     decision[0].unlink()
     args = [str(ROOT / "scripts/review-round-decision.py"),
             "--reviews-dir", str(tmp_path / "reviews"), "--bead", "test-1", "--head", HEAD,
-            "--accepted-failures", "3", "--ruling", "dummy stated limit"]
+            "--accepted-failures", "3", "--ruling", ruling]
     result = dummy_run(args, decision[1])
     assert result.returncode == 0, result.stderr
     path, key = decision
@@ -162,11 +163,31 @@ def test_writer(tmp_path, decision):
     assert gate(tmp_path, decision).returncode == 0
     args[-1] = "next ruling"
     assert dummy_run(args, key).returncode == 0
-    archived, = (path.parent / "archive").glob("test-1.dummy%20stated%20limit.*Z.json")
+    archived, = (path.parent / "archive").glob("test-1.*Z.json")
     assert archived.read_bytes() == original
     assert json.loads(path.read_bytes())["ruling"] == "next ruling"
     assert gate(tmp_path, decision).returncode == 0
     assert gate(tmp_path, decision).returncode == 25
+
+
+@pytest.mark.parametrize("damage", ["decision", "marker", "archive"])
+def test_writer_preserves_consumed_decision_on_invalid_input(tmp_path, decision, damage):
+    path, key = decision
+    assert gate(tmp_path, decision).returncode == 0
+    if damage == "decision":
+        data = json.loads(path.read_text())
+        data["ruling"] = "altered"
+        path.write_text(json.dumps(data))
+    elif damage == "marker":
+        marker, = path.parent.glob("*.consumed")
+        marker.write_bytes(b"invalid")
+    else:
+        (path.parent / "archive").symlink_to(tmp_path, target_is_directory=True)
+    before = path.read_bytes()
+    args = [str(ROOT / "scripts/review-round-decision.py"), "--reviews-dir", str(tmp_path / "reviews"),
+            "--bead", "test-1", "--head", HEAD, "--accepted-failures", "3", "--ruling", "next"]
+    assert dummy_run(args, key).returncode == 26
+    assert path.read_bytes() == before
 
 
 def test_outer_preflight_does_not_spend_child_claim(tmp_path, decision):

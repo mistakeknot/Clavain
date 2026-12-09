@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import json
 import os
@@ -58,7 +59,13 @@ def main():
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
                 raise ValueError("unsafe archive directory")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-            archived = archive / f"{args.bead}.{quote(old['ruling'], safe='')}.{stamp}.json"
+            stem = f"{args.bead}.{quote(old['ruling'], safe='')}"
+            suffix = f".{stamp}.json"
+            limit = os.pathconf(archive, "PC_NAME_MAX")
+            if len(stem) + len(suffix) > limit:
+                digest = hashlib.sha256(stem.encode()).hexdigest()
+                stem = stem[:limit - len(suffix) - len(digest) - 1] + "." + digest
+            archived = archive / (stem + suffix)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=".decision-",
