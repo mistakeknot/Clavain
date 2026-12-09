@@ -402,6 +402,7 @@ _build_dispatch_run_receipt() {
        tokens_in: (if $tin == "" then null else ($tin|tonumber) end),
        tokens_out: (if $tout == "" then null else ($tout|tonumber) end)}
       + (if $verdict_class != "" then {verdict_class:$verdict_class} else {} end)
+      + (if $backend == "neon" then {reviewer_route:"neon-confined", gate_review_eligible:false} else {} end)
       + (if ($head | test("^[0-9a-f]{40}$")) then {head_sha:$head} else {} end)
       + (if (["cross-lab-review","plan-review","validation"] | index($role)) != null
           then {changed_paths: $changes[0].paths, changed_paths_protected_modes: $changes[0].protected_modes}

@@ -31,6 +31,7 @@ def eligible(row):
     route = row.get("resolved_route")
     profiles = [row.get("policy_profile"), route.get("policy_profile") if isinstance(route, dict) else None]
     return not (row.get("experimental") is True or row.get("gate_review_eligible") is False
+                or row.get("reviewer_route") == "neon-confined"
                 or row.get("experiment_arm") is not None
                 or any(isinstance(p, str) and p.startswith("experiment-") for p in profiles))
 
