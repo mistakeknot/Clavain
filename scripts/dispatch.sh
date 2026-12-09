@@ -137,6 +137,7 @@ OUTPUT=""
 MODEL=""
 TIER=""
 ROLE=""
+NEON_CODE_SLICE=false
 # Informational receipt field; set only by the Codex branch, never inherited.
 REVIEW_CODEX_TMPDIR=""
 ROLE_RESOLVED=false
@@ -1333,6 +1334,9 @@ Options:
                                   Task description uses KEY: sections (GOAL:, IMPLEMENT:, etc.)
                                   Template uses {{KEY}} placeholders replaced by section values
   --dry-run                     Print the backend command without executing
+  --neon-code-slice             Offer confined Neon for one authoring or planning code slice.
+                                Use -C, --prompt-file and -o. An accepted Neon slice returns a JSON result.
+                                Set CLAVAIN_NEON_SCRATCH_DIR to an existing private scratch directory.
   --kimi-unsafe                 Use the unrestricted kimi -p form (trusted input only)
   --context-gateway <MODE>      tldrs context policy: off | auto | required
                                   (default: CLAVAIN_CONTEXT_GATEWAY_MODE or auto)
@@ -1535,7 +1539,7 @@ for ((i = 0; i < ${#ORIGINAL_ARGS[@]}; i++)); do
       ;;
     --role=*|--to=*|--engine=*|--model=*|--tier=*|--reasoning-effort=*|--service-tier=*|--minimum-codex-version=*|--resolved-profile-ref=*|--fallback-reason=*|--producer-identity=*|--validator-relationship=*|--capacity-substitute=*|--review-input=*|--review-packet=*)
       ;;
-    --role-resolved)
+    --role-resolved|--neon-code-slice)
       ;;
     *)
       ROLE_PASSTHROUGH+=("${ORIGINAL_ARGS[$i]}")
@@ -1848,6 +1852,14 @@ _dispatch_role_profile() {
       .headroom_reorder=$advice.headroom_reorder | .headroom_snapshot=$snapshot' <<< "$resolved")" || return 1
   fi
   _experiment_producer_check "$resolved"
+  if [[ "$NEON_CODE_SLICE" == true ]]; then
+    local neon_status=0
+    python3 "$DISPATCH_SCRIPT_DIR/neon-authoring.py" "$role" "$WORKDIR" "$PROMPT_FILE" \
+      "$OUTPUT" "$CLAVAIN_BEAD_ID" "$DRY_RUN" <<< "$resolved" || neon_status=$?
+    # A declined offer leaves the canonical route and fallback walk intact.
+    # Once admitted, the confined launcher owns failures, including a busy slot.
+    [[ "$neon_status" == 10 ]] || return "$neon_status"
+  fi
   fallback_reason="$(jq -r '.fallback_reason // empty' <<< "$resolved")"
   VALIDATOR_RELATIONSHIP="$(jq -r '.validator_relationship // empty' <<< "$resolved")"
   producer_model="$(jq -r '.producer_model // empty' <<< "$resolved")"
@@ -2653,6 +2665,10 @@ while [[ $# -gt 0 ]]; do
       PROMPT_FILE="$2"
       shift 2
       ;;
+    --neon-code-slice)
+      NEON_CODE_SLICE=true
+      shift
+      ;;
     --plan)
       require_arg "$1" "${2:-}"
       PLAN_FILE="$2"
@@ -2768,6 +2784,26 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$NEON_CODE_SLICE" == true ]]; then
+  case "$ROLE" in
+    routine-execution|deep-execution|planning|frontier-planning) ;;
+    *)
+      echo 'Error: --neon-code-slice requires an authoring or planning role' >&2
+      exit 2
+      ;;
+  esac
+  if [[ "$ROLE_RESOLVED" == true || -z "$WORKDIR" || -z "$PROMPT_FILE" || -z "$OUTPUT" || $# -ne 0 ]]; then
+    echo 'Error: --neon-code-slice requires -C, --prompt-file and -o on the outer role invocation' >&2
+    exit 2
+  fi
+  if [[ "$SANDBOX" != workspace-write || "$NO_TOOLS" == true || "$CONTEXT_GATEWAY_MODE" == required ||
+        -n "$VIA$TEMPLATE_FILE$PLAN_FILE$INJECT_DOCS$HOLD_PROMPT$SUBMIT_HELD$REVIEW_INPUT$REVIEW_PACKET${CLAVAIN_POLICY_PROFILE:-}" ||
+        "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 || ${#IMAGES[@]} -ne 0 || ${#EXTRA_ARGS[@]} -ne 0 ]]; then
+    echo 'Error: --neon-code-slice requires a direct workspace-write brief without added inputs or an alternate execution contract' >&2
+    exit 2
+  fi
+fi
 
 _hold_entry "${1:-}"
 
