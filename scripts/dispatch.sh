@@ -1209,7 +1209,8 @@ _dispatch_cleanup_state() {
         # This detached reader and its descendants can outlive the scripts tree.
         # Propagate suppression through clavain-cli to subsequent Python imports.
         PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$DISPATCH_SCRIPT_DIR" python3 -B -m clavain_selector.learned_router_shadow \
-          "$DISPATCH_SCRIPT_DIR/.." "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" "${WORKDIR:-.}"
+          "$DISPATCH_SCRIPT_DIR/.." "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" \
+          "${CLAVAIN_LEARNED_ROUTER_PROJECT:-${WORKDIR:-.}}"
     ) </dev/null >/dev/null 2>&1 &
   fi
   if [[ "${CLAVAIN_HELD_SNAPSHOT_OWNER:-}" == "$$" ]]; then rm -f -- "${CLAVAIN_HELD_CONTEXT_SNAPSHOT:-}"; fi
