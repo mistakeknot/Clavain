@@ -16,7 +16,7 @@ setup() {
 #!/bin/bash
 if [[ "${1:-}" == --help ]]; then echo --tools; exit; fi
 printf 'launch\n' >> "$T/count"
-cat > "$T/received"
+receive_claude_fixture_prompt "$T/received" "$@"
 stat -c %d:%i . > "$T/cwd"
 jq -cn --arg body "${FAKE_BODY:-done}" '{type:"result",subtype:"success",is_error:false,result:$body}' 
 FAKE
@@ -310,7 +310,8 @@ FAKE
     cat > "$T/bin/claude" <<'FAKE'
 #!/bin/bash
 printf 'launch\n' >> "$T/count"
-cat > "$T/received"
+receive_claude_fixture_prompt "$T/received" "$@"
+echo $$ > "$T/fake-provider"
 echo ready > "$T/ready"
 read -r x < "$T/fifo"
 FAKE
@@ -324,6 +325,7 @@ FAKE
     [ -e "$T/ready" ]
     [ "$(jq -r .state "$T/holds/p.state")" = claimed ]
     kill -KILL -- "-$pid"; wait "$pid" || true
+    kill -TERM "$(cat "$T/fake-provider")" 2>/dev/null || true
     run submit
     [ "$status" = 2 ]; [[ "$output" == *outcome_unknown* ]]
 }
@@ -410,7 +412,7 @@ FAKE
     cat > "$T/bin/claude" <<'FAKE'
 #!/bin/bash
 printf 'launch\n' >> "$T/count"
-cat > "$T/received"
+receive_claude_fixture_prompt "$T/received" "$@"
 echo '{"type":"result","is_error":true,"result":"usage limit exceeded"}'
 exit 1
 FAKE
@@ -502,7 +504,7 @@ for name in sys.argv[3:4] if sys.argv[2] == 'claude' else sys.argv[3:]:
     text = path.read_bytes()
     assert text.count(instruction) == 1
     path.write_bytes(text.replace(instruction, b'', 1))
-# Normalize only the intentional read-tool expansion in Claude's argv.
+# Normalize the intentional read-tool expansion and the governed SDK launch.
 if sys.argv[2] == 'claude':
     path = pathlib.Path(sys.argv[4])
     args = path.read_bytes().split(b'\0')
@@ -510,6 +512,10 @@ if sys.argv[2] == 'claude':
     index = args.index(b'--allowedTools') + 1
     assert args[index] == b'Bash,Read,Glob,Grep'
     args[index] = b'Bash'
+    for flag, n in [(b'--append-system-prompt', 2), (b'--input-format', 2),
+                    (b'--session-id', 2), (b'--include-partial-messages', 1)]:
+        index = args.index(flag)
+        del args[index:index + n]
     path.write_bytes(b'\0'.join(args))
 PY
         tail -1 "$T/receipts" > "$T/new-receipt"
@@ -551,7 +557,7 @@ PY
 #!/bin/bash
 printf 'launch\n' >> "$T/count"
 echo $$ > "$T/backend-pid"
-cat > "$T/received"
+receive_claude_fixture_prompt "$T/received" "$@"
 sleep 60 & echo $! > "$T/sleep-pid"; wait $!
 FAKE
     hold >/dev/null
@@ -638,7 +644,7 @@ FAKE
     cat > "$T/bin/claude" <<'FAKE'
 #!/bin/bash
 printf 'launch\n' >> "$T/count"
-cat >/dev/null
+consume_claude_fixture_prompt "$@"
 echo "You've hit your usage limit." >&2
 exit 1
 FAKE

@@ -142,6 +142,7 @@ NEON_CODE_SLICE=false
 REVIEW_CODEX_TMPDIR=""
 ROLE_RESOLVED=false
 DISPATCH_RESULT_READY=false
+DISPATCH_FAILURE_CLASS=""
 RESOLVED_PROFILE_REF=""
 RESOLVED_ROUTE_JSON=""
 RESOLVED_PROFILE_JSON=""
@@ -564,15 +565,13 @@ _hold_before_launch() {
 
 _hold_launch() {
   if [[ -n "$SUBMIT_HELD" ]]; then
-    (
-      cd -P -- "$HELD_WORKDIR" || { _hold_complete_state completed:refused; exit 2; }
-      [[ "$(stat -c %d:%i .)" == "$HELD_WORKDIR_ID" ]] || {
-        _hold_complete_state completed:refused
-        exit 2
-      }
-      exec "$@"
-    )
-  else exec "$@"; fi
+    cd -P -- "$HELD_WORKDIR" || { _hold_complete_state completed:refused; exit 2; }
+    [[ "$(stat -c %d:%i .)" == "$HELD_WORKDIR_ID" ]] || {
+      _hold_complete_state completed:refused
+      exit 2
+    }
+  fi
+  exec "$@"
 }
 
 _bb_role_sandbox_allowed() {
@@ -1137,6 +1136,10 @@ _dispatch_cleanup_state() {
     [[ -z "${PROMPT_STDIN_FILE:-}" ]] || rm -f -- "$PROMPT_STDIN_FILE"
   fi
   _token_leak_conclude || [[ "$_rc" != 0 ]] || _rc=1
+  if [[ -n "${CLAUDE_RESPONSE_FILE:-}" ]]; then rm -f -- "$CLAUDE_RESPONSE_FILE"; fi
+  if [[ "${CLAUDE_TOOL_GUARD:-false}" == true && -n "${PROMPT_STDIN_FILE:-}" ]]; then
+    rm -f -- "$PROMPT_STDIN_FILE"
+  fi
   # Review receipt (mk-zek32): only the resolved child that ran the review
   # writes it. A requested receipt that cannot be written fails the run, so a
   # caller never mistakes "no file" for a clean review.
@@ -1591,6 +1594,7 @@ _claude_sonnet55_effort_cap() {
 
 _dispatch_write_failure_class() {
   local class="${1:-terminal_error}"
+  DISPATCH_FAILURE_CLASS="$class"
   [[ -n "${CLAVAIN_DISPATCH_FAILURE_FILE:-}" ]] || return 0
   printf '%s\n' "$class" > "$CLAVAIN_DISPATCH_FAILURE_FILE"
 }
@@ -2945,6 +2949,18 @@ if [[ "$ENGINE" == "claude" && "$VIA" == "zaka" ]]; then
   ENGINE="claude-code"
 fi
 
+CLAUDE_TOOL_GUARD=false
+if [[ "$ENGINE" == claude || "$ENGINE" == claude-code ]] &&
+   [[ "$ROLE_RESOLVED" == true || -n "${CLAVAIN_RETRY_ID:-}" || -n "$TIER" ]] &&
+   [[ "$NO_TOOLS" != true ]]; then
+  if [[ -n "$VIA" ]]; then
+    echo 'Error: governed Claude tool execution needs a synchronous direct transport' >&2
+    _dispatch_write_failure_class terminal_configuration
+    exit 1
+  fi
+  CLAUDE_TOOL_GUARD=true
+fi
+
 # Detect whether Clavain-specific tier remapping should be used. This is opt-in via:
 # - explicit CLAVAIN_DISPATCH_PROFILE=interserve (or legacy: clavain)
 # - legacy alias CLAVAIN_INTERSERVE_PROFILE=interserve
@@ -4031,6 +4047,11 @@ elif [[ "$ENGINE" == "claude" ]]; then
     exit 1
   fi
   if [[ "$pool_exec_status" == 0 ]]; then
+    if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
+      echo 'Error: restricted pooled Claude cannot attest synchronous tool guards' >&2
+      _dispatch_write_failure_class terminal_configuration
+      exit 1
+    fi
     _token_leak_capture
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
     DISPATCH_TRANSPORT=pool-exec
@@ -4168,6 +4189,13 @@ elif [[ "$ENGINE" == "claude" ]]; then
   printf '%s' "$PROMPT" > "$PROMPT_STDIN_FILE"
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]]; then
     CMD+=(--output-format stream-json --verbose)
+    if [[ "$ROLE_RESOLVED" == true && "${DISPATCH_TRANSPORT:-}" != pool-exec ]]; then
+      CMD+=(--include-partial-messages)
+    fi
+  fi
+  if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
+    CMD+=(--append-system-prompt 'On any tool permission denial, stop the attempt immediately.')
+    CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_guard.py" -- "${CMD[@]}")
   fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
     DISPATCH_ID="${DISPATCH_ID:-$(_dispatch_audit_id)}"
@@ -5691,6 +5719,7 @@ VERDICT
 STDERR_FILE="${STATE_FILE}.stderr"
 PROVIDER_EVENTS="${OUTPUT:+${OUTPUT}.}provider-events.$(_dispatch_audit_id).jsonl"
 [[ -n "$OUTPUT" ]] || PROVIDER_EVENTS="${STATE_FILE}.events.jsonl"
+[[ "$PROVIDER_EVENTS" == /* ]] || PROVIDER_EVENTS="$PWD/$PROVIDER_EVENTS"
 touch "$PROVIDER_EVENTS"
 chmod 600 "$PROVIDER_EVENTS"
 _dispatch_cleanup_stderr() {
@@ -6122,7 +6151,7 @@ _dispatch_process_capacity_recheck() {
 }
 
 _finalize_dispatch_result() {
-  local exit_code="$1" failure_class
+  local exit_code="$1" failure_class provider_policy_denial=false
   local -a classifier_cmd
   # Only a finished backend has a current extracted result. Pre-execution
   # failures must never pick up an older sidecar at the requested path.
@@ -6132,6 +6161,7 @@ _finalize_dispatch_result() {
   # task may quote identical text without turning it into a provider failure.
   [[ "$exit_code" == 0 ]] || classifier_cmd+=(--stderr "$STDERR_FILE")
   failure_class="$("${classifier_cmd[@]}")"
+  [[ "$failure_class" != terminal_policy ]] || provider_policy_denial=true
   if [[ "$VIA" == bb && -f "${OUTPUT}.receipt.json" ]]; then
     failure_class="$(jq -r --arg attempt "$ATTEMPT_ID" 'select(.attempt_id == $attempt) | .failure_class // empty' "${OUTPUT}.receipt.json" 2>/dev/null || true)"
   fi
@@ -6189,7 +6219,13 @@ _finalize_dispatch_result() {
       _write_error_verdict "$OUTPUT" error "$failure_class (structured provider event)${provider_text:+: $provider_text}"
     fi
   fi
-  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$exit_code" != 0 ]]; then
+  if [[ "$provider_policy_denial" == true ]]; then
+    exit_code=1
+    failure_class=terminal_policy
+    if [[ -n "$OUTPUT" ]]; then
+      _write_error_verdict "$OUTPUT" error 'terminal_policy (structured provider event)'
+    fi
+  elif [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$exit_code" != 0 ]]; then
     failure_class=terminal_accounting
   elif [[ -z "$failure_class" ]]; then
     failure_class="$(_classify_dispatch_failure "$STDERR_FILE" "$exit_code")"
@@ -6345,7 +6381,49 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   # kimi carries its prompt in argv; claude reads it from PROMPT_STDIN_FILE
   # (see the claude CMD build). /dev/null for kimi so neither engine ever
   # inherits the orchestrator's stdin.
-  if [[ -n "$OUTPUT" ]]; then
+  if [[ "$CLAUDE_TOOL_GUARD" == true ]]; then
+    _experiment_launch_check
+    # Wait in the shell so cancellation can reach the guard even when the
+    # caller signals only dispatch. The guard flushes evidence before exiting.
+    _cancel_claude_guard() {
+      local rc="$1"
+      trap '' INT TERM
+      kill -TERM "$CLAUDE_GUARD_PID" 2>/dev/null || true
+      wait "$CLAUDE_GUARD_PID" 2>/dev/null || true
+      if [[ "$(python3 "$DISPATCH_SCRIPT_DIR/provider-errors.py" "$PROVIDER_EVENTS")" == terminal_policy ]]; then
+        _finalize_dispatch_result "$rc" || true
+      fi
+      _dispatch_on_signal "$rc"
+    }
+    claude_stdout=/dev/null
+    if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
+      CLAUDE_RESPONSE_FILE="$(mktemp "${STATE_FILE}.claude-response.XXXXXX")" || exit 1
+      claude_stdout="$CLAUDE_RESPONSE_FILE"
+    fi
+    CLAUDE_CANCEL_RC=""
+    trap 'CLAUDE_CANCEL_RC=130' INT
+    trap 'CLAUDE_CANCEL_RC=143' TERM
+    (
+      export CLAVAIN_CLAUDE_GUARD_EVENTS="$PROVIDER_EVENTS"
+      if [[ -n "$RUN_DIR" && -z "$SUBMIT_HELD" ]]; then cd "$RUN_DIR" || exit 1; fi
+      _hold_launch "${RUN_CMD[@]}"
+    ) < "$PROMPT_STDIN_FILE" > "$claude_stdout" 2> "$STDERR_FILE" &
+    CLAUDE_GUARD_PID=$!
+    trap '_cancel_claude_guard 130' INT
+    trap '_cancel_claude_guard 143' TERM
+    [[ -z "$CLAUDE_CANCEL_RC" ]] || _cancel_claude_guard "$CLAUDE_CANCEL_RC"
+    wait "$CLAUDE_GUARD_PID"
+    KIMI_EXIT=$?
+    trap '_dispatch_on_signal 130' INT
+    trap '_dispatch_on_signal 143' TERM
+    if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
+      if [[ -n "$OUTPUT" ]]; then tee "$OUTPUT" < "$CLAUDE_RESPONSE_FILE"; else cat "$CLAUDE_RESPONSE_FILE"; fi
+    elif [[ -n "$OUTPUT" ]]; then
+      python3 "$DISPATCH_SCRIPT_DIR/claude-response.py" < "$PROVIDER_EVENTS" | tee "$OUTPUT"
+    else
+      python3 "$DISPATCH_SCRIPT_DIR/claude-response.py" < "$PROVIDER_EVENTS"
+    fi
+  elif [[ -n "$OUTPUT" ]]; then
     if [[ -n "$RUN_DIR" ]]; then
       _experiment_launch_check
       ( if [[ -n "$SUBMIT_HELD" ]]; then _hold_launch "${RUN_CMD[@]}"; else cd "$RUN_DIR" && "${RUN_CMD[@]}"; fi ) < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response | tee "$OUTPUT"
@@ -6353,6 +6431,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
       _experiment_launch_check
       _hold_launch "${RUN_CMD[@]}" < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response | tee "$OUTPUT"
     fi
+    KIMI_EXIT="${PIPESTATUS[0]}"
   else
     if [[ -n "$RUN_DIR" ]]; then
       _experiment_launch_check
@@ -6361,8 +6440,8 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
       _experiment_launch_check
       _hold_launch "${RUN_CMD[@]}" < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response
     fi
+    KIMI_EXIT="${PIPESTATUS[0]}"
   fi
-  KIMI_EXIT="${PIPESTATUS[0]}"
   # mk-ouz83: redact the token from stderr, events and output before any of
   # it is mirrored or turned into a verdict.
   _token_leak_scan_all
