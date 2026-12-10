@@ -24,6 +24,8 @@ setup() {
 #!/usr/bin/env bash
 cat > /dev/null
 if [[ -n "${FAKE_SLEEP:-}" ]]; then echo $$ > "$FAKE_PIDFILE"; sleep "$FAKE_SLEEP" & wait $!; fi
+if [[ -n "${FAKE_STDERR:-}" ]]; then printf '%s\n' "$FAKE_STDERR" >&2; fi
+if [[ -n "${FAKE_EVENT:-}" ]]; then printf '%s\n' "$FAKE_EVENT"; fi
 jq -cn --arg body "${FAKE_BODY:-done}" --argjson u "${FAKE_USAGE:-null}" '{type:"result",subtype:"success",is_error:false,result:$body} + (if $u then {usage:$u} else {} end)'
 exit "${FAKE_EXIT:-0}"
 FAKE
@@ -33,6 +35,7 @@ FAKE
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
     unset CLAVAIN_BEAD_ID BB_THREAD_ID BB_ENVIRONMENT_ID BB_PROJECT_ID BB_CLI
     unset CLAUDE_SESSION_ID CODEX_THREAD_ID DISPATCH_SESSION_ID
+    unset CLAVAIN_DISPATCH_PROJECT CLAVAIN_DISPATCH_REPOSITORY CLAVAIN_DISPATCH_PR_NUMBER
 }
 
 teardown() { rm -rf "$T"; }
@@ -159,6 +162,8 @@ FAKE
     r="$(cat "$T/state/receipts.jsonl")"
     [ "$(jq -r .bead_id <<< "$r")" = null ]
     [ "$(jq -r .thread_id <<< "$r")" = null ]
+    jq -e '.session_id == null and .project == null and .repository == null and .pr_number == null
+        and (has("failure_class") or has("reason") | not)' <<< "$r"
     [ "$(jq -r .decision_context_sha256 <<< "$r")" = null ]
     ! grep -q 'SECRET-PROMPT-TEXT' "$T/state/receipts.jsonl"
 }
@@ -174,8 +179,63 @@ FAKE
 
 @test "a failed backend records outcome failed and keeps its exit status" {
     FAKE_EXIT=3 run governed
-    [ "$status" -ne 0 ]
-    [ "$(jq -r .outcome "$T/state/receipts.jsonl")" = failed ]
+    [ "$status" -eq 3 ]
+    jq -e '.outcome == "failed" and .exit_code == 3 and
+        .failure_class == "unknown" and .reason == "No recognized failure signal"' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "receipt classifies known failures without copying provider text or changing exit status" {
+    while IFS='|' read -r diagnostic expected reason; do
+        FAKE_EXIT=7 FAKE_STDERR="$diagnostic credential=fixture-credential SECRET-PROMPT-TEXT" run governed
+        [ "$status" -eq 7 ]
+        tail -1 "$CLAVAIN_DISPATCH_RECEIPT_FILE" | jq -e --arg class "$expected" --arg reason "$reason" '
+            .failure_class == $class and .reason == $reason and .exit_code == 7'
+    done <<'CASES'
+HTTP/2 403|denied|Provider reported a policy denial
+HTTP/2 429|quota|Provider reported rate limiting or capacity exhaustion
+HTTP/2 413|oversize|Provider reported a request size or context limit
+HTTP/2 503|transient|Provider reported a temporary service failure
+traceback line 413|unknown|No recognized failure signal
+CASES
+    ! grep -Eq 'fixture-credential|SECRET-PROMPT-TEXT|HTTP/2|traceback' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+}
+
+@test "receipt recognizes a structured context limit and ignores successful response text" {
+    FAKE_EXIT=7 FAKE_EVENT='{"type":"turn.failed","error":{"code":"context_length_exceeded","message":"fixture-private-message"}}' run governed
+    [ "$status" -eq 7 ]
+    jq -e '.failure_class == "oversize" and .reason == "Provider reported a request size or context limit"' \
+        "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    ! grep -q 'fixture-private-message' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    FAKE_BODY='HTTP/2 503 context_length_exceeded' run governed
+    [ "$status" -eq 0 ]
+    tail -1 "$CLAVAIN_DISPATCH_RECEIPT_FILE" | jq -e '(has("failure_class") or has("reason")) | not'
+}
+
+@test "caller anchors apply to both successful and failed receipts" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin 'git@github.com:Example/Widget.git'
+    export BB_THREAD_ID=thr_caller DISPATCH_SESSION_ID=session_caller CLAUDE_SESSION_ID=session_fallback
+    export CLAVAIN_DISPATCH_PROJECT='Caller Suite' CLAVAIN_DISPATCH_REPOSITORY=Example/Caller CLAVAIN_DISPATCH_PR_NUMBER=42
+    for rc in 0 7; do
+        FAKE_EXIT="$rc" run governed
+        [ "$status" -eq "$rc" ]
+        tail -1 "$CLAVAIN_DISPATCH_RECEIPT_FILE" | jq -e --argjson rc "$rc" '
+            .thread_id == "thr_caller" and .session_id == "session_caller" and .project == "Caller Suite" and
+            .repository == "Example/Caller" and .pr_number == 42 and .exit_code == $rc'
+    done
+}
+
+@test "caller anchor validation keeps origin credentials and mismatched PRs out of receipts" {
+    fake_bb_context
+    git -C "$T/repo" remote add origin 'git@github.com:Example/Widget.git'
+    CLAVAIN_DISPATCH_PROJECT=$'bad\nproject' CLAVAIN_DISPATCH_REPOSITORY='https://fixture-credential@github.com/Example/Caller' \
+        CLAVAIN_DISPATCH_PR_NUMBER='42.5' run governed
+    [ "$status" -eq 0 ]
+    jq -e '.project == "Product Suite" and .repository == "Example/Widget" and .pr_number == 17' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    CLAVAIN_DISPATCH_REPOSITORY=Example/Caller run governed
+    [ "$status" -eq 0 ]
+    tail -1 "$CLAVAIN_DISPATCH_RECEIPT_FILE" | jq -e '.repository == "Example/Caller" and .pr_number == null'
+    ! grep -q fixture-credential "$CLAVAIN_DISPATCH_RECEIPT_FILE"
 }
 
 @test "an unwritable receipt location never changes the dispatch result" {

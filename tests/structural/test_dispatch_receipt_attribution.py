@@ -39,3 +39,15 @@ def test_schema_and_existing_reader_accept_legacy_and_attributed_receipts(tmp_pa
 ])
 def test_schema_rejects_partial_or_invalid_attribution(fields):
     assert not Draft202012Validator(SCHEMA).is_valid(fields)
+
+
+def test_failure_metadata_does_not_change_token_reporting(tmp_path):
+    failed = json.loads(LEGACY.read_text()) | {"outcome": "failed", "exit_code": 7}
+    classified = failed | {"failure_class": "unknown", "reason": "No recognized failure signal"}
+    report = [sys.executable, str(ROOT / "scripts/receipt-token-report.py"), "--json", "--days", "10000"]
+    ledger = tmp_path / "failed.jsonl"
+    ledger.write_text(json.dumps(failed) + "\n")
+    before = subprocess.check_output([*report, "--file", str(ledger)])
+    ledger.write_text(json.dumps(classified) + "\n")
+    Draft202012Validator(SCHEMA).validate(classified)
+    assert subprocess.check_output([*report, "--file", str(ledger)]) == before
