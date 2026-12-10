@@ -3,6 +3,8 @@
 import argparse
 import fcntl
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -10,8 +12,9 @@ import sys
 import stat
 import tempfile
 import uuid
+from urllib.parse import quote
 
-from review_round_decision import REVIEW_ROLES, key_bytes, mac, validate
+from review_round_decision import REVIEW_ROLES, consumed_marker, key_bytes, mac, secure_read, validate
 
 
 def main():
@@ -29,7 +32,8 @@ def main():
     if args.role is not None:
         data["role"] = args.role
     validate(data)
-    data["mac"] = mac(data, key_bytes())
+    key = key_bytes()
+    data["mac"] = mac(data, key)
     directory = args.reviews_dir / "round-limits/decisions"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()
@@ -41,8 +45,27 @@ def main():
     with os.fdopen(lock_fd, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         destination = directory / f"{args.bead}.json"
+        archived = None
         if os.path.lexists(destination):
-            raise FileExistsError("decision already exists")
+            old = json.loads(secure_read(destination))
+            validate(old)
+            if old["bead"] != args.bead or not hmac.compare_digest(old["mac"], mac(old, key)):
+                raise ValueError("invalid prior decision")
+            if secure_read(consumed_marker(directory, old["decision_id"])) != b"":
+                raise ValueError("invalid consumption marker")
+            archive = directory / "archive"
+            archive.mkdir(mode=0o700, exist_ok=True)
+            info = archive.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("unsafe archive directory")
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            stem = f"{args.bead}.{quote(old['ruling'], safe='')}"
+            suffix = f".{stamp}.json"
+            limit = os.pathconf(archive, "PC_NAME_MAX")
+            if len(stem) + len(suffix) > limit:
+                digest = hashlib.sha256(stem.encode()).hexdigest()
+                stem = stem[:limit - len(suffix) - len(digest) - 1] + "." + digest
+            archived = archive / (stem + suffix)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=".decision-",
@@ -52,7 +75,11 @@ def main():
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.rename(temporary, destination)
+            if archived is not None:
+                # Preserve the exact inode without overwriting an archive or
+                # removing the active name before its replacement is ready.
+                os.link(destination, archived, follow_symlinks=False)
+            os.replace(temporary, destination)
         finally:
             if temporary is not None and os.path.lexists(temporary):
                 os.unlink(temporary)

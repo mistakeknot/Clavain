@@ -82,6 +82,10 @@ def mac(data, key):
     return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def consumed_marker(directory, decision_id):
+    return directory / (hashlib.sha256(decision_id.encode()).hexdigest() + ".consumed")
+
+
 def claim(reviews, bead, head, failures, *, check_only=False, role=None):
     if not identifier(bead):
         raise DecisionRefused("invalid bead")
@@ -104,7 +108,7 @@ def claim(reviews, bead, head, failures, *, check_only=False, role=None):
     if "role" in data and data["role"] != role:
         raise DecisionRefused("decision role mismatch")
     # A digest keeps marker names bounded; identical IDs always claim one inode.
-    marker = directory / (hashlib.sha256(data["decision_id"].encode()).hexdigest() + ".consumed")
+    marker = consumed_marker(directory, data["decision_id"])
     if check_only:
         if os.path.lexists(marker):
             raise DecisionRefused("decision already consumed; a new decision is needed (including after a capacity failure)")
