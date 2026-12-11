@@ -22,17 +22,19 @@ def write(tmp_path):
     for writer in ('python', 'utility', 'neither'):
         directory = tmp_path / writer
         directory.mkdir()
-        for name in ['mkdir', 'dirname', 'tail', 'cmp']:
+        for name in ['mkdir', 'dirname', 'tail', 'cmp', 'wc']:
             (directory / name).symlink_to(shutil.which(name))
+        if shutil.which('truncate'):
+            (directory / 'truncate').symlink_to(shutil.which('truncate'))
         if writer != 'neither':
             (directory / 'python3').symlink_to(sys.executable)
         if writer == 'utility' and NATIVE:
             (directory / 'flock').symlink_to(NATIVE)
 
-    def append(line, writer='python', **env):
+    def append(line, writer='python', *, preamble='', **env):
         if writer == 'utility' and not NATIVE:
             pytest.skip('mixed writers need the flock executable')
-        return subprocess.run([BASH, '-c', 'source "$1"; IFS= read -r line; '
+        return subprocess.run([BASH, '-c', preamble + 'source "$1"; IFS= read -r line; '
                                '_append_dispatch_run_receipt "$line"', 'bash', str(LIB)],
                               env=dict(PATH=str(tmp_path / writer),
                                        CLAVAIN_DISPATCH_RECEIPT_FILE=str(path), **env),
@@ -84,6 +86,35 @@ def test_no_unlocked_or_strict_fallback(write, env):
     assert not path.exists()
 
 
+@pytest.mark.parametrize('name', ['tail', 'cmp'])
+def test_missing_tail_checker_preserves_file(write, name, tmp_path):
+    path, append = write
+    path.parent.mkdir()
+    path.write_bytes(b'{}\n')
+    (tmp_path / 'utility' / name).unlink()
+    assert append(b'{}', 'utility').returncode != 0
+    assert path.read_bytes() == b'{}\n'
+
+
+@pytest.mark.parametrize('rollback', [True, False])
+def test_native_partial_write(write, rollback, tmp_path):
+    path, append = write
+    path.parent.mkdir()
+    path.write_bytes(b'{}\n')
+    if not rollback:
+        (tmp_path / 'utility/truncate').unlink(missing_ok=True)
+    fault = """printf() {
+        if [[ "$1" == '%s\\n' ]]; then builtin printf '{'; return 1; fi
+        builtin printf "$@"
+    }; """
+    assert append(b'{}', 'utility', preamble=fault).returncode != 0
+    assert path.read_bytes() == (b'{}\n' if rollback else b'{}\n{')
+    if not rollback:
+        assert append(b'{}', 'utility').returncode != 0
+        assert append(b'{}').returncode != 0
+        assert path.read_bytes() == b'{}\n{'
+
+
 def test_same_lock_timeout_no_write(write):
     path, append = write
     path.parent.mkdir()
@@ -95,15 +126,28 @@ def test_same_lock_timeout_no_write(write):
 
 
 def test_term_during_append_keeps_line_whole(tmp_path):
-    # Stop at an observable point inside the append subshell, before Python takes the lock.
+    # Send TERM after the first byte while the fallback holds the lock.
     path = tmp_path / 'events'
     for name in ['dirname', 'mkdir']:
         (tmp_path / name).symlink_to(shutil.which(name))
     adapter = tmp_path / 'python3'
-    adapter.write_text('#!/bin/sh\nkill -TERM $$\nexec "$REAL_PYTHON" "$@"\n')
+    adapter.write_text("""#!/bin/sh
+exec "$REAL_PYTHON" -I -c '
+import os, runpy, signal, sys
+write = os.write
+def split(fd, data):
+    os.write = write
+    n = write(fd, data[:1])
+    os.kill(os.getpid(), signal.SIGTERM)
+    return n
+os.write = split
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$2" "$3"
+""")
     adapter.chmod(0o700)
-    proc = subprocess.run([BASH, '-c', 'source "$1"; _append_dispatch_run_receipt "{}"',
-                           'bash', str(LIB)], timeout=10, env=dict(PATH=str(tmp_path),
+    proc = subprocess.run([BASH, '-c', 'source "./$1"; cd /; _append_dispatch_run_receipt "{}"',
+                           'bash', LIB.name], cwd=LIB.parent, timeout=10, env=dict(PATH=str(tmp_path),
                            CLAVAIN_DISPATCH_RECEIPT_FILE=str(path), REAL_PYTHON=sys.executable))
     assert proc.returncode == 0
     assert path.read_bytes() == b'{}\n'

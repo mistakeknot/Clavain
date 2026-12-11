@@ -435,9 +435,12 @@ _augment_dispatch_receipt() {
       | if $outcome!="" then .outcome=$outcome else . end'
 }
 
+# Resolve the helper next to this library before the caller can change directories.
+_receipt_append_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || _receipt_append_dir=""
+
 # Appends one prebuilt line. INT and TERM are ignored only here.
 _append_dispatch_run_receipt() {
-  local line="$1" file dir
+  local line="$1" file dir size=0
   file="${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/clavain/dispatch-receipts.jsonl}"
   dir="$(dirname "$file")"
   [[ -d "$dir" ]] || (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
@@ -447,22 +450,27 @@ _append_dispatch_run_receipt() {
     if ! command -v flock >/dev/null 2>&1; then
       # Strict receipts and their admission protocols still require flock(1).
       [[ -z "${EXPERIMENT_ENTRY:-}" && "${HELD_MODE:-}" != true && "${HELD_CLAIMED:-}" != true ]] || exit 1
-      command -v python3 >/dev/null 2>&1 || exit 1
+      [[ -n "$_receipt_append_dir" ]] && command -v python3 >/dev/null 2>&1 || exit 1
       set -o pipefail
-      printf '%s\n' "$line" | python3 -I "$(dirname "${BASH_SOURCE[0]}")/receipt_append.py" "$file"
+      printf '%s\n' "$line" | python3 -I "$_receipt_append_dir/receipt_append.py" "$file"
       exit $?
     fi
     exec 9>>"${file}.lock" || exit 1
     flock -w 10 9 || exit 1
     # A previous failed append may have left an incomplete line. Require repair.
     if [[ -s "$file" ]]; then
-      (set -o pipefail; tail -c 1 "$file" | cmp -s - <(printf '\n')) || exit 1
+      (set -o pipefail; tail -c 1 "$file" | cmp -s - <(printf '\n')) || exit 74
+      size="$(wc -c < "$file")" || exit 1
     fi
     if [[ -n "${EXPERIMENT_ENTRY:-}" ]] && [[ "$(jq -r .outcome <<< "$line")" == started ]]; then
       _experiment_expiry_check || exit 2
       line="$(jq -c --arg checked "$EXPERIMENT_CHECKED_AT" '.expiry_checked_at=$checked' <<< "$line")" || exit 1
     fi
-    printf '%s\n' "$line" >> "$file" || exit 1
+    if ! printf '%s\n' "$line" >> "$file"; then
+      # Still locked. If rollback fails, both paths refuse a torn tail.
+      truncate -s "$size" -- "$file" || exit 74
+      exit 1
+    fi
   )
 }
 
