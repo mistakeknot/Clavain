@@ -2,6 +2,11 @@
 # Immutable role resolution and per-attempt lifecycle evidence. No prompts or
 # credentials are recorded. A missing audit store prevents model execution.
 
+# Receipt appends and hold/submit need flock(1); lib-flock.sh supplies a fallback
+# where util-linux flock is missing (macOS), so receipts are written there too.
+# shellcheck source=lib-flock.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-flock.sh"
+
 _dispatch_audit_id() {
   if command -v uuidgen >/dev/null 2>&1; then uuidgen; else printf '%s-%s-%s-%s\n' "$(date +%s)" "$$" "$RANDOM" "$RANDOM"; fi
 }
