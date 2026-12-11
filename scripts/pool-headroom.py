@@ -140,6 +140,58 @@ def normalize(data):
             'snapshot_at': data.get('snapshot_at')}
 
 
+def observation_bounds(account, family, now):
+    """The oldest measurement and earliest reset bound even duplicate windows."""
+    times = [account['observedAt']] if 'observedAt' in account else []
+    resets = []
+    for name in ('fiveHour', 'sevenDay'):
+        if account.get(name + 'Utilization') is not None:
+            times.append(account.get('observedAt'))
+            resets.append(account.get(name + 'ResetAt'))
+    for item in account.get('limitWindows') or []:
+        if (isinstance(item, dict) and item.get('windowMinutes') in (300, 10080)
+                and item.get('utilization') is not None):
+            times.append(item.get('observedAt'))
+            resets.append(item.get('resetAt'))
+    family_data = (account.get('familyWeekly') or {}).get(family) or {}
+    if family_data.get('utilization') is not None:
+        times.append(family_data.get('observedAt', account.get('observedAt')))
+        resets.append(family_data.get('resetAt'))
+    resets = [t for t in resets if t is not None]
+    if (not times or not all(type(t) is int and 0 <= now - t <= STALE_MS for t in times)
+            or not all(type(t) is int for t in resets)):
+        return None, None
+    return min(times), min(resets, default=None)
+
+
+def export_capacity(data):
+    """Project BB scores onto public backend and family names. Never copy account fields."""
+    import capacity
+    # Use positions rather than account identifiers (which can be missing or repeated).
+    accounts = [dict(a, id=i) if isinstance(a, dict) else a for i, a in enumerate(data['accounts'])]
+    snapshot = normalize(dict(data, accounts=accounts))
+    now = now_ms()
+    offers = []
+    for backend, provider in snapshot['providers'].items():
+        for family, summary in [(None, provider), *provider.get('families', {}).items()]:
+            index = summary['best_account']
+            seen = reset = score = None
+            if index is not None:
+                account = accounts[index]
+                seen, reset = observation_bounds(account, family, now)
+                # A stale sibling can make aggregate exhaustion unknown. Check the winner itself.
+                winner = account_headroom(account, snapshot['switch_threshold'], .1, family)
+                if seen is not None and not winner['below_floor']:
+                    score = summary['score']
+            row = dict(backend=backend, score=score, observed_at=seen)
+            if family:
+                row['family'] = family
+            if reset is not None:
+                row['reset_at'] = reset
+            offers.append(row)
+    return capacity.evaluate({'version': 1, 'offers': offers}, now)['document']
+
+
 def advice(data, role):
     route, snapshot = data['route'], data['snapshot']
     candidates = [{'profile_ref': route['profile_ref'], 'profile': route['profile']},
@@ -147,12 +199,24 @@ def advice(data, role):
     result = {'exclude': [], 'candidates': candidates, 'headroom_reorder': None}
     if role not in EXECUTION or snapshot.get('status') != 'known':
         return result
+    portable = snapshot.get('source') == 'capacity-v1'
+    if portable:
+        import capacity
+        snapshot = capacity.evaluate(snapshot.get('document'), now_ms())
+        if snapshot['status'] != 'known':
+            return result
+        offers = {(row['backend'], row.get('family')): row['score']
+                  for row in snapshot['document']['offers']}
     scores = {}
     for candidate in candidates:
         profile = candidate['profile']
-        provider = snapshot.get('providers', {}).get(profile['backend'], {})
+        backend = profile['backend']
         model = profile['model']
         family = next((f for f in FAMILIES if model.startswith('claude-' + f)), None)
+        if portable:
+            scores[candidate['profile_ref']] = offers.get((backend, family), offers.get((backend, None)))
+            continue  # A portable observation can never exclude a model.
+        provider = snapshot.get('providers', {}).get(backend, {})
         headroom = provider.get('families', {}).get(family, provider)
         if headroom.get('below_floor'):
             result['exclude'].append(model)
@@ -225,18 +289,55 @@ def read_snapshot():
     return data
 
 
+def preview(route, path):
+    """Report a permutation of the original route without exposing model or profile names."""
+    import capacity
+    role = route['requested_role']
+    if role not in EXECUTION:
+        return {'status': 'not-applicable'}
+    snapshot = capacity.read_capacity(path, now_ms())
+    refs = [route['profile_ref'], *(c['profile_ref'] for c in route.get('fallback_chain', []))]
+    if len(set(refs)) != len(refs):
+        raise ValueError('duplicate route reference')
+    result = advice({'route': route, 'snapshot': snapshot}, role)
+    return {'status': snapshot['status'],
+            'order': [refs.index(c['profile_ref']) for c in result['candidates']]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stdin', action='store_true')
     parser.add_argument('--role')
+    parser.add_argument('--export-capacity', action='store_true', help='export BB scores without accounts')
+    parser.add_argument('--capacity-file', help='read portable execution scores instead of probing BB')
+    parser.add_argument('--preview', action='store_true', help='read a resolved route from stdin and show order')
     args = parser.parse_args()
+    path = args.capacity_file
+    if path is None and not args.stdin and not args.export_capacity:
+        path = os.environ.get('CLAVAIN_CAPACITY_FILE')
+    if args.preview and (path is None or args.stdin or args.role or args.export_capacity):
+        parser.error('--preview requires a capacity file and reads a route on stdin')
+    if (path is not None and (args.stdin or args.role or args.export_capacity)
+            or args.export_capacity and args.role):
+        parser.error('conflicting capacity input modes')
     try:
-        if args.stdin:
-            data = json.load(sys.stdin)
+        if args.preview:
+            result = preview(json.load(sys.stdin), path)
+        elif path is not None:
+            import capacity
+            result = capacity.read_capacity(path, now_ms())
+            if result['status'] == 'unknown':
+                print('capacity: ' + result['reason'], file=sys.stderr)
         else:
-            data = read_snapshot()
-        result = advice(data, args.role) if args.role else normalize(data)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+            data = json.load(sys.stdin) if args.stdin else read_snapshot()
+            if args.export_capacity:
+                result = export_capacity(data)
+            else:
+                result = advice(data, args.role) if args.role else normalize(data)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError,
+            subprocess.SubprocessError):
+        if args.preview or args.export_capacity:
+            parser.error('invalid route or unavailable capacity source')
         if args.role:
             raise  # Invalid route is a contract error, never manufacture candidates.
         result = normalize(None)

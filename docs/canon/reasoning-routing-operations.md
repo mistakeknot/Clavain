@@ -423,6 +423,65 @@ and `cross-lab-review` receive no headroom input, even when Opus is below the
 forecast floor. Those roles retain the observed-failure procedure below,
 frontier eligibility and independent reviewer requirements.
 
+### Portable execution scores
+
+Use a local file to compare capacity across backends without running BB. This
+is optional. The normal broker probe and its exclusions are unchanged when
+`CLAVAIN_CAPACITY_FILE` is unset. A file supplies ordering hints only. It
+cannot add or exclude candidates, reserve capacity, choose an account, or
+satisfy an approval. The provider still decides whether it can admit work.
+
+An operator or local runner writes one JSON object with `version: 1` and an
+`offers` array. Here is a short example with synthetic scores. Replace the
+backend names with the public backend identifiers in your own resolved route.
+Run from the Clavain root, with a decision context and policy already selected.
+
+```bash
+tmp=$(mktemp -d)
+python3 - <<'PY' > "$tmp/capacity.json"
+import json, time
+now = int(time.time() * 1000)
+print(json.dumps({"version": 1, "offers": [
+    {"backend": "codex", "observed_at": now, "score": 0.2},
+    {"backend": "claude", "observed_at": now, "score": 0.8}
+]}))
+PY
+ic --json route dispatch --policy="$CLAVAIN_ROUTING_POLICY" \
+  --role=routine-execution --context-file="$CLAVAIN_DECISION_CONTEXT" |
+  bash scripts/pool-headroom.sh --capacity-file "$tmp/capacity.json" --preview
+```
+
+The preview reads the route's `requested_role`. It returns zero-based indices
+in the original chain, starting with the primary at 0. For example, `[1,0]`
+puts the first fallback first. It launches no model. Protected roles return
+`not-applicable` without reading the file. Scout preserves policy order.
+
+- Use UTC Unix milliseconds for `observed_at` and optional `reset_at`.
+  A score ranges from 0 to 1, with higher scores indicating more capacity.
+  Use `null` for unknown. Only an unknown score can have a null observation time.
+- Use public names for `backend` and optional `family`. Names start with a
+  lowercase ASCII letter and contain up to 48 lowercase letters, digits,
+  hyphens or underscores. Use one offer per backend and family pair.
+  A matching family score takes precedence over its backend default.
+  Keep account names, personal data and credentials out of this file. Dispatch
+  can retain the observations in its routing evidence.
+- Write a regular file of at most 64 KiB and 128 offers. Replace it atomically.
+  Unknown fields, duplicate keys, duplicate offers and invalid types invalidate
+  the document. An unavailable or invalid selected file leaves policy order
+  unchanged and never triggers a replacement BB probe.
+- Observations older than 30 minutes, from the future or at or past reset
+  are unranked. Refresh measurements after reset. The clock never grants quota.
+
+Where BB is available, `bash scripts/pool-headroom.sh --export-capacity`
+emits the same format. Add `--stdin` to convert a BB status response offline.
+The export omits account identifiers and marks scores below the broker floor
+or without reliable observation times as unknown. It cannot carry over broker
+exclusions. Continue using the default probe where those exclusions are needed.
+
+To opt in, set `CLAVAIN_CAPACITY_FILE` to an absolute path in the environment
+of a single dispatch. Unset it to restore the default source.
+`CLAVAIN_POOL_HEADROOM=0` still disables the dispatch probe completely.
+
 ### Recording an observed capacity failure
 
 Do not edit the packaged policy for an outage, and do not infer a capacity failure

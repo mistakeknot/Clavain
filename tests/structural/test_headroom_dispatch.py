@@ -115,6 +115,28 @@ print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: 
     return run
 
 
+@pytest.mark.parametrize('mode', ['fresh', 'invalid', 'unranked', 'disabled'])
+def test_portable_capacity_execution(dispatch, tmp_path, mode):
+    import time
+    stamp = int(time.time() * 1000)
+    path = tmp_path / 'offers.json'
+    if mode != 'invalid':
+        path.write_text(json.dumps({'version': 1, 'offers': [
+            {'backend': 'codex', 'score': None if mode == 'unranked' else .1, 'observed_at': stamp},
+            {'backend': 'claude', 'score': .8, 'observed_at': stamp}]}))
+    p, rows, calls, _ = dispatch([], disabled=mode == 'disabled',
+                                 extra_env={'CLAVAIN_CAPACITY_FILE': str(path)})
+    assert p.returncode == 0, p.stderr
+    assert not calls
+    row = rows[-1]
+    assert row['execution']['backend'] == ('claude' if mode == 'fresh' else 'codex')
+    assert not row.get('headroom_exclusion')
+    if mode == 'fresh':
+        assert row['resolved_route']['headroom_snapshot']['source'] == 'capacity-v1'
+        order = row['headroom_reorder']
+        assert sorted(order['from']) == sorted(order['to'])
+
+
 def test_execution_keeps_sol_first_and_receipt_preserves_ic_profile(dispatch):
     # mk-mhuo2.1: routine-execution leads with Sol at high, so spare Codex headroom (low
     # utilization) keeps it first and the route is not reordered.
