@@ -40,6 +40,15 @@
 # unless the verdict is a genuine FAIL from a reviewer (exit 0, receipt FAIL).
 set -euo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"   # keep the caller's PATH: dispatch needs ic
+# macOS's /usr/bin/python3 is 3.9, below the project's floor, and every Python
+# helper this round starts (dispatch's included) would run on it. Put the first
+# python3 that meets the floor ahead of it; a new enough system python is kept.
+_py_ok() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; }
+if ! _py_ok python3; then
+  while IFS= read -r _py; do
+    if _py_ok "$_py"; then PATH="$(dirname "$_py"):$PATH"; break; fi
+  done < <(type -ap python3)
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DISPATCH="${REVIEW_ROUND_DISPATCH:-$HERE/dispatch.sh}"
 
