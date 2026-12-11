@@ -30,11 +30,16 @@ def read_file(path, limit, *, header=False):
     """The operator supplies trusted stationary files. Never wait on a FIFO."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError
-        with os.fdopen(fd, 'rb', closefd=False, buffering=0) as stream:
-            data = stream.read(limit if header else limit + 1)
-        if not data or len(data) > limit:
+        if header:
+            return os.read(fd, limit)
+        if not 0 < info.st_size <= limit:
+            raise ValueError
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            data = stream.read(limit + 1)
+        if len(data) != info.st_size:
             raise ValueError
         return data
     finally:
