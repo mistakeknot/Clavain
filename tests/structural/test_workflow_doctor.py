@@ -1,0 +1,185 @@
+"""Read-only workflow diagnostics must not claim runtime authority."""
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / 'scripts/workflow-doctor.py'
+
+
+def inspect_project(cwd, *args, override=None):
+    env = dict(PATH=os.environ['PATH'], HOME=str(cwd / 'private-home'))
+    if override:
+        env['CLAVAIN_ROUTING_POLICY'] = str(override)
+    result = subprocess.run([sys.executable, '-I', str(SCRIPT), *args],
+                            cwd=cwd, env=env, timeout=10, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ''
+    for private in (str(cwd), str(ROOT), 'private-home', 'private-label', 'HOME'):
+        assert private not in result.stdout
+    data = json.loads(result.stdout)
+    assert data['schema'] == 'workflow-doctor/1'
+    assert data['authority'] == data['runtime'] == 'unverified'
+    assert data['acceptance'] is False
+    assert set(data['requirements']) == {'orientation', 'governed-dispatch', 'independent-review'}
+    for names in data['requirements'].values():
+        assert names and set(names) <= data['evidence'].keys()
+    assert data['evidence']['reviewer-independence'] == 'unknown'
+    return data
+
+
+@pytest.mark.parametrize('surface,instructions,selector', [
+    ('codex-cli', 'listed', 'listed'), ('codex-desktop', 'listed', 'listed'),
+    ('claude', 'listed', 'listed'), ('cursor', 'listed', 'unlisted'),
+    ('pi', 'unlisted', 'listed'), ('shell', 'unknown', 'unknown'),
+    ('private-label', 'unknown', 'unknown'),
+])
+def test_catalog_membership_is_separate_from_execution(tmp_path, surface, instructions, selector):
+    data = inspect_project(tmp_path, '--surface', surface)
+    assert data['surface'] == dict(name='other' if surface == 'private-label' else surface,
+                                   instructions=instructions, selector=selector)
+    assert data['binding'] is None
+    assert data['evidence']['checkout'] == 'unknown'
+    assert data['store']['status'] == 'unknown'
+    assert data['policy'] == dict(selection='packaged', sha256=hashlib.sha256(
+        (ROOT / 'config/routing.yaml').read_bytes()).hexdigest())
+    assert not (tmp_path / 'private-home').exists()
+
+
+def test_policy_selection_never_silently_falls_back(tmp_path):
+    override = tmp_path / 'private-label'
+    override.write_bytes(b'private-label')
+    report = inspect_project(tmp_path, override=override)
+    assert report['policy'] == dict(selection='environment', sha256=hashlib.sha256(
+        override.read_bytes()).hexdigest())
+    explicit = tmp_path / 'missing'
+    report = inspect_project(tmp_path, '--policy', str(explicit), override=override)
+    assert report['policy'] == dict(selection='explicit', sha256=None)
+    assert report['evidence']['policy-bytes'] == 'unknown'
+
+
+def test_unavailable_catalog_and_tools_do_not_grant_capabilities(tmp_path, monkeypatch):
+    doctor = runpy.run_path(str(SCRIPT))
+    monkeypatch.setitem(doctor['catalog'].__globals__, 'CONFIG', tmp_path)
+    (tmp_path / 'host-adapters.json').write_text('{"codex": {}}')
+    (tmp_path / 'selector-host-matrix.json').write_text('not valid json')
+    monkeypatch.setenv('PATH', str(tmp_path))
+    result = doctor['report']('codex-cli', None, None, None)
+    assert result['surface'] == dict(name='codex-cli', instructions='listed', selector='unknown')
+    assert result['evidence']['flock'] == result['evidence']['ic'] == 'absent'
+    assert result['binding'] is None and not result['acceptance']
+
+
+def test_usage_error_never_echoes_operator_input(tmp_path):
+    result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--expected-schema', 'private-label'],
+                            cwd=tmp_path, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 2 and 'private-label' not in result.stderr
+
+
+def test_binding_distinguishes_same_commit_in_two_clones(tmp_path):
+    env = dict(PATH=os.environ['PATH'], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+
+    def git(*args):
+        subprocess.run(['git', *args], cwd=tmp_path, env=env, check=True, capture_output=True)
+
+    git('init', 'one')
+    git('-C', 'one', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+        'commit', '--allow-empty', '-m', 'first')
+    git('clone', '--local', 'one', 'two')
+    left = inspect_project(tmp_path / 'one')['binding']
+    right = inspect_project(tmp_path / 'two')['binding']
+    assert left['head'] == right['head']
+    for name in ('repository', 'worktree'):
+        assert len(left[name]) == 64 and left[name] != right[name]
+    child = tmp_path / 'one/sub'
+    child.mkdir()
+    assert inspect_project(child)['binding'] == left
+
+
+@pytest.mark.parametrize('schema,status', [(39, 'mismatch'), (41, 'match')])
+def test_only_compare_the_header_field(tmp_path, schema, status):
+    store = tmp_path / 'private-label'
+    connection = sqlite3.connect(store)
+    connection.execute(f'PRAGMA user_version = {schema}')
+    connection.close()
+    before = store.read_bytes()
+    report = inspect_project(tmp_path, '--store', str(store), '--expected-schema', '41')
+    assert report['store']['status'] == status
+    assert report['store']['observed'] == schema
+    assert report['store']['expected'] == 41
+    assert report['evidence']['recording'] == 'unknown'
+    assert store.read_bytes() == before and list(tmp_path.iterdir()) == [store]
+    assert inspect_project(tmp_path, '--store', str(store))['store']['status'] == 'unknown'
+
+
+@pytest.mark.parametrize('hazard', ['-wal', '-shm', '-journal', 'missing', 'link',
+                                    'fifo', 'short', 'invalid', 'directory'])
+def test_unreliable_store_stays_unknown(tmp_path, hazard):
+    store = tmp_path / 'db'
+    header = bytearray(100)
+    header[:16] = b'SQLite format 3\0'
+    header[60:64] = (41).to_bytes(4, 'big')
+    if hazard.startswith('-'):
+        store.write_bytes(header)
+        Path(str(store) + hazard).touch()
+    elif hazard == 'fifo':
+        os.mkfifo(store)
+    elif hazard == 'directory':
+        store.mkdir()
+    elif hazard == 'link':
+        target = tmp_path / 'target'
+        target.write_bytes(header)
+        store.symlink_to(target)
+    elif hazard != 'missing':
+        store.write_bytes(header[:64] if hazard == 'short' else bytes(100))
+    report = inspect_project(tmp_path, '--store', str(store), '--expected-schema', '41')
+    assert report['store']['status'] == 'unknown'
+    assert report['store']['observed'] is None
+    if hazard == 'missing':
+        assert not store.exists()
+
+
+def test_unreadable_sidecar_lookup_is_unknown(tmp_path, monkeypatch):
+    doctor = runpy.run_path(str(SCRIPT))
+    db = tmp_path / 'db'
+    db.write_bytes(b'SQLite format 3\0' + bytes(84))
+    original = os.lstat
+
+    def denied(path, *args, **kwargs):
+        if str(path).endswith('-wal'):
+            raise PermissionError('private-label')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'lstat', denied)
+    result = doctor['inspect_store'](db, 41)
+    assert result['status'] == 'unknown' and result['reason'] == 'unreadable'
+    assert 'private-label' not in json.dumps(result)
+
+
+def test_diagnostic_runs_only_git_and_does_not_open_sqlite(tmp_path, monkeypatch):
+    tree = ast.parse(SCRIPT.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(alias.name != 'sqlite3' for alias in node.names)
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != 'sqlite3'
+    doctor = runpy.run_path(str(SCRIPT))
+    seen = []
+    original = subprocess.Popen
+
+    def guard(args, *a, **kw):
+        seen.append(args[0])
+        return original(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, 'Popen', guard)
+    monkeypatch.chdir(tmp_path)
+    doctor['report']('shell', None, tmp_path / 'absent', 41)
+    assert set(seen) == {'git'}
