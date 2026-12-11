@@ -92,7 +92,7 @@ def test_missing_tail_checker_preserves_file(write, name, tmp_path):
     path.parent.mkdir()
     path.write_bytes(b'{}\n')
     (tmp_path / 'utility' / name).unlink()
-    assert append(b'{}', 'utility').returncode != 0
+    assert append(b'{}', 'utility').returncode == 1
     assert path.read_bytes() == b'{}\n'
 
 
@@ -139,6 +139,7 @@ def split(fd, data):
     os.write = write
     n = write(fd, data[:1])
     os.kill(os.getpid(), signal.SIGTERM)
+    open(os.environ["SIGNALLED"], "xb").close()
     return n
 os.write = split
 sys.argv = sys.argv[1:]
@@ -148,8 +149,10 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     adapter.chmod(0o700)
     proc = subprocess.run([BASH, '-c', 'source "./$1"; cd /; _append_dispatch_run_receipt "{}"',
                            'bash', LIB.name], cwd=LIB.parent, timeout=10, env=dict(PATH=str(tmp_path),
-                           CLAVAIN_DISPATCH_RECEIPT_FILE=str(path), REAL_PYTHON=sys.executable))
+                           CLAVAIN_DISPATCH_RECEIPT_FILE=str(path), REAL_PYTHON=sys.executable,
+                           SIGNALLED=str(tmp_path / 'signalled')))
     assert proc.returncode == 0
+    assert (tmp_path / 'signalled').exists()
     assert path.read_bytes() == b'{}\n'
 
 

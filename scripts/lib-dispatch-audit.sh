@@ -436,7 +436,7 @@ _augment_dispatch_receipt() {
 }
 
 # Resolve the helper next to this library before the caller can change directories.
-_receipt_append_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || _receipt_append_dir=""
+_receipt_append_dir="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || _receipt_append_dir=""
 
 # Appends one prebuilt line. INT and TERM are ignored only here.
 _append_dispatch_run_receipt() {
@@ -459,8 +459,10 @@ _append_dispatch_run_receipt() {
     flock -w 10 9 || exit 1
     # A previous failed append may have left an incomplete line. Require repair.
     if [[ -s "$file" ]]; then
+      command -v tail >/dev/null && command -v cmp >/dev/null || exit 1
       (set -o pipefail; tail -c 1 "$file" | cmp -s - <(printf '\n')) || exit 74
       size="$(wc -c < "$file")" || exit 1
+      size="${size//[[:space:]]/}"
     fi
     if [[ -n "${EXPERIMENT_ENTRY:-}" ]] && [[ "$(jq -r .outcome <<< "$line")" == started ]]; then
       _experiment_expiry_check || exit 2
