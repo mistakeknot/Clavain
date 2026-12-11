@@ -237,7 +237,7 @@ SPY
     [ "$status" -eq 3 ]
     grep -qF '[REDACTED:anthropic-token]' "$T/ev.jsonl"
     ! grep -qF 'quoted' "$T/ev.jsonl"
-    [ "$(stat -c %a "$T/ev.jsonl")" = 640 ]
+    [ "$(stat -c %a "$T/ev.jsonl" 2>/dev/null || stat -f %Lp "$T/ev.jsonl")" = 640 ]
 }
 
 # ---- every engine is scanned -----------------------------------------------
@@ -570,6 +570,28 @@ review_setup() {
     [ "$status" -eq 1 ]
 }
 
+@test "scanner: a file reached through the OS's own temp alias is scanned, a user link beside it is not" {
+    # macOS reaches /tmp through a root-owned link in / (/tmp -> private/tmp).
+    # Dispatch writes its state and stderr files there, so treating that alias
+    # like a planted link failed every scan closed on macOS.
+    [[ -L /tmp && "$(stat -f %u /tmp 2>/dev/null || stat -c %u /tmp)" == 0 ]] \
+        || skip "/tmp is not a root-owned OS alias on this host"
+    export ANTHROPIC_AUTH_TOKEN=abc12
+    f="$(mktemp /tmp/clavain-alias-test.XXXXXX)"
+    printf 'x abc12 y\n' > "$f"
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" "$f"
+    [ "$status" -eq 3 ]
+    run grep -q abc12 "$f"
+    [ "$status" -eq 1 ]
+    # a user-owned link to that file, outside any root, still fails closed unread
+    printf 'x abc12 y\n' > "$f"
+    ln -s "$f" "$T/user-link"
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" "$T/user-link"
+    [ "$status" -eq 4 ]
+    grep -q abc12 "$f"
+    rm -f "$f"
+}
+
 @test "scanner: a value that matches a fixed key of the hit record never reaches the hits file" {
     for tok in count file unscanned; do
         export ANTHROPIC_AUTH_TOKEN="$tok"
@@ -865,6 +887,7 @@ runpy.run_path(sys.argv[1], run_name="__main__")' "$ROOT/scripts/token-leak-scan
 }
 
 @test "scanner: a failed write to a full device ends silently with no interpreter shutdown output" {
+    [[ -e /dev/full ]] || skip "no /dev/full on this host (a Linux device; macOS has none)"
     ANTHROPIC_AUTH_TOKEN=OSError python3 -I "$ROOT/scripts/token-leak-scan.py" --help >/dev/full 2>"$T/err" && rc=0 || rc=$?
     [ "$rc" -eq 0 ]
     [ ! -s "$T/err" ]
@@ -877,6 +900,8 @@ runpy.run_path(sys.argv[1], run_name="__main__")' "$ROOT/scripts/token-leak-scan
 @test "scanner: a file name with byte 0xff cannot emit a value spelled as its escape" {
     # stderr writes the surrogate with backslashreplace: the checked bytes
     # must be those bytes, so the literal text \udcff is caught
+    python3 -c 'import os,sys; p=os.path.join(os.fsencode(sys.argv[1]), b"probe\xff"); os.symlink(b"/x", p); os.unlink(p)' "$T" 2>/dev/null \
+        || skip "this filesystem rejects non-UTF-8 file names (APFS); the byte-0xff case cannot arise here"
     python3 - "$T" <<'PY'
 import os, sys
 os.symlink(b"/nowhere", os.path.join(os.fsencode(sys.argv[1]), b"bad\xff"))
@@ -938,6 +963,10 @@ PY
 # unsandboxed) whose fake kimi speaks stream-json. $1 = final message, $2 =
 # optional shell to run first inside the seat.
 kimi_seat_setup() {
+    # The tool-enabled kimi seat runs only under bwrap (Linux namespaces); on
+    # other hosts dispatch refuses it before this path, so the stubbed-bwrap
+    # cases below exercise Linux-only code (_tree_digest uses GNU find -printf).
+    [[ "$(uname -s)" == Linux ]] || skip "kimi seat needs bwrap, which is Linux-only"
     printf '[models."k"]\nmodel = "k"\n' > "$T/kimi.toml"
     cat > "$T/bin/bwrap" <<'STUB'
 #!/usr/bin/env bash

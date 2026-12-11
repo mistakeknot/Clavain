@@ -227,6 +227,7 @@ try:
     import json
     import os
     import re
+    import stat
     import tempfile
     from datetime import datetime, timezone
 
@@ -381,6 +382,36 @@ def _under(target, roots):
     return False
 
 
+def _system_alias_resolved(path):
+    """The absolute path with only operating-system aliases resolved.
+
+    macOS reaches its temp and var trees through root-owned links in "/"
+    (/tmp -> private/tmp, /var -> private/var), so every artifact there has a
+    symlinked parent, which on its own would fail every scan closed. A link is
+    treated as an OS alias only when root owns it and it sits in a directory
+    that root owns and no one else can write: no other user could have planted
+    it. Any other link stops the walk, leaving the rest unresolved, so the
+    caller still sees a mismatch with the real path and applies its root check.
+    """
+    parts = os.path.normpath(os.path.abspath(path)).split(os.sep)[1:]
+    current = os.sep
+    for index, part in enumerate(parts):
+        candidate = os.path.join(current, part)
+        try:
+            link = os.lstat(candidate)
+            parent = os.stat(current)
+        except OSError:
+            return os.path.join(candidate, *parts[index + 1:])
+        if stat.S_ISLNK(link.st_mode):
+            trusted = (link.st_uid == 0 and parent.st_uid == 0
+                       and not parent.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+            if not trusted:
+                return os.path.join(candidate, *parts[index + 1:])
+            candidate = os.path.realpath(candidate)
+        current = candidate
+    return current
+
+
 def redact_file(path, forms, roots=()):
     """Replace every occurrence in place through the resolved regular file.
 
@@ -390,9 +421,10 @@ def redact_file(path, forms, roots=()):
     """
     # The full real path decides, not only the last component: a symlinked
     # parent directory is followed only when the resolved file lies under a
-    # root. A path with no symlink anywhere in it is used as given.
+    # root. A path with no symlink anywhere in it, other than an operating-system
+    # alias such as macOS's /tmp, is used as given.
     target = os.path.realpath(path)
-    if target != os.path.normpath(os.path.abspath(path)) or os.path.islink(path):
+    if target != _system_alias_resolved(path) or os.path.islink(path):
         real_roots = [os.path.realpath(r) for r in roots if r]
         if not _under(target, real_roots) or not os.path.isfile(target):
             return 0, "unscannable"
@@ -429,12 +461,25 @@ def _safe_line(record, forms):
     return None
 
 
+_FD_PATHS = {"/dev/stdin": 0, "/dev/stdout": 1, "/dev/stderr": 2}
+
+
+def _stat_output_path(path):
+    """stat of an output path, through the descriptor for /dev/std* and
+    /dev/fd/N (or /proc/self/fd/N). On macOS those paths live on fdescfs, whose
+    stat reports fdescfs's own device, so comparing it with the stream's fstat
+    never matched and a shared stream was checked as two."""
+    match = re.fullmatch(r"/(?:dev/fd|proc/self/fd)/([0-9]+)", path)
+    fd = int(match.group(1)) if match else _FD_PATHS.get(path)
+    return os.fstat(fd) if fd is not None else os.stat(path)
+
+
 def _std_stream_for(path):
     """"stdout" or "stderr" when path is the same open file as that stream
     (a terminal, file or pipe; /dev/stdout and /dev/stderr included), else
     None."""
     try:
-        target = os.stat(path)
+        target = _stat_output_path(path)
         order = ("stderr", "stdout") if path in ("/dev/stderr", "/proc/self/fd/2") else ("stdout", "stderr")
         for name in order:
             st = os.fstat(getattr(sys, name).fileno())
