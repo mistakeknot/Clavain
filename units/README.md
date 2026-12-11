@@ -99,7 +99,7 @@ resolution. Context-elevated dispatch receipts need their actual effective role
 and an applicable table entry; the checker does not claim to replay that context.
 
 Default retired IDs are `gpt-6`, `gpt-6-sol`, `gpt-5.6-sol`, `claude-sonnet-5`,
-and `sonnet-5`. Astra (`gpt-6.2-astra`) remains valid. `--retired-models FILE`
+and `sonnet-5`. Astra (`gpt-6.3-astra`, and `gpt-6.2-astra` as its fallback) remains valid. `--retired-models FILE`
 replaces this list with a JSON array of case-sensitive glob patterns, for example
 `["gpt-5.6-sol*", "claude-sonnet-5"]`. A model appearing in both the retired and
 released lists still fails. Neither input is edited.

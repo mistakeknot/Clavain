@@ -60,7 +60,7 @@ r="$(resolve one-shot-author "$WORK/routine.json")"
 check "$r" '
   .profile_ref == "one-shot-fable" and .profile.model_identity == "claude-fable-5-2"
   and .profile.reasoning_effort == "high"
-  and [.fallback_chain[].profile_ref] == ["one-shot-opus","one-shot-astra"]
+  and [.fallback_chain[].profile_ref] == ["one-shot-opus","one-shot-astra","one-shot-astra-62"]
 ' "routine one-shot-author must resolve to Fable 5.2 high"
 
 # 3. Floored context: the seat is never taken by anything but Fable or Opus.
@@ -80,9 +80,9 @@ for context in routine floored; do
     "$context: Fable-produced validation must reorder to a non-Claude seat"
   r="$(resolve plan-review "$ctx" "$FABLE")"
   check "$r" '
-    .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.2-astra"
+    .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.3-astra"
     and .fallback_reason == "cross_lab_reorder"
-    and ([.fallback_chain[].profile_ref] == ["review-opus"])
+    and ([.fallback_chain[].profile_ref] == ["review-astra-62","review-opus"])
   ' "$context: Fable-produced plan-review must prefer Astra and retain Opus"
 done
 

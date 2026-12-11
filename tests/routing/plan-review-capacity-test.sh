@@ -51,7 +51,7 @@ fail() {
 cat > "$TMP_ROOT/bin/codex" <<'FAKE_CODEX'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then
-  echo "codex-cli ${FAKE_CODEX_VERSION:-0.154.0}"
+  echo "codex-cli ${FAKE_CODEX_VERSION:-0.177.1}"
   exit 0
 fi
 model="" outfile=""
@@ -252,28 +252,29 @@ latest_receipt() {
 }
 
 # Astra-authored plan: Opus 5.5 reviews; Astra must never review itself.
-run_review gpt-6.2-astra
+run_review gpt-6.3-astra
 [[ "$rc" == 0 ]] || fail "Astra producer: expected success, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
 [[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] || fail "Astra producer: expected claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
 [[ ! -s "$FAKE_CODEX_LOG" ]] || fail "Astra producer: Codex should never have been invoked, got: $(cat "$FAKE_CODEX_LOG")"
-never_reviewed_by "Astra producer" gpt-6.2-astra
+never_reviewed_by "Astra producer" gpt-6.3-astra
 
 # Opus-authored plan: Astra is the only distinct reviewer, reached after the
 # pre-walk producer_model_conflict exclusion of review-opus.
 FAKE_CODEX_MODE=success run_review claude-opus-5-5
 [[ "$rc" == 0 ]] || fail "Opus producer: expected success, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "Opus producer: expected gpt-6.2-astra, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Opus producer: expected gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
 never_reviewed_by "Opus producer" claude-opus-5-5
 
 # Cross-lab first: Sonnet-produced plans start across labs with Astra. When
 # Astra quota-exhausts, Opus remains the declared same-lab substitute.
 FAKE_CODEX_MODE=success run_review claude-sonnet-5-5
 [[ "$rc" == 0 ]] || fail "Sonnet producer: expected success, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "Sonnet producer: expected Astra first"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Sonnet producer: expected Astra first"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "Sonnet producer: same-lab Opus ran before capacity fallback"
 run_review claude-sonnet-5-5
 [[ "$rc" == 0 ]] || fail "Sonnet producer, Astra out: expected Opus fallback, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "Sonnet producer, Astra out: expected one Astra attempt"
+# mk-5qvgh: one attempt per Astra version (6.3, then its 6.2 fallback seat).
+[[ "$(paste -sd' ' "$FAKE_CODEX_LOG")" == "gpt-6.3-astra gpt-6.2-astra" ]] || fail "Sonnet producer, Astra out: expected one attempt per Astra version, got: $(paste -sd' ' "$FAKE_CODEX_LOG")"
 [[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] || fail "Sonnet producer, Astra out: expected Opus fallback"
 receipt="$(latest_receipt)"
 [[ "$(jq -r '.capacity_substitute.failure_class' <<< "$receipt")" == quota_exhausted ]] || fail "Sonnet producer, Astra out: capacity failure was not recorded: $receipt"
@@ -285,7 +286,7 @@ never_reviewed_by "Sonnet producer, Astra out" claude-sonnet-5-5
 FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.2-sol
 [[ "$rc" == 0 ]] || fail "Sol producer, Opus out: expected review to degrade to Astra, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
 [[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] || fail "Sol producer, Opus out: expected one claude-opus-5-5 attempt first, got: $(cat "$FAKE_CLAUDE_LOG")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "Sol producer, Opus out: expected the fallback gpt-6.2-astra, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Sol producer, Opus out: expected the fallback gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
 grep -q "quota_exhausted" "$TMP_ROOT/err" || fail "Sol producer, Opus out: the Opus quota failure left no record on stderr"
 never_reviewed_by "Sol producer, Opus out" gpt-6.2-sol
 
@@ -309,7 +310,7 @@ echo "PASS: a seat that failed on capacity is not retried under another profile_
 # review blocks (fail-closed) and never falls through to Opus itself.
 run_review claude-opus-5-5
 [[ "$rc" != 0 ]] || fail "Opus producer, Codex out: expected a blocked review (non-zero exit), got success"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "Opus producer, Codex out: expected one gpt-6.2-astra attempt, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(paste -sd' ' "$FAKE_CODEX_LOG")" == "gpt-6.3-astra gpt-6.2-astra" ]] || fail "Opus producer, Codex out: expected one attempt per Astra version, got: $(paste -sd' ' "$FAKE_CODEX_LOG")"
 grep -q "quota_exhausted" "$TMP_ROOT/err" || fail "Opus producer, Codex out: the Astra quota failure left no record on stderr"
 never_reviewed_by "Opus producer, Codex out" claude-opus-5-5
 
@@ -322,9 +323,9 @@ grep -q "rate_limited" "$TMP_ROOT/err" || fail "Opus producer, Codex 429: the As
 never_reviewed_by "Opus producer, Codex 429" claude-opus-5-5
 
 # Astra-authored plan, Opus out: Astra is the producer, so nothing is left.
-FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.2-astra
+FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.3-astra
 [[ "$rc" != 0 ]] || fail "Astra producer, Opus out: expected a blocked review (non-zero exit), got success"
-never_reviewed_by "Astra producer, Opus out" gpt-6.2-astra
+never_reviewed_by "Astra producer, Opus out" gpt-6.3-astra
 
 echo "PASS: plan review stays blocked rather than self-reviewing when no distinct frontier model is available"
 
@@ -332,7 +333,7 @@ echo "PASS: plan review stays blocked rather than self-reviewing when no distinc
 #
 # The Sol-producer/Opus-out case above (Opus quota-exhausts, Astra reviews)
 # is itself the same-lab substitute this covers: producer gpt-6.2-sol and
-# reviewer gpt-6.2-astra are both openai, and the candidate is reached after a
+# reviewer gpt-6.3-astra are both openai, and the candidate is reached after a
 # walk (fallback_reason non-empty). Reuse it to check the reviewer's prompt
 # carries B1's fixed re-check paragraph. Sonnet-produced plans can likewise
 # reach same-lab Opus after Astra exhausts capacity (cross-lab rule above).
@@ -472,7 +473,7 @@ echo "PASS: capacity-substitute plan reviews carry the re-check paragraph and fi
 # fallback-walk review.
 FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review kimi-code/k3
 [[ "$rc" == 0 ]] || fail "cross-lab (not substitute): expected review to degrade to Astra, got exit $rc"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "cross-lab (not substitute): expected the fallback gpt-6.2-astra, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "cross-lab (not substitute): expected the fallback gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
 grep -q "capacity-substitute" "$FAKE_CODEX_PROMPT_LOG" 2>/dev/null && fail "cross-lab (not substitute): the Astra prompt unexpectedly carried the re-check paragraph"
 [[ ! -f "$TMP_ROOT/answer.md.recheck.md" ]] || fail "cross-lab (not substitute): unexpectedly wrote a recheck sidecar"
 [[ ! -s "$FAKE_BD_LOG" ]] || fail "cross-lab (not substitute): unexpectedly filed a bd create call"
@@ -502,11 +503,11 @@ echo "PASS: a different-lab fallback review is not treated as a capacity substit
 # flagged as a capacity substitute with provisional handling kicking in. This
 # used to assert capacity_substitute was null for this exact case; that
 # assertion was wrong and is corrected here.
-jq -c '. + {available_models: ["gpt-6.2-astra"]}' "$CONTEXT_FILE" > "$TMP_ROOT/context-no-opus.json"
+jq -c '. + {available_models: ["gpt-6.3-astra"]}' "$CONTEXT_FILE" > "$TMP_ROOT/context-no-opus.json"
 FAKE_CODEX_MODE=success CONTEXT_FILE="$TMP_ROOT/context-no-opus.json" run_review gpt-6.2-sol
 [[ "$rc" == 0 ]] || fail "pre-walk exclusion only: expected review to succeed, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "pre-walk exclusion only: review-opus should never have been actually attempted, got: $(cat "$FAKE_CLAUDE_LOG")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "pre-walk exclusion only: expected gpt-6.2-astra to review, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "pre-walk exclusion only: expected gpt-6.3-astra to review, got: $(cat "$FAKE_CODEX_LOG")"
 never_reviewed_by "pre-walk exclusion only" gpt-6.2-sol
 # Provisional handling now kicks in exactly as it does for an in-loop
 # capacity substitute (run_substitute_review below): the reviewer prompt
@@ -565,7 +566,7 @@ echo "PASS: a pre-walk operational (model_unavailable) exclusion IS a capacity s
 # capacity_failure_class is never set and review-opus is never reached.
 FAKE_CODEX_MODE=success run_review claude-opus-5-5
 [[ "$rc" == 0 ]] || fail "producer_model_conflict alone: expected review to succeed, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-astra" ]] || fail "producer_model_conflict alone: expected review-astra to actually review, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "producer_model_conflict alone: expected review-astra to actually review, got: $(cat "$FAKE_CODEX_LOG")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "producer_model_conflict alone: review-opus should never have been reached, got: $(cat "$FAKE_CLAUDE_LOG")"
 never_reviewed_by "producer_model_conflict alone" claude-opus-5-5
 [[ ! -f "$TMP_ROOT/answer.md.recheck.md" ]] || fail "producer_model_conflict alone: unexpectedly wrote a recheck sidecar"
@@ -745,10 +746,14 @@ echo "PASS: mk-c66x: a stale .recheck.md sidecar does not survive a reused OUTPU
 #     be reached, since seat-b succeeds. available_models below leaves
 #     seat-c un-excluded pre-walk, so "never reached" is proven by seat-b's
 #     success stopping the walk, not by a second pre-walk exclusion.
+#   The three OpenAI fixture models name three distinct lines (alpha, beta,
+#   gamma): intercore treats every version of one line as one family since
+#   mk-5qvgh, so a shared "fixture" token would exclude both seats as
+#   producer_family_conflict. The collision itself is tested below.
 FIXTURE_POLICY="$TMP_ROOT/fixture-routing.yaml"
 cat > "$FIXTURE_POLICY" <<'FIXTURE_YAML'
 reasoning:
-  frontier_models: [gpt-9-fixture-a, gpt-9-fixture-b, claude-9-fixture-c]
+  frontier_models: [gpt-9-alpha, gpt-9-beta, claude-9-fixture-c]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
   strikes: 2
@@ -759,14 +764,14 @@ dispatch:
     fixture-seat-a:
       role: plan-review
       backend: codex
-      model: gpt-9-fixture-a
+      model: gpt-9-alpha
       reasoning_effort: high
       service_tier: standard
       fallbacks: [fixture-seat-b]
     fixture-seat-b:
       role: plan-review
       backend: codex
-      model: gpt-9-fixture-b
+      model: gpt-9-beta
       reasoning_effort: high
       service_tier: standard
       fallbacks: [fixture-seat-c]
@@ -783,20 +788,28 @@ rm -f "$TMP_ROOT/answer.md.recheck.md"
 # Only seat-a is excluded pre-walk: seat-b and seat-c are both left available
 # so seat-c's absence from the run proves the walk stopped at seat-b's
 # success, not that seat-c was itself pre-excluded.
-jq -c '. + {available_models: ["gpt-9-fixture-b", "claude-9-fixture-c"]}' "$CONTEXT_FILE" > "$TMP_ROOT/context-fixture.json"
+jq -c '. + {available_models: ["gpt-9-beta", "claude-9-fixture-c"]}' "$CONTEXT_FILE" > "$TMP_ROOT/context-fixture.json"
 (cd "$TMP_ROOT/work" && ic init >/dev/null 2>&1) || true
 rc=0
 CLAVAIN_ROUTING_POLICY="$FIXTURE_POLICY" CLAVAIN_RECHECK_BEADS_DIR="" FAKE_CODEX_MODE=success \
-  bash "$ROOT/scripts/dispatch.sh" --role plan-review --producer-identity gpt-9-fixture-producer \
+  bash "$ROOT/scripts/dispatch.sh" --role plan-review --producer-identity gpt-9-gamma \
   --context-file "$TMP_ROOT/context-fixture.json" -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer.md" \
   "review the plan" >/dev/null 2>"$TMP_ROOT/err" || rc=$?
 [[ "$rc" == 0 ]] || fail "3-seat fixture policy: expected review to succeed, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-9-fixture-b" ]] || fail "3-seat fixture policy: expected fixture-seat-a to be excluded pre-walk and fixture-seat-b to review, got: $(cat "$FAKE_CODEX_LOG")"
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-9-beta" ]] || fail "3-seat fixture policy: expected fixture-seat-a to be excluded pre-walk and fixture-seat-b to review, got: $(cat "$FAKE_CODEX_LOG")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "3-seat fixture policy: fixture-seat-c should never have been reached (seat-b already succeeded), got: $(cat "$FAKE_CLAUDE_LOG")"
-never_reviewed_by "3-seat fixture policy" gpt-9-fixture-producer
+never_reviewed_by "3-seat fixture policy" gpt-9-gamma
 grep -q "capacity-substitute" "$FAKE_CODEX_PROMPT_LOG" || fail "3-seat fixture policy: reviewer prompt did not carry the re-check paragraph: $(cat "$FAKE_CODEX_PROMPT_LOG")"
 grep -q "reviewer did not list re-check items" "$TMP_ROOT/answer.md.recheck.md" || fail "3-seat fixture policy: a missing re-check section did not fall back to the whole-review item: $(cat "$TMP_ROOT/answer.md.recheck.md" 2>/dev/null)"
 [[ "$(grep -c '<<<BD-CALL>>>' "$FAKE_BD_LOG")" == 1 ]] || fail "3-seat fixture policy: expected exactly one bd create call, got: $(cat "$FAKE_BD_LOG")"
+# Deliberate family collision: another version of fixture-seat-b's line is
+# never reviewed by fixture-seat-b, and the receipt says why.
+collision="$(ic --json route dispatch --policy="$FIXTURE_POLICY" --role=plan-review --producer-identity=gpt-9.1-beta)" \
+  || fail "family-collision fixture: ic route dispatch failed"
+jq -e '[.excluded[] | select(.profile_ref == "fixture-seat-b" and .reason == "producer_family_conflict")] | length == 1' <<< "$collision" >/dev/null \
+  || fail "family-collision fixture: fixture-seat-b must be excluded as producer_family_conflict: $collision"
+jq -e '.profile.model_identity != "gpt-9-beta"' <<< "$collision" >/dev/null \
+  || fail "family-collision fixture: gpt-9-beta reviewed its own line: $collision"
 receipt="$(cd "$TMP_ROOT/work" && ic route list --json 2>/dev/null | jq -c --arg dir "$TMP_ROOT/work" '
   [.[] | select(.project_dir == $dir)] | sort_by(.id) |
   [.[] | (.context_json | fromjson) | select(.state == "completed" or .state == "failed")] | .[-1] // empty')"

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Move all eight Astra seats to GPT-6.3 Astra (Codex >= 0.177.1) at unchanged
+  efforts, each with a GPT-6.2 sibling as its first fallback (mk-5qvgh).
+- **Install order:** install intercore with mk-5qvgh on every host before this
+  release. Without its GPT-6.3 effort ladder, floored 6.3 seats are excluded as
+  unsupported_adapter; without `producer_family_conflict`, a GPT-6.2 Astra seat can
+  review GPT-6.3 Astra work. `tests/routing/roster-family-parity-test.sh` fails on
+  an older `ic`.
+- The native-readiness assignment and the lean-startup pilot stay on GPT-6.2 Astra,
+  as does experiment mk-d0h1j.1's producer pin, pending mk's ruling.
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.

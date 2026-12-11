@@ -35,6 +35,20 @@ rows:
     effort: high
     reasoning_mode: reasoning
     slug: gpt-6.2-sol-high
+  # mk-5qvgh: UNVERIFIED slugs. The pinned AgMoDB snapshot (2026-12-11) has no
+  # GPT-6.3 Astra row; these verify once a snapshot that lists it is pinned.
+  - model: gpt-6.3-astra
+    effort: medium
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-medium
+  - model: gpt-6.3-astra
+    effort: high
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-high
+  - model: gpt-6.3-astra
+    effort: xhigh
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-xhigh
   - model: gpt-6.2-astra
     effort: medium
     reasoning_mode: reasoning
