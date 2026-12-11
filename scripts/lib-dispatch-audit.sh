@@ -338,8 +338,8 @@ _ic_stderr_reason() {
 # Best-effort by contract: callers ignore failure. Two steps so a caller can
 # make the exit status final before the record is built: the record is built
 # first, outside any lock, and only the short lock+append runs with INT and TERM
-# ignored. Appends need flock (large records exceed PIPE_BUF, so unlocked
-# appends can interleave); without flock no receipt is written.
+# ignored. Ordinary appends can also take the same flock(2) lock through
+# Python on hosts without flock(1). Never append without a lock.
 
 # Prints the receipt JSON line for the given exit status.
 _build_dispatch_run_receipt() {
@@ -438,15 +438,26 @@ _augment_dispatch_receipt() {
 # Appends one prebuilt line. INT and TERM are ignored only here.
 _append_dispatch_run_receipt() {
   local line="$1" file dir
-  command -v flock >/dev/null 2>&1 || return 1
   file="${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/clavain/dispatch-receipts.jsonl}"
   dir="$(dirname "$file")"
   [[ -d "$dir" ]] || (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
   (
     umask 077
     trap '' INT TERM
+    if ! command -v flock >/dev/null 2>&1; then
+      # Strict receipts and their admission protocols still require flock(1).
+      [[ -z "${EXPERIMENT_ENTRY:-}" && "${HELD_MODE:-}" != true && "${HELD_CLAIMED:-}" != true ]] || exit 1
+      command -v python3 >/dev/null 2>&1 || exit 1
+      set -o pipefail
+      printf '%s\n' "$line" | python3 -I "$(dirname "${BASH_SOURCE[0]}")/receipt_append.py" "$file"
+      exit $?
+    fi
     exec 9>>"${file}.lock" || exit 1
     flock -w 10 9 || exit 1
+    # A previous failed append may have left an incomplete line. Require repair.
+    if [[ -s "$file" ]]; then
+      (set -o pipefail; tail -c 1 "$file" | cmp -s - <(printf '\n')) || exit 1
+    fi
     if [[ -n "${EXPERIMENT_ENTRY:-}" ]] && [[ "$(jq -r .outcome <<< "$line")" == started ]]; then
       _experiment_expiry_check || exit 2
       line="$(jq -c --arg checked "$EXPERIMENT_CHECKED_AT" '.expiry_checked_at=$checked' <<< "$line")" || exit 1
