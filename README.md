@@ -8,6 +8,10 @@ After installing, open your project in Claude Code and run
 `/clavain:sprint "add CSV export"`. Clavain helps clarify the request, writes a
 plan, builds and tests the feature, and gathers review findings for you to inspect.
 
+To check a project from a terminal or an agent, run the
+[workflow diagnostic](docs/workflow-doctor.md). It shows which checkout,
+policy and recording prerequisites each host sees before you dispatch work.
+
 ## What you get
 
 Clavain includes 28 skills, 6 agents, and 66 commands.

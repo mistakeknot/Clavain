@@ -4,6 +4,12 @@ Clavain is designed first as a Claude Code plugin, but it can also run in Codex 
 
 This guide gives a Codex-native setup path similar to superpowers and compound.
 
+## Compare CLI and desktop
+
+Run the [workflow diagnostic](workflow-doctor.md) from the same project
+in each client. Compare the checkout and policy before continuing a run.
+The diagnostic needs no plugin installation or account.
+
 ## Quick Install
 
 Tell Codex:
