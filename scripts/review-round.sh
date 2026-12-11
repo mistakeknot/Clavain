@@ -130,7 +130,8 @@ if [ "$MODE" = confirm ]; then
   [ -n "$PRIOR" ] && [ -f "$PRIOR" ] || die "--mode confirm needs --prior-findings FILE"
   [ -n "$PRIOR_HEAD" ] || die "--mode confirm needs --prior-head SHA"
 fi
-REPO=$(realpath "$REPO"); OUT=$(realpath -m "$OUT")
+# realpath -m (missing path allowed) is GNU-only; Python's realpath is non-strict on every platform.
+REPO=$(realpath "$REPO"); OUT=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$OUT")
 [ -z "$PROMPT" ] || PROMPT=$(realpath "$PROMPT"); [ -z "$PRIOR" ] || PRIOR=$(realpath "$PRIOR")
 if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then die "--out-dir $OUT is not empty; use a new directory per round"; fi
 mkdir -p "$OUT"
