@@ -159,7 +159,7 @@ def observation_bounds(account, family, now):
         resets.append(family_data.get('resetAt'))
     resets = [t for t in resets if t is not None]
     if (not times or not all(type(t) is int and 0 <= now - t <= STALE_MS for t in times)
-            or not all(type(t) is int for t in resets)):
+            or not all(type(t) is int and 0 < t <= 253402300799999 for t in resets)):
         return None, None
     return min(times), min(resets, default=None)
 
@@ -314,7 +314,7 @@ def main():
     args = parser.parse_args()
     path = args.capacity_file
     if path is None and not args.stdin and not args.export_capacity:
-        path = os.environ.get('CLAVAIN_CAPACITY_FILE')
+        path = os.environ.get('CLAVAIN_CAPACITY_FILE') or None
     if args.preview and (path is None or args.stdin or args.role or args.export_capacity):
         parser.error('--preview requires a capacity file and reads a route on stdin')
     if (path is not None and (args.stdin or args.role or args.export_capacity)

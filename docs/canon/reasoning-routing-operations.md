@@ -427,7 +427,7 @@ frontier eligibility and independent reviewer requirements.
 
 Use a local file to compare capacity across backends without running BB. This
 is optional. The normal broker probe and its exclusions are unchanged when
-`CLAVAIN_CAPACITY_FILE` is unset. A file supplies ordering hints only. It
+`CLAVAIN_CAPACITY_FILE` is unset or empty. A file supplies ordering hints only. It
 cannot add or exclude candidates, reserve capacity, choose an account, or
 satisfy an approval. The provider still decides whether it can admit work.
 
@@ -466,6 +466,7 @@ puts the first fallback first. It launches no model. Protected roles return
   Keep account names, personal data and credentials out of this file. Dispatch
   can retain the observations in its routing evidence.
 - Write a regular file of at most 64 KiB and 128 offers. Replace it atomically.
+  The reader rejects symbolic links to the file.
   Unknown fields, duplicate keys, duplicate offers and invalid types invalidate
   the document. An unavailable or invalid selected file leaves policy order
   unchanged and never triggers a replacement BB probe.
@@ -479,7 +480,8 @@ or without reliable observation times as unknown. It cannot carry over broker
 exclusions. Continue using the default probe where those exclusions are needed.
 
 To opt in, set `CLAVAIN_CAPACITY_FILE` to an absolute path in the environment
-of a single dispatch. Unset it to restore the default source.
+of a single dispatch. Relative paths resolve from the dispatch working
+directory. Unset the variable to restore the default source.
 `CLAVAIN_POOL_HEADROOM=0` still disables the dispatch probe completely.
 
 ### Recording an observed capacity failure

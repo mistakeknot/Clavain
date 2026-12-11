@@ -115,12 +115,14 @@ print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: 
     return run
 
 
-@pytest.mark.parametrize('mode', ['fresh', 'invalid', 'unranked', 'disabled'])
+@pytest.mark.parametrize('mode', ['fresh', 'invalid', 'malformed', 'unranked', 'disabled'])
 def test_portable_capacity_execution(dispatch, tmp_path, mode):
     import time
     stamp = int(time.time() * 1000)
     path = tmp_path / 'offers.json'
-    if mode != 'invalid':
+    if mode == 'malformed':
+        path.write_text('{')
+    elif mode != 'invalid':
         path.write_text(json.dumps({'version': 1, 'offers': [
             {'backend': 'codex', 'score': None if mode == 'unranked' else .1, 'observed_at': stamp},
             {'backend': 'claude', 'score': .8, 'observed_at': stamp}]}))

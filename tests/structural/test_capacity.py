@@ -11,6 +11,18 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/pool-headroom.sh'
 PRIVATE = 'private-fixture-marker'
 
 
+@pytest.fixture(autouse=True)
+def forbid_broker(tmp_path, monkeypatch):
+    marker = tmp_path / 'unexpected-call'
+    broker = tmp_path / 'bb'
+    broker.write_text('#!/bin/sh\ntouch "$MARKER"\nexit 1\n')
+    broker.chmod(0o700)
+    monkeypatch.setenv('BB_CLI', str(broker))
+    monkeypatch.setenv('MARKER', str(marker))
+    yield
+    assert not marker.exists()
+
+
 def run(*args, data=None, **env):
     proc = subprocess.run(['bash', str(SCRIPT), *map(str, args)],
                           input=json.dumps(data), text=True, capture_output=True,
@@ -101,6 +113,17 @@ def test_unranked_observations(tmp_path, stamp, update):
 
 def test_expiry_between_probe_and_advice(tmp_path, stamp):
     import capacity
+    decision = route('edge', 'desk')
+    for i, candidate in enumerate([decision, *decision['fallback_chain']]):
+        candidate['profile_ref'] = str(i)
+        candidate['profile'].pop('note')
+    doc = json.loads(write(tmp_path, offer('edge', .1, stamp), offer('desk', .9, stamp)).read_text())
+    snapshot = capacity.evaluate(doc, stamp + 1800000)
+    assert snapshot['status'] == 'known'
+    snapshot['document']['offers'][1]['observed_at'] = stamp - 1800001
+    result = run('--role', 'routine-execution', '--stdin', data=dict(route=decision, snapshot=snapshot))
+    assert not result['exclude'] and result['headroom_reorder'] is None
+    assert [c['profile_ref'] for c in result['candidates']] == ['0', '1']
     for boundary, extra in [(stamp + 1800001, {}), (stamp + 5000, dict(reset_at=stamp + 5000))]:
         doc = json.loads(write(tmp_path, offer('desk', .5, stamp, **extra)).read_text())
         current = capacity.evaluate(doc, stamp)
@@ -122,7 +145,38 @@ def test_bb_export_and_preview(tmp_path, stamp):
     codex = next(o for o in export['offers'] if o['backend'] == 'codex')
     assert codex == offer('codex', pytest.approx(.2), stamp - 250, reset_at=stamp + 300000)
     path = write(tmp_path, *export['offers'])
-    assert preview(path, route('codex', 'claude'))['order'] == [1, 0]
+    decision = route('codex', 'claude')
+    for i, candidate in enumerate([decision, *decision['fallback_chain']]):
+        candidate['profile_ref'] = str(i)
+        candidate['profile'].pop('note')
+    # Only the original, internal BB snapshot carries account IDs.
+    original = subprocess.check_output(['bash', str(SCRIPT), '--stdin'], input=json.dumps(data).encode())
+    baseline = run('--role', 'routine-execution', '--stdin',
+                   data=dict(route=decision, snapshot=json.loads(original)))
+    assert preview(path, decision)['order'] == [int(c['profile_ref']) for c in baseline['candidates']] == [1, 0]
+
+
+def test_legacy_stdout_bytes_and_empty_env(tmp_path):
+    data = '{"accounts":[{"enabled":true,"provider":"codex","sevenDayUtilization":0.25}]}'
+    expected = (b'{"status": "known", "providers": {"codex": {"best_account": null, '
+                b'"remaining_5h": null, "remaining_7d": 0.75, "family_remaining_7d": null, '
+                b'"score": 0.75, "below_floor": false, "soonest_reset": null, "families": {}}}, '
+                b'"switch_threshold": 0.98, "snapshot_at": null}\n')
+    assert subprocess.check_output(['bash', str(SCRIPT), '--stdin'], input=data.encode()) == expected
+    broker = tmp_path / 'available'
+    broker.write_text(f"#!/bin/sh\necho '{data}'\n")
+    broker.chmod(0o700)
+    assert run(BB_CLI=str(broker), CLAVAIN_CAPACITY_FILE='')['status'] == 'known'
+    assert run('--capacity-file', '')['status'] == 'unknown'
+
+
+def test_bad_reset_is_local_to_the_offer(stamp):
+    account = dict(enabled=True, observedAt=stamp, sevenDayUtilization=.2)
+    rows = run('--export-capacity', '--stdin', data=dict(accounts=[
+        dict(account, provider='codex', sevenDayResetAt=-1),
+        dict(account, provider='claude')]))['offers']
+    assert next(o for o in rows if o['backend'] == 'codex')['score'] is None
+    assert next(o for o in rows if o['backend'] == 'claude')['score'] == .8
 
 
 def test_untrusted_forecast_never_excludes_or_invents_candidates(tmp_path, stamp):
