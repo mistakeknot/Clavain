@@ -1,0 +1,63 @@
+{
+  "schema": "commit-subject-v1",
+  "measured": "2026-12-11",
+  "script_sha256": "bd7138f81cd88b4e176ffd85981307d6fc7cd55b8dbd867a34e16e1f2c781023",
+  "measurements": [
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "terminal",
+      "version": "Python 3.14.5",
+      "operation": "draft and verify",
+      "status": "passed",
+      "probe": "Network denied, BB absent from PATH, one local Qwen3-1.7B-Base generator with MLX, four gates retained"
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "app-server command/exec",
+      "status": "passed",
+      "probe": "Read-only verification matched the terminal receipt. A changed pin failed."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex Desktop",
+      "version": "0.177.1",
+      "operation": "app-server command/exec",
+      "status": "passed",
+      "probe": "Read-only verification matched the terminal receipt. A changed pin failed."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "terminal",
+      "version": "Python 3.12.16",
+      "operation": "verify copy",
+      "status": "passed",
+      "probe": "Offline second clone, normal verification refused, relocated verification preserved run, source, HEAD and gates"
+    },
+    {
+      "system": "macOS",
+      "surface": "Codex CLI",
+      "operation": "interactive agent handoff",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex CLI",
+      "operation": "app-server command/exec",
+      "status": "unknown"
+    },
+    {
+      "system": "macOS",
+      "surface": "Codex Desktop",
+      "operation": "interactive agent handoff",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex Desktop",
+      "operation": "app-server command/exec",
+      "status": "unknown"
+    }
+  ]
+}
