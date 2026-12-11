@@ -51,3 +51,16 @@ stub_network() {
     wget() { return 1; }
     export -f curl wget
 }
+
+# stat with a GNU format (%a, %d:%i, %Y) on GNU or BSD (macOS) stat.
+stat_fmt() {
+  local fmt="$1" f="$2"
+  if stat -c %a / >/dev/null 2>&1; then stat -c "$fmt" -- "$f"; return; fi
+  case "$fmt" in
+    %a) stat -f %Lp -- "$f" ;;
+    %d:%i) stat -f %d:%i -- "$f" ;;
+    %Y) stat -f %m -- "$f" ;;
+    *) echo "stat_fmt: unsupported format $fmt" >&2; return 2 ;;
+  esac
+}
+

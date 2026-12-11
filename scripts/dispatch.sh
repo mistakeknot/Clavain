@@ -313,6 +313,18 @@ _hold_entry() {
   fi
 }
 
+# stat with a GNU format (%a, %d:%i, %Y) on GNU or BSD (macOS) stat.
+_stat_fmt() {
+  local fmt="$1" f="$2"
+  if stat -c %a / >/dev/null 2>&1; then stat -c "$fmt" -- "$f"; return; fi
+  case "$fmt" in
+    %a) stat -f %Lp -- "$f" ;;
+    %d:%i) stat -f %d:%i -- "$f" ;;
+    %Y) stat -f %m -- "$f" ;;
+    *) echo "_stat_fmt: unsupported format $fmt" >&2; return 2 ;;
+  esac
+}
+
 _hold_prompt_fingerprint() {
   FINAL_PROMPT_SHA256="$(printf '%s' "$PROMPT" | _hold_hash)"
   FINAL_PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')"
@@ -334,7 +346,7 @@ _hold_spec() {
   local bwrap=false allowed="" denied="" arg previous="" normalized
   _kimi_bwrap_usable && bwrap=true
   HELD_WORKDIR="$(realpath -e -- "${WORKDIR:-$PWD}")" || _hold_refuse 'working directory missing'
-  HELD_WORKDIR_ID="$(cd -P -- "$HELD_WORKDIR" && stat -c %d:%i .)" || _hold_refuse 'working directory unreadable'
+  HELD_WORKDIR_ID="$(cd -P -- "$HELD_WORKDIR" && _stat_fmt %d:%i .)" || _hold_refuse 'working directory unreadable'
   local head dirty
   if head="$(git -C "$HELD_WORKDIR" rev-parse HEAD 2>/dev/null)"; then
     dirty="$(git -C "$HELD_WORKDIR" status --porcelain 2>/dev/null)"
@@ -426,7 +438,7 @@ _finalize_hold() {
   parent="$(dirname -- "$target")"
   [[ -d "$parent" && ! -L "$parent" ]] || { echo 'hold publication parent missing or symlinked' >&2; exit 4; }
   local mode
-  mode="$(stat -c %a "$parent")"
+  mode="$(_stat_fmt %a "$parent")"
   (( (8#$mode & 0022) == 0 )) || { echo 'hold publication parent is writable by others' >&2; exit 4; }
   local p
   for p in "$target" "$target.manifest.json" "$target.state"; do
@@ -566,7 +578,7 @@ _hold_launch() {
   if [[ -n "$SUBMIT_HELD" ]]; then
     (
       cd -P -- "$HELD_WORKDIR" || { _hold_complete_state completed:refused; exit 2; }
-      [[ "$(stat -c %d:%i .)" == "$HELD_WORKDIR_ID" ]] || {
+      [[ "$(_stat_fmt %d:%i .)" == "$HELD_WORKDIR_ID" ]] || {
         _hold_complete_state completed:refused
         exit 2
       }
@@ -2396,7 +2408,7 @@ _experiment_entry() {
       esac
     done
   fi
-  [[ "$(stat -c %a "$CLAVAIN_DECISION_CONTEXT")" == 600 ]] || _experiment_refuse 'experiment snapshot must be 0600'
+  [[ "$(_stat_fmt %a "$CLAVAIN_DECISION_CONTEXT")" == 600 ]] || _experiment_refuse 'experiment snapshot must be 0600'
   jq -e --arg bead "$CLAVAIN_BEAD_ID" '.scope==$bead and (.reasons|type=="array") and
     ([.reasons[] | select(. != "difficult-verification")]|length==0)' "$CLAVAIN_DECISION_CONTEXT" >/dev/null ||
     _experiment_refuse 'experiment context scope or reasons mismatch'

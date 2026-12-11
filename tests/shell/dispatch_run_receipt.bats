@@ -194,8 +194,8 @@ FAKE
     umask 022
     run governed
     [ "$status" -eq 0 ]
-    [ "$(stat -c %a "$T/state")" = 700 ]
-    [ "$(stat -c %a "$T/state/receipts.jsonl")" = 600 ]
+    [ "$(stat_fmt %a "$T/state")" = 700 ]
+    [ "$(stat_fmt %a "$T/state/receipts.jsonl")" = 600 ]
 }
 
 @test "concurrent appends with very large records stay one valid JSON object per line" {

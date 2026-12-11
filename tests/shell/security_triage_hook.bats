@@ -166,7 +166,7 @@ PY
 
 @test "the event directory and files are private" {
   run env CLAVAIN_SELECTOR_SCRIPT="$STUB" CLAVAIN_SELECTOR_SECURITY_TRIAGE=shadow "$HOOK" <<< "{}"
-  [ "$(stat -c %a "$EVENTS")" = "700" ]
+  [ "$(stat -c %a "$EVENTS" 2>/dev/null || stat -f %Lp "$EVENTS")" = "700" ]
 }
 
 @test "a planted slot symlink is never followed or truncated" {

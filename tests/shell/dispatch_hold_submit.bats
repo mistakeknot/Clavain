@@ -17,7 +17,7 @@ setup() {
 if [[ "${1:-}" == --help ]]; then echo --tools; exit; fi
 printf 'launch\n' >> "$T/count"
 cat > "$T/received"
-stat -c %d:%i . > "$T/cwd"
+stat_fmt %d:%i . > "$T/cwd"
 jq -cn --arg body "${FAKE_BODY:-done}" '{type:"result",subtype:"success",is_error:false,result:$body}' 
 FAKE
     printf '#!/bin/bash\nexit 99\n' > "$T/bin/codex"
@@ -43,8 +43,8 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     CLAVAIN_CONTEXT_GATEWAY_BIN="$T/missing" run hold
     [ "$status" = 0 ]
     [ ! -e "$T/count" ]
-    [ "$(stat -c %a "$T/holds/p")" = 600 ]
-    [ "$(stat -c %a "$T/holds/p.manifest.json")" = 600 ]
+    [ "$(stat_fmt %a "$T/holds/p")" = 600 ]
+    [ "$(stat_fmt %a "$T/holds/p.manifest.json")" = 600 ]
     [ "$(jq -r .state "$T/holds/p.state")" = held ]
     [[ "$output" != *payload* ]]
     jq -e '.outcome=="held" and .context_gateway_invoked==false' "$T/receipts"
@@ -79,7 +79,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     ln -s "$T/repo" "$T/link"
     run submit --no-tools -C "$T/link"
     [ "$status" = 0 ]
-    [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+    [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
 }
 @test "3 symlink retarget preserves canonical cwd and replacement refuses after claim" {
     ln -s "$T/repo" "$T/link"; mkdir "$T/other"
@@ -87,7 +87,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     printf 'ln -sfn "$T/other" "$T/link"\n' > "$T/hook"
     CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit -C "$T/link"
     [ "$status" = 0 ]
-    [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+    [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
 }
 @test "4 decision context and identity drift refused" {
     printf '{"a":1}' > "$T/context"
@@ -225,7 +225,7 @@ if [[ "$1" == --version ]]; then echo probe >> "$T/probes"; echo 'codex-cli 0.1.
 if [[ "$1" == sandbox ]]; then exit 0; fi
 printf 'launch\n' >> "$T/count"
 printf '%s\0' "$@" > "$T/argv"
-stat -c %d:%i . > "$T/cwd"
+stat_fmt %d:%i . > "$T/cwd"
 args=("$@"); out=''
 for ((i=0;i<$#;i++)); do
 
@@ -239,7 +239,7 @@ FAKE
     cat > "$T/bin/kimi" <<'FAKE'
 #!/bin/bash
 printf 'launch\n' >> "$T/count"
-stat -c %d:%i . > "$T/cwd"
+stat_fmt %d:%i . > "$T/cwd"
 for a in "$@"; do [[ "$a" != --prompt=* ]] || printf '%s' "${a#--prompt=}" > "$T/received"; done
 echo done
 FAKE
@@ -261,7 +261,7 @@ FAKE
             [ "$(tr '\0' '\n' < "$T/argv" | grep -c '^model_reasoning_effort=')" = 1 ]
             tr '\0' '\n' < "$T/argv" | grep -q '^model_reasoning_effort=high$'
         fi
-        [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+        [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"
     done
 }
@@ -437,7 +437,7 @@ FAKE
         printf 'ln -sfn "$T/other" "$T/link"\n' > "$T/hook"
         CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit --to "$engine" -C "$T/link"
         [ "$status" = 0 ]
-        [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+        [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"
         hold --to "$engine" >/dev/null; rm "$T/count"
         printf 'mv "$T/repo" "$T/old"; mkdir "$T/repo"\n' > "$T/hook"
@@ -461,7 +461,7 @@ FAKE
     cd "$T/repo"
     run without_cd --submit-held "$T/holds/p" --held-manifest-sha256 "$digest"
     [ "$status" = 0 ]
-    [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+    [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
 }
 @test "6 metadata-only edit with original digest refused" {
     hold >/dev/null

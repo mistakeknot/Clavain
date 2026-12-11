@@ -419,12 +419,12 @@ diff_build() {
     diff_build
     [ "$status" -eq 0 ]
     first_path="$output"
-    first_mtime="$(stat -c %Y "$first_path")"
+    first_mtime="$(stat -c %Y "$first_path" 2>/dev/null || stat -f %m "$first_path")"
 
     diff_build
     [ "$status" -eq 0 ]
     [ "$output" = "$first_path" ]
-    [ "$(stat -c %Y "$first_path")" = "$first_mtime" ]
+    [ "$(stat -c %Y "$first_path" 2>/dev/null || stat -f %m "$first_path")" = "$first_mtime" ]
 
     # A corrupted existing bundle at the same content-addressed path must
     # fail rebuild, never be silently overwritten (that would erase evidence
