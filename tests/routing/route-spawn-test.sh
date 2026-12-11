@@ -558,11 +558,17 @@ expect 0 "$SONNET" "--seat-out over an existing file"
 jq -e '.model == "claude-sonnet-5-5"' "$TMP_ROOT/seat-pre.json" >/dev/null || fail "--seat-out replaces an existing file on success"
 # The seat is replaced before the tuple is printed; a failed print exits
 # non-zero and leaves the (accurate) new seat in place.
-echo OLD > "$TMP_ROOT/seat-keep.json"
-RC=0; bash "$SCRIPT" --role coordinator-seat --project clavain --seat-out "$TMP_ROOT/seat-keep.json" >/dev/full 2>"$TMP_ROOT/stderr" || RC=$?
-[[ "$RC" == 3 ]] || fail "a failed stdout write must exit 3, got $RC"
-jq -e '.model == "claude-sonnet-5-5"' "$TMP_ROOT/seat-keep.json" >/dev/null || fail "the seat is in place before the tuple is printed"
-! compgen -G "$TMP_ROOT/.route-spawn-*" >/dev/null || fail "a failed stdout write must not leave temp files"
+# /dev/full (every write fails with ENOSPC) is Linux-only. A closed stdout is
+# no substitute: the child's next open() reuses fd 1 and the print succeeds.
+if [[ -w /dev/full ]]; then
+  echo OLD > "$TMP_ROOT/seat-keep.json"
+  RC=0; bash "$SCRIPT" --role coordinator-seat --project clavain --seat-out "$TMP_ROOT/seat-keep.json" >/dev/full 2>"$TMP_ROOT/stderr" || RC=$?
+  [[ "$RC" == 3 ]] || fail "a failed stdout write must exit 3, got $RC"
+  jq -e '.model == "claude-sonnet-5-5"' "$TMP_ROOT/seat-keep.json" >/dev/null || fail "the seat is in place before the tuple is printed"
+  ! compgen -G "$TMP_ROOT/.route-spawn-*" >/dev/null || fail "a failed stdout write must not leave temp files"
+else
+  echo "SKIP: failed stdout write (needs /dev/full)"
+fi
 # A failed os.replace onto the seat path exits 3 with empty stdout, before
 # the tuple is printed. sitecustomize makes that one rename raise.
 mkdir -p "$TMP_ROOT/failreplace" "$TMP_ROOT/seatdir"
@@ -574,6 +580,16 @@ def replace(src, dst, *args, **kwargs):
         raise PermissionError(13, "injected rename failure", str(dst))
     return _replace(src, dst, *args, **kwargs)
 os.replace = replace
+# Run the sitecustomize this one shadows: some Pythons (Homebrew's) put their
+# site-packages, and so PyYAML, on sys.path from there.
+import sys
+_here = os.path.dirname(os.path.abspath(__file__))
+for _d in sys.path:
+    _p = os.path.join(_d or ".", "sitecustomize.py")
+    if os.path.dirname(os.path.abspath(_p)) != _here and os.path.isfile(_p):
+        with open(_p) as _f:
+            exec(compile(_f.read(), _p, "exec"), {"__file__": _p, "__name__": "sitecustomize"})
+        break
 SITE
 for pre in none file; do
   seat="$TMP_ROOT/seatdir/seat-$pre.json"
