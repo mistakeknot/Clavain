@@ -710,10 +710,16 @@ SUBPROCESS_ENV_NAMES = {'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'PYTEST_CURR
 TERMINAL_GEOMETRY_NAMES = {'COLUMNS', 'LINES'}
 
 
+# macOS's CoreFoundation adds this text-encoding triple to every process it
+# starts; no parent can remove it, and it names an encoding, never a secret.
+PLATFORM_INJECTED_NAMES = frozenset({'__CF_USER_TEXT_ENCODING'}) if sys.platform == 'darwin' else frozenset()
+
+
 def unlisted_env_names(seen):
     """Names in `seen` ({name: value_is_digits}) that are neither allow-listed nor harmless geometry."""
     return sorted(name for name, digits in seen.items()
-                  if name not in SUBPROCESS_ENV_NAMES and not (name in TERMINAL_GEOMETRY_NAMES and digits))
+                  if name not in SUBPROCESS_ENV_NAMES and name not in PLATFORM_INJECTED_NAMES
+                  and not (name in TERMINAL_GEOMETRY_NAMES and digits))
 
 
 def test_unlisted_env_names_accepts_only_the_named_runner_variables():
@@ -721,6 +727,8 @@ def test_unlisted_env_names_accepts_only_the_named_runner_variables():
     assert unlisted_env_names({'PATH': False, 'FAKE_SECRET_TOKEN': False}) == ['FAKE_SECRET_TOKEN']
     assert unlisted_env_names({'COLUMNS': False}) == ['COLUMNS']  # a non-numeric value is not geometry
     assert unlisted_env_names({'COLUMNS_X': True, 'LINES': True}) == ['COLUMNS_X']  # exact names, no substring match
+    expected = [] if sys.platform == 'darwin' else ['__CF_USER_TEXT_ENCODING']
+    assert unlisted_env_names({'__CF_USER_TEXT_ENCODING': False}) == expected  # darwin-only exemption
 
 
 def test_tests_and_their_subprocesses_run_with_the_minimal_environment(tmp_path, monkeypatch):

@@ -623,3 +623,36 @@ sys.stdout.buffer.write((root/'replay.jsonl').read_bytes())
     assert (tmp_path/'events').read_bytes()==stream
     assert (tmp_path/'invocations').read_text()=='spawn\n'
     assert 'Tokens: 17 in / 5 out\n' in (tmp_path/'out.summary').read_text()
+
+
+def test_review_events_ledger_is_written_without_gnu_awk(tmp_path):
+    # BSD awk (stock macOS) takes dispatch's no-gawk path. The provider event
+    # stream must still reach the review events ledger, as on the gawk path.
+    stream=b'{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}\n'
+    (tmp_path/'replay.jsonl').write_bytes(stream)
+    work=tmp_path/'work'
+    subprocess.run(['git','init','-q',str(work)], check=True)
+    cli=tmp_path/'codex'
+    cli.write_text('''#!/usr/bin/env python3
+import os,sys
+from pathlib import Path
+root=Path(os.environ['REPLAY_ROOT'])
+Path(sys.argv[sys.argv.index('-o')+1]).write_text('VERDICT: CLEAN')
+sys.stdout.buffer.write((root/'replay.jsonl').read_bytes())
+''')
+    cli.chmod(0o755)
+    real_awk=shutil.which('awk')
+    awk=tmp_path/'awk'
+    awk.write_text('#!/bin/sh\n'
+                   'if [ "$1" = --version ]; then echo "awk version 20200816"; exit 0; fi\n'
+                   f'exec {real_awk} "$@"\n')
+    awk.chmod(0o755)
+    env=dict(os.environ, PATH=str(tmp_path)+':'+os.environ['PATH'],
+             REPLAY_ROOT=str(tmp_path), CLAVAIN_CONTEXT_GATEWAY_MODE='off',
+             CLAVAIN_BB_DIRECT_POOL='0', CLAVAIN_REQUIRE_USAGE='0',
+             CLAVAIN_REVIEW_EVENTS=str(tmp_path/'events'))
+    result=subprocess.run(['bash',str(ROOT/'scripts/dispatch.sh'),'-C',str(work),
+                           '-o',str(tmp_path/'out'),'fixture'],
+                          env=env, capture_output=True, text=True, timeout=15)
+    assert 'gawk not found' in result.stderr, result.stderr
+    assert (tmp_path/'events').read_bytes()==stream

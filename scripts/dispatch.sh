@@ -6576,6 +6576,13 @@ else
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS"
     CODEX_EXIT="${PIPESTATUS[0]}"
+  elif [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+    # The review events ledger is written on the gawk path too; without this
+    # a host with only BSD awk silently left it empty.
+    [[ "$HELD_MODE" == true ]] || CMD+=(--json)
+    _experiment_launch_check
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS"
+    CODEX_EXIT="${PIPESTATUS[0]}"
   else
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
