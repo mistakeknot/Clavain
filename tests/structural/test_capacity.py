@@ -237,3 +237,28 @@ def test_duplicate_window_earliest_reset_wins(stamp):
                                     resetAt=stamp + 50)])
     exported = run('--export-capacity', '--stdin', data={'accounts': [entry]})
     assert exported['offers'][0]['score'] is None
+
+
+@pytest.mark.parametrize('seat,count,expected', [('edge.1', 2, False), ('edge-1', 1400, True)])
+def test_capacity_fallback_checks_literal_membership(tmp_path, seat, count, expected):
+    policy = tmp_path / 'policy.json'
+    tiers = {str(i): dict(model='edge-1' if i == 0 else f'other-local-runner-{i}') for i in range(count)}
+    policy.write_text(json.dumps(dict(dispatch=dict(tiers=tiers))))
+    context = tmp_path / 'context.json'
+    context.write_text('{}')
+    out = tmp_path / 'derived.json'
+    ic = tmp_path / 'ic'
+    ic.write_text("#!/bin/sh\necho '{}'\n")
+    ic.chmod(0o700)
+    result = subprocess.run(['bash', SCRIPT.with_name('capacity-fallback.sh'), '--seat', seat,
+                             '--policy', policy, '--context', context, '--evidence', context,
+                             '--role', 'routine-execution', '--out', out], capture_output=True,
+                            text=True, timeout=20,
+                            env=dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ['PATH']))
+    if expected:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(out.read_bytes())['available_models'] == [
+            row['model'] for row in tiers.values() if row['model'] != seat]
+    else:
+        assert result.returncode == 2 and 'not a model' in result.stderr
+        assert not out.exists()
