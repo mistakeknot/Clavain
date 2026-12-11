@@ -1,7 +1,7 @@
 # Draft a commit subject with one local model
 
 Run this small workflow from a clean Git checkout with a nonempty commit.
-You need Python 3.9 or newer, Git and a local program that accepts a prompt
+Use Git, Python (tested on 3.12 and 3.14) and a local program that accepts a prompt
 on standard input and writes its answer to standard output. You can verify
 the evidence with just Git and Python.
 
@@ -42,14 +42,19 @@ Use an absolute executable path. The generator receives only the changed
 paths in the prompt, sorted and deduplicated across parents. The command
 runs in a temporary directory with a fresh home and a minimal path.
 Filenames can be sensitive. The generator runs with your permissions.
-Enforce network and filesystem limits separately if you need them.
+Enforce network and filesystem limits separately if you need them. The
+generator has 120 seconds to return up to 64 KiB of UTF-8 text.
+Git uses the local repository configuration and ignores global and system
+settings. Use a trusted checkout.
 
 Keep the private draft and packet together. Save the returned `run_id`
 and `pin` separately in a trusted channel. The pin covers the packet bytes.
 The packet binds the project, source repository and worktree, commit, tree,
 prompt, generator executable, result and outstanding gates. An optional
 `--reported-model` label is hashed. A label or executable hash cannot prove
-which weights ran. The actual model remains unknown.
+which weights ran. The actual model remains unknown. Treat every file in
+the bundle as private. Anyone with the packet can test guesses for a path,
+label or project name against its digest. Never use secrets as labels.
 
 ## Verify from a second host
 

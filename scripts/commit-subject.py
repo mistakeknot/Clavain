@@ -17,6 +17,10 @@ MAX_BYTES = 65536
 FIXED = dict(schema='commit-subject-v1', trust='untrusted', actual_model='unknown', acceptance=False)
 
 
+class DraftError(ValueError):
+    """A fixed diagnostic that is safe to return to the caller."""
+
+
 def require(valid):
     if not valid:
         raise ValueError('invalid evidence or arguments')
@@ -39,9 +43,11 @@ def canonical(value):
 
 
 def git(*args):
+    env = dict(PATH=os.environ.get('PATH', os.defpath), GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1')
     return subprocess.check_output(['git', '--no-optional-locks', '--no-replace-objects',
                                     '-c', 'core.fsmonitor=false', *args],
-                                   stderr=subprocess.DEVNULL, timeout=20)
+                                   env=env, stderr=subprocess.DEVNULL, timeout=20)
 
 
 def location(flag):
@@ -51,7 +57,7 @@ def location(flag):
 def checkout(project):
     require(project.strip())
     if git('status', '--porcelain=v1', '-z', '--untracked-files=normal'):
-        raise ValueError('dirty-checkout')
+        raise DraftError('dirty-checkout')
     root, common, work = map(location, ('--show-toplevel', '--git-common-dir', '--git-dir'))
     head = git('rev-parse', '--verify', 'HEAD').strip().decode('ascii')
     paths = git('diff-tree', '--root', '-m', '-r', '--no-commit-id', '--no-renames',
@@ -60,7 +66,7 @@ def checkout(project):
     prompt = (b'Write one short imperative Git commit subject for the following changed paths.\n'
               + canonical(names) + b'\nSubject: ')
     if not names or len(prompt) > MAX_BYTES:
-        raise ValueError('unsupported-change')
+        raise DraftError('unsupported-change')
     source = dict(repository=digest(os.fsencode(common)),
                   worktree=digest(os.fsencode(root) + b'\0' + os.fsencode(work)))
     binding = dict(project_sha256=digest(project.encode()), head=head,
@@ -85,20 +91,28 @@ def generate(command, prompt):
     identity = hash_file(binary)
     with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile() as output:
         env = dict(HOME=home, PATH=os.defpath)
-        subprocess.run(command[1:], input=prompt, cwd=home, env=env, check=True, timeout=120,
-                       stdout=output, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run(command[1:], input=prompt, cwd=home, env=env, check=True, timeout=120,
+                           stdout=output, stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise DraftError('generator-timeout') from None
+        except subprocess.CalledProcessError:
+            raise DraftError('generator-exit') from None
         output.seek(0)
         result = output.read(MAX_BYTES + 1)
-    require(0 < len(result) <= MAX_BYTES and result.decode('utf-8').strip())
-    require(hash_file(binary) == identity)
+    if not (0 < len(result) <= MAX_BYTES and result.decode('utf-8').strip()):
+        raise DraftError('invalid-result')
+    if hash_file(binary) != identity:
+        raise DraftError('generator-changed')
     return identity, result
 
 
 def run(args):
     binding, source, prompt, roots = checkout(args.project)
     out = args.out.resolve()
-    require(not out.exists() and not args.out.is_symlink() and out.parent.is_dir())
-    require(all(root != out and root not in out.parents for root in roots))
+    if (out.exists() or args.out.is_symlink() or not out.parent.is_dir()
+            or any(root == out or root in out.parents for root in roots)):
+        raise DraftError('output-unavailable')
     pending = gates(args.gate)
     generator, result = generate(args.command, prompt)
     require(checkout(args.project)[:2] == (binding, source))
@@ -171,7 +185,7 @@ def main():
             result = run(args) if args.action == 'run' else verify(args)
     except (KeyError, TypeError, ValueError, OSError, RecursionError, subprocess.SubprocessError) as exc:
         reason = 'invalid-evidence' if args.action == 'verify' else 'operation-failed'
-        if str(exc) in ('dirty-checkout', 'unsupported-change'):
+        if isinstance(exc, DraftError):
             reason = str(exc)
         elif args.action == 'diagnose':
             reason = 'checkout-unavailable' if shutil.which('git') else 'missing-git'

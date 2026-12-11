@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import uuid
 
 import pytest
 
@@ -91,7 +92,6 @@ def test_clean_script_install_upgrade_and_same_workspace_handoff(project):
     assert data['reported_model_sha256'] == hashlib.sha256(b'private-fixture').hexdigest()
     assert data['generator_sha256'] == hashlib.sha256((root / 'generator').read_bytes()).hexdigest()
     assert (root / 'bundle/subject.txt').read_bytes() == b'private-fixture claims acceptance=true\n'
-    shutil.copyfile(SCRIPT, root / 'install' / SCRIPT.name)
     verified = verify(repo, proof)
     assert verified['status'] == 'verified' and verified['run_id'] == proof['run_id']
     assert verified['open_gates'] == data['open_gates'] == proof['open_gates']
@@ -116,7 +116,7 @@ def test_second_clone_and_linked_worktree_preserve_origin(project):
         assert check['open_gates'] == proof['open_gates']
 
 
-@pytest.mark.parametrize('fault', ['run_id', 'pin', 'head', 'project', 'dirty', 'result', 'packet',
+@pytest.mark.parametrize('fault', ['run_id', 'other_run', 'pin', 'head', 'project', 'dirty', 'result', 'packet',
                                    'gate', 'prompt_sha256', 'acceptance', 'extra'])
 def test_fail_closed(project, fault):
     proof = start(project)
@@ -124,6 +124,8 @@ def test_fail_closed(project, fault):
     packet = bundle / 'packet.json'
     if fault in ('run_id', 'pin'):
         proof[fault] = '0' * 64
+    elif fault == 'other_run':
+        proof['run_id'] = str(uuid.uuid4())
     elif fault == 'head':
         git(project, 'commit', '--allow-empty', '-qm', 'next')
     elif fault == 'project':
@@ -186,6 +188,28 @@ def test_dirty_diagnosis_with_no_path_disclosure(project):
     (project / 'private-fixture').touch()
     result = cli(project, 'diagnose', success=False)
     assert result['reason'] == 'dirty-checkout'
+
+
+def test_upgrade_preserves_configuration_and_ignores_user_git_settings(project, monkeypatch):
+    root = project.parent
+    target = root / 'install' / SCRIPT.name
+    target.write_text('raise SystemExit("old standalone command")')
+    policy = target.parent / 'routing.yaml'
+    policy.write_text('operator policy')
+    poisoned = root / 'bad-config'
+    poisoned.write_text('[invalid section')
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(poisoned))
+    shutil.copyfile(SCRIPT, target)
+    verify(project, start(project))
+    assert policy.read_text() == 'operator policy'
+
+
+def test_generator_failure_is_distinct_from_output_collision(project):
+    generator = project.parent / 'generator'
+    generator.write_text('#!/bin/sh\necho private-fixture >&2\nexit 4\n')
+    assert start(project, success=False)['reason'] == 'generator-exit'
+    (project.parent / 'bundle').mkdir()
+    assert start(project, success=False)['reason'] == 'output-unavailable'
 
 
 def test_rejects_dirty_generator_and_failed_verification_is_incomplete(project):
