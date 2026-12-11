@@ -10,7 +10,7 @@ plan, builds and tests the feature, and gathers review findings for you to inspe
 
 To check a project from a terminal or an agent, run the
 [workflow diagnostic](docs/workflow-doctor.md). It shows which checkout,
-policy and recording prerequisites each host sees before you dispatch work.
+policy and optional store header each host sees before you dispatch work.
 
 ## What you get
 

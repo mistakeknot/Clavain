@@ -22,7 +22,8 @@ start with the default `shell` label.
 2. Check `package_path_sha256` and `policy.sha256`. The script locates
    its package by its own path. It fingerprints `--policy FILE` first,
    then a nonempty `CLAVAIN_ROUTING_POLICY`, then the packaged
-   `config/routing.yaml`. An unreadable override stays unknown. Compare
+   `config/routing.yaml`. A missing, unreadable, empty, oversized or
+   symlinked policy stays unknown. Use a regular file up to 4 MiB. Compare
    the selected bytes against the policy for your run. Host installation,
    policy validity and actual selection during dispatch need separate
    verification.

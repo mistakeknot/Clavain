@@ -64,6 +64,9 @@ def test_policy_selection_never_silently_falls_back(tmp_path):
     report = inspect_project(tmp_path, '--policy', str(explicit), override=override)
     assert report['policy'] == dict(selection='explicit', sha256=None)
     assert report['evidence']['policy-bytes'] == 'unknown'
+    link = tmp_path / 'policy-link'
+    link.symlink_to(override)
+    assert inspect_project(tmp_path, '--policy', str(link))['policy']['sha256'] is None
 
 
 def test_unavailable_catalog_and_tools_do_not_grant_capabilities(tmp_path, monkeypatch):
@@ -76,6 +79,26 @@ def test_unavailable_catalog_and_tools_do_not_grant_capabilities(tmp_path, monke
     assert result['surface'] == dict(name='codex-cli', instructions='listed', selector='unknown')
     assert result['evidence']['flock'] == result['evidence']['ic'] == 'absent'
     assert result['binding'] is None and not result['acceptance']
+    (tmp_path / 'host-adapters.json').unlink()
+    for name in ('codex-cli', 'codex-desktop', 'claude', 'claude-code'):
+        assert doctor['describe_surface'](name) == dict(name=name, instructions='unknown',
+                                                       selector='unknown')
+
+
+def test_nonregular_input_releases_descriptor(tmp_path, monkeypatch):
+    doctor = runpy.run_path(str(SCRIPT))
+    opened = []
+    original = os.open
+
+    def capture(*args):
+        opened.append(original(*args))
+        return opened[-1]
+
+    monkeypatch.setattr(os, 'open', capture)
+    assert doctor['inspect_store'](tmp_path, 41)['status'] == 'unknown'
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
 
 
 def test_usage_error_never_echoes_operator_input(tmp_path):
@@ -102,6 +125,32 @@ def test_binding_distinguishes_same_commit_in_two_clones(tmp_path):
     child = tmp_path / 'one/sub'
     child.mkdir()
     assert inspect_project(child)['binding'] == left
+
+
+def test_linked_worktree_git_responses(tmp_path, monkeypatch):
+    """Replay rev-parse paths for two linked roots and a nested working directory."""
+    doctor = runpy.run_path(str(SCRIPT))
+    common = tmp_path / 'repo/.git'
+    for label in ('a', 'b'):
+        (common / 'worktrees' / label).mkdir(parents=True)
+        (tmp_path / label / 'sub').mkdir(parents=True)
+
+    def respond(args, **kwargs):
+        assert 'rev-parse' in args
+        label = Path.cwd().relative_to(tmp_path.resolve()).parts[0]
+        values = {'HEAD': 'a' * 40, '--git-common-dir': common,
+                  '--show-toplevel': tmp_path / label,
+                  '--git-dir': common / 'worktrees' / label}
+        return os.fsencode(values[args[-1]]) + b'\n'
+
+    monkeypatch.setattr(subprocess, 'check_output', respond)
+    monkeypatch.chdir(tmp_path / 'a')
+    a = doctor['binding']()
+    monkeypatch.chdir(tmp_path / 'b')
+    b = doctor['binding']()
+    assert a['repository'] == b['repository'] and a['worktree'] != b['worktree']
+    monkeypatch.chdir(tmp_path / 'b/sub')
+    assert doctor['binding']() == b
 
 
 @pytest.mark.parametrize('schema,status', [(39, 'mismatch'), (41, 'match')])

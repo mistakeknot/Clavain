@@ -29,13 +29,16 @@ def digest(data):
 def read_file(path, limit, *, header=False):
     """The operator supplies trusted stationary files. Never wait on a FIFO."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
+    try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError
-        data = stream.read(limit if header else limit + 1)
+        with os.fdopen(fd, 'rb', closefd=False, buffering=0) as stream:
+            data = stream.read(limit if header else limit + 1)
         if not data or len(data) > limit:
             raise ValueError
         return data
+    finally:
+        os.close(fd)
 
 
 def catalog(name, key=None):
@@ -63,7 +66,8 @@ def describe_surface(name):
             return 'unknown'
         return 'listed' if key in entries else 'unlisted'
 
-    return dict(name=name if known or name == 'shell' else 'other',
+    labels = ('shell', 'codex', 'codex-cli', 'codex-desktop', 'claude', 'claude-code')
+    return dict(name=name if known or name in labels else 'other',
                 instructions=membership(instructions, adapter),
                 selector=membership(selector, host))
 
