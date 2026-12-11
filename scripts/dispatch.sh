@@ -325,6 +325,22 @@ _stat_fmt() {
   esac
 }
 
+# realpath -e (every component must exist) is GNU-only; BSD realpath already
+# fails on a missing path, so it needs no flag.
+_realpath_existing() {
+  if realpath -e / >/dev/null 2>&1; then realpath -e -- "$1"; else realpath -- "$1"; fi
+}
+
+# Epoch seconds of a strict YYYY-MM-DDTHH:MM:SSZ stamp. BSD date -j rolls an
+# impossible date (Feb 30) over instead of failing, so the fallback must
+# print the stamp back unchanged to be accepted, as GNU date -d requires.
+_utc_stamp_epoch() {
+  local stamp="$1" fmt='%Y-%m-%dT%H:%M:%SZ' back
+  if date -u -d @0 +%s >/dev/null 2>&1; then date -u -d "$stamp" +%s; return; fi
+  back="$(date -j -u -f "$fmt" "$stamp" "+$fmt" 2>/dev/null)" && [[ "$back" == "$stamp" ]] || return 1
+  date -j -u -f "$fmt" "$stamp" +%s
+}
+
 _hold_prompt_fingerprint() {
   FINAL_PROMPT_SHA256="$(printf '%s' "$PROMPT" | _hold_hash)"
   FINAL_PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')"
@@ -345,7 +361,7 @@ _hold_decision() {
 _hold_spec() {
   local bwrap=false allowed="" denied="" arg previous="" normalized
   _kimi_bwrap_usable && bwrap=true
-  HELD_WORKDIR="$(realpath -e -- "${WORKDIR:-$PWD}")" || _hold_refuse 'working directory missing'
+  HELD_WORKDIR="$(_realpath_existing "${WORKDIR:-$PWD}")" || _hold_refuse 'working directory missing'
   HELD_WORKDIR_ID="$(cd -P -- "$HELD_WORKDIR" && _stat_fmt %d:%i .)" || _hold_refuse 'working directory unreadable'
   local head dirty
   if head="$(git -C "$HELD_WORKDIR" rev-parse HEAD 2>/dev/null)"; then
@@ -2386,7 +2402,7 @@ _experiment_entry() {
     _experiment_refuse 'unregistered experiment'
   EXPERIMENT_EXPIRES="$(jq -r .expires <<< "$EXPERIMENT_ENTRY")"
   [[ "$EXPERIMENT_EXPIRES" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || _experiment_refuse 'malformed experiment expires'
-  EXPERIMENT_EXPIRES_TS="$(date -u -d "$EXPERIMENT_EXPIRES" +%s)" || _experiment_refuse 'malformed experiment expires'
+  EXPERIMENT_EXPIRES_TS="$(_utc_stamp_epoch "$EXPERIMENT_EXPIRES")" || _experiment_refuse 'malformed experiment expires'
   _experiment_expiry_check || _experiment_refuse 'experiment expired before launch'
   [[ "$ROLE" == "$(jq -r .role <<< "$EXPERIMENT_ENTRY")" && "$CLAVAIN_BEAD_ID" == "$(jq -r .bead <<< "$EXPERIMENT_ENTRY")" ]] ||
     _experiment_refuse 'experiment role or bead mismatch'

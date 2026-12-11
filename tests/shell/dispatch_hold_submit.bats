@@ -483,7 +483,10 @@ FAKE
     golden="$(mktemp "$ROOT/scripts/.dispatch-golden.XXXXXX")"
     git -C "$ROOT" show "$baseline:scripts/dispatch.sh" > "$golden"
     # Dummy binaries capture actual transport input rather than shell displays.
-    sed -i '/printf.*launch/i printf "%s\\0" "$@" > "$T/argv"' "$T/bin/claude"
+    sed -i.orig '/printf.*launch/i\
+printf "%s\\0" "$@" > "$T/argv"
+' "$T/bin/claude"
+    rm -f "$T/bin/claude.orig"
     for engine in claude codex; do
       for source in normal nul; do
         printf '%s\n' '-payload' '' > "$T/prompt"

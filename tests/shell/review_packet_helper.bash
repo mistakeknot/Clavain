@@ -168,7 +168,8 @@ review_packet_fixture_diff_repo() {
     git -C "$DIFF_REPO" commit -qm base
     DIFF_BASE_SHA="$(git -C "$DIFF_REPO" rev-parse HEAD)"
 
-    sed -i '20s/.*/line 19 CHANGED/' "$DIFF_REPO/bigfile.txt"
+    sed -i.orig '20s/.*/line 19 CHANGED/' "$DIFF_REPO/bigfile.txt"
+    rm -f "$DIFF_REPO/bigfile.txt.orig"
     git -C "$DIFF_REPO" rm -q to_delete.txt
     git -C "$DIFF_REPO" mv rename_old.sh rename_new.sh
     chmod 755 "$DIFF_REPO/mode_file.sh"

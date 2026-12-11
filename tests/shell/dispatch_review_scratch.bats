@@ -523,10 +523,10 @@ mk_diverged_repo() {
     [ -z "${1:-}" ] || printf '%s\n' "$1" > "$R/.gitattributes"
     git -C "$R" add -A; git -C "$R" commit -qm root
     local root; root="$(git -C "$R" rev-parse HEAD)"
-    sed -i '1s/.*/one/' "$R/a"; git -C "$R" commit -qam base-side
+    sed -i.orig '1s/.*/one/' "$R/a"; rm -f "$R/a.orig"; git -C "$R" commit -qam base-side
     BASE="$(git -C "$R" rev-parse HEAD)"
     git -C "$R" checkout -q -b pr "$root"
-    sed -i '10s/.*/ten/' "$R/a"; git -C "$R" commit -qam head-side
+    sed -i.orig '10s/.*/ten/' "$R/a"; rm -f "$R/a.orig"; git -C "$R" commit -qam head-side
     HEAD_SHA="$(git -C "$R" rev-parse HEAD)"
     RECEIPT_FLAGS=(--repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE")
 }
