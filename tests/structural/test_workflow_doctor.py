@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import sqlite3
+import stat
 import subprocess
 import sys
 
@@ -99,6 +100,21 @@ def test_nonregular_input_releases_descriptor(tmp_path, monkeypatch):
     assert len(opened) == 1
     with pytest.raises(OSError):
         os.fstat(opened[0])
+
+
+def test_incomplete_policy_read_never_publishes_a_digest(tmp_path, monkeypatch):
+    doctor = runpy.run_path(str(SCRIPT))
+    policy = tmp_path / 'policy'
+    policy.write_bytes(b'partial')
+    original = os.fstat
+
+    def longer(fd):
+        info = list(original(fd))
+        info[stat.ST_SIZE] += 1
+        return os.stat_result(info)
+
+    monkeypatch.setattr(os, 'fstat', longer)
+    assert doctor['selected_policy'](policy)['sha256'] is None
 
 
 def test_usage_error_never_echoes_operator_input(tmp_path):
