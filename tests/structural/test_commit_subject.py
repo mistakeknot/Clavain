@@ -44,7 +44,12 @@ def test_compatibility_is_scoped_to_the_measured_program():
     assert ('Linux', 'terminal', 'verify copy', 'verified-copy') in passed
     assert ('macOS', 'Codex CLI', 'codex exec', 'verified') in passed
     assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
-    assert ('Linux', 'Codex Desktop', 'app-server command/exec') in unknown
+    # A copy and the original checkout are separate probes on each client.
+    for surface in ('Codex CLI', 'Codex Desktop'):
+        assert ('Linux', surface, 'app-server command/exec') in unknown
+    assert ('Linux', 'Codex Desktop', 'app-server command/exec (copy)') in unknown
+    assert ('Linux', 'Codex CLI', 'codex exec') in unknown
+    assert ('Linux', 'Codex Desktop', 'desktop chat') in unknown
 
 
 def git(root, *args):

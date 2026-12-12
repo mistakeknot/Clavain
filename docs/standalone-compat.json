@@ -55,7 +55,7 @@
       "operation": "verify copy",
       "result": "verified-copy",
       "status": "passed",
-      "probe": "Offline second clone, normal verification refused, relocated verification preserved run, source, HEAD and gates"
+      "probe": "Verified the macOS draft offline in a second clone. Implicit relocation failed. Explicit relocation preserved run, source, HEAD and gates."
     },
     {
       "system": "Linux arm64",
@@ -107,8 +107,32 @@
     },
     {
       "system": "Linux",
+      "surface": "Codex CLI",
+      "operation": "codex exec",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex CLI",
+      "operation": "app-server command/exec",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
       "surface": "Codex Desktop",
       "operation": "app-server command/exec",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex Desktop",
+      "operation": "app-server command/exec (copy)",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex Desktop",
+      "operation": "desktop chat",
       "status": "unknown"
     }
   ]
