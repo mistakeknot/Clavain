@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import time
 
@@ -177,6 +178,102 @@ def test_bad_reset_is_local_to_the_offer(stamp):
         dict(account, provider='claude')]))['offers']
     assert next(o for o in rows if o['backend'] == 'codex')['score'] is None
     assert next(o for o in rows if o['backend'] == 'claude')['score'] == .8
+
+
+@pytest.mark.parametrize('cached', [False, True])
+def test_live_export_is_independent_of_raw_cache(tmp_path, stamp, cached):
+    cache = tmp_path / 'cache' / 'clavain' / 'pool-status.json'
+    account = dict(provider='codex', id=PRIVATE, observedAt=stamp, enabled=True,
+                   sevenDayUtilization=.25)
+    old = json.dumps({'accounts': [dict(account, sevenDayUtilization=.6)]}).encode()
+    if cached:
+        cache.parent.mkdir(parents=True, mode=0o700)
+        cache.write_bytes(old)
+    broker = tmp_path / 'broker'
+    broker.write_text('#!/bin/sh\ncat <<EOF\n' + json.dumps({'accounts': [account]}) + '\nEOF\n')
+    broker.chmod(0o700)
+    env = dict(BB_CLI=str(broker), XDG_CACHE_HOME=str(cache.parent.parent),
+               CLAVAIN_POOL_HEADROOM_CACHE_TTL='120')
+    assert run('--export-capacity', **env)['offers'] == [offer('codex', .75, stamp)]
+    assert (cache.read_bytes() if cache.exists() else None) == (old if cached else None)
+    broker.write_text(f'#!/bin/sh\necho {PRIVATE} >&2\nexit 1\n')
+    failed = subprocess.run(['bash', SCRIPT, '--export-capacity'], text=True, capture_output=True,
+                            env={**os.environ, **env}, timeout=6)
+    assert failed.returncode == 2 and not failed.stdout and PRIVATE not in failed.stderr
+    assert (cache.read_bytes() if cache.exists() else None) == (old if cached else None)
+
+
+NOW = 1800000000000
+
+
+@pytest.fixture
+def export(monkeypatch):
+    convert = runpy.run_path(str(SCRIPT.with_suffix('.py')))['export_capacity']
+    monkeypatch.setitem(convert.__globals__, 'now_ms', lambda: NOW)
+
+    def convert_rows(*updates):
+        base = dict(provider='claude', id=PRIVATE, enabled=True, observedAt=NOW - 50,
+                    sevenDayUtilization=.1)
+        accounts = [dict(base, **update) for update in updates]
+        doc = convert(dict(accounts=accounts))
+        assert PRIVATE not in json.dumps(doc)
+        return {row.get('family'): row['score'] for row in doc['offers']}
+
+    return convert_rows
+
+
+@pytest.mark.parametrize('hold,expected', [
+    ({}, .9), ({'heldUntil': None}, .9), ({'heldUntil': NOW - 100}, .9),
+    ({'heldUntil': NOW - 99}, None), ({'heldUntil': NOW + 1}, None),
+    ({'heldUntil': 'invalid'}, None), ({'heldUntil': True}, None), ({'heldUntil': -1}, None),
+])
+def test_export_requires_new_observations_after_hold(export, hold, expected):
+    window = dict(windowMinutes=300, utilization=.05, observedAt=NOW - 100)
+    assert export(dict(hold, limitWindows=[window]))[None] == expected
+
+
+@pytest.mark.parametrize('unusable', [
+    dict(observedAt=NOW + 1), dict(sevenDayResetAt=NOW), dict(heldUntil=NOW - 1),
+    dict(limitWindows=[dict(windowMinutes=300, utilization=.1, observedAt=NOW, status='rejected')]),
+])
+def test_export_ranks_only_fresh_siblings(export, unusable):
+    assert export(unusable)[None] is None
+    assert export(unusable, dict(sevenDayUtilization=.4))[None] == .6
+
+
+@pytest.mark.parametrize('family_weekly', [
+    'invalid', {'sonnet': 'invalid'},
+    {'sonnet': dict(utilization=.1, observedAt=NOW - 1800001)},
+    {'sonnet': dict(utilization=.1, observedAt=NOW - 10, status='rejected')},
+])
+def test_export_filters_independently_for_each_family(export, family_weekly):
+    first = dict(familyWeekly=family_weekly)
+    assert export(first)['sonnet'] is None
+    scores = export(first, dict(sevenDayUtilization=.4))
+    assert scores[None] == .9
+    assert scores['sonnet'] == .6
+
+
+def test_export_bounds_follow_the_selected_family(export):
+    detail = dict(utilization=.7, status='allowed', observedAt=NOW - 150, resetAt=NOW + 10)
+    first = dict(familyWeekly={'sonnet': detail, 'opus': None})
+    assert export(first)['sonnet'] == pytest.approx(.3)
+    assert export(first)['opus'] == .9
+    assert export(first, dict(sevenDayUtilization=.4))['sonnet'] == .6
+    assert export(dict(first, heldUntil=NOW - 100))['sonnet'] is None
+    assert export(dict(first, heldUntil=NOW - 100))[None] == .9
+    assert export(dict(familyWeekly={'sonnet': dict(utilization=.1)}))['sonnet'] is None
+
+
+@pytest.mark.parametrize('invalid,provider', [
+    (dict(limitWindows='invalid'), .6),
+    (dict(sevenDayUtilization=10 ** 400), .6),
+    (dict(familyWeekly={'sonnet': dict(utilization=10 ** 400, observedAt=NOW - 1)}), .9),
+])
+def test_export_malformed_account_cannot_suppress_sibling(export, invalid, provider):
+    scores = export(invalid, dict(sevenDayUtilization=.4))
+    assert scores['sonnet'] == .6
+    assert scores[None] == provider
 
 
 def test_untrusted_forecast_never_excludes_or_invents_candidates(tmp_path, stamp):

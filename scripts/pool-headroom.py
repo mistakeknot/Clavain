@@ -111,17 +111,22 @@ def best(accounts, threshold, floor, family=None, now=None):
     return dict(winner, below_floor=all(r['below_floor'] for r in rows) and not stale)
 
 
-def normalize(data):
-    unknown = {'status': 'unknown', 'providers': {}, 'snapshot_at': None}
+def broker_inputs(data):
+    """Discover enabled providers before applying the caller's observation rules."""
     if not isinstance(data, dict) or not isinstance(data.get('accounts'), list):
-        return unknown
+        return [], None
     accounts = [a for a in data['accounts'] if isinstance(a, dict) and a.get('enabled') is True
                 and a.get('provider') in ('codex', 'claude')]
     if not accounts or data.get('ok') is False or data.get('accepting') is False:
-        return unknown
+        return [], None
     threshold = utilization(data.get('switchThreshold'))
-    if threshold is None:
-        threshold = .98
+    return accounts, .98 if threshold is None else threshold
+
+
+def normalize(data):
+    accounts, threshold = broker_inputs(data)
+    if not accounts:
+        return {'status': 'unknown', 'providers': {}, 'snapshot_at': None}
     providers = {}
     for provider in ('codex', 'claude'):
         rows = [a for a in accounts if a['provider'] == provider]
@@ -142,53 +147,96 @@ def normalize(data):
 
 def observation_bounds(account, family, now):
     """The oldest measurement and earliest reset bound even duplicate windows."""
+    def valid_fraction(value):
+        # Bound integers before the legacy scorer can coerce them to floats.
+        return type(value) in (int, float) and 0 <= value <= 1
+
     times = [account['observedAt']] if 'observedAt' in account else []
     resets = []
     for name in ('fiveHour', 'sevenDay'):
-        if account.get(name + 'Utilization') is not None:
+        used = account.get(name + 'Utilization')
+        if used is not None:
+            if not valid_fraction(used):
+                return None
             times.append(account.get('observedAt'))
             resets.append(account.get(name + 'ResetAt'))
-    for item in account.get('limitWindows') or []:
-        if (isinstance(item, dict) and item.get('windowMinutes') in (300, 10080)
-                and item.get('utilization') is not None):
-            times.append(item.get('observedAt'))
-            resets.append(item.get('resetAt'))
-    family_data = (account.get('familyWeekly') or {}).get(family) or {}
-    if family_data.get('utilization') is not None:
-        times.append(family_data.get('observedAt', account.get('observedAt')))
-        resets.append(family_data.get('resetAt'))
+    windows = account.get('limitWindows')
+    if windows is not None and not isinstance(windows, list):
+        return None
+    scoped = []
+    for item in windows or []:
+        if not isinstance(item, dict):
+            return None
+        if item.get('windowMinutes') in (300, 10080):
+            scoped.append(item)
+    if family:
+        weekly = account.get('familyWeekly')
+        if weekly is not None and not isinstance(weekly, dict):
+            return None
+        detail = (weekly or {}).get(family)
+        if detail is not None:
+            scoped.append(detail)
+    for item in scoped:
+        if (not isinstance(item, dict) or item.get('status') not in (None, 'allowed')
+                or not valid_fraction(item.get('utilization'))):
+            return None
+        times.append(item.get('observedAt'))
+        resets.append(item.get('resetAt'))
     resets = [t for t in resets if t is not None]
     if (not times or not all(type(t) is int and 0 <= now - t <= STALE_MS for t in times)
-            or not all(type(t) is int and 0 < t <= 253402300799999 for t in resets)):
-        return None, None
-    return min(times), min(resets, default=None)
+            or not all(type(t) is int and now < t <= 253402300799999 for t in resets)):
+        return None
+    seen = min(times)
+    # Crossing a hold deadline cannot refresh an earlier observation.
+    held = account.get('heldUntil')
+    if held is not None and not (type(held) is int and 0 < held <= seen):
+        return None
+    return seen, min(resets, default=None)
+
+
+def export_offer(backend, accounts, threshold, family, now):
+    row = dict(backend=backend, score=None, observed_at=None)
+    if family:
+        row['family'] = family
+    # A bad window affects only this account and scope. Filter before ranking
+    # so an expired high score cannot crowd out a usable observation.
+    eligible = []
+    bounds = []
+    for account in accounts:
+        if skip_reason(account, now):
+            continue
+        times = observation_bounds(account, family, now)
+        if times is None:
+            continue
+        # Positions are local. Broker identifiers can be absent or repeated.
+        eligible.append(dict(account, id=len(bounds),
+                             familyWeekly=account.get('familyWeekly') if family else None))
+        bounds.append(times)
+    if not eligible:
+        return row
+    winner = best(eligible, threshold, .1, family, now)
+    if winner['below_floor'] or winner['score'] is None:
+        return row
+    row['observed_at'], reset = bounds[winner['best_account']]
+    row['score'] = winner['score']
+    if reset is not None:
+        row['reset_at'] = reset
+    return row
 
 
 def export_capacity(data):
     """Project BB scores onto public backend and family names. Never copy account fields."""
     import capacity
-    # Use positions rather than account identifiers (which can be missing or repeated).
-    accounts = [dict(a, id=i) if isinstance(a, dict) else a for i, a in enumerate(data['accounts'])]
-    snapshot = normalize(dict(data, accounts=accounts))
+    if not isinstance(data, dict) or not isinstance(data.get('accounts'), list):
+        raise ValueError('invalid status')
+    accounts, threshold = broker_inputs(data)
     now = now_ms()
     offers = []
-    for backend, provider in snapshot['providers'].items():
-        for family, summary in [(None, provider), *provider.get('families', {}).items()]:
-            index = summary['best_account']
-            seen = reset = score = None
-            if index is not None:
-                account = accounts[index]
-                seen, reset = observation_bounds(account, family, now)
-                # A stale sibling can make aggregate exhaustion unknown. Check the winner itself.
-                winner = account_headroom(account, snapshot['switch_threshold'], .1, family)
-                if seen is not None and not winner['below_floor']:
-                    score = summary['score']
-            row = dict(backend=backend, score=score, observed_at=seen)
-            if family:
-                row['family'] = family
-            if reset is not None:
-                row['reset_at'] = reset
-            offers.append(row)
+    for backend in ('codex', 'claude'):
+        rows = [a for a in accounts if a['provider'] == backend]
+        if rows:
+            scopes = (None, *FAMILIES) if backend == 'claude' else (None,)
+            offers.extend(export_offer(backend, rows, threshold, family, now) for family in scopes)
     return capacity.evaluate({'version': 1, 'offers': offers}, now)['document']
 
 
@@ -253,6 +301,12 @@ def private(path, want_dir):
     return kind and info.st_uid == os.getuid() and not info.st_mode & 0o022
 
 
+def fetch_status():
+    value = subprocess.run([os.environ.get('BB_CLI') or 'bb', 'pool', 'status', '--json'],
+                           capture_output=True, text=True, timeout=READ_TIMEOUT, check=True)
+    return json.loads(value.stdout)
+
+
 def read_snapshot():
     """One `bb pool status --json`, reused for CACHE_TTL seconds across dispatches."""
     path = cache_path()
@@ -263,9 +317,7 @@ def read_snapshot():
                 return json.load(handle)
     except (OSError, ValueError):
         pass
-    value = subprocess.run([os.environ.get('BB_CLI') or 'bb', 'pool', 'status', '--json'],
-                           capture_output=True, text=True, timeout=READ_TIMEOUT, check=True)
-    data = json.loads(value.stdout)
+    data = fetch_status()
     data['snapshot_at'] = datetime.now(timezone.utc).isoformat()
     if CACHE_TTL > 0:
         tmp = None
@@ -328,12 +380,12 @@ def main():
             result = capacity.read_capacity(path, now_ms())
             if result['status'] == 'unknown':
                 print('capacity: ' + result['reason'], file=sys.stderr)
+        elif args.export_capacity:
+            # A one-shot export never reads or populates the dispatch cache.
+            result = export_capacity(json.load(sys.stdin) if args.stdin else fetch_status())
         else:
             data = json.load(sys.stdin) if args.stdin else read_snapshot()
-            if args.export_capacity:
-                result = export_capacity(data)
-            else:
-                result = advice(data, args.role) if args.role else normalize(data)
+            result = advice(data, args.role) if args.role else normalize(data)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError,
             subprocess.SubprocessError):
         if args.preview or args.export_capacity:

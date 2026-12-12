@@ -474,10 +474,23 @@ puts the first fallback first. It launches no model. Protected roles return
   are unranked. Refresh measurements after reset. The clock never grants quota.
 
 Where BB is available, `bash scripts/pool-headroom.sh --export-capacity`
-emits the same format. Add `--stdin` to convert a BB status response offline.
-The export omits account identifiers and marks scores below the broker floor
-or without reliable observation times as unknown. It cannot carry over broker
-exclusions. Continue using the default probe where those exclusions are needed.
+requests one live status report. Export keeps the raw response in memory.
+It neither reads nor updates the dispatch cache. A failed request exits
+nonzero without an export. Add `--stdin` to convert a status response
+offline. Keep that input private. Publish only a successful export to the
+selected local file.
+
+The export omits account identifiers. It checks each account before
+ranking it for a backend or family. A rejected window, an expired reset
+or an unreliable observation time makes that account unusable for the
+affected score. After a hold, all contributing observations must be at
+or after its end. The passage of time alone cannot restore a score.
+Each supplied limit window or family reading needs its own observation
+time. The account timestamp alone cannot refresh an older family reading.
+If no account meets the broker floor, the score is `null`.
+An explicit null family score prevents fallback to the backend score.
+Export cannot carry over broker exclusions. Continue using the default
+probe where those exclusions are needed.
 
 To opt in, set `CLAVAIN_CAPACITY_FILE` to an absolute path in the environment
 of a single dispatch. Relative paths resolve from the dispatch working
