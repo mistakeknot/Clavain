@@ -78,7 +78,7 @@ exec "$REAL_AWK" "$@"
 
 @pytest.mark.parametrize("budget", [False, True])
 def test_handoff_preserves_warning_without_echoing_json(launch, budget):
-    notices = 'WARNING: startup\n{"type":"item.completed","item":{"type":"error"}}\n'
+    notices = '[2026-01-01T00:00:00Z] WARN startup\n{"type":"item.completed","item":{"type":"error"}}\n'
     verdict, stderr, summary = launch(notices + EVENTS, budget=budget)
     assert "STATUS: warn\n" in verdict and "STATUS: pass" not in verdict
     assert "private-fixture" not in verdict and "verdict_clean" not in verdict
@@ -101,6 +101,7 @@ def test_prose_warning_preserves_diagnostic(launch):
 
 @pytest.mark.parametrize("events", [
     "", "WARNING: retrying\n", EVENTS + '{"type":"turn.sta', EVENTS + START,
+    EVENTS + '[{"type":"turn.started"}]\n',
     START + '{"type":"turn.failed"}\n', DONE, START + START + DONE + DONE,
     EVENTS + '{"type":"item.completed","item":{"type":"command_execution"}}\n',
     START + '{"type":"item.started","item":{}}\n' + DONE,
@@ -113,6 +114,12 @@ def test_damaged_capture_never_promotes_a_partial_count(launch, events):
     text = summary.read_text()
     assert "Turns: unknown | Commands: unknown | Messages: unknown" in text
     assert "Tokens: unknown" in text
+
+
+def test_damaged_capture_does_not_override_prose_pass(launch):
+    verdict, _, summary = launch(EVENTS + '{"type":', payload="VERDICT: PASS")
+    assert "STATUS: pass" in verdict
+    assert "Turns: unknown" in summary.read_text()
 
 
 @pytest.mark.parametrize("usage", [
@@ -159,6 +166,14 @@ def test_unwritable_summary_preserves_output_and_verdict(tmp_path, launch, kind)
         assert dest.is_symlink()
     else:
         assert not list(dest.iterdir())
+
+
+def test_native_gnu_awk_zero_turn_warning(launch):
+    if "GNU Awk" not in subprocess.getoutput("awk --version"):
+        pytest.skip("GNU awk unavailable")
+    verdict, stderr, _ = launch("", payload="VERDICT: PASS", native=True)
+    assert "STATUS: pass" in verdict
+    assert "zero turns" in stderr and "parser suspect" in stderr
 
 
 def test_native_gnu_awk_counter_parity(launch):
