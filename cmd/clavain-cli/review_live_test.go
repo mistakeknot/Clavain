@@ -12,6 +12,20 @@ import (
 	"testing"
 )
 
+// An implicit init walks up from root and can migrate a database outside
+// the fixture. Require the local database before any worker starts.
+func initLiveKernelDB(t *testing.T, root string) string {
+	t.Helper()
+	db := filepath.Join(root, ".clavain", "intercore.db")
+	if _, err := reviewRun(root, "ic", "--db="+db, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(db); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("expected a regular fixture database at %q (stat error %v)", db, err)
+	}
+	return db
+}
+
 // Real kernel and actual child processes in an isolated fixture. The worker
 // is deterministic test code, not a model or a human acceptance test.
 func TestLiveReviewKernelLifecycle(t *testing.T) {
@@ -47,7 +61,7 @@ func TestLiveReviewKernelLifecycle(t *testing.T) {
 	write(filepath.Join(s.Project, "AGENTS.md"), "Fixture project guidance.\n", 0600)
 	run("git", "add", ".gitignore", "app.sh", "AGENTS.md")
 	run("git", "commit", "-m", "fixture baseline")
-	run("ic", "init")
+	db := initLiveKernelDB(t, s.Project)
 	toolsDir := filepath.Join(s.Tracker, "tools")
 	write(filepath.Join(toolsDir, "bd"), `#!/usr/bin/env python3
 import sys,json,pathlib
@@ -104,7 +118,7 @@ printf '%s\n' '--- VERDICT ---' 'STATUS: pass' 'SUMMARY: fixture checks' '---' >
 		t.Fatal(actual)
 	}
 	var dispatch map[string]any
-	if err = json.Unmarshal([]byte(run("ic", "--json", "dispatch", "status", result.DispatchID)), &dispatch); err != nil {
+	if err = json.Unmarshal([]byte(run("ic", "--db="+db, "--json", "dispatch", "status", result.DispatchID)), &dispatch); err != nil {
 		t.Fatal(err)
 	}
 	if dispatch["status"] != "completed" {
@@ -113,7 +127,7 @@ printf '%s\n' '--- VERDICT ---' 'STATUS: pass' 'SUMMARY: fixture checks' '---' >
 	var budget struct {
 		Used int `json:"used"`
 	}
-	if err = json.Unmarshal([]byte(run("ic", "--json", "run", "budget", result.RunID)), &budget); err != nil {
+	if err = json.Unmarshal([]byte(run("ic", "--db="+db, "--json", "run", "budget", result.RunID)), &budget); err != nil {
 		t.Fatal(err)
 	}
 	if budget.Used != 25 || result.UsageTokens != 25 || !result.UsageComplete {
