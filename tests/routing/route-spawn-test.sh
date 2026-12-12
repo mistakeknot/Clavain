@@ -252,6 +252,42 @@ for args in "--role lane --lineage L1" "--role main-session"; do
   RC=0; OUT="$(PATH="$TMP_ROOT/codexnew:$PATH" FAKE_POOL=claude-down bash "$SCRIPT" $args 2>"$TMP_ROOT/stderr")" || RC=$?
   expect 0 "$ASTRA" "Codex 0.177.1, Claude exhausted: $args"
 done
+# mk-5qvgh round 2: the local CLI decides what bb can spawn here whatever the
+# pool says, so the minimum also applies when the pool is unreachable or
+# delegates to a parent host.
+printf '%s\n' '{"reasons":[],"rationale":"astra only","available_models":["gpt-6.3-astra","gpt-6.2-astra"]}' > "$TMP_ROOT/astra-only.json"
+for pool in error child-host ready; do
+  RC=0; OUT="$(PATH="$TMP_ROOT/codexold:$PATH" FAKE_POOL=$pool bash "$SCRIPT" --role lane --lineage L1 --context-file "$TMP_ROOT/astra-only.json" 2>"$TMP_ROOT/stderr")" || RC=$?
+  expect 0 "codex gpt-6.2-astra medium" "Codex 0.153.1, Astra-only caller, pool $pool"
+  jq -e '.codex_version == "0.153.1" and .available_models == ["gpt-6.2-astra"]' <<< "$(latest_receipt)" >/dev/null \
+    || fail "pool $pool: an old Codex CLI must drop the 6.3 seat: $(latest_receipt | jq -c '{codex_version,available_models}')"
+done
+RC=0; OUT="$(PATH="$TMP_ROOT/codexold:$PATH" FAKE_POOL=error bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
+expect 0 "$OPUS" "Codex 0.153.1, pool unreachable, no caller limit"
+jq -e '(.available_models | index("gpt-6.3-astra") | not) and (.available_models | index("claude-opus-5-5"))' <<< "$(latest_receipt)" >/dev/null \
+  || fail "pool unreachable: every seat but the too-new Codex ones stays available"
+# The version probe sees no credentials, and a wrapper's children die with it.
+mkdir -p "$TMP_ROOT/codexenv" "$TMP_ROOT/codexhang"
+cat > "$TMP_ROOT/codexenv/codex" <<SH
+#!/usr/bin/env bash
+env > "$TMP_ROOT/probe-env"
+echo "codex-cli 0.177.1"
+SH
+cat > "$TMP_ROOT/codexhang/codex" <<SH
+#!/usr/bin/env bash
+sleep 300 & echo \$! > "$TMP_ROOT/probe-child"
+wait
+SH
+chmod +x "$TMP_ROOT/codexenv/codex" "$TMP_ROOT/codexhang/codex"
+RC=0; OUT="$(PATH="$TMP_ROOT/codexenv:$PATH" OPENAI_API_KEY=sk-synthetic-probe GITHUB_TOKEN=ghp-synthetic-probe ANTHROPIC_AUTH_TOKEN=at-synthetic-probe FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
+expect 0 "$ASTRA" "Codex 0.177.1 read with a minimal environment"
+[[ -s "$TMP_ROOT/probe-env" ]] || fail "the version probe did not run"
+! grep -q 'synthetic-probe' "$TMP_ROOT/probe-env" || fail "the version probe received a credential: $(grep synthetic-probe "$TMP_ROOT/probe-env")"
+RC=0; OUT="$(PATH="$TMP_ROOT/codexhang:$PATH" FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
+expect 0 "$ASTRA" "a hung version probe counts as an unknown version"
+child="$(cat "$TMP_ROOT/probe-child" 2>/dev/null || true)"
+[[ -n "$child" ]] || fail "the hanging probe did not start its child"
+! kill -0 "$child" 2>/dev/null || { kill "$child" 2>/dev/null; fail "the version probe left its child $child running"; }
 RC=0; OUT="$(FAKE_POOL=error bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$OPUS" "lane with the pool unreachable"
 receipt="$(latest_receipt)"

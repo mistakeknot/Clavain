@@ -108,10 +108,10 @@ def relay(stderr):
         sys.stderr.flush()
 
 
-def run_bounded(command, timeout):
+def run_bounded(command, timeout, env=None):
     # Pipe stderr too, so no descendant inherits the caller's stderr; relay it.
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
+                               text=True, start_new_session=True, env=env)
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -171,8 +171,9 @@ def write_atomic(destination, text):
 SOL = "gpt-5.6-sol"
 
 
-TOKEN_ENV = ("ANTHROPIC_AUTH_TOKEN", "CODEX_POOL_AUTH_TOKEN", "BB_ACCOUNT_POOL_PARENT_TOKEN",
-             "CLAUDE_CODE_MESSAGING_TOKEN")
+# Only what `codex --version` needs to find its binary and config; every
+# credential stays out of the probe (mk-5qvgh round 2).
+PROBE_ENV = ("PATH", "HOME", "CODEX_HOME", "TMPDIR", "LANG", "LC_ALL")
 
 
 def codex_version():
@@ -180,14 +181,15 @@ def codex_version():
 
     bb spawns Codex on this host, so a seat's minimum_codex_version is judged
     against this CLI, exactly as dispatch.sh's _codex_version_at_least does.
-    Bearer tokens are withheld from the probe, as there.
+    The probe runs with a minimal environment, and its whole process group is
+    killed on timeout so a wrapper cannot leave children behind.
     """
-    env = {k: v for k, v in os.environ.items() if k not in TOKEN_ENV}
+    env = {k: os.environ[k] for k in PROBE_ENV if k in os.environ}
     try:
-        out = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10, env=env).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        out = run_bounded(["codex", "--version"], 10, env=env)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
-    found = re.findall(r"(\d+)\.(\d+)\.(\d+)", out)
+    found = re.findall(r"(\d+)\.(\d+)\.(\d+)", out or "")
     return tuple(int(x) for x in found[-1]) if found else None
 
 
@@ -312,7 +314,18 @@ def main():
     context["available_models"] = caller_available
 
     fallbacks_evaluated = False
-    codex_version_seen = None
+    # mk-5qvgh: a Codex seat whose minimum exceeds this host's CLI cannot run
+    # here, whatever the pool says, so it is never available and the walk
+    # reaches its older sibling. An unknown version (no codex binary) filters
+    # nothing.
+    local_codex = codex_version()
+    codex_version_seen = ".".join(map(str, local_codex)) if local_codex else None
+    too_new = set()
+    for tier in (dispatch.get("tiers") or {}).values():
+        minimum = tier.get("minimum_codex_version")
+        if (tier.get("backend") == "codex" and tier.get("model") and minimum
+                and local_codex is not None and local_codex < version_tuple(minimum)):
+            too_new.add(model_aliases.get(tier["model"], tier["model"]))
     # Governed roles leave capacity handling to dispatch.sh.
     if role in spawn_roles:
         try:
@@ -346,19 +359,10 @@ def main():
                 families = (yaml.safe_load(stream) or {}).get("models") or {}
             available = []
             now_ms = time.time() * 1000
-            # mk-5qvgh: a Codex seat whose minimum exceeds this host's CLI is
-            # not available, so the walk reaches its older sibling. Unknown
-            # versions (no codex binary) leave availability as it was.
-            local_codex = codex_version()
-            codex_version_seen = ".".join(map(str, local_codex)) if local_codex else None
             for tier in (dispatch.get("tiers") or {}).values():
                 backend = tier.get("backend")
                 model = tier.get("model")
                 if backend not in ("claude", "codex") or not model:
-                    continue
-                minimum = tier.get("minimum_codex_version")
-                if (backend == "codex" and minimum and local_codex is not None
-                        and local_codex < version_tuple(minimum)):
                     continue
                 pooled = routing.get(backend) is not False
                 if pooled and backend not in up:
@@ -381,6 +385,17 @@ def main():
             context["available_models"] = available
             fallbacks_evaluated = True
 
+    if too_new:
+        if context.get("available_models") is None:
+            # No pool or caller limit: every seat is available except these.
+            context["available_models"] = [
+                m for m in dict.fromkeys(
+                    model_aliases.get(t.get("model"), t.get("model"))
+                    for t in (dispatch.get("tiers") or {}).values() if t.get("model"))
+                if m not in too_new]
+        else:
+            context["available_models"] = [m for m in context["available_models"] if m not in too_new]
+
     context_path = Path(tmp) / "context.json"
     context_path.write_text(json.dumps(context) + "\n", encoding="utf-8")
     command = ["ic", "--json", "route", "dispatch", f"--policy={policy}",
@@ -396,6 +411,24 @@ def main():
     for name in (seat.get("model"), model):
         if name is not None and is_sol(name, sol_aliases):
             fail(f"{SOL} ({name}) is forbidden for every route-spawn role (mk ruling 2026-09-27)")
+    # mk-5qvgh round 2: a review seat must be independent of the producer. An
+    # older ic resolves review roles by exact identity only and would seat
+    # gpt-6.2-astra on gpt-6.3-astra work; it also has no `route independence`
+    # command, so anything but a confirmed answer refuses.
+    if resolved_role in ("validation", "cross-lab-review", "plan-review"):
+        if not producer:
+            fail(f"review role {resolved_role} needs a producer identity (mk-5qvgh)")
+        check = subprocess.run(["ic", "--json", "route", "independence", f"--policy={policy}",
+                                f"--producer={producer}", f"--model={model}"],
+                               capture_output=True, text=True, timeout=ic_timeout)
+        try:
+            answer = json.loads(check.stdout or "null")
+        except ValueError:
+            answer = None
+        if check.returncode != 0 or not isinstance(answer, dict) or answer.get("independent") is not True:
+            reason = answer.get("reason") if isinstance(answer, dict) else None
+            fail(f"review seat {model} is not confirmed independent of producer {producer}"
+                 f" ({reason or 'needs an ic with route independence'}; mk-5qvgh)")
     effort = seat["reasoning_effort"]
     for label, value in (("model identity", model), ("reasoning effort", effort)):
         if not isinstance(value, str) or not value or any(c.isspace() for c in value):

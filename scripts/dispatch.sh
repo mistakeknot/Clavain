@@ -1725,26 +1725,38 @@ _dispatch_routing_precheck() {
   }
 }
 
-# mk-5qvgh: a review is independent only if the resolver excludes every
-# version of the producer's own line (producer_family_conflict). An older ic
-# matches exact identities only and admits gpt-6.2-astra on gpt-6.3-astra
-# work, so require the capability by behaviour, not version: only an ic that
-# classifies families reports one. This also refuses producer spellings that
-# name no family, which the current ic rejects outright. It runs after a
-# successful route resolution, so a missing or broken ic still reports that
-# the role could not be resolved, and before anything launches.
-_dispatch_require_family_resolver() {
-  local role="$1" policy_source="$2" producer_family_json=""
+# mk-5qvgh: a review seat is independent only if it is not the producer's
+# model, another version of the producer's line (gpt-6.2-astra on gpt-6.3-astra
+# work) or, for Gemini, another Google model. Intercore owns that rule; every
+# path that launches a review seat asks `ic route independence` for the exact
+# model it will launch. An older ic has no such command, matched identities
+# exactly and would admit gpt-6.2-astra, so anything but exit 0 refuses.
+# _dispatch_require_independent_reviewer ROLE PRODUCER MODEL POLICY
+_dispatch_require_independent_reviewer() {
+  local role="$1" producer="$2" model="$3" policy="$4" out="" rc=0 reason
   case "$role" in
     validation|cross-lab-review|plan-review) ;;
     *) return 0 ;;
   esac
-  [[ -n "$PRODUCER_IDENTITY" ]] || return 0
-  producer_family_json="$(ic --json route identity --policy="$policy_source" --model="$PRODUCER_IDENTITY" 2>/dev/null)" || producer_family_json=""
-  if ! jq -e 'type == "object" and has("family")' <<< "$producer_family_json" >/dev/null 2>&1; then
-    echo "Error: review role '$role' needs an intercore that classifies model families (mk-5qvgh, producer_family_conflict); 'ic route identity' named no family for producer '$PRODUCER_IDENTITY'. Install the current ic before this routing policy, or check the producer spelling." >&2
+  if [[ -z "$producer" ]]; then
+    echo "Error: review role '$role' needs --producer-identity, so its seat can be checked against the producer (mk-5qvgh)." >&2
     return 1
   fi
+  if [[ -z "$model" ]]; then
+    echo "Error: review role '$role' names no model to check against producer '$producer' (mk-5qvgh)." >&2
+    return 1
+  fi
+  out="$(ic --json route independence --policy="$policy" --producer="$producer" --model="$model" 2>/dev/null)" || rc=$?
+  if [[ "$rc" == 0 ]] && jq -e '.independent == true' <<< "$out" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ "$rc" == 4 ]]; then
+    reason="$(jq -r '.reason // "not independent"' <<< "$out" 2>/dev/null)"
+    echo "Error: review role '$role' would seat '$model', which is not independent of producer '$producer' (${reason:-not independent}; mk-5qvgh)." >&2
+    return 1
+  fi
+  echo "Error: review role '$role' could not confirm that '$model' is independent of producer '$producer': it needs an intercore with 'ic route independence' (mk-5qvgh), and a producer spelling it recognises. Install the current ic before this routing policy." >&2
+  return 1
 }
 
 _dispatch_role_profile() {
@@ -1818,7 +1830,14 @@ _dispatch_role_profile() {
   fi
   resolved="$(cat "$route_out")"
   rm -f "$route_err" "$route_out"
-  _dispatch_require_family_resolver "$role" "$policy_source" || return 1
+  case "$role" in
+    validation|cross-lab-review|plan-review)
+      local candidate_model
+      while IFS= read -r candidate_model; do
+        _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$candidate_model" "$policy_source" || return 1
+      done < <(jq -r '([.profile] + [(.fallback_chain // [])[] | .profile]) | .[] | .model // ""' <<< "$resolved")
+      ;;
+  esac
   if [[ "$(jq -r '.status' <<< "$headroom")" == known ]]; then
     _routing_call advice bash "$DISPATCH_SCRIPT_DIR/pool-headroom.sh" --stdin --role "$role" \
       <<< "$(jq -cn --argjson snapshot "$headroom" --argjson route "$resolved" '{snapshot:$snapshot,route:$route}')" || return 1
@@ -3096,6 +3115,15 @@ if [[ -n "$ROLE" && "$ROLE_RESOLVED" != true ]]; then
   role_rc=$?
   set -e
   exit "$role_rc"
+fi
+
+# A resolved child launches exactly one seat, whoever resolved it: the outer
+# dispatcher, a replayed decision, a held submit or a pool retry. Check that
+# seat here, before any hold, dry run or launch (mk-5qvgh round 2).
+if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]]; then
+  child_policy="$(jq -r '.policy_source // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null)"
+  _dispatch_require_independent_reviewer "$ROLE" "$PRODUCER_IDENTITY" "$MODEL" \
+    "${child_policy:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}" || exit 1
 fi
 
 # Resolve --tier to a model name (mutually exclusive with -m)
