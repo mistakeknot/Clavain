@@ -178,10 +178,40 @@
       "status": "unknown"
     },
     {
-      "system": "Linux",
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
       "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
       "operation": "codex exec",
+      "result": "verified",
+      "status": "passed",
+      "probe": "A read-only agent verified a fixed-output draft at its original checkout and rejected a changed pin. The successful command output and agent reply matched the terminal. Eight gates stayed open."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
+      "operation": "codex exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "A wrapper that requested a temporary directory failed in the read-only sandbox. A second run without that request verified both macOS drafts with explicit relocation and rejected changed pins. The comparison output and reply matched the terminal. Eight gates stayed open."
+    },
+    {
+      "system": "Linux x86_64",
+      "surface": "Claude Code",
+      "operation": "claude -p",
       "status": "unknown"
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "Claude Code",
+      "version": "2.1.346, claude-sonnet-5-5 (reported session model)",
+      "operation": "claude -p (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "A fresh agent verified two macOS drafts in a separate Linux clone with explicit relocation. Both changed pins failed. The comparison output and reply matched the terminal. Eight gates stayed open."
     },
     {
       "system": "Linux arm64",

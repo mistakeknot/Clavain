@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -28,11 +29,14 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         assert matrix['schema'] == 'commit-subject-v2'
         assert matrix['script_sha256'] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     seen, passed, unknown = set(), set(), set()
+    outcomes = {}
     for row in matrix['measurements']:
         # Unknown rows can name the system without a build or architecture.
-        key = (row['system'].split()[0], row['surface'], row['operation'])
-        assert all(field.strip() for field in key) and key not in seen
-        seen.add(key)
+        label = (row['system'], row['surface'], row['operation'])
+        assert all(field.strip() for field in label) and label not in seen
+        seen.add(label)
+        outcomes[label] = (row['status'], row.get('result'))
+        key = (row['system'].split()[0], *label[1:])
         assert row['status'] in {'passed', 'unknown', 'unsupported'}
         if row['status'] == 'unknown':
             assert 'probe' not in row
@@ -40,6 +44,8 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         else:
             assert row['probe'].strip() and row['version'].strip()
         if row['status'] == 'passed':
+            measured = row.get('measured', matrix['measured'])
+            assert date.fromisoformat(measured).isoformat() == measured
             assert row['result'] in {'verified', 'verified-copy'}
             passed.add((*key, row['result']))
         else:
@@ -50,7 +56,8 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
             assert (system, 'Codex CLI', 'interactive terminal') in unknown
         else:
             # A user-entered shell command does not exercise an interactive model turn.
-            assert (system, 'Codex CLI', 'interactive terminal') not in seen
+            assert not any(name.split()[0] == system and surface == 'Codex CLI'
+                           and op == 'interactive terminal' for name, surface, op in seen)
             assert (system, 'Codex CLI', 'interactive shell', 'verified') in passed
             assert (system, 'Codex CLI', 'interactive shell (copy)', 'verified-copy') in passed
             assert (system, 'Codex CLI', 'interactive model turn') in unknown
@@ -64,6 +71,7 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
     if legacy:
         assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
         assert ('Linux', 'Codex CLI', 'app-server command/exec') in unknown
+        assert ('Linux', 'Codex CLI', 'codex exec') in unknown
     else:
         assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified') in passed
         assert ('macOS', 'Codex Desktop', 'desktop chat (copy)', 'verified-copy') in passed
@@ -71,9 +79,13 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         assert ('macOS', 'Claude Code', 'claude -p', 'verified') in passed
         assert ('macOS', 'Claude Code', 'claude -p (copy)', 'verified-copy') in passed
         assert ('Linux', 'Codex CLI', 'app-server command/exec', 'verified') in passed
+        linux = 'Linux x86_64'
+        assert outcomes[linux, 'Codex CLI', 'codex exec'] == ('passed', 'verified')
+        assert outcomes[linux, 'Codex CLI', 'codex exec (copy)'] == ('passed', 'verified-copy')
+        assert outcomes[linux, 'Claude Code', 'claude -p (copy)'] == ('passed', 'verified-copy')
+        assert outcomes[linux, 'Claude Code', 'claude -p'] == ('unknown', None)
     assert ('Linux', 'Codex Desktop', 'app-server command/exec') in unknown
     assert ('Linux', 'Codex Desktop', 'app-server command/exec (copy)') in unknown
-    assert ('Linux', 'Codex CLI', 'codex exec') in unknown
     assert ('Linux', 'Codex Desktop', 'desktop chat') in unknown
 
 

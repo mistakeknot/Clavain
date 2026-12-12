@@ -97,16 +97,17 @@ slug. Keep the original governed run authoritative for any other work.
 ## Compatibility
 
 [Current measurements](standalone-compat.json) and [earlier v1 results](standalone-compat-v1.json)
-apply only to their respective script digests. Each passing row records
-the verifier result. App-server rows give the reported binary version.
+apply only to their respective script digests. A row's `measured` date
+overrides the file date. Each passing row records the verifier result.
+App-server rows give the reported binary version.
 An operation marked `(copy)` uses
 explicit relocation. The other app-server rows cover the original checkout.
 Agent rows record the reported session model. A desktop app-server check
 exercises the bundled executable. In the desktop chat that tested v1, the
 user confirmed a separate v2 check. One read-only command verified the
 original draft and the Linux copy. The copy required explicit relocation.
-The command output and chat reply matched the terminal. All four gates
-stayed open.
+The command output and chat reply matched the terminal. The desktop
+fixtures kept all four gates open.
 
 ### Compare clients
 
@@ -122,7 +123,21 @@ Compare the actual command outputs with the terminal JSON. A fresh
 Codex CLI session and a Claude Code review session on macOS agreed on
 the original draft and the Linux copy. Both rejected a changed pin for
 either draft and the copy without explicit relocation.
-No provider needs the generator or its weights to perform this check.
+
+On Linux, Codex CLI verified an original fixed-output draft. Codex CLI
+and Claude Code also checked two macOS drafts from commit `975da46d`
+in another clone. Both agents matched the terminal comparison and kept
+all eight gates open. One draft failed the separate subject format check.
+Both agents checked changed pins. A separate Linux terminal check
+rejected both copies when the operator omitted `--relocated`.
+Use a clean checkout at the same commit with its parent available.
+The receiving agent can leave the generator and weights on the original host.
+
+Check the exit code and output of the verification command itself. In
+one read-only Codex run, the comparison script tried to create a temporary
+directory. The command failed, and the agent reported the failure. The
+outer process still exited 0. Removing that extra directory request let
+the same verifier run in the read-only sandbox.
 
 ### Reproduce the measurements
 
@@ -136,14 +151,19 @@ To repeat these checks, use a synthetic project and keep the packets private.
    model identity or general quality.
 2. In each original checkout, compare the terminal result with read-only
    app-server `command/exec` in Codex CLI. On macOS also compare the
-   desktop binary and a fresh `codex exec` session. Require `verified`.
+   desktop binary and a fresh `codex exec` session. On Linux x86_64,
+   use a fixed-output draft in its original checkout with `codex exec`.
+   Require `verified`.
 3. Verify each transferred draft in a second clean clone on the other host.
-   Use the Linux CLI app-server for the macOS draft. Use both macOS
+   Use the Linux CLI app-server for the macOS draft. On Linux x86_64,
+   also check transferred drafts in fresh `codex exec` and `claude -p`
+   sessions. Keep the verification step free of writes. Use both macOS
    app-servers for the Linux draft. Compare agent
    replies and command output with terminal JSON from the same checkout.
 4. Require `verified-copy`, the original run ID, HEAD, source and full gate
-   list, the new destination and `acceptance: false`. Omit `--relocated`,
-   then separately change one digit of the pin with `--relocated` present.
+   list, the new destination and `acceptance: false`. In the receiving
+   terminal, omit `--relocated`. In each client, change one digit of the
+   pin with `--relocated` present.
    Both should exit nonzero with `unverified` and `open_gates: null`.
 5. In a disposable checkout, move the original aside and clone the same
    commit at the same path. Confirm the new directories have distinct
