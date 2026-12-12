@@ -773,7 +773,7 @@ EOF
 @test "the fingerprint is stable, works from a subdirectory, and does not hang on a fifo" {
     mkdir -p "$R/sub"; echo s > "$R/sub/f"; mkfifo "$R/pipe"
     run timeout 60 bash -c '
-        source <(sed -n "/^_review_scratch_git()/,/^_review_scratch_fail()/p" "$1" | head -n -1)
+        source <(sed -n "/^_review_scratch_git()/,/^_review_scratch_fail()/p" "$1" | sed '$d')
         a="$(_review_scratch_snapshot "$2")"; b="$(_review_scratch_snapshot "$2")"; c="$(_review_scratch_snapshot "$2/sub")"
         [[ "$a" =~ ^[0-9a-f]{64}$ && "$a" == "$b" && "$a" == "$c" ]] || { echo "a=$a b=$b c=$c"; exit 1; }
         echo changed >> "$2/b"

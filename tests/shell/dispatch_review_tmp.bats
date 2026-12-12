@@ -32,6 +32,8 @@ teardown() { rm -rf "$T"; }
 }
 
 @test "review refuses launch when the sandbox temp preflight fails" {
+    # The preflight guards the Linux bwrap TMPDIR mask; dispatch never runs it elsewhere.
+    [[ "$(uname -s)" == Linux ]] || skip 'Linux sandbox only'
     cat > "$T/bin/codex" <<'SH'
 #!/bin/sh
 case "$1" in
