@@ -69,7 +69,8 @@ python3 "$tool" verify --project my-project --bundle "$bundle" \
 
 A matching checkout gives `verified`. A different worktree fails the check.
 To inspect a transferred copy in a different clone, add `--relocated`.
-A `verified-copy` result shows source and destination separately. It cannot
+This flag always gives at most `verified-copy`, even in the original
+checkout. The result shows source and destination separately. It cannot
 resume the original worktree. Both modes require the same project name,
 clean commit, tree, prompt and result. If a check fails, treat the gates
 as unknown and use the original evidence.
@@ -83,9 +84,27 @@ slug. Keep the original governed run authoritative for any other work.
 ## Compatibility
 
 [Measured combinations](standalone-compat.json) apply to the recorded
-script digest. To repeat the checks, verify one draft in a terminal and
-through each host's read-only app-server `command/exec`, then change one
-digit of the pin and check for a nonzero exit. In a second clean clone,
-confirm only copy verification succeeds and compare the run, commit, origin
-and full gate list. Interactive sessions and unmeasured combinations remain
-unknown.
+script digest. Each passing row records the verifier result. App-server
+versions identify the tested binaries. The agent rows identify the session
+model. The desktop application build, other UI behavior and unmeasured
+combinations remain unknown.
+
+To repeat these checks, use a synthetic project and keep the packets private.
+
+1. Draft and verify on each host with network access disabled and BB off
+   PATH. Use the same commit. The Linux CPU trial used the recorded llama.cpp
+   revision and a local Q8_0 model. A wrapper passed the stdin prompt to
+   `llama-simple` with `-ngl 0 -n 20`, removed the echoed prompt and returned
+   the first nonempty line. Matching subjects on one commit cannot establish
+   model identity or general quality.
+2. In the original macOS checkout, compare the terminal result with read-only
+   app-server `command/exec` in both Codex clients and a fresh `codex exec`
+   session. Require `verified`.
+3. Verify each transferred draft in a second clean clone on the other host.
+   Use the Linux CLI app-server for the macOS draft. Use both macOS
+   app-servers and a fresh desktop chat for the Linux draft. Compare agent
+   replies and command output with terminal JSON from the same checkout.
+4. Require `verified-copy`, the original run ID, HEAD, source and full gate
+   list, the new destination and `acceptance: false`. Omit `--relocated`,
+   then separately change one digit of the pin with `--relocated` present.
+   Both should exit nonzero with `unverified` and `open_gates: null`.

@@ -14,11 +14,33 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/commit-subject.py'
 
 def test_compatibility_is_scoped_to_the_measured_program():
     matrix = json.loads((SCRIPT.parents[1] / 'docs/standalone-compat.json').read_bytes())
+    assert matrix['schema'] == 'commit-subject-v1'
     assert matrix['script_sha256'] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+    seen, passed = set(), set()
     for row in matrix['measurements']:
+        key = (row['system'], row['surface'], row['operation'])
+        assert all(field.strip() for field in key) and key not in seen
+        seen.add(key)
         assert row['status'] in {'passed', 'unknown', 'unsupported'}
-        if row['status'] != 'unknown':
-            assert row['probe'] and row['version']
+        if row['status'] == 'unknown':
+            assert 'probe' not in row
+        else:
+            assert row['probe'].strip() and row['version'].strip()
+        if row['status'] == 'passed':
+            assert row['result'] in {'verified', 'verified-copy'}
+            passed.add((row['system'].split()[0], *key[1:], row['result']))
+        else:
+            assert 'result' not in row
+
+    for system in ('macOS', 'Linux'):
+        assert (system, 'terminal', 'draft and verify', 'verified') in passed
+        assert (system, 'Codex CLI', 'app-server command/exec (copy)', 'verified-copy') in passed
+    for surface in ('Codex CLI', 'Codex Desktop'):
+        assert ('macOS', surface, 'app-server command/exec', 'verified') in passed
+    assert ('macOS', 'Codex Desktop', 'app-server command/exec (copy)', 'verified-copy') in passed
+    assert ('Linux', 'terminal', 'verify copy', 'verified-copy') in passed
+    assert ('macOS', 'Codex CLI', 'codex exec', 'verified') in passed
+    assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
 
 
 def git(root, *args):
@@ -32,6 +54,10 @@ def cli(work, *args, success=True):
     assert not p.stderr and b'private-fixture' not in p.stdout
     result = json.loads(p.stdout)
     assert result['acceptance'] is False
+    if not success and args[0] == 'verify':
+        assert result['status'] == 'unverified'
+        assert result['ready'] is False and result['open_gates'] is None
+        assert result.keys().isdisjoint({'source', 'target', 'run_id', 'head', 'result'})
     return result
 
 
@@ -61,9 +87,9 @@ def project(tmp_path, monkeypatch):
     return repo
 
 
-def start(repo, *extra, success=True):
+def start(repo, *extra, success=True, bundle_name='bundle'):
     root = repo.parent
-    return cli(repo, 'run', '--project', 'private-fixture', '--out', root / 'bundle',
+    return cli(repo, 'run', '--project', 'private-fixture', '--out', root / bundle_name,
                '--gate', 'maintainer', '--reported-model', 'private-fixture', *extra,
                '--', root / 'generator', root / 'prompt', success=success)
 
@@ -102,6 +128,11 @@ def test_clean_script_install_upgrade_and_same_workspace_handoff(project):
 
 def test_second_clone_and_linked_worktree_preserve_origin(project):
     proof = start(project)
+    original = verify(project, proof)
+    assert original['source'] == original['target']
+    assert original['open_gates'] == proof['open_gates']
+    assert verify(project, proof, '--relocated') == dict(original, status='verified-copy')
+    wrong_pin = ('1' if proof['pin'][0] == '0' else '0') + proof['pin'][1:]
     for target in ['linked', 'clone']:
         other = project.parent / target
         if target == 'clone':
@@ -109,11 +140,28 @@ def test_second_clone_and_linked_worktree_preserve_origin(project):
         else:
             git(project, 'worktree', 'add', '-q', '--detach', str(other), 'HEAD')
         verify(other, proof, success=False)
+        verify(other, dict(proof, pin=wrong_pin), '--relocated', success=False)
+        # Compare against a local draft made in the destination checkout.
+        name = target + '-draft'
+        start(other, bundle_name=name)
+        local = json.loads((project.parent / name / 'packet.json').read_bytes())
         check = verify(other, proof, '--relocated')
-        assert check['status'] == 'verified-copy' and check['run_id'] == proof['run_id']
+        assert check == dict(original, status='verified-copy', target=local['source'])
+        assert check['run_id'] == proof['run_id'] and check['head'] == git(other, 'rev-parse', 'HEAD')
         assert check['source']['worktree'] != check['target']['worktree']
         assert (check['source']['repository'] == check['target']['repository']) == (target == 'linked')
-        assert check['open_gates'] == proof['open_gates']
+
+
+def test_relocated_copy_rejects_missing_mandatory_gate_even_with_new_pin(project):
+    proof = start(project)
+    other = project.parent / 'clone'
+    git(project, 'clone', '-q', '.', str(other))
+    packet = project.parent / 'bundle/packet.json'
+    data = json.loads(packet.read_bytes())
+    data['open_gates'].remove('independent-review')
+    packet.write_bytes((json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode())
+    proof['pin'] = hashlib.sha256(packet.read_bytes()).hexdigest()
+    verify(other, proof, '--relocated', success=False)
 
 
 @pytest.mark.parametrize('fault', ['run_id', 'other_run', 'pin', 'head', 'project', 'dirty', 'result', 'packet',
