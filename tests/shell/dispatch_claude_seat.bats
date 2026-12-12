@@ -23,6 +23,22 @@ teardown() {
     rm -rf "$T"
 }
 
+# A fake `ic` that confirms a review seat as independent of its producer, the
+# way a current ic answers `route independence` (mk-5qvgh).
+fake_ic() {
+    cat > "$T/bin/ic" <<'IC'
+#!/usr/bin/env bash
+if [[ "$*" == *"route independence"* ]]; then
+  producer="" model=""
+  for a in "$@"; do case "$a" in --producer=*) producer="${a#--producer=}" ;; --model=*) model="${a#--model=}" ;; esac; done
+  jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
+  exit 0
+fi
+exit 3
+IC
+    chmod +x "$T/bin/ic"
+}
+
 # $1 = body the fake seat returns; $2 = optional shell to run first (a mutation).
 # dispatch runs the seat with --output-format stream-json and renders the
 # response from its `result` event (scripts/claude-response.py), so the fake
@@ -158,7 +174,8 @@ EOF
 }
 
 @test "no-tools: enforced on the resolved profile when dispatched with --role" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
+    fake_ic
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.2-sol --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     [[ "$output" == *"--tools "* ]]
     [[ "$output" == *"--disallowedTools"* ]]

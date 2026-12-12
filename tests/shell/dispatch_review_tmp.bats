@@ -10,6 +10,9 @@ setup() {
 case "$*" in
   *"route list"*) echo '[]' ;;
   *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
+  *"route independence"*)
+    p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
+    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
   *"route record"*) exit 0 ;;
   *) exit 3 ;;
 esac
@@ -22,7 +25,7 @@ teardown() { rm -rf "$T"; }
 
 @test "Linux Codex review uses sandbox-private shared memory without a metadata mask" {
     [[ "$(uname -s)" == Linux ]] || skip 'Linux sandbox only'
-    run bash "$DISPATCH" --role cross-lab-review --role-resolved --to codex \
+    run bash "$DISPATCH" --role cross-lab-review --role-resolved --producer-identity claude-opus-5-5 --model gpt-6.2-sol --to codex \
         --dry-run -C "$T/repo" -o "$T/out" 'Review it'
     [ "$status" -eq 0 ]
     [[ "$output" == *'sandbox_workspace_write.exclude_tmpdir_env_var=true'* ]]
@@ -42,7 +45,7 @@ esac
 SH
     chmod +x "$T/bin/codex"
     route="$(jq -n --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.2-sol",model_identity:"gpt-6.2-sol"}}')"
-    CLAVAIN_DISPATCH_FAILURE_FILE="$T/failure" PATH="$T/bin:$PATH" run bash "$DISPATCH" --role cross-lab-review --role-resolved \
+    CLAVAIN_DISPATCH_FAILURE_FILE="$T/failure" PATH="$T/bin:$PATH" run bash "$DISPATCH" --role cross-lab-review --role-resolved --producer-identity claude-opus-5-5 --model gpt-6.2-sol \
         --to codex --resolved-route-json "$route" -C "$T/repo" -o "$T/out" 'Review it'
     [ "$status" -ne 0 ]
     [ "$(cat "$T/failure")" = unsupported_adapter ]
@@ -81,7 +84,7 @@ printf 'VERDICT: PASS\n' > "\$out"
 SH
     chmod +x "$T/bin/codex"
     route="$(jq -n --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.2-sol",model_identity:"gpt-6.2-sol"}}')"
-    TMPDIR="$T/hosttmp" PATH="$T/bin:$PATH" run bash "$DISPATCH" --role cross-lab-review --role-resolved \
+    TMPDIR="$T/hosttmp" PATH="$T/bin:$PATH" run bash "$DISPATCH" --role cross-lab-review --role-resolved --producer-identity claude-opus-5-5 --model gpt-6.2-sol \
         --to codex --resolved-route-json "$route" -C "$T/repo" -o "$T/out" 'Review it'
     [ "$status" -eq 0 ]
     [ -s "$T/out" ]

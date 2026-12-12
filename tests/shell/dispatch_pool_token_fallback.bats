@@ -116,6 +116,10 @@ SH
     cat > "$T/bin/ic" <<'SH'
 #!/bin/sh
 case "$*" in
+  *"route independence"*)
+    p=; m=
+    for a in "$@"; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
+    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
   *"route list"*) echo '[]' ;;
   *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
   *"route record"*) exit 0 ;;

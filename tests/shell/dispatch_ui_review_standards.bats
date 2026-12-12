@@ -58,6 +58,10 @@ EOF
 #!/usr/bin/env bash
 if [[ "$*" == *"route list"* ]]; then echo '[]'
 elif [[ "$*" == *"route identity"* ]]; then echo '{"model_identity":"gpt-6.2-sol"}'
+elif [[ "$*" == *"route independence"* ]]; then
+  producer="" model=""
+  for a in "$@"; do case "$a" in --producer=*) producer="${a#--producer=}" ;; --model=*) model="${a#--model=}" ;; esac; done
+  jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
 elif [[ "$*" == *"route record"* ]]; then exit 0
 else exit 3; fi
 SH

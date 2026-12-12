@@ -21,7 +21,16 @@ setup() {
     printf 'prompt\n' > "$T/prompt.md"
     printf '{"decision":"x"}\n' > "$T/ctx.json"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"
+    cat > "$T/bin/ic" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+  *"route independence"*)
+    p=; m=
+    for a in "$@"; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
+    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
+esac
+exit 0
+FAKE
     # Fake backends record which of the three token variables are present
     # (names only, never values) and can leak the dummy value on demand.
     cat > "$T/bin/claude" <<'FAKE'

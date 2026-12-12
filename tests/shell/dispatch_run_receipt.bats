@@ -19,7 +19,11 @@ setup() {
     printf '{"decision":"x"}\n' > "$T/ctx.json"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
     # Fake `ic` accepts every call; fake `claude` answers with one result event.
-    printf '#!/usr/bin/env bash\nexit "${FAKE_IC_EXIT:-0}"\n' > "$T/bin/ic"
+    cat > "$T/bin/ic" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+exit "${FAKE_IC_EXIT:-0}"
+FAKE
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
 cat > /dev/null

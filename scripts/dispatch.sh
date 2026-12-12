@@ -3117,15 +3117,6 @@ if [[ -n "$ROLE" && "$ROLE_RESOLVED" != true ]]; then
   exit "$role_rc"
 fi
 
-# A resolved child launches exactly one seat, whoever resolved it: the outer
-# dispatcher, a replayed decision, a held submit or a pool retry. Check that
-# seat here, before any hold, dry run or launch (mk-5qvgh round 2).
-if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]]; then
-  child_policy="$(jq -r '.policy_source // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null)"
-  _dispatch_require_independent_reviewer "$ROLE" "$PRODUCER_IDENTITY" "$MODEL" \
-    "${child_policy:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}" || exit 1
-fi
-
 # Resolve --tier to a model name (mutually exclusive with -m)
 if [[ -n "$TIER" ]]; then
   if [[ -n "$MODEL" ]]; then
@@ -3601,6 +3592,16 @@ fi
 
 # Early transports also receive final-prompt and isolation evidence. Direct
 # builders refresh it once their flags and pool transport have been settled.
+# A resolved child launches exactly one seat, whoever resolved it: the outer
+# dispatcher, a replayed decision, a held submit or a pool retry. Check that
+# seat after the child's own validation and --tier resolution, so MODEL is final,
+# and before any hold, dry run or launch (mk-5qvgh round 2).
+if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]]; then
+  child_policy="$(jq -r '.policy_source // empty' <<< "${RESOLVED_ROUTE_JSON:-null}" 2>/dev/null)"
+  _dispatch_require_independent_reviewer "$ROLE" "$PRODUCER_IDENTITY" "$MODEL" \
+    "${child_policy:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}" || exit 1
+fi
+
 if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true ]]; then
   _hold_prompt_fingerprint
   _hold_isolation

@@ -41,6 +41,11 @@ if args[:3] == ["--json", "route", "identity"]:
         family = "openai/" + parts[2]
     print(json.dumps({"model_identity": model, "family": family}))
     sys.exit(0)
+if args[:3] == ["--json", "route", "independence"]:
+    producer = next((a.split("=", 1)[1] for a in args if a.startswith("--producer=")), "")
+    model = next((a.split("=", 1)[1] for a in args if a.startswith("--model=")), "")
+    print(json.dumps({"producer_identity": producer, "model_identity": model, "independent": True}))
+    sys.exit(0)
 if args[:3] != ["--json", "route", "dispatch"]:
     sys.exit(0)
 mode = os.environ.get("FAKE_ROUTE", "")

@@ -71,6 +71,10 @@ STUB
     cat > "$T/bin/ic" <<'STUB'
 #!/bin/sh
 case "$*" in
+  *"route independence"*)
+    p=; m=
+    for a in "$@"; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
+    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
   *"route identity"*) echo '{"model_identity":"claude-sonnet-5-5"}' ;;
   *) exit 3 ;;
 esac

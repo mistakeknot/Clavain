@@ -59,6 +59,15 @@ elif [[ "$*" == *"route identity"* ]]; then
     else
         printf '{"model_identity":"gpt-6.2-astra","family":"openai/astra"}\n'
     fi
+elif [[ "$*" == *"route independence"* ]]; then
+    producer="" model=""
+    for a in "$@"; do
+        case "$a" in
+            --producer=*) producer="${a#--producer=}" ;;
+            --model=*) model="${a#--model=}" ;;
+        esac
+    done
+    jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
 elif [[ "$*" == *"route dispatch"* ]]; then
     cat "$IC_ROUTE_DISPATCH_JSON"
 elif [[ "$*" == *"route record"* ]]; then
@@ -254,7 +263,7 @@ EOF
 
     # Control: the same gateway DOES run for an ordinary (non-packet) prompt.
     run bash "$DISPATCH" --dry-run --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra -C "$T/repo" "ordinary prompt"
+        --to claude --model gpt-6.2-astra --producer-identity claude-opus-5-5 -C "$T/repo" "ordinary prompt"
     [ "$status" -eq 0 ]
     [ -s "$GATEWAY_COUNT_FILE" ]
 }
@@ -294,6 +303,7 @@ EOF
     # surface a marker placed at the end of the assembled prompt.
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role validation \
         --to claude --model gpt-6.2-astra --resolved-route-json "$route_json" \
+        --producer-identity claude-opus-5-5 \
         --plan "$T/repo/f.txt" --prompt-file "$T/prompt.md" -C "$T/repo"
     [ "$status" -eq 0 ]
     claude_argv="$(cat "$T"/claude.argv.* 2>/dev/null)"
@@ -329,7 +339,7 @@ denial_instruction() {
 @test "all review roles receive the denial instruction exactly once without a packet" {
     install_fake_ic
     for role in plan-review validation cross-lab-review; do
-        capture_role_prompt "$role" "Review the supplied material."
+        capture_role_prompt "$role" --producer-identity claude-opus-5-5 "Review the supplied material."
         [ "$(grep -Fxc -- "$(denial_instruction)" <<< "$captured_prompt")" -eq 1 ]
         remainder="${captured_prompt#*"$(denial_instruction)"}"
         [[ "$remainder" != *"$(denial_instruction)"* ]]
@@ -341,7 +351,7 @@ denial_instruction() {
     for role in plan-review validation cross-lab-review; do
         for prefix in '+' '> ' '    '; do
             quoted="${prefix}$(denial_instruction)"
-            capture_role_prompt "$role" "Review this excerpt:
+            capture_role_prompt "$role" --producer-identity claude-opus-5-5 "Review this excerpt:
 $quoted"
             [ "$(grep -Fxc -- "$(denial_instruction)" <<< "$captured_prompt")" -eq 1 ]
             [[ "$captured_prompt" == *"$quoted"* ]]
