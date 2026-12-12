@@ -27,23 +27,31 @@ git -C "$TMP/work" init -q && git -C "$TMP/work" -c user.email=t@t -c user.name=
 printf '%s\n' '{"reasons":[],"rationale":"resolver capability fixture"}' > "$TMP/context.json"
 
 # A route seating review-astra-62 (gpt-6.2-astra), built from the policy itself
-# so its hash and profile are what a resolver would have produced.
-python3 - "$POLICY" > "$TMP/astra62-route.json" <<'PY'
+# so its hash and profile are what a resolver would have produced. The producer
+# it records is the second argument ("" records none).
+build_route() {
+python3 - "$POLICY" "$1" <<'PY2'
 import hashlib, json, sys, yaml
-path = sys.argv[1]
+path, producer = sys.argv[1], sys.argv[2]
 cfg = yaml.safe_load(open(path))
 tier = dict(cfg["dispatch"]["tiers"]["review-astra-62"])
 tier.pop("fallbacks", None)
 tier.setdefault("model_identity", tier["model"])
 tier["role"] = "cross-lab-review"
-print(json.dumps({
+route = {
     "requested_role": "cross-lab-review", "profile_ref": "review-astra-62", "profile": tier,
     "fallback_chain": [], "excluded": [], "policy_source": path,
     "policy_hash": hashlib.sha256(open(path, "rb").read()).hexdigest(),
-    "producer_identity": "gpt-6.3-astra", "producer_model": "gpt-6.3-astra",
     "validator_relationship": "different-model",
-}))
-PY
+}
+if producer:
+    route.update(producer_identity=producer, producer_model=producer)
+print(json.dumps(route))
+PY2
+}
+build_route gpt-6.3-astra > "$TMP/astra62-route.json"
+build_route claude-opus-5-5 > "$TMP/opus-route.json"
+build_route "" > "$TMP/noproducer-route.json"
 jq -e '.profile.model == "gpt-6.2-astra" and .profile.backend == "codex"' "$TMP/astra62-route.json" >/dev/null \
   || fail "fixture: review-astra-62 is no longer the gpt-6.2-astra codex seat"
 
@@ -66,12 +74,12 @@ outer() {
     bash "$ROOT/scripts/dispatch.sh" --role cross-lab-review --producer-identity "$1" \
     --dry-run -C "$TMP/work" -o "$TMP/out.md" "review it" >"$TMP/stdout" 2>"$TMP/stderr"
 }
-replay() {  # replay PRODUCER [extra args...]
-  local producer="$1"; shift
-  CLAVAIN_ROUTING_POLICY="$POLICY" bash "$ROOT/scripts/dispatch.sh" --role cross-lab-review --role-resolved \
-    --resolved-profile-ref review-astra-62 --resolved-route-json "$(cat "$TMP/astra62-route.json")" \
-    --resolved-profile-json "$(jq -c '{profile_ref, profile}' "$TMP/astra62-route.json")" \
-    --to codex --reasoning-effort "$(jq -r .profile.reasoning_effort "$TMP/astra62-route.json")" \
+replay() {  # [ROUTE=file] [RROLE=role|""] replay PRODUCER [extra args...]
+  local producer="$1" route="${ROUTE:-$TMP/astra62-route.json}" role="${RROLE-cross-lab-review}"; shift
+  CLAVAIN_ROUTING_POLICY="$POLICY" bash "$ROOT/scripts/dispatch.sh" ${role:+--role "$role"} --role-resolved \
+    --resolved-profile-ref review-astra-62 --resolved-route-json "$(cat "$route")" \
+    --resolved-profile-json "$(jq -c '{profile_ref, profile}' "$route")" \
+    --to codex --reasoning-effort "$(jq -r .profile.reasoning_effort "$route")" \
     ${producer:+--producer-identity "$producer"} "$@" \
     --dry-run -C "$TMP/work" -o "$TMP/out.md" "review it" >"$TMP/stdout" 2>"$TMP/stderr"
 }
@@ -96,14 +104,45 @@ rc=0; replay gpt-6.3-astra --model gpt-6.2-astra || rc=$?
 grep -q 'producer_family_conflict' "$TMP/stderr" || fail "replay: refusal must give the reason: $(cat "$TMP/stderr")"
 rc=0; PATH="$TMP/oldic:$PATH" replay claude-opus-5-5 --model gpt-6.2-astra || rc=$?
 [[ "$rc" != 0 ]] || fail "replay: an old resolver must not confirm any review seat"
-rc=0; replay "" --model gpt-6.2-astra || rc=$?
+rc=0; ROUTE="$TMP/noproducer-route.json" replay "" --model gpt-6.2-astra || rc=$?
 [[ "$rc" != 0 ]] && grep -q 'needs --producer-identity' "$TMP/stderr" \
   || fail "replay: a review seat with no producer must be refused: $(cat "$TMP/stderr")"
 rc=0; replay gpt-6.3-astra || rc=$?
 [[ "$rc" != 0 ]] && grep -q 'names no model' "$TMP/stderr" \
   || fail "replay: a review seat with no --model would launch the CLI's default model: $(cat "$TMP/stderr")"
-rc=0; replay claude-opus-5-5 --model gpt-6.2-astra || rc=$?
+rc=0; ROUTE="$TMP/opus-route.json" replay claude-opus-5-5 --model gpt-6.2-astra || rc=$?
 [[ "$rc" == 0 ]] || fail "replay: gpt-6.2-astra may review Opus work, got $rc: $(tail -3 "$TMP/stderr")"
+# mk-5qvgh audit: the decision's own role and producer govern the replay.
+rc=0; replay "" --model gpt-6.2-astra || rc=$?
+[[ "$rc" != 0 ]] && grep -q 'producer_family_conflict' "$TMP/stderr" \
+  || fail "replay: the producer the decision records must be checked when no flag names one: $(cat "$TMP/stderr")"
+rc=0; replay claude-opus-5-5 --model gpt-6.2-astra || rc=$?
+[[ "$rc" != 0 ]] && grep -q 'producer_family_conflict' "$TMP/stderr" \
+  || fail "replay: --producer-identity must not replace the producer the decision was resolved for: $(cat "$TMP/stderr")"
+rc=0; RROLE="" replay gpt-6.3-astra --model gpt-6.2-astra || rc=$?
+[[ "$rc" != 0 ]] && grep -q 'must be replayed with --role cross-lab-review' "$TMP/stderr" \
+  || fail "replay: a review decision with --role omitted must be refused: $(cat "$TMP/stderr")"
+rc=0; RROLE=planning replay gpt-6.3-astra --model gpt-6.2-astra || rc=$?
+[[ "$rc" != 0 ]] && grep -q "names role 'cross-lab-review'" "$TMP/stderr" \
+  || fail "replay: a review decision replayed as another role must be refused: $(cat "$TMP/stderr")"
+rc=0; RROLE="" ROUTE="$TMP/opus-route.json" replay claude-opus-5-5 --model gpt-6.2-astra || rc=$?
+[[ "$rc" != 0 ]] || fail "replay: a review decision must not run without its role, even when independent"
+
+# 2b. Review-designated tiers called by name (mk-5qvgh audit).
+tier() {  # tier TIER PRODUCER
+  CLAVAIN_ROUTING_POLICY="$POLICY" bash "$ROOT/scripts/dispatch.sh" --tier "$1" ${2:+--producer-identity "$2"} \
+    --dry-run -C "$TMP/work" -o "$TMP/out.md" "review it" >"$TMP/stdout" 2>"$TMP/stderr"
+}
+for t in review-astra-62 crosslab-astra-62; do
+  rc=0; tier "$t" gpt-6.3-astra || rc=$?
+  [[ "$rc" != 0 ]] && grep -q 'producer_family_conflict' "$TMP/stderr" \
+    || fail "tier $t: seated gpt-6.2-astra on gpt-6.3-astra work: $(tail -3 "$TMP/stderr")"
+  rc=0; tier "$t" "" || rc=$?
+  [[ "$rc" != 0 ]] && grep -q 'needs --producer-identity' "$TMP/stderr" \
+    || fail "tier $t: a review tier with no producer must be refused: $(tail -3 "$TMP/stderr")"
+  rc=0; tier "$t" claude-opus-5-5 || rc=$?
+  ! grep -q 'mk-5qvgh' "$TMP/stderr" || fail "tier $t: Opus work may use the gpt-6.2-astra reviewer: $(tail -3 "$TMP/stderr")"
+done
 
 # 3. route-spawn review roles.
 rc=0; spawn gpt-6.3-astra || rc=$?

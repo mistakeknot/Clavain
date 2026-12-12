@@ -306,11 +306,28 @@ def main():
 
     dispatch = cfg.get("dispatch") or {}
     model_aliases = dispatch.get("model_aliases") or {}
+    tier_models = {model_aliases.get(t.get("model"), t.get("model"))
+                   for t in (dispatch.get("tiers") or {}).values() if t.get("model")}
+
+    def canonical_available(name):
+        # mk-5qvgh audit: ic canonicalizes available_models itself, so a
+        # spelling such as openai/gpt-6.3-astra must be canonicalized here too,
+        # or the Codex-minimum subtraction below misses it.
+        name = model_aliases.get(name, name)
+        if name in tier_models:
+            return name
+        try:
+            answer = json.loads(run_bounded(["ic", "--json", "route", "identity", f"--policy={policy}",
+                                             f"--model={name}"], ic_timeout))
+        except (subprocess.SubprocessError, ValueError, OSError):
+            return name
+        identity = answer.get("model_identity") if isinstance(answer, dict) else None
+        return model_aliases.get(identity, identity) if isinstance(identity, str) and identity else name
     caller_available = context.get("available_models")
     if caller_available is not None:
         if not isinstance(caller_available, list) or not all(isinstance(m, str) for m in caller_available):
             fail("available_models must be a list of model names or null", 2)
-        caller_available = [model_aliases.get(m, m) for m in caller_available]
+        caller_available = [canonical_available(m) for m in caller_available]
     context["available_models"] = caller_available
 
     fallbacks_evaluated = False
@@ -429,6 +446,13 @@ def main():
             reason = answer.get("reason") if isinstance(answer, dict) else None
             fail(f"review seat {model} is not confirmed independent of producer {producer}"
                  f" ({reason or 'needs an ic with route independence'}; mk-5qvgh)")
+    # Backstop: whatever spelling reached ic, never emit a Codex seat this
+    # host's CLI cannot run.
+    minimum = seat.get("minimum_codex_version") or (
+        (dispatch.get("tiers") or {}).get(route.get("profile_ref")) or {}).get("minimum_codex_version")
+    if (seat.get("backend") == "codex" and minimum and local_codex is not None
+            and local_codex < version_tuple(str(minimum))):
+        fail(f"resolved seat {model} needs Codex >= {minimum}; this host has {codex_version_seen} (mk-5qvgh)")
     effort = seat["reasoning_effort"]
     for label, value in (("model identity", model), ("reasoning effort", effort)):
         if not isinstance(value, str) or not value or any(c.isspace() for c in value):

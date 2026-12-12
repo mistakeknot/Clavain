@@ -262,6 +262,13 @@ for pool in error child-host ready; do
   jq -e '.codex_version == "0.153.1" and .available_models == ["gpt-6.2-astra"]' <<< "$(latest_receipt)" >/dev/null \
     || fail "pool $pool: an old Codex CLI must drop the 6.3 seat: $(latest_receipt | jq -c '{codex_version,available_models}')"
 done
+# mk-5qvgh audit: ic canonicalizes provider-prefixed names itself, so the
+# minimum must see through them too.
+printf '%s\n' '{"reasons":[],"rationale":"prefixed","available_models":["openai/gpt-6.3-astra","gpt-6.2-astra"]}' > "$TMP_ROOT/astra-prefixed.json"
+for pool in error ready; do
+  RC=0; OUT="$(PATH="$TMP_ROOT/codexold:$PATH" FAKE_POOL=$pool bash "$SCRIPT" --role lane --lineage L1 --context-file "$TMP_ROOT/astra-prefixed.json" 2>"$TMP_ROOT/stderr")" || RC=$?
+  expect 0 "codex gpt-6.2-astra medium" "Codex 0.153.1, provider-prefixed 6.3, pool $pool"
+done
 RC=0; OUT="$(PATH="$TMP_ROOT/codexold:$PATH" FAKE_POOL=error bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$OPUS" "Codex 0.153.1, pool unreachable, no caller limit"
 jq -e '(.available_models | index("gpt-6.3-astra") | not) and (.available_models | index("claude-opus-5-5"))' <<< "$(latest_receipt)" >/dev/null \

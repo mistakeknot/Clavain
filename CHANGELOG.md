@@ -11,13 +11,18 @@
   exact model is independent of the producer, and refuses on anything but a
   confirmed yes: the outer dispatcher (each candidate), every `--role-resolved`
   child (replays, held submits, fallbacks and pool retries included) and
-  route-spawn's review roles. A review child must name its producer and its
-  model. An ic without that command (one that predates
-  `producer_family_conflict`) therefore cannot seat a reviewer under this policy.
+  route-spawn's review roles, and any tier the policy designates for review
+  when called by name (`--tier`, including the legacy resolver). A review
+  child must name its model and be replayed under the decision's own role, and
+  its seat is checked against every producer it names: the caller's flag and
+  the producer the decision records, which must agree. An ic without that
+  command (one that predates `producer_family_conflict`) therefore cannot seat
+  a reviewer under this policy.
 - route-spawn drops a Codex seat whose `minimum_codex_version` exceeds the local
-  CLI whether or not the pool answers, and records `codex_version`. The version
-  probe runs with a minimal environment and is killed with its process group on
-  timeout.
+  CLI whether or not the pool answers, sees through spellings such as
+  `openai/gpt-6.3-astra`, refuses to emit a seat the CLI cannot run, and
+  records `codex_version`. The version probe runs with a minimal environment
+  and is killed with its process group on timeout.
 - **Install order:** install intercore with mk-5qvgh on every host before this
   release. Without its GPT-6.3 effort ladder, floored 6.3 seats are excluded as
   unsupported_adapter, and without `ic route independence` every review dispatch
