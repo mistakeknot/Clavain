@@ -139,6 +139,57 @@ directory. The command failed, and the agent reported the failure. The
 outer process still exited 0. Removing that extra directory request let
 the same verifier run in the read-only sandbox.
 
+### Check draft quality separately
+
+The optional `style` field in the matrix records a second test on the
+complete draft. The [subject checker](https://github.com/mistakeknot/Sylveste/blob/b89aa6e15479bc8645910365c18801919f5d7923/examples/interverse-package/check-subject/scripts/check-subject.py)
+expects one nonempty line with at most 72 trimmed characters and no
+final period. Review the meaning yourself. A verified draft can still
+fail this check.
+
+On that same Sylveste commit, two local base models saw four changed
+paths. The Mac used MLX with Qwen3 1.7B Base. Linux used Transformers
+with Qwen3 0.6B Base on CPU. Both returned four-line numbered lists.
+Repeating each command reproduced its own answer byte for byte.
+Neither machine needed BB or a network connection for drafting.
+
+To repeat the second trial, prepend these three examples to the prompt
+inside your generator. For each example, repeat the prompt's opening
+instruction line, then the two lines shown. Leave a blank line after
+each example and append the original prompt unchanged. Use greedy
+decoding and allow 36 new tokens for both trials. Keep the full output.
+
+```text
+["src/cache.py","tests/test_cache.py"]
+Subject: Test the cache
+
+["docs/export.md","src/export_csv.py","tests/test_export_csv.py"]
+Subject: Document and test CSV export
+
+["docs/filters.md","examples/filters.json","src/filters.py","tests/test_filters.py"]
+Subject: Add examples and tests for filters
+```
+
+Both answers began with a possible subject, then repeated the instruction
+and more text. All four complete drafts failed style. All four verified
+at their original checkout and as explicit copies on the other machine.
+Changing an example in the generator changed its executable digest for
+the next run. Previous drafts still verified against their original pins.
+
+For the Linux CPU trial, the first generator exited when PyTorch tried to
+look up a username in an isolated environment. Setting
+`TORCHINDUCTOR_CACHE_DIR` under the temporary home inside the generator
+fixed that run. Keep client logs outside the checkout. A client wrote
+an untracked file after verification and the next draft correctly
+reported `dirty-checkout`.
+
+Codex CLI and Claude Code on the Mac and two Claude Code sessions on
+Linux ran the same comparisons. The child exit codes, standard output
+and standard error matched the terminal on each host. The outer clients
+did not expose every stream and exit code separately. Two of the four
+final replies appended text to the requested JSON. Use the child
+results for automation. These checks left all eight gates open.
+
 ### Reproduce the measurements
 
 To repeat these checks, use a synthetic project and keep the packets private.

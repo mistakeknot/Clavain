@@ -198,10 +198,78 @@
       "probe": "A wrapper that requested a temporary directory failed in the read-only sandbox. A second run without that request verified both macOS drafts with explicit relocation and rejected changed pins. The comparison output and reply matched the terminal. Eight gates stayed open."
     },
     {
+      "system": "macOS 27.2.1 arm64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.14.5, MLX",
+      "operation": "draft and verify (plain)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 1.7B Base on b89aa6e1, network denied, BB absent from PATH. Two runs gave the same four-line list. Eight gates remained open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.14.5, MLX",
+      "operation": "draft and verify (three examples)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 1.7B Base with three demonstrations in the generator, network denied, BB absent from PATH. The full answer continued into another prompt. The separate one-line check failed. All eight gates remained open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.14.5",
+      "operation": "verify peer drafts",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Both Linux CPU drafts on b89aa6e1 required explicit relocation. The source, run, HEAD and eight gates matched. An edited draft, wrong run, changed pin or wrong project failed."
+    },
+    {
       "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.12.3, Transformers 5.5.0, PyTorch 2.11.0",
+      "operation": "draft and verify (plain)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 0.6B Base on b89aa6e1, isolated network namespace, BB absent from PATH. Two runs gave the same four-line list. Eight gates remained open."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.12.3, Transformers 5.5.0, PyTorch 2.11.0",
+      "operation": "draft and verify (three examples)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 0.6B Base with three demonstrations in the generator, isolated network namespace, BB absent from PATH. The full answer continued into another prompt. The separate one-line check failed. All eight gates remained open."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.12.3",
+      "operation": "verify peer drafts",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Both macOS MLX drafts on b89aa6e1 required explicit relocation. The source, run, HEAD and eight gates matched. An edited draft, wrong run, changed pin or wrong project failed."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
       "surface": "Claude Code",
+      "version": "2.1.346, claude-opus-5-5 (reported session model)",
       "operation": "claude -p",
-      "status": "unknown"
+      "result": "verified",
+      "status": "passed",
+      "probe": "A fresh client verified both local CPU drafts at their original checkout and rejected a wrong run, wrong project and changed pin. Both child comparisons matched terminal output, exit and stderr. The reply contained only the requested JSON. The outer tool did not expose its numeric exit."
     },
     {
       "system": "Linux x86_64",

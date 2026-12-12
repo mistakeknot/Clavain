@@ -30,6 +30,7 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         assert matrix['script_sha256'] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     seen, passed, unknown = set(), set(), set()
     outcomes = {}
+    style = {}
     for row in matrix['measurements']:
         # Unknown rows can name the system without a build or architecture.
         label = (row['system'], row['surface'], row['operation'])
@@ -38,6 +39,11 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         outcomes[label] = (row['status'], row.get('result'))
         key = (row['system'].split()[0], *label[1:])
         assert row['status'] in {'passed', 'unknown', 'unsupported'}
+        if 'style' in row:
+            assert row['status'] == 'passed' and row['result'] == 'verified'
+            assert row['surface'] == 'terminal' and row['operation'].startswith('draft and verify')
+            assert row['style'] in {'passed', 'failed'}
+            style[label] = row['style']
         if row['status'] == 'unknown':
             assert 'probe' not in row
             unknown.add(key)
@@ -80,10 +86,15 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         assert ('macOS', 'Claude Code', 'claude -p (copy)', 'verified-copy') in passed
         assert ('Linux', 'Codex CLI', 'app-server command/exec', 'verified') in passed
         linux = 'Linux x86_64'
+        # Authenticating an unchanged draft does not imply a usable subject.
+        for host in ('macOS 27.2.1 arm64', linux):
+            assert style[host, 'terminal', 'draft and verify (plain)'] == 'failed'
+            assert (host, 'terminal', 'draft and verify (three examples)') in style
+            assert outcomes[host, 'terminal', 'verify peer drafts'] == ('passed', 'verified-copy')
         assert outcomes[linux, 'Codex CLI', 'codex exec'] == ('passed', 'verified')
         assert outcomes[linux, 'Codex CLI', 'codex exec (copy)'] == ('passed', 'verified-copy')
         assert outcomes[linux, 'Claude Code', 'claude -p (copy)'] == ('passed', 'verified-copy')
-        assert outcomes[linux, 'Claude Code', 'claude -p'] == ('unknown', None)
+        assert outcomes[linux, 'Claude Code', 'claude -p'] == ('passed', 'verified')
     assert ('Linux', 'Codex Desktop', 'app-server command/exec') in unknown
     assert ('Linux', 'Codex Desktop', 'app-server command/exec (copy)') in unknown
     assert ('Linux', 'Codex Desktop', 'desktop chat') in unknown
