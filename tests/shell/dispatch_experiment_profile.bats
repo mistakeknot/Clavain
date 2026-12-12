@@ -337,7 +337,7 @@ WRAP
     run outer
     refused
 }
-@test "missing flock refuses strict launch" {
+nolock_path() {
     mkdir "$T/nolock"
     for tool in bash jq date sha256sum awk sed head dirname mkdir sleep cat wc tr rm seq mktemp chmod stat git python3 cp env touch sort grep comm tee tail cut basename readlink timeout; do
         path="$(command -v "$tool")" || continue
@@ -346,9 +346,19 @@ WRAP
     ln -s "$T/bin/ic" "$T/nolock/ic"
     ln -s "$T/bin/codex" "$T/nolock/codex"
     ln -s "$T/bin/claude" "$T/nolock/claude"
-    PATH="$T/nolock" run outer
+}
+@test "missing flock refuses strict launch" {
+    nolock_path
+    CLAVAIN_FLOCK_FALLBACK=0 PATH="$T/nolock" run outer
     [ "$status" -eq 4 ]
     [ ! -e "$T/backend" ]
+}
+@test "without a flock command the python fallback still locks a strict launch" {
+    nolock_path
+    PATH="$T/nolock" run outer
+    [ "$status" -eq 0 ]
+    [ -e "$T/backend" ]
+    [ -s "$T/receipts" ]
 }
 @test "receipt lock timeout refuses strict launch" {
     ( exec 8>>"$T/receipts.lock"; flock 8; touch "$T/locked"

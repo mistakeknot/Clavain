@@ -53,6 +53,8 @@ except OSError as e:
 ' "$@"
 }
 
-if ! command -v flock >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+# CLAVAIN_FLOCK_FALLBACK=0 leaves flock undefined, so callers that require a
+# lock refuse exactly as they would with no lock primitive at all.
+if [[ "${CLAVAIN_FLOCK_FALLBACK:-1}" != 0 ]] && ! command -v flock >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     flock() { _clavain_flock_py "$@"; }
 fi

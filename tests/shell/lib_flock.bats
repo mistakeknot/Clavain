@@ -69,3 +69,10 @@ teardown() { rm -rf "$T"; }
         [ "$output" = file ]
     fi
 }
+
+@test "CLAVAIN_FLOCK_FALLBACK=0 leaves flock undefined where no flock command exists" {
+    mkdir "$T/bin"
+    ln -s "$(command -v python3)" "$T/bin/python3"
+    run env PATH="$T/bin" CLAVAIN_FLOCK_FALLBACK=0 "$BASH" -c 'source "$1"; type -t flock || echo none' _ "$LIB"
+    [ "$output" = none ]
+}
