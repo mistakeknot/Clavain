@@ -17,6 +17,24 @@ node scripts/codex-skill-audit.mjs --cwd /absolute/project/path --output /tmp/ne
 node --test scripts/tests/codex-skill-audit.test.mjs
 ```
 
+An empty inventory can succeed. To check a required skill, set
+`CLAVAIN_SELECTED_ROOT` to the absolute path of the installation you trust.
+Choose it independently of the discovery link you are checking.
+
+```bash
+node scripts/codex-skill-audit.mjs --cwd "$PWD" \
+  --require-skill clavain:using-clavain "${CLAVAIN_SELECTED_ROOT:?}/skills/using-clavain/SKILL.md"
+```
+
+The optional flag checks one exact name. Exit zero requires a clean inventory
+and one enabled entry whose regular file has the expected canonical path
+(`required_skill.status` is `matched`). A symlink to that path works. A copy
+or hard link at another path gives `mismatch`.
+No enabled match gives `missing`, and duplicates give `ambiguous`. Loader errors
+or unverifiable paths give `unknown`. Each failure exits nonzero. Keep reports
+private because they include local paths. This check establishes discovery only.
+Verify package integrity and actual behavior separately.
+
 The audit queries the installed CLI's `skills/list` with `forceReload: true`.
 It submits no model turn, changes no configuration, reports loader errors,
 and refuses to overwrite an existing evidence file. Duplicate names are
