@@ -25,7 +25,7 @@ def dispatch(tmp_path):
     real_ic = shutil.which('ic')
     scripts = {
         'ic': f'''#!/usr/bin/env python3
-import os, sys
+import os, stat, sys
 from pathlib import Path
 if sys.argv[1:3] == ['route', 'record']:
     with Path(os.environ['RECEIPTS']).open('a') as f:
@@ -33,10 +33,17 @@ if sys.argv[1:3] == ['route', 'record']:
     sys.exit(0)
 if sum(a.startswith('--context-file=') for a in sys.argv) > 1:
     sys.exit('duplicate context flag')
-# the capacity forecast script makes the same call and merges its stderr into JSON,
-# so the forecast re-resolution is told apart by its parent being dispatch.sh itself
-if os.environ.get('ROUTE_FORECAST_NOISE') and any(a.endswith('.context.json') for a in sys.argv) \\
-        and b'dispatch.sh' in open('/proc/%d/cmdline' % os.getppid(), 'rb').read():
+# capacity-fallback.sh also resolves the derived context, but merges both
+# streams into a pipe. Only dispatch.sh captures two separate regular files.
+def captured_route():
+    if sys.argv[1:4] != ['--json', 'route', 'dispatch']:
+        return False
+    out, err = os.fstat(1), os.fstat(2)
+    return (stat.S_ISREG(out.st_mode) and stat.S_ISREG(err.st_mode)
+            and not os.path.samestat(out, err))
+
+forecast = any(a.startswith('--context-file=') and a.endswith('.context.json') for a in sys.argv)
+if os.environ.get('ROUTE_FORECAST_NOISE') and forecast and captured_route():
     sys.stderr.write('forecast note ' + os.environ['ROUTE_FORECAST_NOISE'] + '\\n')
 if os.environ.get('ROUTE_STDERR_NOISE'):
     sys.stderr.write('routing note ' + os.environ['ROUTE_STDERR_NOISE'] + '\\n')
@@ -44,9 +51,7 @@ if os.environ.get('ROUTE_STDERR_NOISE'):
 # dummy token, on the initial resolve (ROUTE_STDOUT_NOISE=initial) or the forecast
 # re-resolve (=forecast); ROUTE_STDOUT_VALUE is the value
 mode = os.environ.get('ROUTE_STDOUT_NOISE')
-if mode and sys.argv[1:4] == ['--json', 'route', 'dispatch'] \\
-        and b'dispatch.sh' in open('/proc/%d/cmdline' % os.getppid(), 'rb').read():
-    forecast = any(a.endswith('.context.json') for a in sys.argv)
+if mode and captured_route():
     if (mode == 'forecast') == forecast:
         import json, subprocess
         r = subprocess.run([{real_ic!r}, *sys.argv[1:]], capture_output=True, text=True)
@@ -207,6 +212,60 @@ def test_evidence_creation_is_portable(dispatch):
 # mk-47vtm.3: routing artifacts are scanned for the bearer token before routing
 # returns. Only a dummy value is used; the assertions report no value.
 DUMMY = 'sk-test-dummy-0123456789abcdef'
+
+
+@pytest.fixture
+def aliased_temp(tmp_path, tmp_path_factory):
+    # The output root is tmp_path. A target inside it would already be
+    # authorized by the scanner, masking the aliased-parent regression.
+    physical = tmp_path_factory.mktemp('private captures').resolve()
+    assert not physical.is_relative_to(tmp_path.resolve())
+    alias = tmp_path / 'temp alias'
+    alias.symlink_to(physical, target_is_directory=True)
+    return {'TMPDIR': str(alias), 'XDG_STATE_HOME': str(tmp_path / 'state'),
+            'HOME': str(tmp_path), 'ANTHROPIC_AUTH_TOKEN': DUMMY}
+
+
+@pytest.mark.parametrize('stage', ['initial', 'forecast'])
+def test_private_routing_captures_under_aliased_temp(dispatch, aliased_temp, stage):
+    forecast = stage == 'forecast'
+    env = dict(aliased_temp, ROUTE_STDOUT_NOISE=stage, ROUTE_STDOUT_VALUE='harmless',
+               ROUTE_FORECAST_NOISE='harmless')
+    p, rows, _, _ = dispatch([account('codex', .99 if forecast else .2), account('claude', .2)],
+                             bsd_temp=True, extra_env=env)
+    assert p.returncode == 0, p.stderr
+    assert rows[-1]['resolved_route']['routing_note'] == 'harmless'
+    assert ('forecast note harmless' in p.stderr) == forecast
+    assert not list(Path(env['TMPDIR']).glob('clavain-route-*'))
+
+
+@pytest.mark.parametrize('stage', ['initial', 'forecast', 'forecast-stderr'])
+def test_aliased_temp_keeps_routing_refusals(dispatch, aliased_temp, stage):
+    if stage == 'forecast-stderr':
+        env = dict(aliased_temp, ROUTE_FORECAST_NOISE=DUMMY)
+    else:
+        env = dict(aliased_temp, ROUTE_STDOUT_NOISE=stage, ROUTE_STDOUT_VALUE=DUMMY)
+    p, _, _, _ = dispatch([account('codex', .99), account('claude', .2)], extra_env=env)
+    assert p.returncode != 0
+    assert DUMMY not in p.stdout and DUMMY not in p.stderr
+    assert 'bearer token found in run artifacts' in p.stderr
+    assert not list(Path(env['TMPDIR']).glob('clavain-route-*'))
+
+
+@pytest.mark.parametrize('disabled', [False, True])
+def test_missing_routing_temp_stops_before_dispatch(dispatch, tmp_path, disabled):
+    p, rows, calls, _ = dispatch([], disabled=disabled, extra_env={'TMPDIR': str(tmp_path / 'missing')})
+    assert p.returncode != 0
+    assert not rows and not calls
+
+
+def test_routing_temp_does_not_truncate_a_directory_name(dispatch, tmp_path):
+    (tmp_path / 'captures').mkdir()
+    ambiguous = tmp_path / 'captures\n'
+    ambiguous.mkdir()
+    p, rows, calls, _ = dispatch([], extra_env={'TMPDIR': str(ambiguous)})
+    assert p.returncode != 0
+    assert not rows and not calls
 
 
 def test_leak_in_caller_rationale_fails_closed_at_initial_resolve(dispatch):
