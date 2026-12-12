@@ -44,6 +44,20 @@ def launch(tmp_path):
 
     shim("ic", """
 case "$*" in *"route dispatch"*) cat "$HOME/route"; exit ;; esac
+if [ "$1 $2 $3" = "--json route independence" ]; then
+    for arg do
+        case "$arg" in
+            --producer=*) producer="${arg#--producer=}" ;;
+            --model=*) model="${arg#--model=}" ;;
+            --policy-hash=*) hash="${arg#--policy-hash=}" ;;
+        esac
+    done
+    [ -n "$hash" ] && [ "$hash" = "$FIXTURE_POLICY_HASH" ] || exit 2
+    [ "$producer" = claude-opus-5-5 ] || exit 3
+    case "$model" in gpt-6.2-astra|gpt-6.2-sol) ;; *) exit 3 ;; esac
+    exec jq -cn --arg p "$producer" --arg m "$model" --arg h "$hash" \\
+        '{producer_identity:$p, model_identity:$m, launch_model:$m, policy_hash:$h, independent:true}'
+fi
 for arg do
     case "$arg" in --context=*) printf '%s\\n' "${arg#--context=}" >>"$HOME/lifecycle" ;; esac
 done
@@ -108,6 +122,7 @@ exec "$REAL_AWK" "$@"
         args = ["--to", "codex"]
         if receipt is not None:
             policy = hashlib.sha256((ROOT / "config/routing.yaml").read_bytes()).hexdigest()
+            env["FIXTURE_POLICY_HASH"] = policy
             role = "cross-lab-review" if receipt == "review" else "validation"
             args += ["--role", role, "--role-resolved", "--resolved-profile-ref", "fixture",
                     "--resolved-route-json", json.dumps({"policy_hash": policy}),
