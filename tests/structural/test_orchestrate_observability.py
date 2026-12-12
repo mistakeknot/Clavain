@@ -13,6 +13,7 @@ The real dispatch.sh is replaced by stubs via CLAVAIN_DISPATCH_SH.
 """
 
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -221,6 +222,85 @@ def test_outcome_check_rejects_untouched_preexisting_files(orc, tmp_path):
     import time as _time
 
     assert orc._outcome_check(task, str(project), since=_time.time() + 5) is False
+
+
+@pytest.mark.parametrize(
+    "target,command,expected",
+    [
+        ("new", "touch -t 200001010000 new; exit 3", "warn"),
+        ("new", "touch -t 200001010000 new; sleep 10", "warn"),
+        ("old", "printf edited >old; touch -t 200001010000 old; exit 3", "warn"),
+        ("old", "cp -p old replacement; mv replacement old; exit 3", "warn"),
+        ("alias", "printf edited >old; touch -t 200001010000 old; exit 3", "warn"),
+        ("old", "exit 3", "error"),
+        ("old", "chmod 600 old; exit 3", "error"),
+        ("alias", "rm -f alias; ln -s other alias; exit 3", "error"),
+        ("alias", "rm -f alias; ln -s missing alias; exit 3", "error"),
+        ("new", "ln -s other new; exit 3", "error"),
+        ("via/file", "rm -f via; ln -s second via; exit 3", "error"),
+        ("broken", "echo content >result; exit 3", "error"),
+        ("new", "mkdir new; exit 3", "error"),
+        ("new, missing", "touch new; exit 3", "error"),
+        ("new", 'printf "STATUS: warn\\nSTATUS: fail\\n" > "$OUT.verdict"; '
+                'touch -t 200001010000 "$OUT.verdict"; touch new', "error"),
+    ],
+)
+def test_attempt_evidence_controls_dependents(
+    orc, tmp_path, monkeypatch, target, command, expected
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    for name in ("first", "second"):
+        (project / name).mkdir()
+    for name in ("old", "other", "first/file", "second/file"):
+        path = project / name
+        path.write_text(name)
+        path.chmod(0o644)
+        os.utime(path, (2100000000, 2100000000))
+    (project / "alias").symlink_to("old")
+    (project / "via").symlink_to("first")
+    (project / "broken").symlink_to("missing/../result")
+    stub = _write_stub(
+        tmp_path / "worker.sh",
+        f'''set -e
+cd "$PROJ"
+if [ "$TID" = worker ]; then
+    {command}
+else
+    touch ran
+fi''',
+    )
+    monkeypatch.setenv("CLAVAIN_DISPATCH_SH", str(stub))
+    manifest = _write_manifest(
+        tmp_path / "m.yaml",
+        f"""      - id: worker
+        title: produce
+        files: [{target}]
+      - id: next
+        title: consume
+        depends: [worker]
+""",
+        timeout=1,
+    )
+    results = orc.orchestrate(str(manifest), project_dir=str(project), review_enabled=False)
+    assert results["worker"].status == expected, results["worker"].error
+    if "sleep" in command:
+        assert "timed out" in results["worker"].error
+    assert results["worker"].verdict_path is None
+    assert results["next"].status == ("pass" if expected == "warn" else "skipped")
+    assert (project / "ran").exists() == (expected == "warn")
+
+
+def test_replacement_on_another_device_counts_even_if_inode_matches(orc, tmp_path):
+    path = tmp_path / "output"
+    path.write_text("done")
+    st = path.stat()
+    before = orc._WorkFile(
+        str(path.resolve()), (st.st_dev + 1, st.st_ino, st.st_size, st.st_mtime_ns)
+    )
+    task = orc.Task(id="worker", title="produce", stage="test", files=["output"])
+    assert orc._outcome_check(task, str(tmp_path), before={"output": before})
+    assert not orc._outcome_check(task, str(tmp_path), before={"output": None})
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
