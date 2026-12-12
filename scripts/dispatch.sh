@@ -4630,6 +4630,31 @@ _jsonl_parser() {
 # the index before the first digest to keep that rare. An index git cannot read
 # is reported as "!unreadable-index" (git itself ignores some trailing bytes,
 # which the raw hash catches).
+# One line per entry under ., as GNU find -printf '%y %m %p -> %l\n' prints
+# it. BSD find has no -printf, so elsewhere a Python walk prints the same
+# lines (lstat type letter, octal permission bits, ./ path, link target).
+_tree_listing() {
+  if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    find . -printf '%y %m %p -> %l\n'
+    return
+  fi
+  python3 -I -c '
+import os, stat, sys
+kinds = ((stat.S_ISLNK, "l"), (stat.S_ISDIR, "d"), (stat.S_ISREG, "f"), (stat.S_ISFIFO, "p"),
+         (stat.S_ISSOCK, "s"), (stat.S_ISCHR, "c"), (stat.S_ISBLK, "b"))
+def line(path):
+    st = os.lstat(path)
+    kind = next(k for test, k in kinds if test(st.st_mode))
+    target = os.readlink(path) if kind == "l" else ""
+    sys.stdout.write("%s %o %s -> %s\n" % (kind, stat.S_IMODE(st.st_mode), path, target))
+def fail(err): raise err
+line(".")
+for root, dirs, files in os.walk(".", onerror=fail):
+    for name in dirs + files:
+        line(os.path.join(root, name))
+'
+}
+
 _tree_digest() {
   local dir="$1"
   if [[ ! -d "$dir" ]]; then
@@ -4641,7 +4666,7 @@ _tree_digest() {
     cd "$dir" || { echo "!missing-tree"; exit 0; }
     find . -path ./.git/index -prune -o -type f -exec sha256sum {} + 2>/dev/null | LC_ALL=C sort -k2
     [[ "${PIPESTATUS[0]}" == 0 ]] || echo "!incomplete-tree"
-    find . -printf '%y %m %p -> %l\n' 2>/dev/null | LC_ALL=C sort -k3
+    _tree_listing 2>/dev/null | LC_ALL=C sort -k3
     [[ "${PIPESTATUS[0]}" == 0 ]] || echo "!incomplete-tree"
     if [[ -e .git/index || -L .git/index ]]; then
       local idx

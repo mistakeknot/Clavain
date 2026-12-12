@@ -903,7 +903,7 @@ touch "$T/codex.started"
 exec sleep 60
 EOF
     chmod +x "$T/bin/codex"
-    PATH="$T/bin:$PATH" setsid bash "$DISPATCH" --role-resolved --role cross-lab-review \
+    PATH="$T/bin:$PATH" new_session bash "$DISPATCH" --role-resolved --role cross-lab-review \
         --to codex --model gpt-6.2-sol --resolved-route-json "$ROUTE_JSON" \
         --review-scratch --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" \
         --prompt-file "$T/prompt.md" -o "$OUT" >"$T/run.out" 2>&1 &

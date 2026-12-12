@@ -64,3 +64,11 @@ stat_fmt() {
   esac
 }
 
+
+# Run "$@" as the leader of a new session (and so of its own process group),
+# as util-linux setsid does. Run it in the background: the background
+# subshell execs, so $! is the leader's pid and kill -- -$! reaches the group.
+new_session() {
+    if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; fi
+    exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+}
