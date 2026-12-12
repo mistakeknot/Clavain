@@ -1756,6 +1756,24 @@ _dispatch_role_profile() {
   fi
   local policy_source="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
   _dispatch_routing_precheck "$role" "$policy_source" || return 1
+  # mk-5qvgh: a review is independent only if the resolver excludes every
+  # version of the producer's own line (producer_family_conflict). An older ic
+  # matches exact identities only and admits gpt-6.2-astra on gpt-6.3-astra
+  # work, so require the capability by behaviour, not version: only an ic that
+  # classifies families reports one. This also refuses producer spellings that
+  # name no family, which the current ic rejects outright.
+  case "$role" in
+    validation|cross-lab-review|plan-review)
+      if [[ -n "$PRODUCER_IDENTITY" ]]; then
+        local producer_family_json=""
+        producer_family_json="$(ic --json route identity --policy="$policy_source" --model="$PRODUCER_IDENTITY" 2>/dev/null)" || producer_family_json=""
+        if ! jq -e 'type == "object" and has("family")' <<< "$producer_family_json" >/dev/null 2>&1; then
+          echo "Error: review role '$role' needs an intercore that classifies model families (mk-5qvgh, producer_family_conflict); 'ic route identity' named no family for producer '$PRODUCER_IDENTITY'. Install the current ic before this routing policy, or check the producer spelling." >&2
+          return 1
+        fi
+      fi
+      ;;
+  esac
   local headroom='{"status":"unknown"}' advice exclusions='[]' evidence derived base_context
   # Probe before resolving, but only execution roles may even read a forecast.
   case "$role" in

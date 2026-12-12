@@ -249,9 +249,10 @@ substitute is Opus 5.5, or Sonnet 5.5 when Opus produced the work. Do not wait f
 the Codex reset; Fable is retired. Codex-produced work keeps the policy
 order, with Opus first. `cross-lab-review` keeps its Claude first-pass seat, now
 `crosslab-opus` (it was `crosslab-fable`); for a Claude producer it resolves Sol
-first, then the Astra seat `crosslab-astra` (GPT-6 Astra at xhigh, Codex >= 0.153.1)
+first, then the Astra seat `crosslab-astra` (GPT-6.3 Astra at xhigh, Codex >= 0.177.1) and its
+sibling `crosslab-astra-62` (GPT-6.2 Astra at xhigh, Codex >= 0.153.1)
 when Sol is unavailable, and never the producer's own model. The chain is
-`crosslab-sol -> crosslab-astra -> crosslab-opus` (mk-xlio); an Astra-produced
+`crosslab-sol -> crosslab-astra -> crosslab-astra-62 -> crosslab-opus` (mk-xlio, mk-5qvgh); an Astra-produced
 review drops `crosslab-astra` and `crosslab-astra-62` by `producer_model_conflict` or
 `producer_family_conflict`. Requires Intercore `ic` at or
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the

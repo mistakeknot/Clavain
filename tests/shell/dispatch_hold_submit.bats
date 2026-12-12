@@ -270,7 +270,7 @@ FAKE
     jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-producer",profile_ref:"primary",profile:{backend:"codex",model:"gpt-test",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-test",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
-if [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$1" == version ]]; then echo test; fi
+if [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$*" == *'route identity'* ]]; then echo '{"model_identity":"claude-producer","family":"anthropic/producer"}'; elif [[ "$1" == version ]]; then echo test; fi
 FAKE
     mkdir -p "$T/tracker/.beads"
     export CLAVAIN_RECHECK_BEADS_DIR="$T/tracker"
@@ -631,6 +631,7 @@ FAKE
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
 [[ "$*" != *'route dispatch'* ]] || cat "$T/route"
+[[ "$*" != *'route identity'* ]] || echo '{"model_identity":"gpt-producer","family":"openai/producer"}'
 exit 0
 FAKE
     outer_quota() { bash "$DISPATCH" --role validation --producer-identity gpt-producer -C "$T/repo" -o "$T/out" "$@"; }

@@ -235,6 +235,23 @@ RC=0; OUT="$(FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$T
 expect 0 "$ASTRA" "lane with the Claude pool exhausted"
 jq -e '.fallbacks_evaluated == true and (.available_models | index("claude-opus-5-5") | not) and (.available_models | index("gpt-6.3-astra"))' <<< "$(latest_receipt)" >/dev/null \
   || fail "receipt must record the probed available_models"
+# mk-5qvgh (governed re-review P1): bb spawns Codex on this host, so a seat
+# whose minimum_codex_version exceeds the local CLI is unavailable and the
+# walk reaches its GPT-6.2 sibling (minimum 0.153.1).
+mkdir -p "$TMP_ROOT/codexold" "$TMP_ROOT/codexnew"
+printf '#!/usr/bin/env bash\necho "codex-cli 0.153.1"\n' > "$TMP_ROOT/codexold/codex"
+printf '#!/usr/bin/env bash\necho "codex-cli 0.177.1"\n' > "$TMP_ROOT/codexnew/codex"
+chmod +x "$TMP_ROOT/codexold/codex" "$TMP_ROOT/codexnew/codex"
+for args in "--role lane --lineage L1" "--role main-session"; do
+  # shellcheck disable=SC2086
+  RC=0; OUT="$(PATH="$TMP_ROOT/codexold:$PATH" FAKE_POOL=claude-down bash "$SCRIPT" $args 2>"$TMP_ROOT/stderr")" || RC=$?
+  expect 0 "codex gpt-6.2-astra medium" "Codex 0.153.1, Claude exhausted: $args"
+  jq -e '.codex_version == "0.153.1" and (.available_models | index("gpt-6.3-astra") | not) and (.available_models | index("gpt-6.2-astra"))' <<< "$(latest_receipt)" >/dev/null \
+    || fail "an old Codex CLI must drop the 6.3 seat and record its version: $args"
+  # shellcheck disable=SC2086
+  RC=0; OUT="$(PATH="$TMP_ROOT/codexnew:$PATH" FAKE_POOL=claude-down bash "$SCRIPT" $args 2>"$TMP_ROOT/stderr")" || RC=$?
+  expect 0 "$ASTRA" "Codex 0.177.1, Claude exhausted: $args"
+done
 RC=0; OUT="$(FAKE_POOL=error bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$OPUS" "lane with the pool unreachable"
 receipt="$(latest_receipt)"

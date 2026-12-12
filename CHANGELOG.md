@@ -3,7 +3,14 @@
 ## Unreleased
 
 - Move all eight Astra seats to GPT-6.3 Astra (Codex >= 0.177.1) at unchanged
-  efforts, each with a GPT-6.2 sibling as its first fallback (mk-5qvgh).
+  efforts, each with a GPT-6.2 sibling as its first fallback for governed
+  `--role` dispatch and route-spawn (mk-5qvgh). The legacy `--tier` helper
+  (`scripts/tier-fallback-chain.py`) walks breadth-first and can try another seat
+  first; aligning it is a follow-up.
+- Review roles refuse to resolve unless `ic route identity` reports the producer's
+  family, so this policy cannot run review on a resolver without
+  `producer_family_conflict`. route-spawn drops a Codex seat whose
+  `minimum_codex_version` exceeds the local CLI and records `codex_version`.
 - **Install order:** install intercore with mk-5qvgh on every host before this
   release. Without its GPT-6.3 effort ladder, floored 6.3 seats are excluded as
   unsupported_adapter; without `producer_family_conflict`, a GPT-6.2 Astra seat can

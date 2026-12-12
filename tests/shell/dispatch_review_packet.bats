@@ -54,9 +54,10 @@ elif [[ "$*" == *"route identity"* ]]; then
         esac
     done
     if [[ -n "${IC_IDENTITY_OVERRIDE:-}" && "$model" == "${IC_IDENTITY_OVERRIDE_MODEL:-}" ]]; then
-        printf '{"model_identity":"%s"}\n' "$IC_IDENTITY_OVERRIDE"
+        # A current ic names the family; mk-5qvgh review roles require it.
+        printf '{"model_identity":"%s","family":"%s"}\n' "$IC_IDENTITY_OVERRIDE" "${IC_IDENTITY_OVERRIDE_FAMILY:-}"
     else
-        printf '{"model_identity":"gpt-6.2-astra"}\n'
+        printf '{"model_identity":"gpt-6.2-astra","family":"openai/astra"}\n'
     fi
 elif [[ "$*" == *"route dispatch"* ]]; then
     cat "$IC_ROUTE_DISPATCH_JSON"

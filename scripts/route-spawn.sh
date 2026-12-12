@@ -74,6 +74,7 @@ import datetime
 import json
 import math
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -168,6 +169,31 @@ def write_atomic(destination, text):
 
 
 SOL = "gpt-5.6-sol"
+
+
+TOKEN_ENV = ("ANTHROPIC_AUTH_TOKEN", "CODEX_POOL_AUTH_TOKEN", "BB_ACCOUNT_POOL_PARENT_TOKEN",
+             "CLAUDE_CODE_MESSAGING_TOKEN")
+
+
+def codex_version():
+    """The local Codex CLI version as a tuple, or None when it cannot be read.
+
+    bb spawns Codex on this host, so a seat's minimum_codex_version is judged
+    against this CLI, exactly as dispatch.sh's _codex_version_at_least does.
+    Bearer tokens are withheld from the probe, as there.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in TOKEN_ENV}
+    try:
+        out = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10, env=env).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    found = re.findall(r"(\d+)\.(\d+)\.(\d+)", out)
+    return tuple(int(x) for x in found[-1]) if found else None
+
+
+def version_tuple(text):
+    parts = re.findall(r"\d+", str(text))
+    return tuple(int(x) for x in (parts + ["0", "0", "0"])[:3])
 
 
 def is_sol(name, aliases):
@@ -286,6 +312,7 @@ def main():
     context["available_models"] = caller_available
 
     fallbacks_evaluated = False
+    codex_version_seen = None
     # Governed roles leave capacity handling to dispatch.sh.
     if role in spawn_roles:
         try:
@@ -319,10 +346,19 @@ def main():
                 families = (yaml.safe_load(stream) or {}).get("models") or {}
             available = []
             now_ms = time.time() * 1000
+            # mk-5qvgh: a Codex seat whose minimum exceeds this host's CLI is
+            # not available, so the walk reaches its older sibling. Unknown
+            # versions (no codex binary) leave availability as it was.
+            local_codex = codex_version()
+            codex_version_seen = ".".join(map(str, local_codex)) if local_codex else None
             for tier in (dispatch.get("tiers") or {}).values():
                 backend = tier.get("backend")
                 model = tier.get("model")
                 if backend not in ("claude", "codex") or not model:
+                    continue
+                minimum = tier.get("minimum_codex_version")
+                if (backend == "codex" and minimum and local_codex is not None
+                        and local_codex < version_tuple(minimum)):
                     continue
                 pooled = routing.get(backend) is not False
                 if pooled and backend not in up:
@@ -391,6 +427,7 @@ def main():
         "producer_identity": producer or None,
         "available_models": context.get("available_models"),
         "fallbacks_evaluated": fallbacks_evaluated,
+        "codex_version": codex_version_seen,
         "policy_hash": route["policy_hash"],
         "spawn": {"provider": provider, "model": model, "reasoning_level": effort},
         "route": route,
