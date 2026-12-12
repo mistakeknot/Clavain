@@ -297,7 +297,11 @@ def test_outer_dispatch_forwards_head_to_actual_child(tmp_path, decision, role, 
     dummy_python(tmp_path, decision[1])
     route = dict(profile_ref="dummy", profile=dict(backend="codex", model="dummy"))
     ic = tmp_path / "bin/ic"
-    ic.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(json.dumps(route)) + "\n")
+    # A current ic names the producer's family (mk-5qvgh review roles need it).
+    identity = dict(model_identity="gpt-6.2-sol", family="openai/sol")
+    ic.write_text("#!/bin/sh\ncase \"$*\" in *'route identity'*) printf '%s\\n' " +
+                  shlex.quote(json.dumps(identity)) + " ;; *) printf '%s\\n' " +
+                  shlex.quote(json.dumps(route)) + " ;; esac\n")
     ic.chmod(0o755)
     ledger = tmp_path / "runs.jsonl"
     ledger.write_text("".join(json.dumps(receipt(attempt=str(i))) + "\n" for i in range(3)))
