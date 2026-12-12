@@ -98,11 +98,29 @@ slug. Keep the original governed run authoritative for any other work.
 
 [Current measurements](standalone-compat.json) and [earlier v1 results](standalone-compat-v1.json)
 apply only to their respective script digests. Each passing row records
-the verifier result. App-server
-rows give the reported binary version. An operation marked `(copy)` uses
+the verifier result. App-server rows give the reported binary version.
+An operation marked `(copy)` uses
 explicit relocation. The other app-server rows cover the original checkout.
 Agent rows record the reported session model. A desktop app-server check
 exercises the bundled executable. The earlier desktop chat tested only v1.
+
+### Compare clients
+
+For a direct shell check in Codex CLI, type `!` followed by the verification
+command in the interactive terminal. Use explicit paths and values there.
+The shell might lack variables set in an earlier terminal. This shortcut
+runs a command you supply. Interactive model turns remain untested.
+
+For an agent check, give each client the same trusted verifier, checkout,
+project name and independently saved run ID and pin. Ask it to run the
+verification command and report the result without changing files.
+Compare the actual command outputs with the terminal JSON. A fresh
+Codex CLI session and a Claude Code review session on macOS agreed on
+the original draft and the Linux copy. Both rejected a changed pin for
+either draft and the copy without explicit relocation.
+No provider needs the generator or its weights to perform this check.
+
+### Reproduce the measurements
 
 To repeat these checks, use a synthetic project and keep the packets private.
 
@@ -127,3 +145,10 @@ To repeat these checks, use a synthetic project and keep the packets private.
    commit at the same path. Confirm the new directories have distinct
    identifiers. Verification must now require `--relocated`. Test an
    older v1 packet the same way.
+6. For the interactive shell rows, start in a disposable home and clean
+   clone with network access disabled. Create an original draft with a
+   fixed-output generator and prepare a second draft from the other
+   system. Run the verifier in a regular shell and through `!`. Compare
+   the JSON for the original, the explicit copy, a changed pin for
+   each and the copy without `--relocated`. Require matching results
+   and `acceptance: false` in all five cases.

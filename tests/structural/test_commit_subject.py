@@ -46,7 +46,14 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
             assert 'result' not in row
 
     for system in ('macOS', 'Linux'):
-        assert (system, 'Codex CLI', 'interactive terminal') in unknown
+        if legacy:
+            assert (system, 'Codex CLI', 'interactive terminal') in unknown
+        else:
+            # A user-entered shell command does not exercise an interactive model turn.
+            assert (system, 'Codex CLI', 'interactive terminal') not in seen
+            assert (system, 'Codex CLI', 'interactive shell', 'verified') in passed
+            assert (system, 'Codex CLI', 'interactive shell (copy)', 'verified-copy') in passed
+            assert (system, 'Codex CLI', 'interactive model turn') in unknown
         assert (system, 'terminal', 'draft and verify', 'verified') in passed
         assert (system, 'Codex CLI', 'app-server command/exec (copy)', 'verified-copy') in passed
     for surface in ('Codex CLI', 'Codex Desktop'):
@@ -59,6 +66,9 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         assert ('Linux', 'Codex CLI', 'app-server command/exec') in unknown
     else:
         assert ('macOS', 'Codex Desktop', 'desktop chat') in unknown
+        assert ('macOS', 'Codex CLI', 'codex exec (copy)', 'verified-copy') in passed
+        assert ('macOS', 'Claude Code', 'claude -p', 'verified') in passed
+        assert ('macOS', 'Claude Code', 'claude -p (copy)', 'verified-copy') in passed
         assert ('Linux', 'Codex CLI', 'app-server command/exec', 'verified') in passed
     assert ('Linux', 'Codex Desktop', 'app-server command/exec') in unknown
     assert ('Linux', 'Codex Desktop', 'app-server command/exec (copy)') in unknown

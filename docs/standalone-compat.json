@@ -40,6 +40,33 @@
       "probe": "A fresh read-only agent at high effort verified the original, checked the Linux copy and matched a pinned project run. The command output and agent reply matched the terminal."
     },
     {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
+      "operation": "codex exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "A fresh agent verified the Linux draft with explicit relocation. A changed pin and implicit relocation failed. The command output matched the terminal."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Claude Code",
+      "version": "2.1.345, claude-opus-5-5 (reported session model)",
+      "operation": "claude -p",
+      "result": "verified",
+      "status": "passed",
+      "probe": "A fresh review agent ran the verifier on the original MLX draft. A changed pin failed. The command output matched the terminal and Codex CLI."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Claude Code",
+      "version": "2.1.345, claude-opus-5-5 (reported session model)",
+      "operation": "claude -p (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The same review agent checked the Linux draft with explicit relocation. A changed pin and implicit relocation failed. All four open gates matched on the verified copy."
+    },
+    {
       "system": "Linux arm64",
       "surface": "terminal",
       "version": "Python 3.13.5",
@@ -91,15 +118,51 @@
       "status": "unknown"
     },
     {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "interactive shell",
+      "result": "verified",
+      "status": "passed",
+      "probe": "The ! command verified a fixed-output draft in its original checkout. A changed pin failed. Shell only, outbound IP traffic denied."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "interactive shell (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The ! command checked the transferred Linux draft. The result matched the terminal. A changed pin and implicit relocation failed."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "Codex CLI",
+      "version": "0.174.0",
+      "operation": "interactive shell",
+      "result": "verified",
+      "status": "passed",
+      "probe": "The ! command verified a fixed-output draft in its original checkout. A changed pin failed. Shell only, loopback network only."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "Codex CLI",
+      "version": "0.174.0",
+      "operation": "interactive shell (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The ! command checked the transferred macOS draft. The result matched the terminal. A changed pin and implicit relocation failed."
+    },
+    {
       "system": "macOS",
       "surface": "Codex CLI",
-      "operation": "interactive terminal",
+      "operation": "interactive model turn",
       "status": "unknown"
     },
     {
       "system": "Linux",
       "surface": "Codex CLI",
-      "operation": "interactive terminal",
+      "operation": "interactive model turn",
       "status": "unknown"
     },
     {
