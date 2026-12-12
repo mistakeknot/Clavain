@@ -647,6 +647,10 @@ sys.stdout.buffer.write((root/'replay.jsonl').read_bytes())
                    'if [ "$1" = --version ]; then echo "awk version 20200816"; exit 0; fi\n'
                    f'exec {real_awk} "$@"\n')
     awk.chmod(0o755)
+    # Hide a Homebrew-style GNU `gawk` too: dispatch looks for one when `awk` is not GNU.
+    gawk=tmp_path/'gawk'
+    gawk.write_text(awk.read_text())
+    gawk.chmod(0o755)
     env=dict(os.environ, PATH=str(tmp_path)+':'+os.environ['PATH'],
              REPLAY_ROOT=str(tmp_path), CLAVAIN_CONTEXT_GATEWAY_MODE='off',
              CLAVAIN_BB_DIRECT_POOL='0', CLAVAIN_REQUIRE_USAGE='0',

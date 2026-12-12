@@ -4554,11 +4554,19 @@ RUN_RECEIPT_ARMED=true
 # Initial state
 _dispatch_write_state_files "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "starting" "0" "0" "0"
 
-# Check if gawk is available for JSONL streaming (match() with capture groups + systime() are gawk extensions)
+# Check if gawk is available for JSONL streaming (match() with capture groups + systime() are gawk extensions).
+# GNU awk is usually `awk` on Linux; Homebrew installs it only as `gawk`, so a Mac
+# with gawk installed still gets the parser rather than the no-gawk fallback.
 HAS_GAWK=false
-if awk --version 2>&1 | grep -q 'GNU Awk'; then
-  HAS_GAWK=true
-fi
+GAWK_BIN=""
+for _gawk_cand in awk gawk; do
+  if "$_gawk_cand" --version 2>&1 | grep -q 'GNU Awk'; then
+    HAS_GAWK=true
+    GAWK_BIN="$_gawk_cand"
+    break
+  fi
+done
+unset _gawk_cand
 
 # Awk JSONL parser: reads events from codex --json stdout, updates state file with
 # activity type and counters, accumulates stats for summary.
@@ -4567,7 +4575,7 @@ fi
 # Assumes Codex JSONL uses unescaped enum strings for "type" field (safe per Codex schema).
 _jsonl_parser() {
   local state_file="$1" name="$2" workdir="$3" started="$4" summary_file="$5"
-  awk -v sf="$state_file" -v name="$name" -v wd="$workdir" -v st="$started" -v smf="$summary_file" '
+  "${GAWK_BIN:-awk}" -v sf="$state_file" -v name="$name" -v wd="$workdir" -v st="$started" -v smf="$summary_file" '
     BEGIN { turns=0; cmds=0; msgs=0; in_tok=0; out_tok=0; activity="starting" }
 
     # Skip non-JSON lines (stderr noise from Codex)
