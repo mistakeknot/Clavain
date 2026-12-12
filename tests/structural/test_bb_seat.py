@@ -2,6 +2,7 @@
 import itertools
 import importlib.util
 import json
+import yaml
 import os
 from pathlib import Path
 import subprocess
@@ -301,12 +302,13 @@ def test_codex_review_rejected_without_enforced_read_only_bb_permission(seat,rol
 
 
 def astra_first_review_policy(root):
-    policy=(ROOT/'config/routing.yaml').read_text()
-    assert '    plan-review: review-opus\n' in policy
-    policy=policy.replace('    plan-review: review-opus\n','    plan-review: review-astra\n',1)
-    policy=policy.replace('      description: Cross-lab reviewer for Claude-authored plans\n',
-                          '      fallbacks: [review-opus]\n'
-                          '      description: Cross-lab reviewer for Claude-authored plans\n',1)
+    # Edit the parsed mapping: review-astra already has a fallbacks key
+    # (review-astra-62 since mk-5qvgh), and splicing text duplicated it.
+    policy=yaml.safe_load((ROOT/'config/routing.yaml').read_text())
+    assert policy['dispatch']['roles']['plan-review']=='review-opus'
+    policy['dispatch']['roles']['plan-review']='review-astra'
+    policy['dispatch']['tiers']['review-astra']['fallbacks']=['review-opus']
+    policy=yaml.safe_dump(policy,sort_keys=False)
     path=root/'astra-first-routing.yaml';path.write_text(policy)
     return path
 

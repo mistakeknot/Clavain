@@ -14,6 +14,10 @@ setup() {
     cat > "$T/bin/ic" <<'SH'
 #!/bin/sh
 case "$*" in
+  *"route independence"*)
+    p=; m=
+    for a in "$@"; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
+    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
   *"route list"*) echo '[]' ;;
   *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
   *"route record"*) exit 0 ;;
@@ -55,6 +59,7 @@ teardown() { rm -rf "$T"; }
     [[ "$(uname -s)" == Linux ]] || skip 'Linux sandbox only'
     route="$(jq -n --arg h "$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.2-sol",model_identity:"gpt-6.2-sol"}}')"
     run bash "$DISPATCH" --role cross-lab-review --role-resolved --to codex \
+        --producer-identity claude-opus-5-5 --model gpt-6.2-sol \
         --resolved-route-json "$route" -C "$T/repo" -o "$T/out" 'Review it'
     [ "$status" -eq 0 ]
     grep -qx 'sandbox anthropic: pool: parent: message:' "$T/env.log"

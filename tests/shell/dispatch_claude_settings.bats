@@ -40,7 +40,16 @@ dry() {
 }
 
 @test "claude role seat excludes user settings despite operator opt-out" {
-    CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 run dry --role validation --role-resolved --to claude
+    # A current ic confirms the review seat is independent of the producer.
+    mkdir -p "$T/bin"
+    cat > "$T/bin/ic" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+exit 0
+FAKE
+    chmod +x "$T/bin/ic"
+    PATH="$T/bin:$PATH" CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 run dry --role validation --role-resolved --to claude \
+        --producer-identity gpt-6.2-sol --model claude-opus-5-5
     [ "$status" -eq 0 ]
     normalized="${output//\\/}"
     [[ "$normalized" == *"--setting-sources project,local -p"* ]]

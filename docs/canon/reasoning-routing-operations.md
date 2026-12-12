@@ -218,7 +218,13 @@ then walks to the profile's declared fallback (owner ruling 2026-09-25;
 Reviewer separation is not part of that degradation. It is enforced structurally,
 below the policy layer: a candidate whose canonical identity matches the producer
 is removed with reason `producer_model_conflict`, primary and fallbacks alike, and
-no policy edit can express "the author reviews itself". A capacity fallback must
+no policy edit can express "the author reviews itself". Another version of the
+producer's own line is removed the same way with reason `producer_family_conflict`
+(mk-5qvgh): `gpt-6.2-astra` never reviews `gpt-6.3-astra` work, nor the reverse. An
+identity outside intercore's one accepted spelling, such as `gpt-6.3-astra@20261211`,
+is refused rather than treated as a distinct model.
+`tests/routing/roster-family-parity-test.sh` keeps intercore's families equal to
+`config/roster-families.yaml`. A capacity fallback must
 therefore always resolve to a model distinct from the bound producer. Graceful
 degradation never becomes collapsed independence. `review-opus` carries no
 fallbacks of its own, so Opus cannot review Opus.
@@ -243,10 +249,12 @@ substitute is Opus 5.5, or Sonnet 5.5 when Opus produced the work. Do not wait f
 the Codex reset; Fable is retired. Codex-produced work keeps the policy
 order, with Opus first. `cross-lab-review` keeps its Claude first-pass seat, now
 `crosslab-opus` (it was `crosslab-fable`); for a Claude producer it resolves Sol
-first, then the Astra seat `crosslab-astra` (GPT-6 Astra at xhigh, Codex >= 0.153.1)
+first, then the Astra seat `crosslab-astra` (GPT-6.3 Astra at xhigh, Codex >= 0.177.1) and its
+sibling `crosslab-astra-62` (GPT-6.2 Astra at xhigh, Codex >= 0.153.1)
 when Sol is unavailable, and never the producer's own model. The chain is
-`crosslab-sol -> crosslab-astra -> crosslab-opus` (mk-xlio); an Astra-produced
-review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `ic` at or
+`crosslab-sol -> crosslab-astra -> crosslab-astra-62 -> crosslab-opus` (mk-xlio, mk-5qvgh); an Astra-produced
+review drops `crosslab-astra` and `crosslab-astra-62` by `producer_model_conflict` or
+`producer_family_conflict`. Requires Intercore `ic` at or
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
 policy order.
 
@@ -443,7 +451,7 @@ observed:
    already reaches a distinct eligible seat.
 
 ```bash
-scripts/capacity-fallback.sh --seat gpt-6.2-astra \
+scripts/capacity-fallback.sh --seat gpt-6.3-astra --seat gpt-6.2-astra \
   --context .clavain/decisions/<plan>.json \
   --evidence .clavain/capacity/<date>-astra-usage-limit.md \
   --role plan-review --producer-identity claude-opus-5-5
@@ -557,7 +565,7 @@ unavailable, non-accepting or timed-out status probes and child hosts record
 `fallbacks_evaluated: false`. Providers with pool routing disabled count as up.
 A family counts as exhausted by bb's own rule (the pool `switchThreshold`,
 default 0.98) only when every up Claude account has an active family window.
-With Claude exhausted, spawn roles fall back to gpt-6.2-astra medium. route-spawn
+With Claude exhausted, spawn roles fall back to gpt-6.3-astra medium, then gpt-6.2-astra medium. route-spawn
 refuses gpt-5.6-sol for every role, by any alias or case (mk 2026-09-27);
 GPT-6.1 Sol is allowed (legacy GPT-6 Sol still is). With no eligible seat, exit 3: do not spawn.
 The probe timeout is `ROUTE_SPAWN_POOL_TIMEOUT` seconds (default 20); the resolver

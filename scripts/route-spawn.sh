@@ -74,6 +74,7 @@ import datetime
 import json
 import math
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -107,10 +108,10 @@ def relay(stderr):
         sys.stderr.flush()
 
 
-def run_bounded(command, timeout):
+def run_bounded(command, timeout, env=None):
     # Pipe stderr too, so no descendant inherits the caller's stderr; relay it.
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
+                               text=True, start_new_session=True, env=env)
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -168,6 +169,33 @@ def write_atomic(destination, text):
 
 
 SOL = "gpt-5.6-sol"
+
+
+# Only what `codex --version` needs to find its binary and config; every
+# credential stays out of the probe (mk-5qvgh round 2).
+PROBE_ENV = ("PATH", "HOME", "CODEX_HOME", "TMPDIR", "LANG", "LC_ALL")
+
+
+def codex_version():
+    """The local Codex CLI version as a tuple, or None when it cannot be read.
+
+    bb spawns Codex on this host, so a seat's minimum_codex_version is judged
+    against this CLI, exactly as dispatch.sh's _codex_version_at_least does.
+    The probe runs with a minimal environment, and its whole process group is
+    killed on timeout so a wrapper cannot leave children behind.
+    """
+    env = {k: os.environ[k] for k in PROBE_ENV if k in os.environ}
+    try:
+        out = run_bounded(["codex", "--version"], 10, env=env)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+    found = re.findall(r"(\d+)\.(\d+)\.(\d+)", out or "")
+    return tuple(int(x) for x in found[-1]) if found else None
+
+
+def version_tuple(text):
+    parts = re.findall(r"\d+", str(text))
+    return tuple(int(x) for x in (parts + ["0", "0", "0"])[:3])
 
 
 def is_sol(name, aliases):
@@ -278,14 +306,43 @@ def main():
 
     dispatch = cfg.get("dispatch") or {}
     model_aliases = dispatch.get("model_aliases") or {}
+    tier_models = {model_aliases.get(t.get("model"), t.get("model"))
+                   for t in (dispatch.get("tiers") or {}).values() if t.get("model")}
+
+    def canonical_available(name):
+        # mk-5qvgh audit: ic canonicalizes available_models itself, so a
+        # spelling such as openai/gpt-6.3-astra must be canonicalized here too,
+        # or the Codex-minimum subtraction below misses it.
+        name = model_aliases.get(name, name)
+        if name in tier_models:
+            return name
+        try:
+            answer = json.loads(run_bounded(["ic", "--json", "route", "identity", f"--policy={policy}",
+                                             f"--model={name}"], ic_timeout))
+        except (subprocess.SubprocessError, ValueError, OSError):
+            return name
+        identity = answer.get("model_identity") if isinstance(answer, dict) else None
+        return model_aliases.get(identity, identity) if isinstance(identity, str) and identity else name
     caller_available = context.get("available_models")
     if caller_available is not None:
         if not isinstance(caller_available, list) or not all(isinstance(m, str) for m in caller_available):
             fail("available_models must be a list of model names or null", 2)
-        caller_available = [model_aliases.get(m, m) for m in caller_available]
+        caller_available = [canonical_available(m) for m in caller_available]
     context["available_models"] = caller_available
 
     fallbacks_evaluated = False
+    # mk-5qvgh: a Codex seat whose minimum exceeds this host's CLI cannot run
+    # here, whatever the pool says, so it is never available and the walk
+    # reaches its older sibling. An unknown version (no codex binary) filters
+    # nothing.
+    local_codex = codex_version()
+    codex_version_seen = ".".join(map(str, local_codex)) if local_codex else None
+    too_new = set()
+    for tier in (dispatch.get("tiers") or {}).values():
+        minimum = tier.get("minimum_codex_version")
+        if (tier.get("backend") == "codex" and tier.get("model") and minimum
+                and local_codex is not None and local_codex < version_tuple(minimum)):
+            too_new.add(model_aliases.get(tier["model"], tier["model"]))
     # Governed roles leave capacity handling to dispatch.sh.
     if role in spawn_roles:
         try:
@@ -345,6 +402,17 @@ def main():
             context["available_models"] = available
             fallbacks_evaluated = True
 
+    if too_new:
+        if context.get("available_models") is None:
+            # No pool or caller limit: every seat is available except these.
+            context["available_models"] = [
+                m for m in dict.fromkeys(
+                    model_aliases.get(t.get("model"), t.get("model"))
+                    for t in (dispatch.get("tiers") or {}).values() if t.get("model"))
+                if m not in too_new]
+        else:
+            context["available_models"] = [m for m in context["available_models"] if m not in too_new]
+
     context_path = Path(tmp) / "context.json"
     context_path.write_text(json.dumps(context) + "\n", encoding="utf-8")
     command = ["ic", "--json", "route", "dispatch", f"--policy={policy}",
@@ -360,6 +428,31 @@ def main():
     for name in (seat.get("model"), model):
         if name is not None and is_sol(name, sol_aliases):
             fail(f"{SOL} ({name}) is forbidden for every route-spawn role (mk ruling 2026-09-27)")
+    # mk-5qvgh round 2: a review seat must be independent of the producer. An
+    # older ic resolves review roles by exact identity only and would seat
+    # gpt-6.2-astra on gpt-6.3-astra work; it also has no `route independence`
+    # command, so anything but a confirmed answer refuses.
+    if resolved_role in ("validation", "cross-lab-review", "plan-review"):
+        if not producer:
+            fail(f"review role {resolved_role} needs a producer identity (mk-5qvgh)")
+        check = subprocess.run(["ic", "--json", "route", "independence", f"--policy={policy}",
+                                f"--producer={producer}", f"--model={model}"],
+                               capture_output=True, text=True, timeout=ic_timeout)
+        try:
+            answer = json.loads(check.stdout or "null")
+        except ValueError:
+            answer = None
+        if check.returncode != 0 or not isinstance(answer, dict) or answer.get("independent") is not True:
+            reason = answer.get("reason") if isinstance(answer, dict) else None
+            fail(f"review seat {model} is not confirmed independent of producer {producer}"
+                 f" ({reason or 'needs an ic with route independence'}; mk-5qvgh)")
+    # Backstop: whatever spelling reached ic, never emit a Codex seat this
+    # host's CLI cannot run.
+    minimum = seat.get("minimum_codex_version") or (
+        (dispatch.get("tiers") or {}).get(route.get("profile_ref")) or {}).get("minimum_codex_version")
+    if (seat.get("backend") == "codex" and minimum and local_codex is not None
+            and local_codex < version_tuple(str(minimum))):
+        fail(f"resolved seat {model} needs Codex >= {minimum}; this host has {codex_version_seen} (mk-5qvgh)")
     effort = seat["reasoning_effort"]
     for label, value in (("model identity", model), ("reasoning effort", effort)):
         if not isinstance(value, str) or not value or any(c.isspace() for c in value):
@@ -391,6 +484,7 @@ def main():
         "producer_identity": producer or None,
         "available_models": context.get("available_models"),
         "fallbacks_evaluated": fallbacks_evaluated,
+        "codex_version": codex_version_seen,
         "policy_hash": route["policy_hash"],
         "spawn": {"provider": provider, "model": model, "reasoning_level": effort},
         "route": route,

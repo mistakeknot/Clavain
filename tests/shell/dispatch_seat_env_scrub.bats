@@ -186,6 +186,10 @@ review_dry_run() {
     cat > "$T/bin/ic" <<'STUB'
 #!/bin/sh
 case "$*" in
+  *"route independence"*)
+    p=; m=
+    for a in "$@"; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
+    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
   *"route list"*) echo '[]' ;;
   *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
   *"route record"*) exit 0 ;;
@@ -194,6 +198,7 @@ esac
 STUB
     chmod +x "$T/bin/ic"
     PATH="$T/bin:$PATH" bash "$DISPATCH" --role "$1" --role-resolved --to codex --dry-run \
+        --producer-identity claude-opus-5-5 --model gpt-6.2-sol \
         -C "$T/repo" -o "$T/out" "${@:2}" 'Review it' 2>&1
 }
 

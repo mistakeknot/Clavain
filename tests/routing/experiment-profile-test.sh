@@ -35,8 +35,17 @@ callers = {p.name for p in (root/'scripts').glob('*') if p.is_file() and p.suffi
 assert callers == {'dispatch.sh'}, callers
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
-    old = tmp/'main.yaml'
-    old.write_bytes(subprocess.check_output(['git','show','origin/main:config/routing.yaml']))
+    # The same policy with the experiment entries removed: every default role
+    # must resolve identically with and without them. Comparing with
+    # origin/main instead failed on every routing branch and proved nothing
+    # once that branch merged (mk-5qvgh reviews, 2026-12-11).
+    stripped = yaml.safe_load(policy.read_text())
+    for name in registry:
+        del stripped['reasoning']['profiles'][name]
+    for tier in experiment_tiers:
+        del stripped['dispatch']['tiers'][tier]
+    old = tmp/'without-experiments.yaml'
+    old.write_text(yaml.safe_dump(stripped, sort_keys=False))
     context = tmp/'context.json'
     def resolve(role, path=policy, profile=None, reasons=(), scope=None, producer=None, ok=True, error="unsupported_adapter"):
         context.write_text(json.dumps({'reasons':list(reasons),'rationale':'routing fixture', **({'scope':scope} if scope else {})}))

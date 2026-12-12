@@ -160,10 +160,11 @@ echo "PASS: bare --tier dispatch reaches its declared Claude fallback on quota_e
 # kimi(primary) -> validation-sol(codex) -> validation-opus(claude) ->
 # validation-sonnet(claude): under CLAVAIN_REQUIRE_USAGE=1, kimi is skipped
 # (cannot report usage) and codex is tried once, quota-exhausts, and the walk
-# must stop there — never reaching claude at all.
+# must stop there — never reaching claude at all. validation-* tiers are
+# review-designated, so the call names a producer (mk-5qvgh).
 : > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
 CLAVAIN_REQUIRE_USAGE=1 FAKE_CODEX_MODE=quota_all CLAVAIN_REVIEW_EVENTS="$TMP_ROOT/events.jsonl" \
-  bash "$ROOT/scripts/dispatch.sh" --tier validation-kimi -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer3.md" "hi" >/dev/null 2>&1 || true
+  bash "$ROOT/scripts/dispatch.sh" --tier validation-kimi --producer-identity claude-opus-5-5 -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer3.md" "hi" >/dev/null 2>&1 || true
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.2-sol" ]] || fail "N1: expected exactly one codex attempt (validation-sol), got: $(cat "$FAKE_CODEX_LOG")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "N1: CLAVAIN_REQUIRE_USAGE must stop after the first started candidate's failure, but Claude was reached: $(cat "$FAKE_CLAUDE_LOG")"
 
@@ -180,6 +181,7 @@ run_tier_write() {
   rm -f "$TMP_ROOT/work/bihl-write-marker.txt"
   set +e
   FAKE_CODEX_MODE=quota_all FAKE_CLAUDE_WRITE=1 bash "$ROOT/scripts/dispatch.sh" --tier "$tier" \
+    ${TIER_PRODUCER:+--producer-identity "$TIER_PRODUCER"} \
     -s "$sandbox" -C "$TMP_ROOT/work" -o "$out" "hi" >/dev/null 2>&1
   local rc=$?
   set -e
@@ -202,7 +204,8 @@ grep -q "seat mutated" "$TMP_ROOT/answer-ro.md.verdict" || fail "B1: deep + read
 # validation-sol's role is 'validation', not an execution role, so the
 # mutation prohibition applies regardless of sandbox — write authority must
 # stay scoped to execution roles only.
-rc=0; run_tier_write validation-sol workspace-write "$TMP_ROOT/answer-val.md" || rc=$?
+# A review-designated tier names its producer (mk-5qvgh).
+rc=0; TIER_PRODUCER=kimi-code/k3 run_tier_write validation-sol workspace-write "$TMP_ROOT/answer-val.md" || rc=$?
 [[ "$rc" != 0 ]] || fail "B1: validation-sol + workspace-write expected the write to be refused, got exit 0"
 grep -q "seat mutated" "$TMP_ROOT/answer-val.md.verdict" || fail "B1: validation-sol + workspace-write expected a seat-mutated error verdict, got: $(cat "$TMP_ROOT/answer-val.md.verdict" 2>/dev/null)"
 

@@ -113,7 +113,7 @@ out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5
 [[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sonnet-authored plan, Astra out: expected Opus 5.5, got: $out"
 
 # An Astra-authored plan is reviewed by Opus 5.5, a distinct frontier model.
-receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.2-astra)" \
+receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)" \
   || fail "Astra-authored plan-review has no reviewer: $receipt"
 echo "$receipt" | jq -e '
   .profile_ref == "review-opus"
@@ -207,8 +207,8 @@ echo "$receipt" | jq -e '
 #    still be refused: eligibility (reasoning.frontier_models) and selection
 #    (dispatch.roles + fallbacks) are separate mechanisms.
 # ---------------------------------------------------------------------------
-sed 's/^  frontier_models: .*/  frontier_models: [gpt-6.2-astra]/' "$POLICY" > "$WORK/no-eligibility.yaml"
-if out="$(resolve "$WORK/no-eligibility.yaml" plan-review "$WORK/c-codex-down.json" gpt-6.2-astra)"; then
+sed 's/^  frontier_models: .*/  frontier_models: [gpt-6.3-astra, gpt-6.2-astra]/' "$POLICY" > "$WORK/no-eligibility.yaml"
+if out="$(resolve "$WORK/no-eligibility.yaml" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)"; then
   fail "plan-review resolved without frontier eligibility for the substitute: $out"
 fi
 [[ "$out" == *"no eligible model satisfies reasoning contract"* ]] \
@@ -224,7 +224,7 @@ receipt="$(resolve "$POLICY" planning "$WORK/c-front.json")" \
 echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-5"' >/dev/null \
   || fail "frontier authoring no longer prefers Opus while it is reachable: $receipt"
 
-ctx "$WORK/frontier.json" '["gpt-6.2-astra"]' "$WORK/c-astra-only.json"
+ctx "$WORK/frontier.json" '["gpt-6.3-astra"]' "$WORK/c-astra-only.json"
 receipt="$(resolve "$POLICY" planning "$WORK/c-astra-only.json")" \
   || fail "frontier authoring has no seat when only Astra is reachable: $receipt"
 echo "$receipt" | jq -e '
@@ -232,6 +232,12 @@ echo "$receipt" | jq -e '
   and .profile.role == "frontier-planning"
   and .frontier_required
 ' >/dev/null || fail "frontier authoring capacity route is wrong: $receipt"
+# mk-5qvgh: with only the previous Astra reachable, authoring lands on its seat.
+ctx "$WORK/frontier.json" '["gpt-6.2-astra"]' "$WORK/c-astra62-only.json"
+receipt="$(resolve "$POLICY" planning "$WORK/c-astra62-only.json")" \
+  || fail "frontier authoring has no seat when only gpt-6.2-astra is reachable: $receipt"
+echo "$receipt" | jq -e '.profile_ref == "planning-astra-62" and .profile.model == "gpt-6.2-astra" and .frontier_required' >/dev/null \
+  || fail "frontier authoring did not fall back to gpt-6.2-astra: $receipt"
 
 # Mutation check: dropping Opus's fallbacks must restore the fail-closed
 # behaviour when Opus is out, so a silent revert cannot pass this suite.

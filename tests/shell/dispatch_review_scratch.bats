@@ -24,6 +24,10 @@ setup() {
 #!/usr/bin/env bash
 if [[ "$*" == *"route list"* ]]; then echo '[]'
 elif [[ "$*" == *"route identity"* ]]; then echo '{"model_identity":"gpt-6.2-sol"}'
+elif [[ "$*" == *"route independence"* ]]; then
+  producer="" model=""
+  for a in "$@"; do case "$a" in --producer=*) producer="${a#--producer=}" ;; --model=*) model="${a#--model=}" ;; esac; done
+  jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
 elif [[ "$*" == *"route record"* ]]; then exit 0
 else exit 3; fi
 SH
@@ -153,6 +157,7 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
         '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role-resolved --role cross-lab-review \
         --to claude --model gpt-6.2-astra --resolved-route-json "$claude_route" \
+        --producer-identity claude-sonnet-5-5 \
         --review-scratch "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
     [ "$status" -ne 0 ]
     [[ "$output" == *"codex engine only"* ]]

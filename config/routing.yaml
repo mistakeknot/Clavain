@@ -108,7 +108,9 @@ subagents:
       model: sonnet
 
 reasoning:
-  # gpt-6.2-astra and claude-opus-5-5 are the two frontier authors. mk ruled on
+  # gpt-6.3-astra and claude-opus-5-5 are the two frontier authors (mk-5qvgh,
+  # 2026-12-11: every Astra seat moved from gpt-6.2-astra, which stays eligible
+  # as each seat's first fallback). mk ruled on
   # 2026-09-25 (mk-3b8z) that Opus 5.5 outperforms Fable 5.1 and replaces it,
   # and that every Opus seat runs Opus 5.5; claude-fable-5-1 and claude-opus-5
   # are no longer selectable. Listing a model here is the eligibility half of the
@@ -124,7 +126,7 @@ reasoning:
   # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
   # every other seat stays as it was. Fable-authored work is reviewed by another
   # lab through cross_lab_first (see the note above `cross_lab_first`).
-  frontier_models: [gpt-6.2-astra, claude-opus-5-5, claude-fable-5-2]
+  frontier_models: [gpt-6.3-astra, gpt-6.2-astra, claude-opus-5-5, claude-fable-5-2]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
   strikes: 2
@@ -322,10 +324,12 @@ dispatch:
   effort_floor_exemptions:
     cross-lab-review: [difficult-verification]
 
-  # Astra and Sol seats use GPT-6.2, keeping efforts and fallback order.
+  # Sol seats use GPT-6.2 and Astra seats GPT-6.3 (mk-5qvgh, 2026-12-11), each
+  # Astra seat with a GPT-6.2 sibling as its first fallback; efforts unchanged.
   # Cross-lab independence, frontier floors and authority boundaries are unchanged.
-  # Floored resolution requires the GPT-6.2 effort ladder from Intercore PR #72;
-  # older installations may exclude these seats as unsupported_adapter.
+  # Requires intercore with the GPT-6.3 effort ladder and producer_family_conflict
+  # (mk-5qvgh): an older ic excludes floored 6.3 seats as unsupported_adapter and
+  # can admit a 6.2 Astra reviewer on 6.3 Astra work. Install ic first.
   # Seats and effort (14): medium = fast, fast-clavain, scout-sol,
   # coordination-sol, routine-sol, validation-sol, release-sol, crosslab-sol;
   # high = deep, deep-clavain, deep-sol, main-sol, planning-sol,
@@ -356,10 +360,10 @@ dispatch:
     planning-astra:
       role: frontier-planning
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: medium
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
       # xhigh -> medium, overriding "calibration cannot relax quality floors" by
       # mk's own authority — models, reviewer independence and role routing are
@@ -380,7 +384,20 @@ dispatch:
       # independent, so a review-side seat cannot silently change who authors a
       # plan. planning-opus runs Opus 5.5, the Anthropic frontier author since
       # mk-3b8z replaced planning-fable.
+      fallbacks: [planning-astra-62]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; planning-astra-62 keeps gpt-6.2-astra as the first fallback.
       description: Cross-lab reviewer and fallback frontier author when Opus is unavailable (mk-g8wd0)
+    planning-astra-62:
+      role: frontier-planning
+      backend: codex
+      model: gpt-6.2-astra
+      reasoning_effort: medium
+      service_tier: standard
+      minimum_codex_version: 0.153.1
+      # mk-5qvgh: the gpt-6.2-astra seat planning-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: Cross-lab reviewer and fallback frontier author when Opus is unavailable (mk-g8wd0) (gpt-6.2-astra fallback)
     planning-opus:
       role: frontier-planning
       backend: claude
@@ -396,17 +413,30 @@ dispatch:
     review-astra:
       role: plan-review
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: medium
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       # The review lane's own Astra seat: same model and effort planning-astra
       # supplied here before mk-9yyt, without re-entering the authoring chain.
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
       # xhigh -> medium (revert ceiling xhigh, its pre-PR value, same as
       # planning-astra), same mandatory escalation/48h-revert terms as
       # planning-astra above.
+      fallbacks: [review-astra-62]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; review-astra-62 keeps gpt-6.2-astra as the first fallback.
       description: Cross-lab reviewer for Claude-authored plans
+    review-astra-62:
+      role: plan-review
+      backend: codex
+      model: gpt-6.2-astra
+      reasoning_effort: medium
+      service_tier: standard
+      minimum_codex_version: 0.153.1
+      # mk-5qvgh: the gpt-6.2-astra seat review-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: Cross-lab reviewer for Claude-authored plans (gpt-6.2-astra fallback)
     review-opus:
       role: plan-review
       backend: claude
@@ -452,11 +482,24 @@ dispatch:
     one-shot-astra:
       role: one-shot-author
       backend: codex
+      model: gpt-6.3-astra
+      reasoning_effort: high
+      service_tier: standard
+      minimum_codex_version: 0.177.1
+      fallbacks: [one-shot-astra-62]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; one-shot-astra-62 keeps gpt-6.2-astra as the first fallback.
+      description: One-shot author fallback when the Claude lane is out of usage
+    one-shot-astra-62:
+      role: one-shot-author
+      backend: codex
       model: gpt-6.2-astra
       reasoning_effort: high
       service_tier: standard
       minimum_codex_version: 0.153.1
-      description: One-shot author fallback when the Claude lane is out of usage
+      # mk-5qvgh: the gpt-6.2-astra seat one-shot-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: One-shot author fallback when the Claude lane is out of usage (gpt-6.2-astra fallback)
     pilot-opus:
       role: main-integrator
       backend: main
@@ -536,12 +579,24 @@ dispatch:
     main-astra:
       role: main-integrator
       backend: codex
+      model: gpt-6.3-astra
+      reasoning_effort: xhigh
+      service_tier: standard
+      minimum_codex_version: 0.177.1
+      fallbacks: [main-astra-62, main-sol]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; main-astra-62 keeps gpt-6.2-astra as the first fallback.
+      description: Interactive orchestration and integration under the main session authority
+    main-astra-62:
+      role: main-integrator
+      backend: codex
       model: gpt-6.2-astra
       reasoning_effort: xhigh
       service_tier: standard
       minimum_codex_version: 0.153.1
-      fallbacks: [main-sol]
-      description: Interactive orchestration and integration under the main session authority
+      # mk-5qvgh: the gpt-6.2-astra seat main-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: Interactive orchestration and integration under the main session authority (gpt-6.2-astra fallback)
     main-sol:
       role: main-integrator
       backend: codex
@@ -587,9 +642,23 @@ dispatch:
     main-session-astra:
       role: main-session
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: medium
       service_tier: standard
+      minimum_codex_version: 0.177.1
+      fallbacks: [main-session-astra-62]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; main-session-astra-62 keeps gpt-6.2-astra as the first fallback.
+    main-session-astra-62:
+      role: main-session
+      backend: codex
+      model: gpt-6.2-astra
+      minimum_codex_version: 0.153.1
+      reasoning_effort: medium
+      service_tier: standard
+      # mk-5qvgh: the gpt-6.2-astra seat main-session-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: main-session-astra seat (gpt-6.2-astra fallback)
     lane-status-quo:
       # Records today's de facto lane spawn as the explicit control arm.
       # Deliberately fall back to the Sonnet treatment seat (main-sonnet):
@@ -707,12 +776,24 @@ dispatch:
     deep-astra:
       role: deep-execution
       backend: codex
+      model: gpt-6.3-astra
+      reasoning_effort: high
+      service_tier: standard
+      minimum_codex_version: 0.177.1
+      fallbacks: [deep-astra-62, deep-sol]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; deep-astra-62 keeps gpt-6.2-astra as the first fallback.
+      description: Complex implementation and long-running execution
+    deep-astra-62:
+      role: deep-execution
+      backend: codex
       model: gpt-6.2-astra
       reasoning_effort: high
       service_tier: standard
       minimum_codex_version: 0.153.1
-      fallbacks: [deep-sol]
-      description: Complex implementation and long-running execution
+      # mk-5qvgh: the gpt-6.2-astra seat deep-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: Complex implementation and long-running execution (gpt-6.2-astra fallback)
     deep-sol:
       role: deep-execution
       backend: codex
@@ -803,12 +884,24 @@ dispatch:
     release-authority-main:
       role: release-authority
       backend: main
+      model: gpt-6.3-astra
+      reasoning_effort: xhigh
+      service_tier: standard
+      minimum_codex_version: 0.177.1
+      fallbacks: [release-authority-main-62, release-authority-sol]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; release-authority-main-62 keeps gpt-6.2-astra as the first fallback.
+      description: Commit, push, and deploy authority retained by the main integrator
+    release-authority-main-62:
+      role: release-authority
+      backend: main
       model: gpt-6.2-astra
       reasoning_effort: xhigh
       service_tier: standard
       minimum_codex_version: 0.153.1
-      fallbacks: [release-authority-sol]
-      description: Commit, push, and deploy authority retained by the main integrator
+      # mk-5qvgh: the gpt-6.2-astra seat release-authority-main ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: Commit, push, and deploy authority retained by the main integrator (gpt-6.2-astra fallback)
     release-authority-sol:
       role: release-authority
       backend: main
@@ -828,14 +921,27 @@ dispatch:
     crosslab-astra:
       role: cross-lab-review
       backend: codex
+      model: gpt-6.3-astra
+      reasoning_effort: xhigh
+      service_tier: standard
+      minimum_codex_version: 0.177.1
+      # Astra seat between Sol and Opus (mk-xlio), mirroring review-astra's
+      # model, reached when Sol is unavailable. It stays at xhigh; review-astra
+      # now defaults to medium (raised to high by effort floors).
+      fallbacks: [crosslab-astra-62]
+      # mk-5qvgh (mk ruling 2026-12-11): moved from gpt-6.2-astra at the
+      # same effort; crosslab-astra-62 keeps gpt-6.2-astra as the first fallback.
+      description: Sealed first-pass review by a provider/model other than the producer
+    crosslab-astra-62:
+      role: cross-lab-review
+      backend: codex
       model: gpt-6.2-astra
       reasoning_effort: xhigh
       service_tier: standard
       minimum_codex_version: 0.153.1
-      # Astra seat between Sol and Opus (mk-xlio), mirroring review-astra's
-      # model, reached when Sol is unavailable. It stays at xhigh; review-astra
-      # now defaults to medium (raised to high by effort floors).
-      description: Sealed first-pass review by a provider/model other than the producer
+      # mk-5qvgh: the gpt-6.2-astra seat crosslab-astra ran before the move,
+      # kept as its first fallback (no 6.3 access, older Codex, or a revert).
+      description: Sealed first-pass review by a provider/model other than the producer (gpt-6.2-astra fallback)
     crosslab-opus:
       role: cross-lab-review
       backend: claude

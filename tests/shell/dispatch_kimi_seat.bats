@@ -27,7 +27,15 @@ setup() {
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off
     # A governed run needs the policy hash of the shipped policy and an `ic`.
     POLICY_HASH="$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | awk '{print $1}')"
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"
+    cat > "$T/bin/ic" <<'IC'
+#!/usr/bin/env bash
+if [[ "$*" == *"route independence"* ]]; then
+  producer="" model=""
+  for a in "$@"; do case "$a" in --producer=*) producer="${a#--producer=}" ;; --model=*) model="${a#--model=}" ;; esac; done
+  jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
+fi
+exit 0
+IC
     chmod +x "$T/bin/ic"
     unset CLAVAIN_BEAD_ID DISPATCH_SESSION_ID
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/receipts.jsonl"
@@ -100,7 +108,7 @@ agent_file_of() {
 }
 
 @test "kimi seat: a resolved validation seat gets Bash and read tools, no edit tools" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to kimi --model kimi-code/k3 --plan "$T/plans/plan.md" -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity claude-opus-5-5 --to kimi --model kimi-code/k3 --plan "$T/plans/plan.md" -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     f="$(agent_file_of "$output")"
     [ -r "$f" ]
@@ -113,7 +121,7 @@ agent_file_of() {
 
 @test "kimi seat: cross-lab-review and plan-review seats get the same profile" {
     for role in cross-lab-review plan-review; do
-        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --producer-identity claude-opus-5-5 --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
         [ "$status" -eq 0 ]
         f="$(agent_file_of "$output")"
         grep -q '^tools: \[Bash, Read, Glob, Grep\]$' "$f"
@@ -442,7 +450,7 @@ agent_file_of() {
 
 @test "kimi seat: --kimi-unsafe is refused for the review roles" {
     for role in validation cross-lab-review plan-review; do
-        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --to kimi --kimi-unsafe --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --producer-identity claude-opus-5-5 --to kimi --kimi-unsafe --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
         [ "$status" -ne 0 ]
         [[ "$output" == *"--kimi-unsafe is not allowed with --role $role"* ]]
     done
