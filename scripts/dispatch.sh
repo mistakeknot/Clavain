@@ -4589,6 +4589,64 @@ _jsonl_parser() {
   '
 }
 
+# On hosts without GNU awk, recover the final activity summary from the
+# attempt's event file. Run only AFTER error handling. These counters must
+# never affect the zero-output heuristic, usage ledger or a review decision.
+_dispatch_report_codex_events() {
+  local counts turns=unknown cmds=unknown msgs=unknown tokens=unknown tmp elapsed
+  local name="$1" events="$2" summary="$3"
+  if [[ -f "$events" && ! -L "$events" ]] && command -v jq >/dev/null 2>&1 &&
+    counts=$(jq -Rner '
+      def nonblank: type == "string" and test("\\S");
+      def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
+      reduce inputs as $line (
+        {turns:0, cmds:0, msgs:0, active:false, usage:true, tin:0, tout:0};
+        # Skip non-JSON startup notices. A broken event poisons the whole
+        # count, even when earlier turns were complete.
+        if $line | test("^\\s*[\\[{]") then
+          ($line | try fromjson catch null) as $ev |
+          if ($ev | type) != "object" or ($ev.type | nonblank | not) then .bad = true
+          elif $ev.type == "turn.started" then
+            if .active then .bad = true else .active = true | .turns += 1 end
+          elif $ev.type == "turn.completed" then
+            if .active then .active = false else .bad = true end |
+            if ($ev.usage | type) == "object" and
+               ($ev.usage.input_tokens | count) and ($ev.usage.output_tokens | count)
+            then .tin += $ev.usage.input_tokens | .tout += $ev.usage.output_tokens
+            else .usage = false end
+          elif $ev.type == "turn.failed" then .bad = true
+          elif $ev.type == "item.started" or $ev.type == "item.completed" then
+            if ($ev.item | type) != "object" or ($ev.item.type | nonblank | not) then .bad = true
+            # Startup notices can arrive as error items before a turn.
+            elif $ev.item.type == "error" then .
+            elif .active == false then .bad = true
+            elif $ev.type == "item.started" then .
+            elif $ev.item.type == "command_execution" then .cmds += 1
+            elif $ev.item.type == "agent_message" then .msgs += 1
+            else . end
+          else . end
+        else . end
+      ) |
+      select((.bad or .active) == false and .turns > 0) |
+      [.turns, .cmds, .msgs,
+       (if .usage and (.tin | count) and (.tout | count) then "\(.tin) in / \(.tout) out" else "unknown" end)]
+      | @tsv
+    ' < "$events" 2>/dev/null); then
+    IFS=$'\t' read -r turns cmds msgs tokens <<< "$counts"
+    _dispatch_write_state_files "$name" "${WORKDIR:-.}" "$STARTED_TS" finished "$turns" "$cmds" "$msgs"
+  fi
+
+  [[ -n "$summary" && ! -L "$summary" && ! -d "$summary" ]] || return 0
+  elapsed=$(( $(date +%s) - STARTED_TS ))
+  tmp=$(mktemp "$summary.XXXXXXXX") || return 1
+  if ! printf 'Dispatch: %s\nDuration: %dm %ds\nTurns: %s | Commands: %s | Messages: %s\nTokens: %s\n' \
+      "$name" "$((elapsed / 60))" "$((elapsed % 60))" "$turns" "$cmds" "$msgs" "$tokens" > "$tmp" ||
+      ! mv -f -- "$tmp" "$summary"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 # One line per file (content hash) and per entry (type, mode, link target) of
 # a directory tree, for comparing before and after a run. Unlike
 # _seat_snapshot this sees untracked and ignored files, file contents, modes,
@@ -5326,7 +5384,13 @@ _extract_verdict() {
         # decision to a trailing block wholesale, below) — it stays on the
         # first line: warn, never a synthesized pass.
         status="warn"
-        summary="Verdict mentioned but not in a recognized 'Verdict: TOKEN' shape: $first_line"
+        # A structured result may name a check such as verdict_clean.
+        # Preserve the warning without copying the payload into the sidecar.
+        if [[ "$normalized" =~ ^[[:space:]]*(\{|\[) ]]; then
+            summary="Structured output mentions verdict (content withheld). No review decision inferred."
+        else
+            summary="Verdict mentioned but not in a recognized 'Verdict: TOKEN' shape: $first_line"
+        fi
         first_line_recognized=2
     elif [[ -z "$verdict_line" ]]; then
         status="warn"
@@ -5644,7 +5708,9 @@ _detect_codex_error() {
         cmds=$(jq -r '.commands // 0' "$state_file" 2>/dev/null || echo 0)
         if [[ "$turns" == "0" && "$msgs" == "0" && "$cmds" == "0" ]]; then
             if [[ -n "$output_file" && -s "$output_file" ]]; then
-                echo "Warning: state file reports zero turns but output exists — meta parser suspect, verdict left intact ($state_file)" >&2
+                if [[ "${HAS_GAWK:-}" != false ]]; then
+                    echo "Warning: state file reports zero turns but output exists — meta parser suspect, verdict left intact ($state_file)" >&2
+                fi
             else
                 kind="warn"
                 detail="No model output — zero turns, messages, and commands."
@@ -6532,7 +6598,7 @@ elif [[ "$HAS_GAWK" == true ]]; then
   fi
   exit "$CODEX_EXIT"
 else
-  # Fallback: no gawk, run without JSONL parsing (no live statusline updates)
+  # Without GNU awk, read the saved JSONL only after the verdict is settled.
   echo "Note: gawk not found — running without live statusline updates" >&2
   _experiment_start
   _hold_before_launch
@@ -6563,6 +6629,8 @@ else
   # Extract verdict sidecar from output, then override on codex-level errors.
   [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
   _surface_codex_errors "$CODEX_EXIT"
+  _dispatch_report_codex_events "${NAME:-$ENGINE}" "$PROVIDER_EVENTS" "$SUMMARY_FILE" ||
+    echo "Warning: unable to save dispatch activity summary" >&2
 
   # Post-dispatch validation: scope check + secret scan
   _post_dispatch_validate "$WORKDIR"
