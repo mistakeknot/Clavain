@@ -89,7 +89,7 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         # Authenticating an unchanged draft does not imply a usable subject.
         for host in ('macOS 27.2.1 arm64', linux):
             assert style[host, 'terminal', 'draft and verify (plain)'] == 'failed'
-            assert (host, 'terminal', 'draft and verify (three examples)') in style
+            assert style[host, 'terminal', 'draft and verify (three examples)'] == 'failed'
             assert outcomes[host, 'terminal', 'verify peer drafts'] == ('passed', 'verified-copy')
         assert outcomes[linux, 'Codex CLI', 'codex exec'] == ('passed', 'verified')
         assert outcomes[linux, 'Codex CLI', 'codex exec (copy)'] == ('passed', 'verified-copy')

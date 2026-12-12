@@ -171,8 +171,11 @@ Subject: Add examples and tests for filters
 ```
 
 Both answers began with a possible subject, then repeated the instruction
-and more text. All four complete drafts failed style. All four verified
-at their original checkout and as explicit copies on the other machine.
+and more text. The Linux suggestion closely followed the wording of the
+third example. The Mac suggestion mentioned only the script. Read the
+change before choosing a subject. All four complete drafts failed style.
+Each verified at its original checkout and as an explicit copy on the
+other machine.
 Changing an example in the generator changed its executable digest for
 the next run. Previous drafts still verified against their original pins.
 
@@ -195,8 +198,11 @@ results for automation. These checks left all eight gates open.
 To repeat these checks, use a synthetic project and keep the packets private.
 
 1. Draft and verify on each host with network access disabled and BB off
-   PATH. Use the same commit. The Linux CPU trial used the recorded llama.cpp
-   revision and a local Q8_0 model. A wrapper passed the stdin prompt to
+   PATH. Use the same commit. For the Linux x86_64 plain and three-example
+   rows, follow [the draft quality trial](#check-draft-quality-separately)
+   with Transformers and retain the full output. The earlier Linux arm64
+   trial used the recorded llama.cpp revision and a local Q8_0 model.
+   A wrapper passed the stdin prompt to
    `llama-simple` with `-ngl 0 -n 20`, removed the echoed prompt and returned
    the first nonempty line. Matching subjects on one commit cannot establish
    model identity or general quality.
