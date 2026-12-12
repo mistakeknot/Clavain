@@ -993,16 +993,32 @@ _token_leak_enum() {
   [[ "$rc" -eq 0 ]] || { TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; }
 }
 
+# Resolve only the parent before creating a private file. On macOS /tmp
+# and the default TMPDIR can be aliases. Leave final components and all
+# caller-supplied artifacts subject to the scanner's normal symlink rules.
+_dispatch_physical_dir() (
+  local dir="$1" physical
+  [[ -n "$dir" ]] || return 1
+  [[ "$dir" == /* ]] || dir="./$dir"
+  CDPATH= builtin cd -P -- "$dir" >/dev/null || return 1
+  # Preserve a trailing newline in the directory name until we can reject it.
+  physical="$(builtin pwd -P && printf '.')" || return 1
+  physical=${physical%$'\n.'}
+  [[ "$physical" == /* && "$physical" != *$'\n'* && -d "$physical" ]] || return 1
+  printf '%s\n' "$physical"
+) 2>/dev/null
+
 # Run a routing command with stdout and stderr both captured, scan both, and
 # only then mirror the stderr (stdout goes to the variable named by $1). On a
 # leak or an unscannable capture the stderr is never mirrored and the run
 # fails (status 97, so a caller that tolerates the command's own failure can
 # tell the two apart). Reads the caller's stdin, so no pipe into this function.
 _routing_call() {
-  local __var="$1" __out __err __rc=0 __o
+  local __var="$1" __out __err __rc=0 __o __dir
   shift
-  __err="$(mktemp "${TMPDIR:-/tmp}/clavain-route-err.XXXXXX")" || return 97
-  __o="$(mktemp "${TMPDIR:-/tmp}/clavain-route-out.XXXXXX")" || { rm -f "$__err"; return 97; }
+  __dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || return 97
+  __err="$(mktemp "$__dir/clavain-route-err.XXXXXX")" || return 97
+  __o="$(mktemp "$__dir/clavain-route-out.XXXXXX")" || { rm -f "$__err"; return 97; }
   "$@" > "$__o" 2> "$__err" || __rc=$?
   if ! _token_leak_scan_now "$__err" "$__o"; then
     rm -f "$__err" "$__o"
@@ -1596,14 +1612,15 @@ _dispatch_write_failure_class() {
 }
 
 _run_candidate_with_policy() {
-  local failure_file rc failure_class pool_retry=0
+  local failure_file failure_dir rc failure_class pool_retry=0
   local retry_id="${CLAVAIN_RETRY_ID:-${DISPATCH_ID:-$(_dispatch_audit_id)}}"
   local candidate_backend=codex previous_arg="" candidate_arg
   for candidate_arg in "$@"; do
     [[ "$previous_arg" != --to ]] || candidate_backend="$candidate_arg"
     previous_arg="$candidate_arg"
   done
-  failure_file="$(mktemp "${TMPDIR:-/tmp}/clavain-dispatch-failure.XXXXXX")"
+  failure_dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || return 1
+  failure_file="$(mktemp "$failure_dir/clavain-dispatch-failure.XXXXXX")" || return 1
 
   while true; do
     : > "$failure_file"
@@ -1776,9 +1793,10 @@ _dispatch_role_profile() {
   # Resolve against the control-plane checkout, not the task repository (which
   # can live outside Sylveste and need not carry its own routing.yaml).
   local context_note=""
-  local route_err route_out route_rc=0
-  route_err="$(mktemp "${TMPDIR:-/tmp}/clavain-route-err.XXXXXX")" || return 1
-  route_out="$(mktemp "${TMPDIR:-/tmp}/clavain-route-out.XXXXXX")" || { rm -f "$route_err"; return 1; }
+  local route_dir route_err route_out route_rc=0
+  route_dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || return 1
+  route_err="$(mktemp "$route_dir/clavain-route-err.XXXXXX")" || return 1
+  route_out="$(mktemp "$route_dir/clavain-route-out.XXXXXX")" || { rm -f "$route_err"; return 1; }
   "${route_cmd[@]}" "${context_args[@]}" > "$route_out" 2> "$route_err" || route_rc=$?
   # mk-47vtm.3: scan both streams before stderr is mirrored, stdout is used or
   # either file is removed; a hit mirrors nothing and fails the run.
@@ -4162,7 +4180,8 @@ elif [[ "$ENGINE" == "claude" ]]; then
     [[ -z "$MODEL" ]] || CMD+=(--model "$MODEL")
     [[ -z "$REASONING_EFFORT" ]] || CMD+=(--effort "$REASONING_EFFORT")
   else
-    PROMPT_STDIN_FILE=$(mktemp "${TMPDIR:-/tmp}/dispatch-claude-prompt.XXXXXX")
+    prompt_dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || exit 1
+    PROMPT_STDIN_FILE=$(mktemp "$prompt_dir/dispatch-claude-prompt.XXXXXX") || exit 1
     CMD+=(-p)
   fi
   printf '%s' "$PROMPT" > "$PROMPT_STDIN_FILE"
@@ -4502,7 +4521,11 @@ if [[ "$ENGINE" == "codex" && -n "$MINIMUM_CODEX_VERSION" ]] && ! _codex_version
 fi
 
 # Write dispatch state file for statusline visibility
-STATE_FILE="/tmp/clavain-dispatch-$$.json"
+state_dir="$(_dispatch_physical_dir /tmp)" || {
+  echo "Error: Cannot resolve dispatch state directory /tmp" >&2
+  exit 1
+}
+STATE_FILE="$state_dir/clavain-dispatch-$$.json"
 if _load_interband_lib && type interband_path >/dev/null 2>&1; then
   INTERBAND_DISPATCH_FILE=$(interband_path "clavain" "dispatch" "$$" 2>/dev/null || echo "")
 fi

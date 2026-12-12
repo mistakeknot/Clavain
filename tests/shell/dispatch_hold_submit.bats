@@ -649,7 +649,8 @@ FAKE
 }
 @test "7 pool retry is disabled for held candidates even when pool is available" {
     source "$ROOT/scripts/lib-dispatch-audit.sh"
-    sed -n '/^_run_candidate_with_policy() {/,/^}/p' "$DISPATCH" > "$T/candidate"
+    sed -n -e '/^_dispatch_physical_dir() (/,/^)/p' \
+        -e '/^_run_candidate_with_policy() {/,/^}/p' "$DISPATCH" > "$T/candidate"
     source "$T/candidate"
     _bb_pool_available() { echo probe >> "$T/pool"; return 0; }
     cat > "$T/bin/failure" <<'FAKE'

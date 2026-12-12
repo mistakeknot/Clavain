@@ -73,9 +73,13 @@ with Path(os.environ['POOL_CALLS']).open('a') as f: f.write('status\\n')
 print(os.environ['POOL_FIXTURE'])
 ''',
         'codex': '''#!/usr/bin/env python3
-import sys
+import os, sys
 from pathlib import Path
 if '--version' in sys.argv: print('codex-cli 0.153.3'); sys.exit(0)
+if 'STATUS_PROBE' in os.environ:
+    state = Path('/tmp') / f'clavain-dispatch-{os.getppid()}.json'
+    assert state.is_file()
+    Path(os.environ['STATUS_PROBE']).write_text(str(state))
 if '-o' in sys.argv: Path(sys.argv[sys.argv.index('-o')+1]).write_text('VERDICT: CLEAN')
 print('{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}')
 ''',
@@ -266,6 +270,15 @@ def test_routing_temp_does_not_truncate_a_directory_name(dispatch, tmp_path):
     p, rows, calls, _ = dispatch([], extra_env={'TMPDIR': str(ambiguous)})
     assert p.returncode != 0
     assert not rows and not calls
+
+
+def test_status_remains_visible_by_pid_and_is_cleaned_up(dispatch, tmp_path):
+    probe = tmp_path / 'observed'
+    p, _, _, _ = dispatch([], extra_env={'STATUS_PROBE': str(probe)})
+    assert p.returncode == 0, p.stderr
+    state = Path(probe.read_text())
+    assert not state.exists()
+    assert not Path(str(state) + '.tmp').exists()
 
 
 def test_leak_in_caller_rationale_fails_closed_at_initial_resolve(dispatch):
