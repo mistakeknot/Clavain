@@ -85,8 +85,8 @@ slug. Keep the original governed run authoritative for any other work.
 
 [Measured combinations](standalone-compat.json) apply to the recorded
 script digest. Each passing row records the verifier result. App-server
-versions identify the tested binaries. The agent rows identify the session
-model. The desktop application build, other UI behavior and unmeasured
+versions identify the tested binaries. The agent rows record the reported
+session model. Both agent client builds, other UI behavior and unmeasured
 combinations remain unknown.
 
 To repeat these checks, use a synthetic project and keep the packets private.

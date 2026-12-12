@@ -16,23 +16,26 @@ def test_compatibility_is_scoped_to_the_measured_program():
     matrix = json.loads((SCRIPT.parents[1] / 'docs/standalone-compat.json').read_bytes())
     assert matrix['schema'] == 'commit-subject-v1'
     assert matrix['script_sha256'] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
-    seen, passed = set(), set()
+    seen, passed, unknown = set(), set(), set()
     for row in matrix['measurements']:
-        key = (row['system'], row['surface'], row['operation'])
+        # Unknown rows can name the system without a build or architecture.
+        key = (row['system'].split()[0], row['surface'], row['operation'])
         assert all(field.strip() for field in key) and key not in seen
         seen.add(key)
         assert row['status'] in {'passed', 'unknown', 'unsupported'}
         if row['status'] == 'unknown':
             assert 'probe' not in row
+            unknown.add(key)
         else:
             assert row['probe'].strip() and row['version'].strip()
         if row['status'] == 'passed':
             assert row['result'] in {'verified', 'verified-copy'}
-            passed.add((row['system'].split()[0], *key[1:], row['result']))
+            passed.add((*key, row['result']))
         else:
             assert 'result' not in row
 
     for system in ('macOS', 'Linux'):
+        assert (system, 'Codex CLI', 'interactive terminal') in unknown
         assert (system, 'terminal', 'draft and verify', 'verified') in passed
         assert (system, 'Codex CLI', 'app-server command/exec (copy)', 'verified-copy') in passed
     for surface in ('Codex CLI', 'Codex Desktop'):
@@ -41,6 +44,7 @@ def test_compatibility_is_scoped_to_the_measured_program():
     assert ('Linux', 'terminal', 'verify copy', 'verified-copy') in passed
     assert ('macOS', 'Codex CLI', 'codex exec', 'verified') in passed
     assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
+    assert ('Linux', 'Codex Desktop', 'app-server command/exec') in unknown
 
 
 def git(root, *args):

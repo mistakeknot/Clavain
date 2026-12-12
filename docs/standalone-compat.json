@@ -33,7 +33,7 @@
     {
       "system": "macOS 27.2.1 arm64",
       "surface": "Codex CLI",
-      "version": "gpt-6.2-sol (session model)",
+      "version": "gpt-6.2-sol (reported session model)",
       "operation": "codex exec",
       "result": "verified",
       "status": "passed",
@@ -46,7 +46,7 @@
       "operation": "draft and verify",
       "result": "verified",
       "status": "passed",
-      "probe": "CPU generation with network disabled and BB absent from PATH. The local Qwen3 1.7B Base Q8_0 trial and the MLX trial produced the same subject for one commit."
+      "probe": "CPU generation with network disabled and BB absent from PATH. The local Qwen3 1.7B Base Q8_0 trial and the MLX trial produced the same subject for one commit. The Python version for this trial is unknown."
     },
     {
       "system": "Linux arm64",
@@ -87,7 +87,7 @@
     {
       "system": "macOS 27.2.1 arm64",
       "surface": "Codex Desktop",
-      "version": "gpt-6.2-sol (session model)",
+      "version": "gpt-6.2-sol (reported session model)",
       "operation": "desktop chat",
       "result": "verified-copy",
       "status": "passed",
