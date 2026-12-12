@@ -6,6 +6,7 @@ import subprocess
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,6 +37,96 @@ class ReasoningAdapters(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def check_report(self, target, host='codex', current=True):
+        result = subprocess.run([
+            'python3', '-I', '-B', str(ROOT/'scripts/sync-agent-instructions.py'),
+            '--source', str(ROOT), '--host', host, '--file', str(target), '--check',
+        ], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0 if current else 1, result.stderr)
+        self.assertEqual(result.stderr, '')
+        self.assertNotIn('private override text', result.stdout)
+        report = json.loads(result.stdout)
+        self.assertIs(report['current'], current)
+        self.assertIs(report['behaviorally_verified'], False)
+        return report
+
+    def test_codex_override_is_independent_of_file_currency(self):
+        with tempfile.TemporaryDirectory() as td:
+            profile = Path(td)
+            target = profile/'AGENTS.md'
+            override = profile/'AGENTS.override.md'
+            body, _ = self.renderer().render(ROOT, 'codex')
+            target.write_text(body.rstrip() + '\n')
+            self.assertEqual(self.check_report(target)['codex_override_entry'], 'absent')
+            for contents in (b'', b'private override text\xff'):
+                override.write_bytes(contents)
+                self.assertEqual(self.check_report(target)['codex_override_entry'], 'present')
+                self.assertEqual(override.read_bytes(), contents)
+            self.assertEqual(target.read_text(), body.rstrip() + '\n')
+            target.write_text('outdated\n')
+            report = self.check_report(target, current=False)
+            self.assertEqual(report['codex_override_entry'], 'present')
+            self.assertEqual(target.read_text(), 'outdated\n')
+
+    def test_override_uses_named_profile_and_never_opens_the_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            profile = Path(td)
+            actual = profile/'shared'
+            actual.mkdir()
+            body, _ = self.renderer().render(ROOT, 'codex')
+            (actual/'instructions').write_text(body.rstrip() + '\n')
+            (actual/'AGENTS.override.md').touch()
+            target = profile/'AGENTS.md'
+            target.symlink_to(actual/'instructions')
+            self.assertEqual(self.check_report(target)['codex_override_entry'], 'absent')
+            override = profile/'AGENTS.override.md'
+            override.symlink_to(profile/'missing')
+            self.assertEqual(self.check_report(target)['codex_override_entry'], 'present')
+            override.unlink()
+            override.mkdir()
+            self.assertEqual(self.check_report(target)['codex_override_entry'], 'present')
+            override.rmdir()
+            if hasattr(os, 'mkfifo'):
+                os.mkfifo(override)
+                self.assertEqual(self.check_report(target)['codex_override_entry'], 'present')
+
+    def test_override_lookup_uses_only_link_metadata(self):
+        target = mock.Mock(spec_set=['with_name'])
+        entry = mock.Mock(spec_set=['lstat'])
+        target.with_name.return_value = entry
+        self.assertEqual(self.renderer().codex_override_entry(target), 'present')
+        target.with_name.assert_called_once_with('AGENTS.override.md')
+        entry.lstat.assert_called_once_with()
+
+    def test_override_lookup_error_stays_unknown(self):
+        module = self.renderer()
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td)/'AGENTS.md'
+            body, _ = module.render(ROOT, 'codex')
+            args = ['sync', '--source', str(ROOT), '--host', 'codex',
+                    '--check', '--file', str(target)]
+            for error in (PermissionError, NotADirectoryError):
+                for current in (True, False):
+                    target.write_text(body.rstrip() + '\n' if current else 'old\n')
+                    with self.subTest(error=error, current=current), \
+                            mock.patch('sys.argv', args), mock.patch('builtins.print') as output, \
+                            mock.patch.object(Path, 'lstat', autospec=True, side_effect=error) as lookup:
+                        self.assertEqual(module.main(), int(not current))
+                        lookup.assert_called_once_with(target.with_name('AGENTS.override.md'))
+                        report = json.loads(output.call_args.args[0])
+                        self.assertIs(report['current'], current)
+                        self.assertEqual(report['codex_override_entry'], 'unknown')
+
+    def test_override_report_is_scoped_to_codex_agents_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            for host, name in [('claude', 'AGENTS.md'), ('codex', 'custom.md'),
+                               ('codex', 'AGENTS.override.md')]:
+                with self.subTest(host=host, name=name):
+                    target = Path(td)/name
+                    body, _ = self.renderer().render(ROOT, host)
+                    target.write_text(body.rstrip() + '\n')
+                    self.assertNotIn('codex_override_entry', self.check_report(target, host))
 
     def test_portable_policy_resolves_each_home_and_explicit_override(self):
         with tempfile.TemporaryDirectory() as td:

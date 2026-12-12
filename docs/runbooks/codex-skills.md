@@ -7,6 +7,29 @@ the initial catalog, not truncated `SKILL.md` instructions.
 Alignment: reduce redundant context while preserving useful routing and safety constraints.
 Conflict/Risk: over-curation can hide workflows; prefer reversible, user-selected changes.
 
+## Check the Codex instruction file
+
+A current managed block can be missing from a new turn. From your trusted
+Clavain checkout, set `CODEX_HOME` to the profile the client uses and run
+
+```sh
+python3 -I -B scripts/sync-agent-instructions.py --check --host codex \
+  --source "$PWD" --file "${CODEX_HOME:?}/AGENTS.md"
+```
+
+Use `--portable-policy` too if you synced with that option. The `current`
+field and exit code still compare the file with the selected source.
+Keep the report private because it includes local paths.
+
+For a file named `AGENTS.md`, look at `codex_override_entry`. With
+`present`, Codex may load `AGENTS.override.md` instead. Review that choice
+before changing anything. The check looks beside the named file, even
+when the file links elsewhere. It checks only the directory entry, so
+an empty file or a dangling link also counts as present. It never opens
+the sibling. `absent` means the lookup found no entry. `unknown` means
+the lookup failed for another reason. Verify instruction delivery in
+a fresh turn separately.
+
 ## What to measure
 
 From a Clavain checkout, with Node 18+ and Codex installed:
