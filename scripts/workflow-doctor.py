@@ -12,6 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / 'config'
+GIT_ID = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 ORIENTATION = ['checkout', 'policy-bytes']
 DISPATCH = ORIENTATION + ['dispatch-script', 'ic', 'flock', 'schema-header',
                           'recording', 'role-eligibility', 'quality-floor']
@@ -92,7 +93,7 @@ def binding():
 
     try:
         head = git('--verify', 'HEAD').decode('ascii')
-        if re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', head):
+        if GIT_ID.fullmatch(head):
             return dict(head=head, repository=digest(location('--git-common-dir')),
                         worktree=digest(location('--show-toplevel') + b'\0' + location('--git-dir')))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -169,6 +170,27 @@ def report(surface, policy, store, expected):
                 binding=checkout, store=header, requirements=REQUIREMENTS, evidence=evidence)
 
 
+def compare_pins(checkout, policy, expected_head, expected_policy):
+    """Compare only the two observations in this report, without resolving either again."""
+    def compare(observed, expected):
+        if observed is None or len(observed) != len(expected):
+            return 'unknown'
+        return 'match' if observed == expected else 'mismatch'
+
+    head = compare(checkout['head'] if checkout else None, expected_head)
+    sha = compare(policy['sha256'], expected_policy)
+    if head == 'mismatch':
+        overall, action = 'mismatch', 'reconcile-checkout'
+    elif sha == 'mismatch':
+        overall, action = 'mismatch', 'reconcile-policy'
+    elif head == sha == 'match':
+        overall, action = 'match', 'continue-own-gates'
+    else:
+        overall, action = 'unknown', 'resolve-unknown'
+    return dict(head=head, policy=sha, policy_selection=policy['selection'],
+                overall=overall, action=action)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse ordinarily repeats operator input in its diagnostics.
@@ -181,10 +203,23 @@ def main():
     parser.add_argument('--policy', type=Path, help='Explicit policy file to fingerprint')
     parser.add_argument('--store', type=Path, help='Optional quiescent SQLite file for header inspection')
     parser.add_argument('--expected-schema', type=int, help='Expected positive user_version')
+    parser.add_argument('--expected-head', action='append', default=[], metavar='COMMIT',
+                        help='Full commit ID, requires --expected-policy-sha256')
+    parser.add_argument('--expected-policy-sha256', action='append', default=[], metavar='DIGEST',
+                        help='Policy SHA-256, requires --expected-head')
     args = parser.parse_args()
     if args.expected_schema is not None and not 0 < args.expected_schema < 2**31:
         parser.error('expected a positive signed 32-bit schema version')
-    print(json.dumps(report(args.surface, args.policy, args.store, args.expected_schema), sort_keys=True))
+    pinned = bool(args.expected_head or args.expected_policy_sha256)
+    if pinned and (len(args.expected_head) != 1 or len(args.expected_policy_sha256) != 1
+                   or not GIT_ID.fullmatch(args.expected_head[0])
+                   or not re.fullmatch(r'[0-9a-f]{64}', args.expected_policy_sha256[0])):
+        parser.error('expected one full commit ID and one policy digest in lowercase hex')
+    result = report(args.surface, args.policy, args.store, args.expected_schema)
+    if pinned:
+        result['pins'] = compare_pins(result['binding'], result['policy'],
+                                      args.expected_head[0], args.expected_policy_sha256[0])
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == '__main__':

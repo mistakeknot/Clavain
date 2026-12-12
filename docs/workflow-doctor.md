@@ -44,6 +44,38 @@ the checkout identity. Use a trusted, stationary checkout. The tool reads
 no prompts or result text and calls only Git. Keep reports private.
 Digests of local paths can reveal repeated use and permit guesses.
 
+## Check the commit and policy before taking work
+
+Get the intended commit and policy digest from a trusted record of the
+run, independent of the receiving checkout. Pass both in lowercase hex.
+Use a full 40- or 64-character commit ID and a 64-character SHA-256 digest.
+
+```sh
+python3 -I "$CLAVAIN/scripts/workflow-doctor.py" \
+  --expected-head "$COMMIT" --expected-policy-sha256 "$POLICY_DIGEST"
+```
+
+Read `pins.head`, `pins.policy` and `pins.policy_selection`. A worker must
+stop if the command fails, the report is missing or malformed, or
+`pins.overall` differs from `match`. A valid report exits 0 even when
+the pins disagree. Omitting both options leaves the report unchanged.
+
+| Observation | `pins.overall` | `pins.action` |
+| --- | --- | --- |
+| HEAD differs | `mismatch` | `reconcile-checkout` |
+| Policy differs and HEAD has no known mismatch | `mismatch` | `reconcile-policy` |
+| No known mismatch and either comparison is unavailable | `unknown` | `resolve-unknown` |
+| Both match | `match` | `continue-own-gates` |
+
+Different Git object formats leave the HEAD comparison unknown. A
+dangling policy override stays unknown even if the packaged bytes match.
+An empty environment override selects the packaged file. A match with
+`--policy` says nothing about the default selection during dispatch.
+
+On a match, check the repository, worktree, evidence and open gates
+separately. Two clones can match both pins. Recheck after any change to
+the checkout or selected policy. The diagnostic grants no authority.
+
 ## Check a recording store
 
 With the owner’s permission, supply a quiescent store and the positive

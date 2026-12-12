@@ -18,7 +18,7 @@ SCRIPT = ROOT / 'scripts/workflow-doctor.py'
 
 def inspect_project(cwd, *args, override=None):
     env = dict(PATH=os.environ['PATH'], HOME=str(cwd / 'private-home'))
-    if override:
+    if override is not None:
         env['CLAVAIN_ROUTING_POLICY'] = str(override)
     result = subprocess.run([sys.executable, '-I', str(SCRIPT), *args],
                             cwd=cwd, env=env, timeout=10, text=True, capture_output=True)
@@ -121,6 +121,125 @@ def test_usage_error_never_echoes_operator_input(tmp_path):
     result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--expected-schema', 'private-label'],
                             cwd=tmp_path, text=True, capture_output=True, timeout=10)
     assert result.returncode == 2 and 'private-label' not in result.stderr
+
+
+HEAD_PIN = '--expected-head'
+POLICY_PIN = '--expected-policy-sha256'
+
+
+@pytest.mark.parametrize('args', [
+    [HEAD_PIN, 'a' * 40], [POLICY_PIN, 'b' * 64],
+    [HEAD_PIN, 'a' * 7, POLICY_PIN, 'b' * 64],
+    [HEAD_PIN, 'A' * 40, POLICY_PIN, 'b' * 64],
+    [HEAD_PIN, 'a' * 40, POLICY_PIN, 'b' * 40],
+    [HEAD_PIN, 'a' * 40, POLICY_PIN, 'B' * 64],
+    [HEAD_PIN, 'a' * 40, POLICY_PIN, 'private-label'],
+    [HEAD_PIN, 'a' * 40, POLICY_PIN, 'b' * 64, HEAD_PIN + '=' + 'a' * 40],
+    [HEAD_PIN, 'a' * 40, POLICY_PIN, 'b' * 64, POLICY_PIN, 'b' * 64],
+])
+def test_pins_reject_invalid_arguments(tmp_path, args):
+    p = subprocess.run([sys.executable, '-I', str(SCRIPT), *args], cwd=tmp_path,
+                       text=True, capture_output=True, timeout=10)
+    assert p.returncode == 2 and not p.stdout
+    assert p.stderr == 'Invalid workflow doctor arguments. See --help.\n'
+
+
+@pytest.mark.parametrize('head,policy,overall,action', [
+    ('match', 'match', 'match', 'continue-own-gates'),
+    ('mismatch', 'match', 'mismatch', 'reconcile-checkout'),
+    ('mismatch', 'mismatch', 'mismatch', 'reconcile-checkout'),
+    ('mismatch', 'unknown', 'mismatch', 'reconcile-checkout'),
+    ('match', 'mismatch', 'mismatch', 'reconcile-policy'),
+    ('unknown', 'mismatch', 'mismatch', 'reconcile-policy'),
+    ('match', 'unknown', 'unknown', 'resolve-unknown'),
+    ('unknown', 'match', 'unknown', 'resolve-unknown'),
+    ('unknown', 'unknown', 'unknown', 'resolve-unknown'),
+])
+def test_pins_combine_both_observations(tmp_path, head, policy, overall, action):
+    cwd = tmp_path
+    expected = 'a' * 40
+    if head != 'unknown':
+        cwd = tmp_path / 'checkout'
+        env = dict(PATH=os.environ['PATH'], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        subprocess.run(['git', 'init', '-q', cwd], env=env, check=True)
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+                        'commit', '-qm', 'test', '--allow-empty'], env=env, check=True, cwd=cwd)
+        expected = inspect_project(cwd)['binding']['head']
+        if head == 'mismatch':
+            expected = ('0' if expected[0] != '0' else '1') + expected[1:]
+    override = tmp_path / 'private-label'
+    if policy != 'unknown':
+        override.write_bytes(b'policy' if policy == 'match' else b'different')
+    pins = (HEAD_PIN, expected, POLICY_PIN, hashlib.sha256(b'policy').hexdigest())
+    result = inspect_project(cwd, *pins, '--policy', str(override))
+    assert result.pop('pins') == dict(head=head, policy=policy, overall=overall,
+                                      action=action, policy_selection='explicit')
+    assert result == inspect_project(cwd, '--policy', str(override))
+
+
+def test_pins_preserve_policy_selection(tmp_path, monkeypatch):
+    packaged = ROOT / 'config/routing.yaml'
+    pins = (HEAD_PIN, 'b' * 64, POLICY_PIN, hashlib.sha256(packaged.read_bytes()).hexdigest())
+    monkeypatch.setenv('PATH', str(tmp_path))
+    result = inspect_project(tmp_path, *pins, override='')['pins']
+    assert result == dict(head='unknown', policy='match', policy_selection='packaged',
+                          action='resolve-unknown', overall='unknown')
+    link = tmp_path / 'private-label'
+    link.symlink_to(tmp_path / 'missing')
+    dangling = inspect_project(tmp_path, *pins, override=link)['pins']
+    assert dangling == dict(result, policy='unknown', policy_selection='environment')
+    explicit = inspect_project(tmp_path, *pins, '--policy', str(packaged), override=link)
+    assert explicit['pins'] == dict(result, policy_selection='explicit')
+
+
+def test_pins_distinguish_object_formats():
+    doctor = runpy.run_path(str(SCRIPT))
+    policy = dict(selection='explicit', sha256='a' * 64)
+    for size, other in ((40, 64), (64, 40)):
+        actual = dict(head='b' * size)
+        assert doctor['compare_pins'](actual, policy, 'b' * size, 'a' * 64)['head'] == 'match'
+        mixed = doctor['compare_pins'](actual, policy, 'b' * other, 'a' * 64)
+        assert mixed['overall'] == mixed['head'] == 'unknown'
+
+
+def test_pins_on_sha256_checkout(tmp_path):
+    env = dict(PATH=os.environ['PATH'], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    init = subprocess.run(['git', 'init', '-q', '--object-format=sha256'],
+                          cwd=tmp_path, env=env, text=True, capture_output=True)
+    if init.returncode and 'unknown option' in init.stderr and 'object-format' in init.stderr:
+        pytest.skip('Git lacks --object-format')
+    init.check_returncode()
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+                    'commit', '-qm', 'test', '--allow-empty'], env=env, check=True, cwd=tmp_path)
+    baseline = inspect_project(tmp_path)
+    head = baseline['binding']['head']
+    assert len(head) == 64
+    policy = baseline['policy']['sha256']
+    assert inspect_project(tmp_path, HEAD_PIN, head, POLICY_PIN, policy)['pins']['overall'] == 'match'
+    mixed = inspect_project(tmp_path, HEAD_PIN, head[:40], POLICY_PIN, policy)['pins']
+    assert mixed['overall'] == mixed['head'] == 'unknown'
+    link = tmp_path / 'private-label'
+    link.symlink_to(tmp_path / 'missing')
+    changed = ('0' if head[0] != '0' else '1') + head[1:]
+    result = inspect_project(tmp_path, HEAD_PIN, changed, POLICY_PIN, policy, override=link)
+    assert result['pins'] == dict(head='mismatch', policy='unknown', policy_selection='environment',
+                                  overall='mismatch', action='reconcile-checkout')
+
+
+def test_unpinned_cli_preserves_report_bytes(tmp_path):
+    # Snapshot from 0f292dc6 with an empty PATH and missing policy. Only the package path varies.
+    script = tmp_path / 'scripts' / SCRIPT.name
+    script.parent.mkdir()
+    script.write_bytes(SCRIPT.read_bytes())
+    (script.parent / 'dispatch.sh').touch()
+    env = dict(PATH=str(tmp_path), CLAVAIN_ROUTING_POLICY=str(tmp_path / 'missing'))
+    raw = subprocess.check_output([sys.executable, '-I', str(script)], timeout=10,
+                                  cwd=tmp_path, env=env)
+    package = hashlib.sha256(os.fsencode(tmp_path.resolve())).hexdigest().encode()
+    assert raw.count(package) == 1
+    normalized = raw.replace(package, b'<package>')
+    assert hashlib.sha256(normalized).hexdigest() == (
+        'dc4dbfaa15ebe79183471a17108a45beae2b61f54034f26694686a27a088166a')
 
 
 def test_binding_distinguishes_same_commit_in_two_clones(tmp_path):
