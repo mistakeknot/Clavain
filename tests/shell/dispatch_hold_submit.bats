@@ -647,11 +647,24 @@ FAKE
     [ ! -e "$T/probes" ]
     [[ "$(jq -r .state "$T/holds/p.state")" == completed:* ]]
 }
-@test "7 pool retry is disabled for held candidates even when pool is available" {
+load_candidate_runner() {
     source "$ROOT/scripts/lib-dispatch-audit.sh"
     sed -n -e '/^_dispatch_physical_dir() (/,/^)/p' \
+        -e '/^_dispatch_temp_dir() {/,/^}/p' \
         -e '/^_run_candidate_with_policy() {/,/^}/p' "$DISPATCH" > "$T/candidate"
     source "$T/candidate"
+}
+@test "candidate setup failure cannot reuse a previous capacity failure" {
+    load_candidate_runner
+    CLAVAIN_LAST_FAILURE_CLASS=quota_exhausted
+    if TMPDIR="$T/missing" _run_candidate_with_policy touch "$T/launched"; then
+        return 1
+    fi
+    [ ! -e "$T/launched" ]
+    [ "$CLAVAIN_LAST_FAILURE_CLASS" = terminal_error ]
+}
+@test "7 pool retry is disabled for held candidates even when pool is available" {
+    load_candidate_runner
     _bb_pool_available() { echo probe >> "$T/pool"; return 0; }
     cat > "$T/bin/failure" <<'FAKE'
 #!/bin/bash

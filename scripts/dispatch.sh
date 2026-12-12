@@ -1008,6 +1008,13 @@ _dispatch_physical_dir() (
   printf '%s\n' "$physical"
 ) 2>/dev/null
 
+_dispatch_temp_dir() {
+  _dispatch_physical_dir "${TMPDIR:-/tmp}" || {
+    echo "Error: Cannot resolve dispatch TMPDIR" >&2
+    return 1
+  }
+}
+
 # Run a routing command with stdout and stderr both captured, scan both, and
 # only then mirror the stderr (stdout goes to the variable named by $1). On a
 # leak or an unscannable capture the stderr is never mirrored and the run
@@ -1016,7 +1023,7 @@ _dispatch_physical_dir() (
 _routing_call() {
   local __var="$1" __out __err __rc=0 __o __dir
   shift
-  __dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || return 97
+  __dir="$(_dispatch_temp_dir)" || return 97
   __err="$(mktemp "$__dir/clavain-route-err.XXXXXX")" || return 97
   __o="$(mktemp "$__dir/clavain-route-out.XXXXXX")" || { rm -f "$__err"; return 97; }
   "$@" > "$__o" 2> "$__err" || __rc=$?
@@ -1619,7 +1626,9 @@ _run_candidate_with_policy() {
     [[ "$previous_arg" != --to ]] || candidate_backend="$candidate_arg"
     previous_arg="$candidate_arg"
   done
-  failure_dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || return 1
+  # A setup failure belongs to this attempt, even after a capacity fallback.
+  CLAVAIN_LAST_FAILURE_CLASS=terminal_error
+  failure_dir="$(_dispatch_temp_dir)" || return 1
   failure_file="$(mktemp "$failure_dir/clavain-dispatch-failure.XXXXXX")" || return 1
 
   while true; do
@@ -1794,7 +1803,7 @@ _dispatch_role_profile() {
   # can live outside Sylveste and need not carry its own routing.yaml).
   local context_note=""
   local route_dir route_err route_out route_rc=0
-  route_dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || return 1
+  route_dir="$(_dispatch_temp_dir)" || return 1
   route_err="$(mktemp "$route_dir/clavain-route-err.XXXXXX")" || return 1
   route_out="$(mktemp "$route_dir/clavain-route-out.XXXXXX")" || { rm -f "$route_err"; return 1; }
   "${route_cmd[@]}" "${context_args[@]}" > "$route_out" 2> "$route_err" || route_rc=$?
@@ -4180,7 +4189,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
     [[ -z "$MODEL" ]] || CMD+=(--model "$MODEL")
     [[ -z "$REASONING_EFFORT" ]] || CMD+=(--effort "$REASONING_EFFORT")
   else
-    prompt_dir="$(_dispatch_physical_dir "${TMPDIR:-/tmp}")" || exit 1
+    prompt_dir="$(_dispatch_temp_dir)" || exit 1
     PROMPT_STDIN_FILE=$(mktemp "$prompt_dir/dispatch-claude-prompt.XXXXXX") || exit 1
     CMD+=(-p)
   fi

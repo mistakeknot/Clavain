@@ -260,6 +260,7 @@ def test_aliased_temp_keeps_routing_refusals(dispatch, aliased_temp, stage):
 def test_missing_routing_temp_stops_before_dispatch(dispatch, tmp_path, disabled):
     p, rows, calls, _ = dispatch([], disabled=disabled, extra_env={'TMPDIR': str(tmp_path / 'missing')})
     assert p.returncode != 0
+    assert 'Cannot resolve dispatch TMPDIR' in p.stderr and str(tmp_path / 'missing') not in p.stderr
     assert not rows and not calls
 
 
@@ -269,6 +270,7 @@ def test_routing_temp_does_not_truncate_a_directory_name(dispatch, tmp_path):
     ambiguous.mkdir()
     p, rows, calls, _ = dispatch([], extra_env={'TMPDIR': str(ambiguous)})
     assert p.returncode != 0
+    assert 'Cannot resolve dispatch TMPDIR' in p.stderr and str(ambiguous) not in p.stderr
     assert not rows and not calls
 
 
