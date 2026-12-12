@@ -90,6 +90,9 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
         awk = bin_dir / 'awk'
         awk.write_text('#!/bin/sh\nif [ "$1" = --version ]; then exit 1; fi\nexec '+shutil.which('awk')+' "$@"\n')
         awk.chmod(0o755)
+        # Dispatch also accepts GNU awk installed as `gawk`; hide that one too.
+        (bin_dir / 'gawk').write_text(awk.read_text())
+        (bin_dir / 'gawk').chmod(0o755)
     ledger = tmp_path / 'events.jsonl'
     env = {**os.environ, 'PATH': str(bin_dir)+os.pathsep+os.environ['PATH'], 'BB_CLI': str(bb),
            'BB_SERVER_URL': 'http://127.0.0.1:'+str(server.server_port), 'BB_THREAD_ID': 'fixture-thread',
