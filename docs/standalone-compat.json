@@ -112,10 +112,22 @@
       "probe": "Verified the Linux draft in a second clone. Implicit relocation and a changed pin failed."
     },
     {
-      "system": "macOS",
+      "system": "macOS 27.2.1 arm64",
       "surface": "Codex Desktop",
+      "version": "gpt-6.2-sol (reported session model)",
       "operation": "desktop chat",
-      "status": "unknown"
+      "result": "verified",
+      "status": "passed",
+      "probe": "After confirmation in the existing chat, one sandboxed command checked the original draft and the copy. Its output and the reply matched the terminal. All four gates stayed open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex Desktop",
+      "version": "gpt-6.2-sol (reported session model)",
+      "operation": "desktop chat (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The same command rejected the Linux draft without explicit relocation and verified it with relocation. The comparison granted no permissions."
     },
     {
       "system": "macOS 27.2.1 arm64",

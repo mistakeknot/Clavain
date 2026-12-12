@@ -102,7 +102,11 @@ the verifier result. App-server rows give the reported binary version.
 An operation marked `(copy)` uses
 explicit relocation. The other app-server rows cover the original checkout.
 Agent rows record the reported session model. A desktop app-server check
-exercises the bundled executable. The earlier desktop chat tested only v1.
+exercises the bundled executable. In the desktop chat that tested v1, the
+user confirmed a separate v2 check. One read-only command verified the
+original draft and the Linux copy. The copy required explicit relocation.
+The command output and chat reply matched the terminal. All four gates
+stayed open.
 
 ### Compare clients
 

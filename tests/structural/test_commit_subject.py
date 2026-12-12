@@ -65,7 +65,8 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
         assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
         assert ('Linux', 'Codex CLI', 'app-server command/exec') in unknown
     else:
-        assert ('macOS', 'Codex Desktop', 'desktop chat') in unknown
+        assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified') in passed
+        assert ('macOS', 'Codex Desktop', 'desktop chat (copy)', 'verified-copy') in passed
         assert ('macOS', 'Codex CLI', 'codex exec (copy)', 'verified-copy') in passed
         assert ('macOS', 'Claude Code', 'claude -p', 'verified') in passed
         assert ('macOS', 'Claude Code', 'claude -p (copy)', 'verified-copy') in passed
