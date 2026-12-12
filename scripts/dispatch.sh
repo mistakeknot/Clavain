@@ -1169,11 +1169,17 @@ _dispatch_cleanup_state() {
         && ( -z "${EXPERIMENT_ENTRY:-}" || "${EXPERIMENT_STARTED:-false}" == true ) ]]; then
     RUN_RECEIPT_WRITTEN=true
     local _sig_rc="" _used="" _line=""
+    # The portable summary is display-only. Keep it visible to every scan,
+    # but never use it as a receipt fallback if provider accounting fails.
+    local _receipt_summary="${SUMMARY_FILE:-}"
+    if [[ "${ENGINE:-}" == codex && "${HAS_GAWK:-}" == false ]]; then
+      _receipt_summary=""
+    fi
     trap '_sig_rc=130' INT
     trap '_sig_rc=143' TERM
     while :; do
       _used="${_sig_rc:-$_rc}"
-      _line="$(_build_dispatch_run_receipt "$_used" 2>/dev/null)" || _line=""
+      _line="$(SUMMARY_FILE="$_receipt_summary" _build_dispatch_run_receipt "$_used" 2>/dev/null)" || _line=""
       trap '' INT TERM
       [[ "${_sig_rc:-$_rc}" == "$_used" ]] && break
     done
