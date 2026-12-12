@@ -5415,23 +5415,24 @@ _jsonl_parser() {
 # attempt's event file. Run only AFTER error handling. These counters must
 # never affect the zero-output heuristic, usage ledger or a review decision.
 _dispatch_report_codex_events() {
-  local counts turns=unknown cmds=unknown msgs=unknown tokens=unknown tmp elapsed
+  local counts observed='' turns=unknown cmds=unknown msgs=unknown tokens=unknown tmp elapsed
   local name="$1" events="$2" summary="$3"
   if [[ -f "$events" && ! -L "$events" ]] && command -v jq >/dev/null 2>&1 &&
     counts=$(jq -Rner '
       def nonblank: type == "string" and test("\\S");
       def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
       reduce inputs as $line (
-        {turns:0, cmds:0, msgs:0, active:false, usage:true, tin:0, tout:0};
+        {turns:0, cmds:0, msgs:0, active:false, usage:true, tin:0, tout:0, completions:0};
         # Skip non-JSON startup notices. A broken event poisons the whole
         # count, even when earlier turns were complete.
         if $line | test("^\\s*\\[[^\\]]+\\]\\s+[A-Za-z]") then .
         elif $line | test("^\\s*[\\[{]") then
           ($line | try fromjson catch null) as $ev |
-          if ($ev | type) != "object" or ($ev.type | nonblank | not) then .bad = true
+          if ($ev | type) != "object" or ($ev.type | nonblank | not) then .broken = true
           elif $ev.type == "turn.started" then
             if .active then .bad = true else .active = true | .turns += 1 end
           elif $ev.type == "turn.completed" then
+            .completions += 1 |
             if .active then .active = false else .bad = true end |
             if ($ev.usage | type) == "object" and
                ($ev.usage.input_tokens | count) and ($ev.usage.output_tokens | count)
@@ -5439,7 +5440,7 @@ _dispatch_report_codex_events() {
             else .usage = false end
           elif $ev.type == "turn.failed" then .bad = true
           elif $ev.type == "item.started" or $ev.type == "item.completed" then
-            if ($ev.item | type) != "object" or ($ev.item.type | nonblank | not) then .bad = true
+            if ($ev.item | type) != "object" or ($ev.item.type | nonblank | not) then .broken = true
             # Startup notices can arrive as error items before a turn.
             elif $ev.item.type == "error" then .
             elif .active == false then .bad = true
@@ -5450,20 +5451,28 @@ _dispatch_report_codex_events() {
           else . end
         else . end
       ) |
-      select((.bad or .active) == false and .turns > 0) |
-      [.turns, .cmds, .msgs,
-       (if .usage and (.tin | count) and (.tout | count) then "\(.tin) in / \(.tout) out" else "unknown" end)]
+      select(.broken | not) |
+      (if .usage and (.tin | count) and (.tout | count) then "\(.tin) in / \(.tout) out" else "unknown" end) as $usage |
+      if (.bad or .active) == false and .turns > 0 then
+        ["complete", .turns, .cmds, .msgs, $usage]
+      elif .completions == 1 and .usage then ["single", $usage]
+      else empty end
       | @tsv
     ' < "$events" 2>/dev/null); then
-    IFS=$'\t' read -r turns cmds msgs tokens <<< "$counts"
-    _dispatch_write_state_files "$name" "${WORKDIR:-.}" "$STARTED_TS" finished "$turns" "$cmds" "$msgs"
+    if [[ "$counts" == complete$'\t'* ]]; then
+      IFS=$'\t' read -r turns cmds msgs tokens <<< "${counts#*$'\t'}"
+      _dispatch_write_state_files "$name" "${WORKDIR:-.}" "$STARTED_TS" finished "$turns" "$cmds" "$msgs"
+    elif [[ "$counts" == single$'\t'* ]]; then
+      # An individual observation is neither a run total nor a receipt input.
+      observed=$'\nObserved turn.completed usage (one event) | Tokens: '"${counts#*$'\t'}"
+    fi
   fi
 
   [[ -n "$summary" && ! -L "$summary" && ! -d "$summary" ]] || return 0
   elapsed=$(( $(date +%s) - STARTED_TS ))
   tmp=$(mktemp "$summary.XXXXXXXX") || return 1
-  if ! printf 'Dispatch: %s\nDuration: %dm %ds\nTurns: %s | Commands: %s | Messages: %s\nTokens: %s\n' \
-      "$name" "$((elapsed / 60))" "$((elapsed % 60))" "$turns" "$cmds" "$msgs" "$tokens" > "$tmp" ||
+  if ! printf 'Dispatch: %s\nDuration: %dm %ds\nTurns: %s | Commands: %s | Messages: %s\nTokens: %s%s\n' \
+      "$name" "$((elapsed / 60))" "$((elapsed % 60))" "$turns" "$cmds" "$msgs" "$tokens" "$observed" > "$tmp" ||
       ! mv -f -- "$tmp" "$summary"; then
     rm -f -- "$tmp"
     return 1

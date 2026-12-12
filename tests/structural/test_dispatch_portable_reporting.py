@@ -42,6 +42,7 @@ def launch(tmp_path):
     shim("ic", "exit 0\n")
     shim("codex", """
 if [ "$1" != exec ]; then echo 'codex-cli 0.177.1'; exit 0; fi
+touch "$HOME/launched"
 while [ "$#" -gt 0 ]; do
     case "$1" in -o|--output-last-message) cp "$HOME/payload" "$2"; break ;; esac
     shift
@@ -50,7 +51,7 @@ cat "$HOME/events"
 exit "$PROVIDER_EXIT"
 """)
 
-    def run(events=EVENTS, payload=PAYLOAD, *, budget=False, native=False, code=0, receipt=None):
+    def run(events=EVENTS, payload=PAYLOAD, *, budget=False, ledger=None, native=False, code=0, receipt=None):
         if not native:
             shim("awk", """
 if [ "$1" = --version ]; then echo 'portable awk'; exit 0; fi
@@ -59,8 +60,12 @@ exec "$REAL_AWK" "$@"
             env["REAL_AWK"] = shutil.which("awk")
         output = tmp_path / ("native" if native else "result")
         env["PROVIDER_EXIT"] = str(code)
-        if budget:
-            env.update(CLAVAIN_REQUIRE_USAGE="1", CLAVAIN_REVIEW_EVENTS=str(tmp_path / "ledger"))
+        if ledger is None:
+            ledger = budget
+        env["CLAVAIN_REQUIRE_USAGE"] = "1" if budget else "0"
+        env.pop("CLAVAIN_REVIEW_EVENTS", None)
+        if ledger:
+            env["CLAVAIN_REVIEW_EVENTS"] = str(tmp_path / "ledger")
         (tmp_path / "payload").write_text(payload)
         (tmp_path / "events").write_text(events)
         args = []
@@ -80,7 +85,12 @@ exec "$REAL_PYTHON" "$@"
         proc = subprocess.run(["bash", str(DISPATCH), *args, "--to", "codex", "--sandbox", "read-only",
                                "-C", str(repo), "-o", str(output), "Verify the fixture"],
                               env=env, cwd=repo, capture_output=True, text=True, timeout=45)
+        if budget and not ledger:
+            assert proc.returncode != 0 and "requires an event destination" in proc.stderr
+            assert not (tmp_path / "launched").exists()
+            return
         assert proc.returncode == code, proc.stderr
+        assert proc.stdout == ""
         assert output.read_bytes() == payload.encode()
         capture, = tmp_path.glob(output.name + ".provider-events.*.jsonl")
         assert capture.read_bytes() == events.encode()
@@ -89,6 +99,24 @@ exec "$REAL_PYTHON" "$@"
         return output.with_suffix(".verdict").read_text(), proc.stderr, output.with_suffix(".summary")
 
     return run
+
+
+@pytest.mark.parametrize("code", [0, 17])
+@pytest.mark.parametrize("budget,ledger", [(False, False), (False, True), (True, True)])
+def test_event_destination_is_independent_of_budget(tmp_path, launch, code, budget, ledger):
+    path = tmp_path / "ledger"
+    prefix = b'{"type":"earlier"}\n' if ledger and not budget else b""
+    if prefix:
+        path.write_bytes(prefix)
+    launch(code=code, budget=budget, ledger=ledger)
+    if ledger:
+        assert path.read_bytes() == prefix + EVENTS.encode()
+    else:
+        assert not path.exists()
+
+
+def test_missing_required_destination_stops_before_launch(launch):
+    launch(budget=True, ledger=False)
 
 
 @pytest.mark.skipif(not shutil.which("flock"), reason="receipt writer requires flock")
@@ -149,6 +177,36 @@ def test_damaged_capture_does_not_override_prose_pass(launch):
     verdict, _, summary = launch(EVENTS + '{"type":', payload="VERDICT: PASS")
     assert "STATUS: pass" in verdict
     assert "Turns: unknown" in summary.read_text()
+
+
+@pytest.mark.parametrize("events", [DONE, DONE + '{"type":"turn.failed"}\n', START + DONE + START])
+def test_isolated_completion_is_separate_from_run_totals(launch, events):
+    _, _, summary = launch(events)
+    lines = summary.read_text().splitlines()
+    assert "Turns: unknown | Commands: unknown | Messages: unknown" in lines
+    assert [line for line in lines if line.startswith("Tokens:")] == ["Tokens: unknown"]
+    assert "Observed turn.completed usage (one event) | Tokens: 23 in / 7 out" in lines
+
+
+@pytest.mark.parametrize("events", [
+    DONE + '{"type":', DONE + '[]\n', DONE + '{}\n', DONE + DONE,
+    DONE + '{"type":"item.started","item":true}\n',
+    '{"type":"turn.completed","usage":{"input_tokens":true,"output_tokens":7}}\n',
+    '{"type":"turn.completed","usage":{"input_tokens":-1,"output_tokens":7}}\n',
+    '{"type":"turn.completed","usage":null}\n', EVENTS, "",
+])
+def test_isolated_completion_requires_one_unambiguous_record(launch, events):
+    _, _, summary = launch(events)
+    assert "Observed turn.completed usage" not in summary.read_text()
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="receipt writer requires flock")
+def test_isolated_completion_cannot_supply_missing_accounting(tmp_path, launch):
+    _, _, summary = launch(DONE, receipt="parser-error")
+    assert "Observed turn.completed usage" in summary.read_text()
+    record = json.loads((tmp_path / "receipt.jsonl").read_text())
+    assert (record["tokens_in"], record["tokens_out"]) == (None, None)
+    assert record.get("usage_status") != "complete"
 
 
 @pytest.mark.parametrize("usage", [
