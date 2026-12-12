@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check declared work against the start of each dispatch and compare verdicts
+  with the prompt's filesystem timestamp. This keeps clock skew from hiding
+  new work or a blocking verdict.
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.

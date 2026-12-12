@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -58,6 +59,81 @@ def _dispatch_inputs(orc, tmp_path: Path, timeout: int = 1):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     return project, task, manifest, run_dir
+
+
+@pytest.mark.parametrize(
+    "body,expected,retained",
+    [
+        ("exit 0", "pass", False),
+        ("exit 3", "error", False),
+        ('echo "STATUS: fail" > "$v"; touch -r "$PROMPT" "$v"', "fail", True),
+        ('echo "STATUS: pass" > "$v"; touch -r "$PROMPT" "$v"', "pass", True),
+        ('echo "STATUS: pass" > "$v"; touch -t 200001010000 "$v"; exit 3', "error", False),
+        ('printf "STATUS: warn\\nSTATUS:\\n" > "$v"; touch -t 200001010000 "$v"', "error", False),
+        ('printf "STATUS: pass\\nSTATUS: fail\\n" > "$v"; touch -t 200001010000 "$v"', "error", False),
+        ('echo "no decision" > "$v"', "error", False),
+        ('ln -s "$PROJ/pass" "$v"', "error", False),
+        ('ln -s "$PROJ/pass" "$v"; exit 3', "error", False),
+        ('ln "$PROJ/pass" "$v"', "error", False),
+        ('mkfifo "$v"', "error", False),
+    ],
+)
+def test_verdict_belongs_to_this_attempt(orc, tmp_path, body, expected, retained):
+    project, task, manifest, run_dir = _dispatch_inputs(orc, tmp_path)
+    (project / "pass").write_text("STATUS: pass\n")
+    stub = _write_stub(
+        tmp_path / "worker",
+        'set -e\nv="$OUT.verdict"\ntouch -r "$PROMPT" "$PROJ/pass"\n' + body,
+    )
+
+    # Bound a mistaken blocking read of the FIFO, including on the old code.
+    def expired(*_):
+        pytest.fail("blocked while reading a nonregular verdict")
+
+    if body.startswith("mkfifo"):
+        original = signal.signal(signal.SIGALRM, expired)
+        signal.alarm(5)
+    try:
+        result = orc.dispatch_task(task, manifest, str(project), None, {}, str(stub),
+                                   "run", str(run_dir))
+    finally:
+        if body.startswith("mkfifo"):
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, original)
+    assert result.status == expected, result.error
+    assert (result.verdict_path is not None) == retained
+
+
+@pytest.mark.parametrize("use_tmux", [False, True])
+def test_unconfirmed_cleanup_blocks_launch(orc, tmp_path, monkeypatch, use_tmux):
+    project, task, manifest, run_dir = _dispatch_inputs(orc, tmp_path)
+    folder = run_dir / task.id
+    folder.mkdir()
+    (folder / "output.md.verdict").write_text("STATUS: pass\n")
+    monkeypatch.setattr(orc, "_clear_dispatch_artifacts", lambda *_: None)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("worker launched with an old verdict")
+
+    monkeypatch.setattr(orc, "_dispatch_via_tmux", unexpected_launch)
+    monkeypatch.setattr(orc, "run_in_group", unexpected_launch)
+    result = orc.dispatch_task(task, manifest, str(project), None, {}, "unused",
+                               "run", str(run_dir), use_tmux=use_tmux)
+    assert result.status == "error"
+    assert result.verdict_path is None
+
+
+def test_retry_cannot_claim_an_earlier_attempts_work(orc, tmp_path):
+    project, task, manifest, run_dir = _dispatch_inputs(orc, tmp_path)
+    task.files = ["done"]
+    for command, expected in [
+        ('echo work > "$PROJ/done"; touch -t 203501010000 "$PROJ/done"; exit 3', "warn"),
+        ("exit 3", "error"),
+    ]:
+        worker = _write_stub(tmp_path / "worker", command)
+        result = orc.dispatch_task(task, manifest, str(project), None, {}, str(worker),
+                                   "run", str(run_dir))
+        assert result.status == expected, result.error
 
 
 @pytest.mark.parametrize("phase", [None, "fix-1"])
