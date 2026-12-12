@@ -3253,7 +3253,7 @@ if [[ -n "$TEMPLATE_FILE" ]]; then
   MARKERS=()
   while IFS= read -r marker; do
     [[ -n "$marker" ]] && MARKERS+=("$marker")
-  done < <(grep -oP '\{\{[A-Z_]+\}\}' <<< "$ASSEMBLED" | sort -u)
+  done < <(grep -oE '\{\{[A-Z_]+\}\}' <<< "$ASSEMBLED" | sort -u)
 
   for marker in "${MARKERS[@]}"; do
     key="${marker#\{\{}"
