@@ -21,6 +21,9 @@ ITEMS = (
 )
 DONE = '{"type":"turn.completed","usage":{"input_tokens":23,"output_tokens":7}}\n'
 EVENTS = START + ITEMS + DONE
+QUOTA = '{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"}}\n'
+AWK_MODES = [False, pytest.param(True, marks=pytest.mark.skipif(
+    "GNU Awk" not in subprocess.getoutput("awk --version"), reason="GNU awk unavailable"))]
 
 
 @pytest.fixture
@@ -39,19 +42,53 @@ def launch(tmp_path):
         script.write_text("#!/bin/sh\n" + source)
         script.chmod(0o700)
 
-    shim("ic", "exit 0\n")
+    shim("ic", """
+case "$*" in *"route dispatch"*) cat "$HOME/route"; exit ;; esac
+for arg do
+    case "$arg" in --context=*) printf '%s\\n' "${arg#--context=}" >>"$HOME/lifecycle" ;; esac
+done
+""")
     shim("codex", """
-if [ "$1" != exec ]; then echo 'codex-cli 0.177.1'; exit 0; fi
-touch "$HOME/launched"
+case "$1" in
+    --version) echo 'codex-cli 0.177.1'; exit 0 ;;
+    sandbox) exit 0 ;;  # Synthetic review preflight, never a model launch.
+    exec) ;;
+    *) exit 2 ;;
+esac
+echo exec >>"$HOME/launched"
 while [ "$#" -gt 0 ]; do
     case "$1" in -o|--output-last-message) cp "$HOME/payload" "$2"; break ;; esac
     shift
 done
 cat "$HOME/events"
+if [ -n "$PROVIDER_STDERR" ]; then echo "$PROVIDER_STDERR" >&2; fi
 exit "$PROVIDER_EXIT"
 """)
 
-    def run(events=EVENTS, payload=PAYLOAD, *, budget=False, ledger=None, native=False, code=0, receipt=None):
+    def run(events=EVENTS, payload=PAYLOAD, *, budget=False, ledger=None, native=False, code=0,
+            receipt=None, fault=None, stderr=""):
+        env["PROVIDER_STDERR"] = stderr
+        env["CLAVAIN_DISPATCH_FAILURE_FILE"] = str(tmp_path / "failure")
+        env["CODEX_CAPTURE_FAILURE"] = "ignored inherited value"
+        if fault in ("events", "ledger", "both"):
+            env.update(FAULT=fault, REAL_TEE=shutil.which("tee"))
+            shim("tee", """
+case "$1:$FAULT" in
+    *.provider-events.*.jsonl:events|*.provider-events.*.jsonl:both)
+        head -n 1 "$HOME/events" >"$1"; cat; exit 6 ;;
+    -a:ledger|-a:both) cat; exit 8 ;;
+esac
+exec "$REAL_TEE" "$@"
+""")
+        elif fault == "directory":
+            (tmp_path / "ledger").mkdir()
+        elif fault == "parser":
+            env["REAL_AWK"] = shutil.which("awk")
+            shim("awk", """
+if [ "$1" = --version ]; then echo 'GNU Awk'; exit 0; fi
+case "$1:$2" in -v:sf=*) cat >/dev/null; touch "$HOME/parsed"; exit 3 ;; esac
+exec "$REAL_AWK" "$@"
+""")
         if not native:
             shim("awk", """
 if [ "$1" = --version ]; then echo 'portable awk'; exit 0; fi
@@ -68,37 +105,140 @@ exec "$REAL_AWK" "$@"
             env["CLAVAIN_REVIEW_EVENTS"] = str(tmp_path / "ledger")
         (tmp_path / "payload").write_text(payload)
         (tmp_path / "events").write_text(events)
-        args = []
+        args = ["--to", "codex"]
         if receipt is not None:
             policy = hashlib.sha256((ROOT / "config/routing.yaml").read_bytes()).hexdigest()
-            args = ["--role", "validation", "--role-resolved", "--resolved-profile-ref", "fixture",
+            role = "cross-lab-review" if receipt == "review" else "validation"
+            args += ["--role", role, "--role-resolved", "--resolved-profile-ref", "fixture",
                     "--resolved-route-json", json.dumps({"policy_hash": policy}),
                     "--resolved-profile-json", '{"profile_ref":"fixture"}',
-                    "--producer-identity", "other-model", "--model", "gpt-6.2-sol"]
+                    "--producer-identity", "claude-opus-5-5", "--model", "gpt-6.2-sol"]
             env["CLAVAIN_DISPATCH_RECEIPT_FILE"] = str(tmp_path / "receipt.jsonl")
+            if receipt == "review":
+                git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+                for step in ("base", "change"):
+                    (repo / "source").write_text(step)
+                    subprocess.run(git + ["add", "source"], cwd=repo, env=env, check=True)
+                    subprocess.run(git + ["commit", "-qm", step], cwd=repo, env=env, check=True)
+                base, head = subprocess.check_output(git + ["rev-parse", "HEAD^", "HEAD"],
+                                                     cwd=repo, env=env, text=True).split()
+                env["CLAVAIN_REVIEW_RECEIPT_DIR"] = str(tmp_path / "reviews")
+                args += ["--repo", "example/project", "--repo-id", "42", "--pr", "7",
+                         "--head", head, "--base", base]
+            if receipt == "fallback":
+                route = dict(policy_hash=policy, profile_ref="primary", producer_model="claude-opus-5-5",
+                             profile=dict(backend="codex", model="gpt-6.2-astra"),
+                             fallback_chain=[dict(profile_ref="second",
+                                                  profile=dict(backend="codex", model="gpt-6.2-sol"))])
+                (tmp_path / "route").write_text(json.dumps(route))
+                args = ["--role", "validation", "--producer-identity", route["producer_model"]]
             if receipt == "parser-error":
                 env["REAL_PYTHON"] = shutil.which("python3")
                 shim("python3", """
 case "$*" in *provider_usage.py*) exit 1 ;; esac
 exec "$REAL_PYTHON" "$@"
 """)
-        proc = subprocess.run(["bash", str(DISPATCH), *args, "--to", "codex", "--sandbox", "read-only",
+        proc = subprocess.run(["bash", str(DISPATCH), *args, "--sandbox", "read-only",
                                "-C", str(repo), "-o", str(output), "Verify the fixture"],
                               env=env, cwd=repo, capture_output=True, text=True, timeout=45)
         if budget and not ledger:
             assert proc.returncode != 0 and "requires an event destination" in proc.stderr
             assert not (tmp_path / "launched").exists()
             return
-        assert proc.returncode == code, proc.stderr
         assert proc.stdout == ""
+        if receipt == "fallback":
+            return proc
+        failed = fault and fault != "parser"
+        assert proc.returncode == (code or (1 if failed else 0)), proc.stderr
         assert output.read_bytes() == payload.encode()
         capture, = tmp_path.glob(output.name + ".provider-events.*.jsonl")
-        assert capture.read_bytes() == events.encode()
-        if budget:
-            assert (tmp_path / "ledger").read_bytes() == events.encode()
+        assert capture.read_bytes() == (events.splitlines(True)[0] if fault in ("events", "both") else events).encode()
+        if ledger and fault not in ("ledger", "both", "directory"):
+            content = (tmp_path / "ledger").read_bytes()
+            if budget:
+                assert content == events.encode()
+            else:
+                assert content.endswith(events.encode())
         return output.with_suffix(".verdict").read_text(), proc.stderr, output.with_suffix(".summary")
 
     return run
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="receipt writer requires flock")
+@pytest.mark.parametrize("native", AWK_MODES)
+@pytest.mark.parametrize("fault,budget,ledger,code,denial", [
+    (None, False, True, 0, False),
+    ("events", False, False, 0, False),
+    ("events", False, False, 0, True),
+    ("events", False, True, 17, True),
+    ("events", True, True, 17, True),
+    ("ledger", False, True, 17, False),
+    ("ledger", True, True, 0, False),
+    ("both", False, True, 0, False),
+    ("directory", False, True, 0, False),
+])
+def test_capture_evidence(tmp_path, launch, native, fault, budget, ledger, code, denial):
+    verdict, stderr, summary = launch(
+        payload="Findings: none\n\nVERDICT: PASS\n", receipt="review",
+        native=native, fault=fault, budget=budget, ledger=ledger, code=code,
+        stderr="HTTP/1.1 403 policy denied" if denial else "")
+    assert (tmp_path / "launched").read_text().splitlines() == ["exec"]
+    assert "item.completed" not in stderr and "turn.completed" not in stderr
+    run = json.loads((tmp_path / "receipt.jsonl").read_text())
+    records = [json.loads(line) for line in (tmp_path / "lifecycle").read_text().splitlines()]
+    terminal, = [r for r in records if r["terminal"]]
+    approvals = list((tmp_path / "reviews").rglob("*.json"))
+    if not fault:
+        approval, = approvals
+        assert json.loads(approval.read_text())["verdict"] == "PASS"
+        assert "event_capture" not in run and "event_capture" not in terminal
+        assert run["usage_status"] == "complete" and run["verdict_class"]
+        assert terminal["state"] == "completed"
+        return
+    assert not approvals
+    assert not list(tmp_path.glob("*.verdict.pre-error"))
+    failure = "terminal_accounting" if budget else "terminal_policy" if denial else "terminal_recording"
+    assert (tmp_path / "failure").read_text().strip() == failure
+    assert "STATUS: error" in verdict and failure in verdict and "STATUS: pass" not in verdict
+    assert "Tokens: unknown" in summary.read_text()
+    result = terminal["result"]
+    assert result["failure_class"] == failure and failure in result["verdict"]
+    assert result["findings"] is None and "verdict_class" not in run
+    assert terminal["state"] == run["outcome"] == "failed"
+    assert result["exit_code"] == run["exit_code"] == (code or 1)
+    assert run["usage_status"] == "unavailable"
+    assert (run["tokens_in"], run["tokens_out"]) == (None, None)
+    assert run["event_capture"] == terminal["event_capture"] == {
+        "provider_exit_code": code,
+        "provider_events_exit_code": 6 if fault in ("events", "both") else 0,
+        "review_events_exit_code": {"ledger": 8, "both": 8, "directory": 1}.get(fault, 0 if ledger else None),
+    }
+
+
+@pytest.mark.parametrize("native", AWK_MODES)
+@pytest.mark.parametrize("fault", [None, "events", "ledger"])
+def test_capture_fault_stops_capacity_fallback(tmp_path, launch, native, fault):
+    proc = launch(QUOTA + EVENTS, payload="VERDICT: PASS", receipt="fallback",
+                  native=native, ledger=True, fault=fault)
+    assert proc.returncode == 1, proc.stderr
+    assert (tmp_path / "launched").read_text().splitlines() == ["exec"] * (1 if fault else 2)
+    records = [json.loads(line) for line in (tmp_path / "lifecycle").read_text().splitlines()]
+    failures = [r["result"]["failure_class"] for r in records if r["terminal"]]
+    assert failures == (["terminal_recording"] if fault else ["quota_exhausted"] * 2)
+
+
+@pytest.mark.parametrize("ledger", [False, True])
+def test_capture_ignores_display_exit(tmp_path, launch, ledger):
+    verdict, _, _ = launch(payload="VERDICT: PASS", native=True, ledger=ledger, fault="parser")
+    assert (tmp_path / "parsed").exists()
+    assert "STATUS: pass" in verdict
+
+
+def test_capture_fault_does_not_archive_an_unrelated_pass(tmp_path, launch):
+    (tmp_path / "result.verdict").write_text("STATUS: pass\n")
+    verdict, _, _ = launch(payload="VERDICT: PASS", fault="events")
+    assert "STATUS: error" in verdict and "terminal_recording" in verdict
+    assert not (tmp_path / "result.verdict.pre-error").exists()
 
 
 @pytest.mark.parametrize("code", [0, 17])

@@ -142,6 +142,7 @@ NEON_CODE_SLICE=false
 REVIEW_CODEX_TMPDIR=""
 ROLE_RESOLVED=false
 DISPATCH_RESULT_READY=false
+CODEX_CAPTURE_FAILURE=""
 RESOLVED_PROFILE_REF=""
 RESOLVED_ROUTE_JSON=""
 RESOLVED_PROFILE_JSON=""
@@ -4595,13 +4596,26 @@ _jsonl_parser() {
   '
 }
 
-# On hosts without GNU awk, recover the final activity summary from the
-# attempt's event file. Run only AFTER error handling. These counters must
-# never affect the zero-output heuristic, usage ledger or a review decision.
+# Preserve the pipeline before any scan or display command changes PIPESTATUS.
+# Only tee writes are required here. The optional last stage renders progress.
+_codex_pipeline_status() {
+  CODEX_EXIT="$1"
+  CODEX_CAPTURE_FAILURE=""
+  local review_rc=null
+  if [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then review_rc="$3"; fi
+  if [[ "$2" != 0 || ( "$review_rc" != null && "$review_rc" != 0 ) ]]; then
+    printf -v CODEX_CAPTURE_FAILURE \
+      '{"provider_exit_code":%s,"provider_events_exit_code":%s,"review_events_exit_code":%s}' \
+      "$1" "$2" "$review_rc"
+  fi
+}
+
+# Recover counters without GNU awk, or replace a failed capture's display
+# with unknown totals. Display counters never supply accounting evidence.
 _dispatch_report_codex_events() {
   local counts observed='' turns=unknown cmds=unknown msgs=unknown tokens=unknown tmp elapsed
   local name="$1" events="$2" summary="$3"
-  if [[ -f "$events" && ! -L "$events" ]] && command -v jq >/dev/null 2>&1 &&
+  if [[ -z "$CODEX_CAPTURE_FAILURE" && -f "$events" && ! -L "$events" ]] && command -v jq >/dev/null 2>&1 &&
     counts=$(jq -Rner '
       def nonblank: type == "string" and test("\\S");
       def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
@@ -5753,7 +5767,9 @@ _write_error_verdict() {
         *)     status="warn"  ;;
     esac
 
-    if [[ -f "$verdict_file" ]]; then
+    # No verdict was extracted on capture failure. An existing sidecar
+    # could belong to an older attempt at the same output path.
+    if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && -f "$verdict_file" ]]; then
         # The prior verdict may carry provider text from an earlier write.
         _redact_provider_text < "$verdict_file" > "${verdict_file}.pre-error" 2>/dev/null || true
     fi
@@ -5792,6 +5808,14 @@ _surface_codex_errors() {
     _write_error_verdict "$OUTPUT" "$err_kind" "$err_detail"
     echo "Warning: dispatch surfaced codex $err_kind — verdict overridden: $err_detail" >&2
   fi
+}
+
+_codex_output_verdict() {
+  # A failed capture gets only the final error verdict. Extracting a pass
+  # first would also preserve it in the pre-error sidecar.
+  [[ -z "$CODEX_CAPTURE_FAILURE" ]] || return 0
+  [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
+  _surface_codex_errors "$CODEX_EXIT"
 }
 
 _persist_dispatch_failure_evidence() {
@@ -6236,7 +6260,7 @@ _finalize_dispatch_result() {
   # correctly-classified capacity failure into a terminal one and suppressing
   # the fallback walk). Once provider-errors.py has already structured the
   # failure as one of those two, only a policy denial can override it.
-  if [[ -n "$failure_class" ]]; then
+  if [[ -n "$failure_class" || -n "$CODEX_CAPTURE_FAILURE" ]]; then
     local stderr_class
     stderr_class="$(_classify_dispatch_failure "$STDERR_FILE" 1)"
     case "$stderr_class" in
@@ -6246,7 +6270,7 @@ _finalize_dispatch_result() {
         # failure only an explicit denial (a 403 status or "policy
         # blocked/denied") may override it.
         case "$failure_class" in
-          rate_limited|quota_exhausted)
+          rate_limited|quota_exhausted|"")
             if grep -qiE 'http/[0-9.]+[[:space:]]+403\b|\b(status_code|status|code|http)[^0-9a-z]{0,15}403\b|\b403[^0-9a-z]{0,15}forbidden|policy[^[:alnum:]]+(block(s|ed|ing)?|den(y|ied|ies|ying))\b' "$STDERR_FILE" 2>/dev/null; then
               failure_class="$stderr_class"
             fi
@@ -6257,12 +6281,19 @@ _finalize_dispatch_result() {
       terminal_configuration)
         case "$failure_class" in
           rate_limited|quota_exhausted) ;;
+          terminal_policy) [[ -n "$CODEX_CAPTURE_FAILURE" ]] || failure_class="$stderr_class" ;;
           *) failure_class="$stderr_class" ;;
         esac
         ;;
     esac
   fi
-  if [[ -n "$failure_class" ]]; then
+  if [[ -n "$CODEX_CAPTURE_FAILURE" ]]; then
+    # Even complete-looking events can be a prefix. A local write fault must
+    # never authorize another provider attempt or a passing review.
+    [[ "$exit_code" != 0 ]] || exit_code=1
+    [[ "$failure_class" == terminal_policy ]] || failure_class=terminal_recording
+    echo "Error: Codex event recording failed. Usage is unavailable." >&2
+  elif [[ -n "$failure_class" ]]; then
     exit_code=1
     if [[ -n "$OUTPUT" ]]; then
       local provider_text=""
@@ -6301,6 +6332,9 @@ _finalize_dispatch_result() {
   if [[ "${POOL_PROFILE_REFUSED:-false}" == true ]]; then
     failure_class=terminal_configuration
     exit_code=1
+  fi
+  if [[ -n "$CODEX_CAPTURE_FAILURE" && -n "$OUTPUT" ]]; then
+    _write_error_verdict "$OUTPUT" error "$failure_class"
   fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
@@ -6577,27 +6611,28 @@ elif [[ "$HAS_GAWK" == true ]]; then
   if [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" | _jsonl_parser "$STATE_FILE" "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "$SUMMARY_FILE"
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   else
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | _jsonl_parser "$STATE_FILE" "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "$SUMMARY_FILE"
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored
   _emit_provider_stderr "$STDERR_FILE"
   set -e
 
   # Write summary from bash if awk didn't (fallback for short/failed runs)
-  if [[ -n "$SUMMARY_FILE" && ! -f "$SUMMARY_FILE" ]]; then
+  if [[ -n "$CODEX_CAPTURE_FAILURE" ]]; then
+    _dispatch_report_codex_events "${NAME:-$ENGINE}" "$PROVIDER_EVENTS" "$SUMMARY_FILE" ||
+      echo "Warning: unable to save dispatch activity summary" >&2
+  elif [[ -n "$SUMMARY_FILE" && ! -f "$SUMMARY_FILE" ]]; then
     ELAPSED=$(( $(date +%s) - STARTED_TS ))
     MINS=$(( ELAPSED / 60 ))
     SECS=$(( ELAPSED % 60 ))
     printf 'Dispatch: %s\nDuration: %dm %ds\n' "${NAME:-$ENGINE}" "$MINS" "$SECS" > "$SUMMARY_FILE"
   fi
 
-  # Extract verdict sidecar from output, then override on codex-level errors.
-  [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
-  _surface_codex_errors "$CODEX_EXIT"
+  _codex_output_verdict
 
   # Post-dispatch validation: scope check + secret scan
   _post_dispatch_validate "$WORKDIR"
@@ -6629,10 +6664,10 @@ else
   _experiment_launch_check
   if [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   else
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" >/dev/null
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored
   _emit_provider_stderr "$STDERR_FILE"
@@ -6640,9 +6675,7 @@ else
 
   _dispatch_sync_interband_from_legacy
 
-  # Extract verdict sidecar from output, then override on codex-level errors.
-  [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
-  _surface_codex_errors "$CODEX_EXIT"
+  _codex_output_verdict
   _dispatch_report_codex_events "${NAME:-$ENGINE}" "$PROVIDER_EVENTS" "$SUMMARY_FILE" ||
     echo "Warning: unable to save dispatch activity summary" >&2
 
