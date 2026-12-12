@@ -1,7 +1,7 @@
 {
-  "schema": "commit-subject-v1",
+  "schema": "commit-subject-v2",
   "measured": "2026-12-11",
-  "script_sha256": "81056a025655ce573a2278878afd80ab1b88174249bfebd3e64932ee26df9cd9",
+  "script_sha256": "33ecf2f2b540b54fd17a3cec13bb0d88b107fc96731d7b03460d234976ea6b83",
   "measurements": [
     {
       "system": "macOS 27.2.1 arm64",
@@ -10,7 +10,7 @@
       "operation": "draft and verify",
       "result": "verified",
       "status": "passed",
-      "probe": "Network denied, BB absent from PATH, one local Qwen3-1.7B-Base generator with MLX, four gates retained"
+      "probe": "Network denied, BB absent from PATH. Local Qwen3 1.7B Base with MLX, four gates retained. A replacement at the same path required explicit relocation in a separate synthetic check."
     },
     {
       "system": "macOS 27.2.1 arm64",
@@ -33,25 +33,25 @@
     {
       "system": "macOS 27.2.1 arm64",
       "surface": "Codex CLI",
-      "version": "gpt-6.2-sol (reported session model)",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
       "operation": "codex exec",
       "result": "verified",
       "status": "passed",
-      "probe": "In a fresh noninteractive session at high effort, the verifier output and agent reply matched the terminal in the original checkout."
+      "probe": "A fresh read-only agent at high effort verified the original, checked the Linux copy and matched a pinned project run. The command output and agent reply matched the terminal."
     },
     {
       "system": "Linux arm64",
       "surface": "terminal",
-      "version": "llama.cpp e6f2ec01ff808b60f80ffcb46c748f871576c8f3",
+      "version": "Python 3.13.5",
       "operation": "draft and verify",
       "result": "verified",
       "status": "passed",
-      "probe": "CPU generation with network disabled and BB absent from PATH. The local Qwen3 1.7B Base Q8_0 trial and the MLX trial produced the same subject for one commit. The Python version for this trial is unknown."
+      "probe": "Network namespace isolated, BB absent from PATH. Local Qwen3 1.7B Base Q8_0 with llama.cpp e6f2ec01ff808b60f80ffcb46c748f871576c8f3. A replacement at the same path required explicit relocation in a separate synthetic check."
     },
     {
       "system": "Linux arm64",
       "surface": "terminal",
-      "version": "Python 3.12.16",
+      "version": "Python 3.13.5",
       "operation": "verify copy",
       "result": "verified-copy",
       "status": "passed",
@@ -60,11 +60,11 @@
     {
       "system": "Linux arm64",
       "surface": "Codex CLI",
-      "version": "0.177.1",
+      "version": "0.174.0",
       "operation": "app-server command/exec (copy)",
       "result": "verified-copy",
       "status": "passed",
-      "probe": "Verified the macOS draft in a second clone. Implicit relocation and a changed pin failed."
+      "probe": "The macOS draft required explicit relocation. A changed pin and implicit relocation failed."
     },
     {
       "system": "macOS 27.2.1 arm64",
@@ -85,13 +85,10 @@
       "probe": "Verified the Linux draft in a second clone. Implicit relocation and a changed pin failed."
     },
     {
-      "system": "macOS 27.2.1 arm64",
+      "system": "macOS",
       "surface": "Codex Desktop",
-      "version": "gpt-6.2-sol (reported session model)",
       "operation": "desktop chat",
-      "result": "verified-copy",
-      "status": "passed",
-      "probe": "In a fresh chat at high effort, the command output and reply matched the terminal for the Linux draft. All four gates stayed open. Implicit relocation and a changed pin failed."
+      "status": "unknown"
     },
     {
       "system": "macOS",
@@ -112,10 +109,13 @@
       "status": "unknown"
     },
     {
-      "system": "Linux",
+      "system": "Linux arm64",
       "surface": "Codex CLI",
+      "version": "0.174.0",
       "operation": "app-server command/exec",
-      "status": "unknown"
+      "result": "verified",
+      "status": "passed",
+      "probe": "Read-only comparison matched the local Linux CPU draft in the original checkout. A changed pin failed."
     },
     {
       "system": "Linux",

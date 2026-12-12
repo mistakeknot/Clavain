@@ -14,7 +14,8 @@ import uuid
 
 GATES = {'independent-review', 'offline-enforcement', 'compatibility'}
 MAX_BYTES = 65536
-FIXED = dict(schema='commit-subject-v1', trust='untrusted', actual_model='unknown', acceptance=False)
+SCHEMA = 'commit-subject-v2'
+FIXED = dict(trust='untrusted', actual_model='unknown', acceptance=False)
 
 
 class DraftError(ValueError):
@@ -75,6 +76,25 @@ def checkout(project):
     return binding, source, prompt, (root, common, work)
 
 
+def checkout_digest(run_id, directories):
+    # Match Intercore. This detects local replacement, not machine identity.
+    fields = ['checkout-identity-v1', run_id]
+    for device, inode in directories:
+        require(inode != 0)
+        fields.extend((str(device), str(inode)))
+    return digest('\0'.join(fields).encode('ascii'))
+
+
+def checkout_identity(run_id, roots):
+    require(os.name == 'posix')
+    directories = []
+    for path in roots:  # Worktree root, common Git directory, worktree Git directory.
+        info = path.stat()
+        require(stat.S_ISDIR(info.st_mode))
+        directories.append((info.st_dev, info.st_ino))
+    return checkout_digest(run_id, directories)
+
+
 def gates(values):
     require(isinstance(values, list) and len(values) <= 64)
     require(all(isinstance(v, str) and re.fullmatch('[a-z][a-z0-9-]{0,47}', v) for v in values))
@@ -108,17 +128,20 @@ def generate(command, prompt):
 
 
 def run(args):
+    run_id = str(uuid.uuid4())
     binding, source, prompt, roots = checkout(args.project)
+    identity = checkout_identity(run_id, roots)
     out = args.out.resolve()
     if (out.exists() or args.out.is_symlink() or not out.parent.is_dir()
             or any(root == out or root in out.parents for root in roots)):
         raise DraftError('output-unavailable')
     pending = gates(args.gate)
     generator, result = generate(args.command, prompt)
-    require(checkout(args.project)[:2] == (binding, source))
+    after, target, _, paths = checkout(args.project)
+    require((after, target) == (binding, source) and checkout_identity(run_id, paths) == identity)
     label = digest(args.reported_model.encode()) if args.reported_model else None
-    run_id = str(uuid.uuid4())
-    packet = canonical(dict(**FIXED, **binding, source=source, run_id=run_id, open_gates=pending,
+    packet = canonical(dict(**FIXED, **binding, schema=SCHEMA, checkout_sha256=identity,
+                            source=source, run_id=run_id, open_gates=pending,
                             generator_sha256=generator, reported_model_sha256=label,
                             result_sha256=digest(result))) + b'\n'
     out.mkdir(mode=0o700)
@@ -142,7 +165,16 @@ def verify(args):
     raw = read(args.bundle / 'packet.json')
     require(digest(raw) == args.pin and str(uuid.UUID(args.run, version=4)) == args.run)
     packet = json.loads(raw.decode('utf-8'))
-    binding, target, _, _ = checkout(args.project)
+    binding, target, _, roots = checkout(args.project)
+    version = {'schema': packet['schema']}
+    if packet['schema'] == SCHEMA:
+        identity = packet['checkout_sha256']
+        require(isinstance(identity, str) and re.fullmatch('[0-9a-f]{64}', identity))
+        require(args.relocated or checkout_identity(args.run, roots) == identity)
+        version['checkout_sha256'] = identity
+    else:
+        # A legacy packet can prove content but only carries path digests.
+        require(packet['schema'] == 'commit-subject-v1' and args.relocated)
     origin = packet['source']
     require(isinstance(origin, dict) and set(origin) == {'repository', 'worktree'})
     keys = [*origin.values(), packet['generator_sha256']]
@@ -151,7 +183,7 @@ def verify(args):
     require(all(isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) for v in keys))
     require(origin == target or args.relocated)
     pending = gates(packet['open_gates'])
-    expected = dict(**FIXED, **binding, source=origin, run_id=args.run, open_gates=pending,
+    expected = dict(**FIXED, **version, **binding, source=origin, run_id=args.run, open_gates=pending,
                     generator_sha256=packet['generator_sha256'],
                     reported_model_sha256=packet['reported_model_sha256'],
                     result_sha256=digest(read(args.bundle / 'subject.txt')))
@@ -179,7 +211,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'diagnose':
-            checkout('probe')
+            _, _, _, roots = checkout('probe')
+            checkout_identity('probe', roots)
             result = dict(ready=True, git=True, generator='unknown', open_gates=sorted(GATES))
         else:
             result = run(args) if args.action == 'run' else verify(args)

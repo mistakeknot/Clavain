@@ -1,7 +1,7 @@
 # Draft a commit subject with one local model
 
 Run this small workflow from a clean Git checkout with a nonempty commit.
-Use Git, Python (tested on 3.12 and 3.14) and a local program that accepts a prompt
+Use Git, Python (tested on 3.13 and 3.14) and a local program that accepts a prompt
 on standard input and writes its answer to standard output. You can verify
 the evidence with just Git and Python.
 
@@ -67,10 +67,23 @@ python3 "$tool" verify --project my-project --bundle "$bundle" \
   --run "$run_id" --pin "$pin"
 ```
 
-A matching checkout gives `verified`. A different worktree fails the check.
+A matching checkout gives `verified`. The v2 packet includes
+`checkout_sha256`, a digest of the run ID and the device and inode of
+the worktree root, Git common directory and Git directory, in that order.
+The workflow doctor reports paths and HEAD alone. A fresh clone that
+reuses those paths fails verification when the directory identifiers differ.
+
+Use a stable local POSIX filesystem view for drafting and same-checkout
+verification. A missing directory or zero inode prevents the check.
+Remounting can change device numbers. Inode reuse or matching numbers in
+different containers can hide a replacement. Verify the host separately.
+The digest cannot prove which machine ran the command.
+
 To inspect a transferred copy in a different clone, add `--relocated`.
 This flag always gives at most `verified-copy`, even in the original
-checkout. The result shows source and destination separately. It cannot
+checkout. This flag is required for older v1 packets, which contain
+only path fingerprints for the checkout. The result shows source and
+destination paths as digests. It cannot
 resume the original worktree. Both modes require the same project name,
 clean commit, tree, prompt and result. If a check fails, treat the gates
 as unknown and use the original evidence.
@@ -83,12 +96,13 @@ slug. Keep the original governed run authoritative for any other work.
 
 ## Compatibility
 
-[Measured combinations](standalone-compat.json) apply to the recorded
-script digest. Each passing row records the verifier result. App-server
+[Current measurements](standalone-compat.json) and [earlier v1 results](standalone-compat-v1.json)
+apply only to their respective script digests. Each passing row records
+the verifier result. App-server
 rows give the reported binary version. An operation marked `(copy)` uses
 explicit relocation. The other app-server rows cover the original checkout.
-Agent rows record the reported session model. Both agent client builds,
-other UI behavior and unmeasured combinations remain unknown.
+Agent rows record the reported session model. A desktop app-server check
+exercises the bundled executable. The earlier desktop chat tested only v1.
 
 To repeat these checks, use a synthetic project and keep the packets private.
 
@@ -98,14 +112,18 @@ To repeat these checks, use a synthetic project and keep the packets private.
    `llama-simple` with `-ngl 0 -n 20`, removed the echoed prompt and returned
    the first nonempty line. Matching subjects on one commit cannot establish
    model identity or general quality.
-2. In the original macOS checkout, compare the terminal result with read-only
-   app-server `command/exec` in both Codex clients and a fresh `codex exec`
-   session. Require `verified`.
+2. In each original checkout, compare the terminal result with read-only
+   app-server `command/exec` in Codex CLI. On macOS also compare the
+   desktop binary and a fresh `codex exec` session. Require `verified`.
 3. Verify each transferred draft in a second clean clone on the other host.
    Use the Linux CLI app-server for the macOS draft. Use both macOS
-   app-servers and a fresh desktop chat for the Linux draft. Compare agent
+   app-servers for the Linux draft. Compare agent
    replies and command output with terminal JSON from the same checkout.
 4. Require `verified-copy`, the original run ID, HEAD, source and full gate
    list, the new destination and `acceptance: false`. Omit `--relocated`,
    then separately change one digit of the pin with `--relocated` present.
    Both should exit nonzero with `unverified` and `open_gates: null`.
+5. In a disposable checkout, move the original aside and clone the same
+   commit at the same path. Confirm the new directories have distinct
+   identifiers. Verification must now require `--relocated`. Test an
+   older v1 packet the same way.

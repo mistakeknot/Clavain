@@ -1,7 +1,9 @@
 """A fresh script install, a model CLI on stdin, and a second checkout."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -12,10 +14,17 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/commit-subject.py'
 
 
-def test_compatibility_is_scoped_to_the_measured_program():
-    matrix = json.loads((SCRIPT.parents[1] / 'docs/standalone-compat.json').read_bytes())
-    assert matrix['schema'] == 'commit-subject-v1'
-    assert matrix['script_sha256'] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+@pytest.mark.parametrize('legacy', [False, True])
+def test_compatibility_is_scoped_to_the_measured_program(legacy):
+    name = 'standalone-compat-v1.json' if legacy else 'standalone-compat.json'
+    raw = (SCRIPT.parents[1] / 'docs' / name).read_bytes()
+    matrix = json.loads(raw)
+    if legacy:
+        assert matrix['schema'] == 'commit-subject-v1'
+        assert matrix['script_sha256'] == '81056a025655ce573a2278878afd80ab1b88174249bfebd3e64932ee26df9cd9'
+    else:
+        assert matrix['schema'] == 'commit-subject-v2'
+        assert matrix['script_sha256'] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     seen, passed, unknown = set(), set(), set()
     for row in matrix['measurements']:
         # Unknown rows can name the system without a build or architecture.
@@ -43,10 +52,13 @@ def test_compatibility_is_scoped_to_the_measured_program():
     assert ('macOS', 'Codex Desktop', 'app-server command/exec (copy)', 'verified-copy') in passed
     assert ('Linux', 'terminal', 'verify copy', 'verified-copy') in passed
     assert ('macOS', 'Codex CLI', 'codex exec', 'verified') in passed
-    assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
-    # A copy and the original checkout are separate probes on each client.
-    for surface in ('Codex CLI', 'Codex Desktop'):
-        assert ('Linux', surface, 'app-server command/exec') in unknown
+    if legacy:
+        assert ('macOS', 'Codex Desktop', 'desktop chat', 'verified-copy') in passed
+        assert ('Linux', 'Codex CLI', 'app-server command/exec') in unknown
+    else:
+        assert ('macOS', 'Codex Desktop', 'desktop chat') in unknown
+        assert ('Linux', 'Codex CLI', 'app-server command/exec', 'verified') in passed
+    assert ('Linux', 'Codex Desktop', 'app-server command/exec') in unknown
     assert ('Linux', 'Codex Desktop', 'app-server command/exec (copy)') in unknown
     assert ('Linux', 'Codex CLI', 'codex exec') in unknown
     assert ('Linux', 'Codex Desktop', 'desktop chat') in unknown
@@ -106,6 +118,74 @@ def start(repo, *extra, success=True, bundle_name='bundle'):
 def verify(repo, proof, *extra, success=True):
     return cli(repo, 'verify', '--project', 'private-fixture', '--bundle', repo.parent / 'bundle',
                '--pin', proof['pin'], '--run', proof['run_id'], *extra, success=success)
+
+
+def test_new_clone_reusing_path_requires_explicit_copy(project):
+    proof = start(project)
+    original = verify(project, proof)
+    prior = project.rename(project.parent / 'prior')
+    git(prior, 'clone', '-q', '--no-local', '.', str(project))
+    assert not (prior / '.git').samefile(project / '.git')
+    assert git(project, 'rev-parse', 'HEAD') == original['head']
+    verify(project, proof, success=False)
+    assert verify(project, proof, '--relocated') == dict(original, status='verified-copy')
+
+
+def test_intercore_checkout_identity_vector_and_unavailable(tmp_path):
+    module = runpy.run_path(str(SCRIPT))
+    digest = module['checkout_digest']
+    assert digest('run42', [(1, 101), (2, 202), (3, 303)]) == (
+        '183f58121531c6a97e16581280586cc2db9575c266adef775b7764a19efb41c6')
+    with pytest.raises(ValueError):
+        digest('run42', [(1, 101), (2, 0), (3, 303)])
+    file = tmp_path / 'file'
+    file.touch()
+    with pytest.raises(ValueError):
+        module['checkout_identity']('run42', (tmp_path, file, tmp_path))
+
+
+def test_draft_binds_directory_observations_before_and_after_generation(project):
+    root = project.parent
+    generator = root / 'generator'
+    # Replace the Git directory during generation without changing paths or HEAD.
+    generator.write_text(f'#!{sys.executable}\n'
+                         'from pathlib import Path\nimport shutil,sys\n'
+                         'repo=Path(sys.argv[1]).parent/"work"\n'
+                         'old=(repo/".git").rename(repo.parent/"old.git")\n'
+                         'shutil.copytree(old, repo/".git")\nprint("Test draft")\n')
+    start(project, success=False)
+    assert not (root / 'bundle').exists()
+
+
+def test_only_explicit_copy_accepts_canonical_legacy_packet(project):
+    proof = start(project)
+    path = project.parent / 'bundle/packet.json'
+    data = json.loads(path.read_bytes())
+    assert data['schema'] == 'commit-subject-v2'
+    paths = [project, project / '.git', project / '.git']
+    fields = ['checkout-identity-v1', proof['run_id']]
+    for root in paths:
+        info = os.stat(root)
+        fields.extend([str(info.st_dev), str(info.st_ino)])
+    assert data['checkout_sha256'] == hashlib.sha256('\0'.join(fields).encode()).hexdigest()
+
+    def repin():
+        path.write_bytes((json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode())
+        proof['pin'] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    data['checkout_sha256'] = 'bad'
+    repin()
+    verify(project, proof, '--relocated', success=False)
+    del data['checkout_sha256']
+    repin()
+    verify(project, proof, '--relocated', success=False)
+    data['schema'] = 'commit-subject-v1'
+    repin()
+    verify(project, proof, success=False)
+    assert verify(project, proof, '--relocated')['status'] == 'verified-copy'
+    data['checkout_sha256'] = '0' * 64
+    repin()
+    verify(project, proof, '--relocated', success=False)
 
 
 def test_clean_script_install_upgrade_and_same_workspace_handoff(project):
