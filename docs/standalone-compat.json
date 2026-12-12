@@ -1,0 +1,312 @@
+{
+  "schema": "commit-subject-v2",
+  "measured": "2026-12-11",
+  "script_sha256": "33ecf2f2b540b54fd17a3cec13bb0d88b107fc96731d7b03460d234976ea6b83",
+  "measurements": [
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "terminal",
+      "version": "Python 3.14.5",
+      "operation": "draft and verify",
+      "result": "verified",
+      "status": "passed",
+      "probe": "Network denied, BB absent from PATH. Local Qwen3 1.7B Base with MLX, four gates retained. A replacement at the same path required explicit relocation in a separate synthetic check."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "app-server command/exec",
+      "result": "verified",
+      "status": "passed",
+      "probe": "Read-only verification matched the terminal receipt. A changed pin failed."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex Desktop",
+      "version": "0.177.1",
+      "operation": "app-server command/exec",
+      "result": "verified",
+      "status": "passed",
+      "probe": "Read-only verification matched the terminal receipt. A changed pin failed."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
+      "operation": "codex exec",
+      "result": "verified",
+      "status": "passed",
+      "probe": "A fresh read-only agent at high effort verified the original, checked the Linux copy and matched a pinned project run. The command output and agent reply matched the terminal."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
+      "operation": "codex exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "A fresh agent verified the Linux draft with explicit relocation. A changed pin and implicit relocation failed. The command output matched the terminal."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Claude Code",
+      "version": "2.1.345, claude-opus-5-5 (reported session model)",
+      "operation": "claude -p",
+      "result": "verified",
+      "status": "passed",
+      "probe": "A fresh review agent ran the verifier on the original MLX draft. A changed pin failed. The command output matched the terminal and Codex CLI."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Claude Code",
+      "version": "2.1.345, claude-opus-5-5 (reported session model)",
+      "operation": "claude -p (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The same review agent checked the Linux draft with explicit relocation. A changed pin and implicit relocation failed. All four open gates matched on the verified copy."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "terminal",
+      "version": "Python 3.13.5",
+      "operation": "draft and verify",
+      "result": "verified",
+      "status": "passed",
+      "probe": "Network namespace isolated, BB absent from PATH. Local Qwen3 1.7B Base Q8_0 with llama.cpp e6f2ec01ff808b60f80ffcb46c748f871576c8f3. A replacement at the same path required explicit relocation in a separate synthetic check."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "terminal",
+      "version": "Python 3.13.5",
+      "operation": "verify copy",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Verified the macOS draft offline in a second clone. Implicit relocation failed. Explicit relocation preserved run, source, HEAD and gates."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "Codex CLI",
+      "version": "0.174.0",
+      "operation": "app-server command/exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The macOS draft required explicit relocation. A changed pin and implicit relocation failed."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "app-server command/exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Verified the Linux draft in a second clone. Implicit relocation and a changed pin failed."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex Desktop",
+      "version": "0.177.1",
+      "operation": "app-server command/exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Verified the Linux draft in a second clone. Implicit relocation and a changed pin failed."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex Desktop",
+      "version": "gpt-6.2-sol (reported session model)",
+      "operation": "desktop chat",
+      "result": "verified",
+      "status": "passed",
+      "probe": "After confirmation in the existing chat, one sandboxed command checked the original draft and the copy. Its output and the reply matched the terminal. All four gates stayed open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex Desktop",
+      "version": "gpt-6.2-sol (reported session model)",
+      "operation": "desktop chat (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The same command rejected the Linux draft without explicit relocation and verified it with relocation. The comparison granted no permissions."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "interactive shell",
+      "result": "verified",
+      "status": "passed",
+      "probe": "The ! command verified a fixed-output draft in its original checkout. A changed pin failed. Shell only, outbound IP traffic denied."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "surface": "Codex CLI",
+      "version": "0.177.1",
+      "operation": "interactive shell (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The ! command checked the transferred Linux draft. The result matched the terminal. A changed pin and implicit relocation failed."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "Codex CLI",
+      "version": "0.174.0",
+      "operation": "interactive shell",
+      "result": "verified",
+      "status": "passed",
+      "probe": "The ! command verified a fixed-output draft in its original checkout. A changed pin failed. Shell only, loopback network only."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "Codex CLI",
+      "version": "0.174.0",
+      "operation": "interactive shell (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "The ! command checked the transferred macOS draft. The result matched the terminal. A changed pin and implicit relocation failed."
+    },
+    {
+      "system": "macOS",
+      "surface": "Codex CLI",
+      "operation": "interactive model turn",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex CLI",
+      "operation": "interactive model turn",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
+      "operation": "codex exec",
+      "result": "verified",
+      "status": "passed",
+      "probe": "A read-only agent verified a fixed-output draft at its original checkout and rejected a changed pin. The successful command output and agent reply matched the terminal. Eight gates stayed open."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "Codex CLI",
+      "version": "0.177.1, gpt-6.2-sol (reported session model)",
+      "operation": "codex exec (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "A wrapper that requested a temporary directory failed in the read-only sandbox. A second run without that request verified both macOS drafts with explicit relocation and rejected changed pins. The comparison output and reply matched the terminal. Eight gates stayed open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.14.5, MLX",
+      "operation": "draft and verify (plain)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 1.7B Base on b89aa6e1, network denied, BB absent from PATH. Two runs gave the same four-line list. Eight gates remained open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.14.5, MLX",
+      "operation": "draft and verify (three examples)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 1.7B Base with three demonstrations in the generator, network denied, BB absent from PATH. The full answer continued into another prompt. The separate one-line check failed. All eight gates remained open."
+    },
+    {
+      "system": "macOS 27.2.1 arm64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.14.5",
+      "operation": "verify peer drafts",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Both Linux CPU drafts on b89aa6e1 required explicit relocation. The source, run, HEAD and eight gates matched. An edited draft, wrong run, changed pin or wrong project failed."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.12.3, Transformers 5.5.0, PyTorch 2.11.0",
+      "operation": "draft and verify (plain)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 0.6B Base on b89aa6e1, isolated network namespace, BB absent from PATH. Two runs gave the same four-line list. Eight gates remained open."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.12.3, Transformers 5.5.0, PyTorch 2.11.0",
+      "operation": "draft and verify (three examples)",
+      "result": "verified",
+      "status": "passed",
+      "style": "failed",
+      "probe": "Qwen3 0.6B Base with three demonstrations in the generator, isolated network namespace, BB absent from PATH. The full answer continued into another prompt. The separate one-line check failed. All eight gates remained open."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "terminal",
+      "version": "Python 3.12.3",
+      "operation": "verify peer drafts",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "Both macOS MLX drafts on b89aa6e1 required explicit relocation. The source, run, HEAD and eight gates matched. An edited draft, wrong run, changed pin or wrong project failed."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "Claude Code",
+      "version": "2.1.346, claude-opus-5-5 (reported session model)",
+      "operation": "claude -p",
+      "result": "verified",
+      "status": "passed",
+      "probe": "A fresh client verified both local CPU drafts at their original checkout and rejected a wrong run, wrong project and changed pin. Both child comparisons matched terminal output, exit and stderr. The reply contained only the requested JSON. The outer tool did not expose its numeric exit."
+    },
+    {
+      "system": "Linux x86_64",
+      "measured": "2026-12-12",
+      "surface": "Claude Code",
+      "version": "2.1.346, claude-sonnet-5-5 (reported session model)",
+      "operation": "claude -p (copy)",
+      "result": "verified-copy",
+      "status": "passed",
+      "probe": "A fresh agent verified two macOS drafts in a separate Linux clone with explicit relocation. Both changed pins failed. The comparison output and reply matched the terminal. Eight gates stayed open."
+    },
+    {
+      "system": "Linux arm64",
+      "surface": "Codex CLI",
+      "version": "0.174.0",
+      "operation": "app-server command/exec",
+      "result": "verified",
+      "status": "passed",
+      "probe": "Read-only comparison matched the local Linux CPU draft in the original checkout. A changed pin failed."
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex Desktop",
+      "operation": "app-server command/exec",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex Desktop",
+      "operation": "app-server command/exec (copy)",
+      "status": "unknown"
+    },
+    {
+      "system": "Linux",
+      "surface": "Codex Desktop",
+      "operation": "desktop chat",
+      "status": "unknown"
+    }
+  ]
+}
