@@ -6585,7 +6585,9 @@ elif [[ "$HAS_GAWK" == true ]]; then
   fi
   exit "$CODEX_EXIT"
 else
-  # Fallback: no gawk, run without JSONL parsing (no live statusline updates)
+  # Fallback: no gawk, run without JSONL parsing (no live statusline updates).
+  # Raw provider events are kept in files only, never echoed: stdout is not
+  # leak-scanned, and the gawk path sends them to its parser, not the terminal.
   echo "Note: gawk not found — running without live statusline updates" >&2
   _experiment_start
   _hold_before_launch
@@ -6599,19 +6601,19 @@ else
     # Stock macOS awk must not prevent budget-governed execution.
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   elif [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
     # The review events ledger is written on the gawk path too; without this
     # a host with only BSD awk silently left it empty.
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   else
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored
