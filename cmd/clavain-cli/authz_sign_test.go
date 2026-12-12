@@ -373,7 +373,7 @@ func TestPolicyDoctor_SignerAndVerifierRoles(t *testing.T) {
 }
 
 func TestPolicyDoctor_AcceptsAuditedAdditiveSchemas(t *testing.T) {
-	for _, schema := range []int{37, 38, 39, 40} {
+	for _, schema := range []int{36, 37, 38, 39, 40, 41} {
 		t.Run("schema-"+strconv.Itoa(schema), func(t *testing.T) {
 			root := setupAnchoredSigningSandbox(t)
 			setSigningSandboxSchema(t, root, schema)
@@ -399,7 +399,7 @@ func TestPolicyDoctor_AcceptsAuditedAdditiveSchemas(t *testing.T) {
 }
 
 func TestPolicyDoctor_RejectsUnsupportedSchemas(t *testing.T) {
-	for _, schema := range []int{35, 41} {
+	for _, schema := range []int{35, 42} {
 		t.Run("schema-"+strconv.Itoa(schema), func(t *testing.T) {
 			root := setupAnchoredSigningSandbox(t)
 			setSigningSandboxSchema(t, root, schema)
@@ -417,35 +417,57 @@ func TestPolicyDoctor_RejectsUnsupportedSchemas(t *testing.T) {
 	}
 }
 
-func TestPolicyDoctor_Schema38StillRequiresSigner(t *testing.T) {
+func TestPolicyDoctor_AuditedSchemasStillRequireSigner(t *testing.T) {
+	for _, schema := range []int{38, 41} {
+		t.Run("schema-"+strconv.Itoa(schema), func(t *testing.T) {
+			root := setupAnchoredSigningSandbox(t)
+			setSigningSandboxSchema(t, root, schema)
+			privPath, _ := authz.KeyPaths(root)
+			if err := os.Remove(privPath); err != nil {
+				t.Fatalf("remove private key: %v", err)
+			}
+
+			out, err := captureStdoutAuthz(t, func() error {
+				return cmdPolicyDoctor([]string{"--project-root=" + root})
+			})
+			if err != nil {
+				t.Fatalf("verifier doctor: %v (out=%s)", err, out)
+			}
+			var report struct {
+				Role string `json:"role"`
+			}
+			if err := json.Unmarshal(out, &report); err != nil {
+				t.Fatalf("decode verifier output: %v (out=%s)", err, out)
+			}
+			if report.Role != "verifier" {
+				t.Fatalf("doctor role = %q, want verifier", report.Role)
+			}
+
+			_, err = captureStdoutAuthz(t, func() error {
+				return cmdPolicyDoctor([]string{"--project-root=" + root, "--require-signer"})
+			})
+			if err == nil || !strings.Contains(err.Error(), "signer required") {
+				t.Fatalf("--require-signer error = %v", err)
+			}
+		})
+	}
+}
+
+func TestPolicyDoctor_Schema41RequiresAuthorizationTable(t *testing.T) {
 	root := setupAnchoredSigningSandbox(t)
-	setSigningSandboxSchema(t, root, 38)
-	privPath, _ := authz.KeyPaths(root)
-	if err := os.Remove(privPath); err != nil {
-		t.Fatalf("remove private key: %v", err)
-	}
-
-	out, err := captureStdoutAuthz(t, func() error {
-		return cmdPolicyDoctor([]string{"--project-root=" + root})
-	})
-	if err != nil {
-		t.Fatalf("verifier doctor at schema 38: %v (out=%s)", err, out)
-	}
-	var report struct {
-		Role string `json:"role"`
-	}
-	if err := json.Unmarshal(out, &report); err != nil {
-		t.Fatalf("decode verifier output: %v (out=%s)", err, out)
-	}
-	if report.Role != "verifier" {
-		t.Fatalf("doctor role = %q, want verifier", report.Role)
-	}
-
-	_, err = captureStdoutAuthz(t, func() error {
+	setSigningSandboxSchema(t, root, 41)
+	doctor := func() error {
 		return cmdPolicyDoctor([]string{"--project-root=" + root, "--require-signer"})
-	})
-	if err == nil || !strings.Contains(err.Error(), "signer required") {
-		t.Fatalf("schema 38 --require-signer error = %v", err)
+	}
+	if _, err := captureStdoutAuthz(t, doctor); err != nil {
+		t.Fatal(err)
+	}
+	db := openLegacyTestDB(t, root)
+	if _, err := db.Exec(`ALTER TABLE authorizations RENAME TO displaced`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdoutAuthz(t, doctor); err == nil || !strings.Contains(err.Error(), "authorizations schema invalid") {
+		t.Fatalf("doctor with missing authorization table: %v", err)
 	}
 }
 

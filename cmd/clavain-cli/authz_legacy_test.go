@@ -161,8 +161,7 @@ func TestPolicyAnchorLegacy_AcceptsAuditedCurrentSchema(t *testing.T) {
 	}
 }
 
-// v40 (dispatch terminal records) is the audited upper bound; the anchor must
-// seal it and still refuse the first unaudited schema.
+// v40 added dispatch terminal records.
 func TestPolicyAnchorLegacy_AcceptsAuditedSchema40(t *testing.T) {
 	root := setupLegacyProposalDomain(t, 0)
 	setSigningSandboxSchema(t, root, 40)
@@ -181,21 +180,51 @@ func TestPolicyAnchorLegacy_AcceptsAuditedSchema40(t *testing.T) {
 	}
 }
 
+func TestPolicyAnchorLegacy_Schema41PreservesReviewedMembership(t *testing.T) {
+	root := setupLegacyProposalDomain(t, 1)
+	setSigningSandboxSchema(t, root, 40)
+	reviewed := inspectLegacyAnchor(t, root)
+	setSigningSandboxSchema(t, root, 41)
+
+	if _, err := captureStdoutAuthz(t, func() error {
+		return cmdPolicyAnchorLegacy([]string{
+			"--project-root=" + root, "--expect-count=1", "--expect-digest=" + reviewed.ManifestSHA256,
+		})
+	}); err != nil {
+		t.Fatalf("seal unchanged legacy set on schema 41: %v", err)
+	}
+	if _, err := captureStdoutAuthz(t, func() error {
+		return cmdPolicyVerify([]string{"--project-root=" + root})
+	}); err != nil {
+		t.Fatalf("verify schema 41 anchor: %v", err)
+	}
+
+	db := openLegacyTestDB(t, root)
+	if _, err := db.Exec(`UPDATE authorizations SET target='changed' WHERE id='legacy-00'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdoutAuthz(t, func() error {
+		return cmdPolicyDoctor([]string{"--project-root=" + root, "--require-signer"})
+	}); err == nil || !strings.Contains(err.Error(), "legacy anchor invalid") {
+		t.Fatalf("doctor after legacy row changed: %v", err)
+	}
+}
+
 func TestPolicyAnchorLegacy_RejectsUnauditedSchema(t *testing.T) {
 	root := setupLegacyProposalDomain(t, 0)
-	setSigningSandboxSchema(t, root, 41)
+	setSigningSandboxSchema(t, root, 42)
 
 	_, err := captureStdoutAuthz(t, func() error {
 		return cmdPolicyAnchorLegacy([]string{"--project-root=" + root, "--expect-empty"})
 	})
 	if err == nil {
-		t.Fatal("anchor-legacy sealed unaudited schema 41")
+		t.Fatal("anchor-legacy sealed unaudited schema 42")
 	}
-	if !strings.Contains(err.Error(), "unsupported intercore schema 41") {
-		t.Fatalf("anchor schema-41 error = %v", err)
+	if !strings.Contains(err.Error(), "unsupported intercore schema 42") {
+		t.Fatalf("anchor schema-42 error = %v", err)
 	}
-	if _, err := authz.LoadLegacyManifest(root); err == nil {
-		t.Fatal("unaudited schema-41 domain produced a legacy manifest")
+	if _, err := os.Lstat(authz.LegacyManifestPath(root)); !os.IsNotExist(err) {
+		t.Fatalf("expected no manifest on unaudited schema 42, lstat error = %v", err)
 	}
 }
 

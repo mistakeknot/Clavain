@@ -58,7 +58,7 @@ EOF
   chmod +x "$BIN_DIR/clavain-cli" "$BIN_DIR/dolt"
 }
 
-@test "schema 38 records a signed authorization before Dolt push" {
+assert_signed_push() {
   run bash "$TEST_ROOT/scripts/gates/bd-push-dolt.sh" "$DB_DIR"
 
   [ "$status" -eq 0 ]
@@ -70,25 +70,29 @@ EOF
   [ "$(sed -n '4p' "$CALL_LOG")" = "dolt:$DB_DIR:push origin main" ]
 }
 
-@test "schema 40, the top of the audited range, reaches the Dolt push" {
+@test "schema 38 records a signed authorization before Dolt push" {
+  assert_signed_push
+}
+
+@test "schema 40 reaches the Dolt push" {
   export SIGNER_SCHEMA=40
+  assert_signed_push
+}
 
-  run bash "$TEST_ROOT/scripts/gates/bd-push-dolt.sh" "$DB_DIR"
-
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"bd-push-dolt: ok"* ]]
-  [ "$(sed -n '4p' "$CALL_LOG")" = "dolt:$DB_DIR:push origin main" ]
+@test "schema 41 still requires a signed record before Dolt push" {
+  export SIGNER_SCHEMA=41
+  assert_signed_push
 }
 
 @test "unaudited future schema blocks before policy evaluation or Dolt push" {
-  # First schema beyond the audited range (36–40 as of the v40 audit)
-  export SIGNER_SCHEMA=41
+  export SIGNER_SCHEMA=42
+  export CLAVAIN_AUTHZ_TOKEN=fixture
 
   run bash "$TEST_ROOT/scripts/gates/bd-push-dolt.sh" "$DB_DIR"
 
   [ "$status" -ne 0 ]
   [ "$(wc -l <"$CALL_LOG" | tr -d ' ')" -eq 1 ]
-  grep -Fq 'clavain-cli:policy doctor ' "$CALL_LOG"
+  [ "$(cat "$CALL_LOG")" = "clavain-cli:policy doctor --require-signer --project-root=$AUTHZ_REPO_ROOT" ]
   [[ "$output" == *"malformed signer preflight response"* ]]
 }
 

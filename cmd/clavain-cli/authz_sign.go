@@ -28,7 +28,12 @@ const (
 	// Unversioned d93fad4 (foreign_keys=1 on every pooled Intercore
 	// connection) only tightens authz_tokens.parent_token RESTRICT; clavain-cli
 	// opens its own connections, so the gate is unaffected.
-	maxAuditedAuthorizationSchema = 40
+	// v41 audited 2026-12-12 against Intercore b85dacf9. Migration 041
+	// adds scheduler jobs metadata, attempts and runner state. It can set
+	// scheduler_paused/global, which is separate from the delegation level.
+	// Neither the migration nor its foreign keys change the signed ledger
+	// or the legacy anchor. Keep gate_require_signer in sync.
+	maxAuditedAuthorizationSchema = 41
 )
 
 func isAuditedAuthorizationSchema(schema int) bool {
