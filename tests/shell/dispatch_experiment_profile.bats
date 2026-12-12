@@ -24,6 +24,23 @@ args = sys.argv[1:]
 tmp = Path(os.environ["T"])
 with (tmp / "ic-argv.jsonl").open("a") as log:
     log.write(json.dumps(args) + "\n")
+if args[:3] == ["--json", "route", "identity"]:
+    # A current ic names the model's family; mk-5qvgh review roles require the
+    # key. Unknown spellings get an empty family so the arm's own refusals,
+    # not the capability gate, stay under test.
+    model = next((a.split("=", 1)[1] for a in args if a.startswith("--model=")), "")
+    model = {"opus": "claude-opus-5-5", "sol": "gpt-6.2-sol", "astra": "gpt-6.2-astra"}.get(model, model)
+    for prefix in ("anthropic/", "openai/"):
+        if model.startswith(prefix):
+            model = model[len(prefix):]
+    parts = model.split("-")
+    family = ""
+    if model.startswith("claude-") and len(parts) > 1:
+        family = "anthropic/" + parts[1]
+    elif model.startswith("gpt-") and len(parts) > 2:
+        family = "openai/" + parts[2]
+    print(json.dumps({"model_identity": model, "family": family}))
+    sys.exit(0)
 if args[:3] != ["--json", "route", "dispatch"]:
     sys.exit(0)
 mode = os.environ.get("FAKE_ROUTE", "")
