@@ -33,6 +33,25 @@ class LauncherInterrupted(BaseException):
     """Cannot be swallowed by routine filesystem OSError handling."""
 
 
+def _only_zombies_left(pgid: int) -> bool:
+    """Darwin's killpg returns EPERM, not ESRCH, when every process left in the
+    group is an unreaped zombie. Treat EPERM as "nothing left to signal" only
+    on Darwin and only when ps confirms that; any live member (or a ps that
+    cannot answer) keeps the error."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
+                             text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == str(pgid) and not fields[1].startswith("Z"):
+            return False
+    return True
+
+
 def stop_group(process):
     """Reap the leader and terminate descendants, including after leader exit."""
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
@@ -43,6 +62,9 @@ def stop_group(process):
             descendants = True
         except ProcessLookupError:
             pass
+        except PermissionError:
+            if not _only_zombies_left(process.pid):
+                raise
         try:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -51,6 +73,9 @@ def stop_group(process):
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            if not _only_zombies_left(process.pid):
+                raise
         process.wait()
         return {"group_present_at_cleanup": descendants, "group_termination_attempted": True}
     finally:

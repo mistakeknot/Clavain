@@ -196,7 +196,7 @@ _P2S='### [P2] [style] naming (a.py:1)\nx\n\n### P2 another naming issue\nx\n\n'
     run _review_receipt_write "$OUT" 0
     [ "$status" -eq 0 ]
     f="$T/reviews/o__r/7-$HEAD_SHA.json"
-    [ "$(stat -c %a "$f")" = 600 ]
+    [ "$(stat_fmt %a "$f")" = 600 ]
     [ "$(jq -r .role "$f")" = cross-lab-review ]
     [ "$(jq -r .bead_id "$f")" = test-1 ]
     [ "$(jq -r .verdict "$f")" = PASS ]

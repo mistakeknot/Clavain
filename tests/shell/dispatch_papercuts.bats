@@ -264,7 +264,8 @@ _assert_no_leak() {
         # A prior verdict that already leaked must not survive in .pre-error.
         printf -- '--- VERDICT ---\nSTATUS: pass\nSUMMARY: %s\n---\nVERDICT\n' "$(_leaky)" > "$VERDICT_FILE"
         _surface_codex_errors 1 2> "$TMPDIR_T/warn.txt"
-        grep -q '^STATUS: error$\|^STATUS: retry$' "$VERDICT_FILE"
+        # BSD grep reads a $ before \| as a literal, not an anchor.
+        grep -qE '^STATUS: (error|retry)$' "$VERDICT_FILE"
         _assert_no_leak "$VERDICT_FILE" "${VERDICT_FILE}.pre-error" "$TMPDIR_T/warn.txt"
     done
 }

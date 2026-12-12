@@ -101,7 +101,9 @@ verdict_last_line() {
   local _prev=""
   while [[ "$last_line" != "$_prev" ]]; do
       _prev="$last_line"
-      last_line="$(sed -E 's/^(\*\*|__)([A-Za-z]+[[:space:]]*:)\1[[:space:]]*(\*\*|__)([^*_]*)\3$/\2 \4/; s/^(\*\*|__)([A-Za-z]+)\1[[:space:]]*:[[:space:]]*(\*\*|__)([^*_]*)\3$/\2: \4/; s/^\*\*([^*]*)\*\*$/\1/; s/^__(.*)__$/\1/; s/^`(.*)`$/\1/; s/^(\*\*|__|`)([A-Za-z]+[[:space:]]*:)\1([[:space:]]*)/\2 /' <<< "$last_line")"
+      # Each delimiter pair is spelled out: a back-reference inside an ERE is a
+      # GNU extension that BSD sed -E (macOS) never matches.
+      last_line="$(sed -E 's/^\*\*([A-Za-z]+[[:space:]]*:)\*\*[[:space:]]*\*\*([^*_]*)\*\*$/\1 \2/; s/^\*\*([A-Za-z]+[[:space:]]*:)\*\*[[:space:]]*__([^*_]*)__$/\1 \2/; s/^__([A-Za-z]+[[:space:]]*:)__[[:space:]]*\*\*([^*_]*)\*\*$/\1 \2/; s/^__([A-Za-z]+[[:space:]]*:)__[[:space:]]*__([^*_]*)__$/\1 \2/; s/^\*\*([A-Za-z]+)\*\*[[:space:]]*:[[:space:]]*\*\*([^*_]*)\*\*$/\1: \2/; s/^\*\*([A-Za-z]+)\*\*[[:space:]]*:[[:space:]]*__([^*_]*)__$/\1: \2/; s/^__([A-Za-z]+)__[[:space:]]*:[[:space:]]*\*\*([^*_]*)\*\*$/\1: \2/; s/^__([A-Za-z]+)__[[:space:]]*:[[:space:]]*__([^*_]*)__$/\1: \2/; s/^\*\*([^*]*)\*\*$/\1/; s/^__(.*)__$/\1/; s/^`(.*)`$/\1/; s/^\*\*([A-Za-z]+[[:space:]]*:)\*\*([[:space:]]*)/\1 /; s/^__([A-Za-z]+[[:space:]]*:)__([[:space:]]*)/\1 /; s/^`([A-Za-z]+[[:space:]]*:)`([[:space:]]*)/\1 /' <<< "$last_line")"
       last_line="${last_line%"${last_line##*[![:space:]]}"}"
   done
   printf '%s\n' "$last_line"

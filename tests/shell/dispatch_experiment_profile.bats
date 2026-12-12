@@ -217,7 +217,7 @@ refused() { [ "$status" -eq 2 ]; [ ! -e "$T/backend" ]; }
     done
 }
 @test "expiry is exclusive and the previous second launches" {
-    /bin/date -u -d 2026-12-31T00:00:00Z +%s > "$T/clock"
+    echo 1798675200 > "$T/clock"  # 2026-12-31T00:00:00Z
     run outer; refused
     echo 1798675199 > "$T/clock"
     run outer
@@ -316,7 +316,8 @@ WRAP
 @test "fresh decision refuses stale route even with cheap precheck disabled" {
     route
     package_fixture
-    sed -i 's/select(. != "difficult-verification")/select(false)/' "$DISPATCH"
+    sed -i.orig 's/select(. != "difficult-verification")/select(false)/' "$DISPATCH"
+    rm -f "$DISPATCH.orig"
     jq '.reasons += ["foundational-invariants"]' "$T/ctx" > "$T/new"; cat "$T/new" > "$T/ctx"
     run child
     refused
@@ -336,6 +337,17 @@ WRAP
     cat "$T/new" > "$T/package/config/experiment-profiles.json"
     run outer
     refused
+}
+@test "an impossible calendar expiry fails closed instead of rolling over" {
+    package_fixture
+    # Matches the stamp pattern; BSD date -j alone would read it as 2027-03-02,
+    # which is still in the future at this clock.
+    jq 'with_entries(.value.expires="2027-02-30T00:00:00Z")' "$T/package/config/experiment-profiles.json" > "$T/new"
+    cat "$T/new" > "$T/package/config/experiment-profiles.json"
+    echo 1798675199 > "$T/clock"
+    run outer
+    refused
+    [[ "$output" == *"malformed experiment expires"* ]]
 }
 @test "missing flock refuses strict launch" {
     mkdir "$T/nolock"
@@ -365,7 +377,10 @@ WRAP
 }
 @test "mutating original context after launch cannot change snapshot evidence" {
     before="$(sha256sum "$T/ctx" | awk '{print $1}')"
-    sed -i '/cat >\/dev\/null/a echo changed > "$T/ctx"' "$T/bin/codex"
+    sed -i.orig '/cat >\/dev\/null/a\
+echo changed > "$T/ctx"
+' "$T/bin/codex"
+    rm -f "$T/bin/codex.orig"
     run outer
     [ "$status" -eq 0 ]
     [ "$(cat "$T/ctx")" = changed ]

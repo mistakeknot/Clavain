@@ -27,6 +27,13 @@ def dispatch(tmp_path):
         'ic': f'''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
+def parent_cmdline():
+    # /proc is Linux-only; ps gives the same command line elsewhere (macOS).
+    try:
+        return open('/proc/%d/cmdline' % os.getppid(), 'rb').read()
+    except FileNotFoundError:
+        import subprocess
+        return subprocess.run(['ps', '-o', 'command=', '-p', str(os.getppid())], capture_output=True).stdout
 if sys.argv[1:3] == ['route', 'record']:
     with Path(os.environ['RECEIPTS']).open('a') as f:
         f.write(next(a.split('=',1)[1] for a in sys.argv if a.startswith('--context='))+'\\n')
@@ -36,7 +43,7 @@ if sum(a.startswith('--context-file=') for a in sys.argv) > 1:
 # the capacity forecast script makes the same call and merges its stderr into JSON,
 # so the forecast re-resolution is told apart by its parent being dispatch.sh itself
 if os.environ.get('ROUTE_FORECAST_NOISE') and any(a.endswith('.context.json') for a in sys.argv) \\
-        and b'dispatch.sh' in open('/proc/%d/cmdline' % os.getppid(), 'rb').read():
+        and b'dispatch.sh' in parent_cmdline():
     sys.stderr.write('forecast note ' + os.environ['ROUTE_FORECAST_NOISE'] + '\\n')
 if os.environ.get('ROUTE_STDERR_NOISE'):
     sys.stderr.write('routing note ' + os.environ['ROUTE_STDERR_NOISE'] + '\\n')
@@ -45,7 +52,7 @@ if os.environ.get('ROUTE_STDERR_NOISE'):
 # re-resolve (=forecast); ROUTE_STDOUT_VALUE is the value
 mode = os.environ.get('ROUTE_STDOUT_NOISE')
 if mode and sys.argv[1:4] == ['--json', 'route', 'dispatch'] \\
-        and b'dispatch.sh' in open('/proc/%d/cmdline' % os.getppid(), 'rb').read():
+        and b'dispatch.sh' in parent_cmdline():
     forecast = any(a.endswith('.context.json') for a in sys.argv)
     if (mode == 'forecast') == forecast:
         import json, subprocess

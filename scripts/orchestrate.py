@@ -1923,6 +1923,25 @@ def _print_summary(
 GROUP_KILL_GRACE_S = float(os.environ.get("ORC_GROUP_KILL_GRACE", "5"))
 
 
+def _only_zombies_left(pgid: int) -> bool:
+    """Darwin's killpg returns EPERM, not ESRCH, when every process left in the
+    group is an unreaped zombie. Treat EPERM as "nothing left to signal" only
+    on Darwin and only when ps confirms that; any live member (or a ps that
+    cannot answer) keeps the error."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
+                             text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == str(pgid) and not fields[1].startswith("Z"):
+            return False
+    return True
+
+
 def _kill_process_group(proc: subprocess.Popen, grace: float = GROUP_KILL_GRACE_S) -> None:
     """TERM the group led by ``proc`` (started with a new session, so the
     pgid is its pid), wait ``grace`` seconds for the leader, then KILL the
@@ -1933,6 +1952,9 @@ def _kill_process_group(proc: subprocess.Popen, grace: float = GROUP_KILL_GRACE_
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        if not _only_zombies_left(pgid):
+            raise
     deadline = time.monotonic() + grace
     while proc.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -1940,6 +1962,9 @@ def _kill_process_group(proc: subprocess.Popen, grace: float = GROUP_KILL_GRACE_
         os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        if not _only_zombies_left(pgid):
+            raise
     if proc.poll() is None:
         proc.kill()
 

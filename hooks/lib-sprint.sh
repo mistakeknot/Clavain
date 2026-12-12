@@ -1693,12 +1693,14 @@ sprint_close_parent_if_done() {
     local reason="${2:-Auto-closed: all children completed}"
     command -v bd &>/dev/null || return 0
 
-    # Get parent from bd show PARENT section
+    # Get parent from bd show PARENT section. Status glyphs are multibyte, so
+    # they are matched as alternatives: a bracket expression matches one byte
+    # in the C locale and never matches them.
     local parent_id
     parent_id=$(bd show "$bead_id" 2>/dev/null \
         | awk '/^PARENT$/,/^(DEPENDS|CHILDREN|LABELS|NOTES|BLOCKS|DESCRIPTION|COMMENTS|$)/' \
         | grep '↑' \
-        | sed 's/.*↑ [○◐●✓❄] //' \
+        | sed -E 's/.*↑ (○|◐|●|✓|❄) //' \
         | cut -d: -f1 \
         | tr -d ' ' \
         | grep -E '^[A-Za-z]+-[A-Za-z0-9]+$' \
@@ -1715,7 +1717,7 @@ sprint_close_parent_if_done() {
     local open_children
     open_children=$(bd show "$parent_id" 2>/dev/null \
         | awk '/^CHILDREN$/,/^(DEPENDS|PARENT|LABELS|NOTES|BLOCKS|DESCRIPTION|COMMENTS|$)/' \
-        | grep -cE '↳ [○◐]' 2>/dev/null) || open_children=0
+        | grep -cE '↳ (○|◐)' 2>/dev/null) || open_children=0
 
     if [[ "$open_children" -eq 0 ]]; then
         if _sprint_close_bead "$parent_id" "$reason" >/dev/null 2>&1; then

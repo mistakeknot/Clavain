@@ -17,7 +17,7 @@ setup() {
 if [[ "${1:-}" == --help ]]; then echo --tools; exit; fi
 printf 'launch\n' >> "$T/count"
 cat > "$T/received"
-stat -c %d:%i . > "$T/cwd"
+{ stat -c %d:%i . 2>/dev/null || stat -f %d:%i .; } > "$T/cwd"  # a fake backend has no test_helper
 jq -cn --arg body "${FAKE_BODY:-done}" '{type:"result",subtype:"success",is_error:false,result:$body}' 
 FAKE
     printf '#!/bin/bash\nexit 99\n' > "$T/bin/codex"
@@ -43,8 +43,8 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     CLAVAIN_CONTEXT_GATEWAY_BIN="$T/missing" run hold
     [ "$status" = 0 ]
     [ ! -e "$T/count" ]
-    [ "$(stat -c %a "$T/holds/p")" = 600 ]
-    [ "$(stat -c %a "$T/holds/p.manifest.json")" = 600 ]
+    [ "$(stat_fmt %a "$T/holds/p")" = 600 ]
+    [ "$(stat_fmt %a "$T/holds/p.manifest.json")" = 600 ]
     [ "$(jq -r .state "$T/holds/p.state")" = held ]
     [[ "$output" != *payload* ]]
     jq -e '.outcome=="held" and .context_gateway_invoked==false' "$T/receipts"
@@ -79,7 +79,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     ln -s "$T/repo" "$T/link"
     run submit --no-tools -C "$T/link"
     [ "$status" = 0 ]
-    [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+    [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
 }
 @test "3 symlink retarget preserves canonical cwd and replacement refuses after claim" {
     ln -s "$T/repo" "$T/link"; mkdir "$T/other"
@@ -87,7 +87,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     printf 'ln -sfn "$T/other" "$T/link"\n' > "$T/hook"
     CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit -C "$T/link"
     [ "$status" = 0 ]
-    [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+    [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
 }
 @test "4 decision context and identity drift refused" {
     printf '{"a":1}' > "$T/context"
@@ -122,7 +122,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     submit >"$T/s1" 2>&1 & p1=$!
     submit >"$T/s2" 2>&1 & p2=$!
     wait "$p1" || true; wait "$p2" || true
-    [ "$(wc -l < "$T/count")" = 1 ]
+    [ "$(wc -l < "$T/count")" -eq 1 ]
     run submit
     [ "$status" = 2 ]
 }
@@ -225,7 +225,7 @@ if [[ "$1" == --version ]]; then echo probe >> "$T/probes"; echo 'codex-cli 0.1.
 if [[ "$1" == sandbox ]]; then exit 0; fi
 printf 'launch\n' >> "$T/count"
 printf '%s\0' "$@" > "$T/argv"
-stat -c %d:%i . > "$T/cwd"
+{ stat -c %d:%i . 2>/dev/null || stat -f %d:%i .; } > "$T/cwd"  # a fake backend has no test_helper
 args=("$@"); out=''
 for ((i=0;i<$#;i++)); do
 
@@ -239,7 +239,7 @@ FAKE
     cat > "$T/bin/kimi" <<'FAKE'
 #!/bin/bash
 printf 'launch\n' >> "$T/count"
-stat -c %d:%i . > "$T/cwd"
+{ stat -c %d:%i . 2>/dev/null || stat -f %d:%i .; } > "$T/cwd"  # a fake backend has no test_helper
 for a in "$@"; do [[ "$a" != --prompt=* ]] || printf '%s' "${a#--prompt=}" > "$T/received"; done
 echo done
 FAKE
@@ -261,7 +261,7 @@ FAKE
             [ "$(tr '\0' '\n' < "$T/argv" | grep -c '^model_reasoning_effort=')" = 1 ]
             tr '\0' '\n' < "$T/argv" | grep -q '^model_reasoning_effort=high$'
         fi
-        [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+        [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"
     done
 }
@@ -315,7 +315,7 @@ echo ready > "$T/ready"
 read -r x < "$T/fifo"
 FAKE
     digest="$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
-    setsid bash "$DISPATCH" \
+    new_session bash "$DISPATCH" \
       --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
       --producer-identity gpt-test --to claude --model m1 --reasoning-effort high -C "$T/repo" -o "$T/out" \
@@ -417,17 +417,17 @@ FAKE
     hold >/dev/null
     run submit
     [ "$status" != 0 ]
-    [ "$(wc -l < "$T/count")" = 1 ]
+    [ "$(wc -l < "$T/count")" -eq 1 ]
     [[ "$(jq -r .state "$T/holds/p.state")" == completed:* ]]
     run submit
-    [ "$status" = 2 ]; [ "$(wc -l < "$T/count")" = 1 ]
+    [ "$status" = 2 ]; [ "$(wc -l < "$T/count")" -eq 1 ]
 }
 @test "8 terminal receipt failure after claim returns evidence status 75" {
     hold >/dev/null
     printf file > "$T/block"
     CLAVAIN_DISPATCH_RECEIPT_FILE="$T/block/receipt" run submit
     [ "$status" = 75 ]; [[ "$output" == *'evidence not recorded'* ]]
-    [ "$(wc -l < "$T/count")" = 1 ]
+    [ "$(wc -l < "$T/count")" -eq 1 ]
 }
 @test "3 symlink retarget and directory replacement cover all direct engines" {
     fake_engines; export CLAVAIN_SEAT_BWRAP=0
@@ -437,7 +437,7 @@ FAKE
         printf 'ln -sfn "$T/other" "$T/link"\n' > "$T/hook"
         CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit --to "$engine" -C "$T/link"
         [ "$status" = 0 ]
-        [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+        [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"
         hold --to "$engine" >/dev/null; rm "$T/count"
         printf 'mv "$T/repo" "$T/old"; mkdir "$T/repo"\n' > "$T/hook"
@@ -461,7 +461,7 @@ FAKE
     cd "$T/repo"
     run without_cd --submit-held "$T/holds/p" --held-manifest-sha256 "$digest"
     [ "$status" = 0 ]
-    [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
+    [ "$(cat "$T/cwd")" = "$(stat_fmt %d:%i "$T/repo")" ]
 }
 @test "6 metadata-only edit with original digest refused" {
     hold >/dev/null
@@ -483,7 +483,10 @@ FAKE
     golden="$(mktemp "$ROOT/scripts/.dispatch-golden.XXXXXX")"
     git -C "$ROOT" show "$baseline:scripts/dispatch.sh" > "$golden"
     # Dummy binaries capture actual transport input rather than shell displays.
-    sed -i '/printf.*launch/i printf "%s\\0" "$@" > "$T/argv"' "$T/bin/claude"
+    sed -i.orig '/printf.*launch/i\
+printf "%s\\0" "$@" > "$T/argv"
+' "$T/bin/claude"
+    rm -f "$T/bin/claude.orig"
     for engine in claude codex; do
       for source in normal nul; do
         printf '%s\n' '-payload' '' > "$T/prompt"
@@ -526,7 +529,7 @@ PY
 }
 @test "8 finalizer isolates fresh scan flags and restores sticky earlier results" {
     # Extract functions without executing dispatch's top-level backend path.
-    for fn in _token_leak_scan _finalize_hold _hold_write_state; do
+    for fn in _token_leak_scan _finalize_hold _hold_write_state _stat_fmt; do
         sed -n "/^${fn}() {/,/^}/p" "$DISPATCH" >> "$T/functions"
     done
     source "$T/functions"
@@ -565,7 +568,7 @@ FAKE
     [[ "$(jq -r .state "$T/holds/p.state")" == completed:* ]]
     [ "$(jq -r .state "$T/holds/p.state")" != completed:0 ]
     run submit
-    [ "$status" = 2 ]; [ "$(wc -l < "$T/count")" = 1 ]
+    [ "$status" = 2 ]; [ "$(wc -l < "$T/count")" -eq 1 ]
 }
 @test "3 transport drift from direct to direct pooled is refused" {
     hold >/dev/null
@@ -643,7 +646,7 @@ echo "You've hit your usage limit." >&2
 exit 1
 FAKE
     run outer_quota --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
-    [ "$status" != 0 ]; [ "$(wc -l < "$T/count")" = 1 ]
+    [ "$status" != 0 ]; [ "$(wc -l < "$T/count")" -eq 1 ]
     [ ! -e "$T/probes" ]
     [[ "$(jq -r .state "$T/holds/p.state")" == completed:* ]]
 }
@@ -660,7 +663,7 @@ exit 1
 FAKE
     chmod +x "$T/bin/failure"
     CLAVAIN_HELD_SUBMIT=1 run _run_candidate_with_policy "$T/bin/failure"
-    [ "$status" = 1 ]; [ "$(wc -l < "$T/count")" = 1 ]; [ ! -e "$T/pool" ]
+    [ "$status" = 1 ]; [ "$(wc -l < "$T/count")" -eq 1 ]; [ ! -e "$T/pool" ]
 }
 @test "4 actual resolved policy profile is recorded even without caller override" {
     run hold --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"policy_profile\":\"default\"}"

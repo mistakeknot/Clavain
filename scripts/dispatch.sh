@@ -313,6 +313,34 @@ _hold_entry() {
   fi
 }
 
+# stat with a GNU format (%a, %d:%i, %Y) on GNU or BSD (macOS) stat.
+_stat_fmt() {
+  local fmt="$1" f="$2"
+  if stat -c %a / >/dev/null 2>&1; then stat -c "$fmt" -- "$f"; return; fi
+  case "$fmt" in
+    %a) stat -f %Lp -- "$f" ;;
+    %d:%i) stat -f %d:%i -- "$f" ;;
+    %Y) stat -f %m -- "$f" ;;
+    *) echo "_stat_fmt: unsupported format $fmt" >&2; return 2 ;;
+  esac
+}
+
+# realpath -e (every component must exist) is GNU-only; BSD realpath already
+# fails on a missing path, so it needs no flag.
+_realpath_existing() {
+  if realpath -e / >/dev/null 2>&1; then realpath -e -- "$1"; else realpath -- "$1"; fi
+}
+
+# Epoch seconds of a strict YYYY-MM-DDTHH:MM:SSZ stamp. BSD date -j rolls an
+# impossible date (Feb 30) over instead of failing, so the fallback must
+# print the stamp back unchanged to be accepted, as GNU date -d requires.
+_utc_stamp_epoch() {
+  local stamp="$1" fmt='%Y-%m-%dT%H:%M:%SZ' back
+  if date -u -d @0 +%s >/dev/null 2>&1; then date -u -d "$stamp" +%s; return; fi
+  back="$(date -j -u -f "$fmt" "$stamp" "+$fmt" 2>/dev/null)" && [[ "$back" == "$stamp" ]] || return 1
+  date -j -u -f "$fmt" "$stamp" +%s
+}
+
 _hold_prompt_fingerprint() {
   FINAL_PROMPT_SHA256="$(printf '%s' "$PROMPT" | _hold_hash)"
   FINAL_PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')"
@@ -333,8 +361,8 @@ _hold_decision() {
 _hold_spec() {
   local bwrap=false allowed="" denied="" arg previous="" normalized
   _kimi_bwrap_usable && bwrap=true
-  HELD_WORKDIR="$(realpath -e -- "${WORKDIR:-$PWD}")" || _hold_refuse 'working directory missing'
-  HELD_WORKDIR_ID="$(cd -P -- "$HELD_WORKDIR" && stat -c %d:%i .)" || _hold_refuse 'working directory unreadable'
+  HELD_WORKDIR="$(_realpath_existing "${WORKDIR:-$PWD}")" || _hold_refuse 'working directory missing'
+  HELD_WORKDIR_ID="$(cd -P -- "$HELD_WORKDIR" && _stat_fmt %d:%i .)" || _hold_refuse 'working directory unreadable'
   local head dirty
   if head="$(git -C "$HELD_WORKDIR" rev-parse HEAD 2>/dev/null)"; then
     dirty="$(git -C "$HELD_WORKDIR" status --porcelain 2>/dev/null)"
@@ -426,7 +454,7 @@ _finalize_hold() {
   parent="$(dirname -- "$target")"
   [[ -d "$parent" && ! -L "$parent" ]] || { echo 'hold publication parent missing or symlinked' >&2; exit 4; }
   local mode
-  mode="$(stat -c %a "$parent")"
+  mode="$(_stat_fmt %a "$parent")"
   (( (8#$mode & 0022) == 0 )) || { echo 'hold publication parent is writable by others' >&2; exit 4; }
   local p
   for p in "$target" "$target.manifest.json" "$target.state"; do
@@ -566,7 +594,7 @@ _hold_launch() {
   if [[ -n "$SUBMIT_HELD" ]]; then
     (
       cd -P -- "$HELD_WORKDIR" || { _hold_complete_state completed:refused; exit 2; }
-      [[ "$(stat -c %d:%i .)" == "$HELD_WORKDIR_ID" ]] || {
+      [[ "$(_stat_fmt %d:%i .)" == "$HELD_WORKDIR_ID" ]] || {
         _hold_complete_state completed:refused
         exit 2
       }
@@ -2374,7 +2402,7 @@ _experiment_entry() {
     _experiment_refuse 'unregistered experiment'
   EXPERIMENT_EXPIRES="$(jq -r .expires <<< "$EXPERIMENT_ENTRY")"
   [[ "$EXPERIMENT_EXPIRES" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || _experiment_refuse 'malformed experiment expires'
-  EXPERIMENT_EXPIRES_TS="$(date -u -d "$EXPERIMENT_EXPIRES" +%s)" || _experiment_refuse 'malformed experiment expires'
+  EXPERIMENT_EXPIRES_TS="$(_utc_stamp_epoch "$EXPERIMENT_EXPIRES")" || _experiment_refuse 'malformed experiment expires'
   _experiment_expiry_check || _experiment_refuse 'experiment expired before launch'
   [[ "$ROLE" == "$(jq -r .role <<< "$EXPERIMENT_ENTRY")" && "$CLAVAIN_BEAD_ID" == "$(jq -r .bead <<< "$EXPERIMENT_ENTRY")" ]] ||
     _experiment_refuse 'experiment role or bead mismatch'
@@ -2396,7 +2424,7 @@ _experiment_entry() {
       esac
     done
   fi
-  [[ "$(stat -c %a "$CLAVAIN_DECISION_CONTEXT")" == 600 ]] || _experiment_refuse 'experiment snapshot must be 0600'
+  [[ "$(_stat_fmt %a "$CLAVAIN_DECISION_CONTEXT")" == 600 ]] || _experiment_refuse 'experiment snapshot must be 0600'
   jq -e --arg bead "$CLAVAIN_BEAD_ID" '.scope==$bead and (.reasons|type=="array") and
     ([.reasons[] | select(. != "difficult-verification")]|length==0)' "$CLAVAIN_DECISION_CONTEXT" >/dev/null ||
     _experiment_refuse 'experiment context scope or reasons mismatch'
@@ -3225,7 +3253,7 @@ if [[ -n "$TEMPLATE_FILE" ]]; then
   MARKERS=()
   while IFS= read -r marker; do
     [[ -n "$marker" ]] && MARKERS+=("$marker")
-  done < <(grep -oP '\{\{[A-Z_]+\}\}' <<< "$ASSEMBLED" | sort -u)
+  done < <(grep -oE '\{\{[A-Z_]+\}\}' <<< "$ASSEMBLED" | sort -u)
 
   for marker in "${MARKERS[@]}"; do
     key="${marker#\{\{}"
@@ -4526,11 +4554,19 @@ RUN_RECEIPT_ARMED=true
 # Initial state
 _dispatch_write_state_files "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "starting" "0" "0" "0"
 
-# Check if gawk is available for JSONL streaming (match() with capture groups + systime() are gawk extensions)
+# Check if gawk is available for JSONL streaming (match() with capture groups + systime() are gawk extensions).
+# GNU awk is usually `awk` on Linux; Homebrew installs it only as `gawk`, so a Mac
+# with gawk installed still gets the parser rather than the no-gawk fallback.
 HAS_GAWK=false
-if awk --version 2>&1 | grep -q 'GNU Awk'; then
-  HAS_GAWK=true
-fi
+GAWK_BIN=""
+for _gawk_cand in awk gawk; do
+  if "$_gawk_cand" --version 2>&1 | grep -q 'GNU Awk'; then
+    HAS_GAWK=true
+    GAWK_BIN="$_gawk_cand"
+    break
+  fi
+done
+unset _gawk_cand
 
 # Awk JSONL parser: reads events from codex --json stdout, updates state file with
 # activity type and counters, accumulates stats for summary.
@@ -4539,7 +4575,7 @@ fi
 # Assumes Codex JSONL uses unescaped enum strings for "type" field (safe per Codex schema).
 _jsonl_parser() {
   local state_file="$1" name="$2" workdir="$3" started="$4" summary_file="$5"
-  awk -v sf="$state_file" -v name="$name" -v wd="$workdir" -v st="$started" -v smf="$summary_file" '
+  "${GAWK_BIN:-awk}" -v sf="$state_file" -v name="$name" -v wd="$workdir" -v st="$started" -v smf="$summary_file" '
     BEGIN { turns=0; cmds=0; msgs=0; in_tok=0; out_tok=0; activity="starting" }
 
     # Skip non-JSON lines (stderr noise from Codex)
@@ -4602,6 +4638,31 @@ _jsonl_parser() {
 # the index before the first digest to keep that rare. An index git cannot read
 # is reported as "!unreadable-index" (git itself ignores some trailing bytes,
 # which the raw hash catches).
+# One line per entry under ., as GNU find -printf '%y %m %p -> %l\n' prints
+# it. BSD find has no -printf, so elsewhere a Python walk prints the same
+# lines (lstat type letter, octal permission bits, ./ path, link target).
+_tree_listing() {
+  if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    find . -printf '%y %m %p -> %l\n'
+    return
+  fi
+  python3 -I -c '
+import os, stat, sys
+kinds = ((stat.S_ISLNK, "l"), (stat.S_ISDIR, "d"), (stat.S_ISREG, "f"), (stat.S_ISFIFO, "p"),
+         (stat.S_ISSOCK, "s"), (stat.S_ISCHR, "c"), (stat.S_ISBLK, "b"))
+def line(path):
+    st = os.lstat(path)
+    kind = next(k for test, k in kinds if test(st.st_mode))
+    target = os.readlink(path) if kind == "l" else ""
+    sys.stdout.write("%s %o %s -> %s\n" % (kind, stat.S_IMODE(st.st_mode), path, target))
+def fail(err): raise err
+line(".")
+for root, dirs, files in os.walk(".", onerror=fail):
+    for name in dirs + files:
+        line(os.path.join(root, name))
+'
+}
+
 _tree_digest() {
   local dir="$1"
   if [[ ! -d "$dir" ]]; then
@@ -4613,7 +4674,7 @@ _tree_digest() {
     cd "$dir" || { echo "!missing-tree"; exit 0; }
     find . -path ./.git/index -prune -o -type f -exec sha256sum {} + 2>/dev/null | LC_ALL=C sort -k2
     [[ "${PIPESTATUS[0]}" == 0 ]] || echo "!incomplete-tree"
-    find . -printf '%y %m %p -> %l\n' 2>/dev/null | LC_ALL=C sort -k3
+    _tree_listing 2>/dev/null | LC_ALL=C sort -k3
     [[ "${PIPESTATUS[0]}" == 0 ]] || echo "!incomplete-tree"
     if [[ -e .git/index || -L .git/index ]]; then
       local idx
@@ -6532,7 +6593,9 @@ elif [[ "$HAS_GAWK" == true ]]; then
   fi
   exit "$CODEX_EXIT"
 else
-  # Fallback: no gawk, run without JSONL parsing (no live statusline updates)
+  # Fallback: no gawk, run without JSONL parsing (no live statusline updates).
+  # Raw provider events are kept in files only, never echoed: stdout is not
+  # leak-scanned, and the gawk path sends them to its parser, not the terminal.
   echo "Note: gawk not found — running without live statusline updates" >&2
   _experiment_start
   _hold_before_launch
@@ -6546,12 +6609,19 @@ else
     # Stock macOS awk must not prevent budget-governed execution.
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
+    CODEX_EXIT="${PIPESTATUS[0]}"
+  elif [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+    # The review events ledger is written on the gawk path too; without this
+    # a host with only BSD awk silently left it empty.
+    [[ "$HELD_MODE" == true ]] || CMD+=(--json)
+    _experiment_launch_check
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   else
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored

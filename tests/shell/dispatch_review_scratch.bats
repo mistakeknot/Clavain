@@ -523,10 +523,10 @@ mk_diverged_repo() {
     [ -z "${1:-}" ] || printf '%s\n' "$1" > "$R/.gitattributes"
     git -C "$R" add -A; git -C "$R" commit -qm root
     local root; root="$(git -C "$R" rev-parse HEAD)"
-    sed -i '1s/.*/one/' "$R/a"; git -C "$R" commit -qam base-side
+    sed -i.orig '1s/.*/one/' "$R/a"; rm -f "$R/a.orig"; git -C "$R" commit -qam base-side
     BASE="$(git -C "$R" rev-parse HEAD)"
     git -C "$R" checkout -q -b pr "$root"
-    sed -i '10s/.*/ten/' "$R/a"; git -C "$R" commit -qam head-side
+    sed -i.orig '10s/.*/ten/' "$R/a"; rm -f "$R/a.orig"; git -C "$R" commit -qam head-side
     HEAD_SHA="$(git -C "$R" rev-parse HEAD)"
     RECEIPT_FLAGS=(--repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE")
 }
@@ -773,7 +773,7 @@ EOF
 @test "the fingerprint is stable, works from a subdirectory, and does not hang on a fifo" {
     mkdir -p "$R/sub"; echo s > "$R/sub/f"; mkfifo "$R/pipe"
     run timeout 60 bash -c '
-        source <(sed -n "/^_review_scratch_git()/,/^_review_scratch_fail()/p" "$1" | head -n -1)
+        source <(sed -n "/^_review_scratch_git()/,/^_review_scratch_fail()/p" "$1" | sed '$d')
         a="$(_review_scratch_snapshot "$2")"; b="$(_review_scratch_snapshot "$2")"; c="$(_review_scratch_snapshot "$2/sub")"
         [[ "$a" =~ ^[0-9a-f]{64}$ && "$a" == "$b" && "$a" == "$c" ]] || { echo "a=$a b=$b c=$c"; exit 1; }
         echo changed >> "$2/b"
@@ -903,7 +903,7 @@ touch "$T/codex.started"
 exec sleep 60
 EOF
     chmod +x "$T/bin/codex"
-    PATH="$T/bin:$PATH" setsid bash "$DISPATCH" --role-resolved --role cross-lab-review \
+    PATH="$T/bin:$PATH" new_session bash "$DISPATCH" --role-resolved --role cross-lab-review \
         --to codex --model gpt-6.2-sol --resolved-route-json "$ROUTE_JSON" \
         --review-scratch --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" \
         --prompt-file "$T/prompt.md" -o "$OUT" >"$T/run.out" 2>&1 &

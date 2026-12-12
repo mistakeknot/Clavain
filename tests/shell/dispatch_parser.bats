@@ -12,10 +12,13 @@ setup() {
     DISPATCH_SCRIPT="$BATS_TEST_DIRNAME/../../scripts/dispatch.sh"
     STARTED_TS="$(date +%s)"
 
-    # Skip all tests if gawk is not available (parser requires gawk)
-    if ! awk --version 2>&1 | grep -q 'GNU Awk'; then
-        skip "gawk required for JSONL parser tests"
-    fi
+    # Skip all tests if gawk is not available (parser requires gawk). Like
+    # dispatch, accept GNU awk installed as `gawk` (Homebrew) when `awk` is not.
+    GAWK_BIN=""
+    for _cand in awk gawk; do
+        if "$_cand" --version 2>&1 | grep -q 'GNU Awk'; then GAWK_BIN="$_cand"; break; fi
+    done
+    [[ -n "$GAWK_BIN" ]] || skip "gawk required for JSONL parser tests"
 }
 
 teardown() {

@@ -395,7 +395,7 @@ for path in "${paths[@]}"; do
     }
     function sticky(path) {
         return path ~ /^\/(var\/)?tmp\// ||
-               (sticky_cwd && path !~ /^[/&$-]/ && path!="")
+               (sticky_cwd && path !~ /^[\/&$-]/ && path!="")
     }
     function download_kind(cmd,option,    table,items,count,k,name,kind,result) {
         # Literal write destinations from the installed help. Match ALL write
@@ -470,7 +470,7 @@ for path in "${paths[@]}"; do
         for(j=1;j<=nd;j++) {
             target=dirs[j]
             if(remote && (sticky(target) || target ~ /^\/(var\/)?tmp\/?$/)) sticky_bad=1
-            for(k=1;k<=nb;k++) if(bodies[k] !~ /^[/&$-]/ &&
+            for(k=1;k<=nb;k++) if(bodies[k] !~ /^[\/&$-]/ &&
                 sticky(target "/" bodies[k])) sticky_bad=1
         }
         # An unknown short may consume a real output flag as its argument.
@@ -1197,7 +1197,9 @@ for path in "${paths[@]}"; do
 
     # Syntax-only parsing with no inherited startup hooks or shell options.
     # bash -n reads the input but does not run substitutions, traps, or commands.
-    if ! output=$(env -i PATH=/usr/bin:/bin bash --noprofile --norc -n -- "$path" 2>&1); then
+    # "$BASH" (this linter's own bash), not a PATH lookup: on macOS /bin/bash is
+    # 3.2, which accepts an unterminated here-document without a warning.
+    if ! output=$(env -i PATH=/usr/bin:/bin "$BASH" --noprofile --norc -n -- "$path" 2>&1); then
         finding "$path" bash-syntax "$output"
     fi
 
@@ -1222,7 +1224,7 @@ for path in "${paths[@]}"; do
                             # Parse the candidate command without executing it;
                             # prefix matching alone accepts broken quoting and
                             # dangling command-list operators.
-                            if output=$(printf '%s\n' "$line" | env -i PATH=/usr/bin:/bin bash --noprofile --norc -n 2>&1) && [[ -z $output ]]; then
+                            if output=$(printf '%s\n' "$line" | env -i PATH=/usr/bin:/bin "$BASH" --noprofile --norc -n 2>&1) && [[ -z $output ]]; then
                                 pinned=1
                             fi
                         fi

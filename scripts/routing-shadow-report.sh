@@ -68,11 +68,11 @@ fi
 # Parse shadow lines
 # Format: [B2-shadow] complexity=C2 would change model: sonnet → haiku (phase=executing category=review)
 echo "--- Tier Distribution ---"
-echo "$SHADOW_LINES" | grep -oP 'complexity=\KC[0-9]' | sort | uniq -c | sort -rn || echo "  (no tier data)"
+echo "$SHADOW_LINES" | grep -oE 'complexity=C[0-9]' | sed 's/^complexity=//' | sort | uniq -c | sort -rn || echo "  (no tier data)"
 echo ""
 
 echo "--- Would-Have-Changed Events ---"
-TOTAL=$(echo "$SHADOW_LINES" | wc -l)
+TOTAL=$(echo "$SHADOW_LINES" | wc -l | tr -d ' ')
 # grep -c prints 0 itself when nothing matches (and exits 1), so only the
 # exit status needs absorbing.
 DOWNGRADES=$(echo "$SHADOW_LINES" | grep -c 'sonnet → haiku\|opus → sonnet\|opus → haiku' || true)
@@ -86,7 +86,7 @@ echo "  No change:     $NOCHANGE"
 echo ""
 
 echo "--- Per-Agent Changes ---"
-echo "$SHADOW_LINES" | grep -oP 'phase=\S+ category=\S+' | sort | uniq -c | sort -rn | head -10 || echo "  (no per-agent data)"
+echo "$SHADOW_LINES" | grep -oE 'phase=[^[:space:]]+ category=[^[:space:]]+' | sort | uniq -c | sort -rn | head -10 || echo "  (no per-agent data)"
 echo ""
 
 # Readiness verdict

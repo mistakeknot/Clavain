@@ -15,7 +15,9 @@
 setup() {
     load test_helper
     DISPATCH="$BATS_TEST_DIRNAME/../../scripts/dispatch.sh"
-    T="$(mktemp -d)"
+    # Canonical: dispatch resolves mask paths with readlink -f, and macOS temp
+    # dirs sit behind the /var -> /private/var link.
+    T="$(cd "$(mktemp -d)" && pwd -P)"
     mkdir -p "$T/plans" "$T/bin" "$T/repo"
     printf '# plan\n' > "$T/plans/plan.md"
     git -C "$T/repo" init -q

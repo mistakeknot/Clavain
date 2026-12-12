@@ -156,7 +156,9 @@ PY
 @test "event files abandoned by a killed job are swept on the next run" {
   mkdir -p "$EVENTS"
   echo "edit text" > "$EVENTS/event.abandoned"
-  touch -d '5 minutes ago' "$EVENTS/event.abandoned"
+  # GNU touch -d; BSD touch has no relative dates, so set the time directly.
+  touch -d '5 minutes ago' "$EVENTS/event.abandoned" 2>/dev/null ||
+    python3 -c 'import os, sys, time; t = time.time() - 300; os.utime(sys.argv[1], (t, t))' "$EVENTS/event.abandoned"
   echo "fresh" > "$EVENTS/event.fresh"
   run env CLAVAIN_SELECTOR_SCRIPT="$STUB" CLAVAIN_SELECTOR_SECURITY_TRIAGE=shadow "$HOOK" <<< "{}"
   [ "$status" -eq 0 ]
@@ -166,7 +168,7 @@ PY
 
 @test "the event directory and files are private" {
   run env CLAVAIN_SELECTOR_SCRIPT="$STUB" CLAVAIN_SELECTOR_SECURITY_TRIAGE=shadow "$HOOK" <<< "{}"
-  [ "$(stat -c %a "$EVENTS")" = "700" ]
+  [ "$(stat -c %a "$EVENTS" 2>/dev/null || stat -f %Lp "$EVENTS")" = "700" ]
 }
 
 @test "a planted slot symlink is never followed or truncated" {

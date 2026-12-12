@@ -51,3 +51,24 @@ stub_network() {
     wget() { return 1; }
     export -f curl wget
 }
+
+# stat with a GNU format (%a, %d:%i, %Y) on GNU or BSD (macOS) stat.
+stat_fmt() {
+  local fmt="$1" f="$2"
+  if stat -c %a / >/dev/null 2>&1; then stat -c "$fmt" -- "$f"; return; fi
+  case "$fmt" in
+    %a) stat -f %Lp -- "$f" ;;
+    %d:%i) stat -f %d:%i -- "$f" ;;
+    %Y) stat -f %m -- "$f" ;;
+    *) echo "stat_fmt: unsupported format $fmt" >&2; return 2 ;;
+  esac
+}
+
+
+# Run "$@" as the leader of a new session (and so of its own process group),
+# as util-linux setsid does. Run it in the background: the background
+# subshell execs, so $! is the leader's pid and kill -- -$! reaches the group.
+new_session() {
+    if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; fi
+    exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+}

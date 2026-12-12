@@ -77,15 +77,15 @@ echo "  Unavailable:       $UNAVAILABLE (interfer down)"
 echo ""
 
 echo "--- Would-Route-Locally Breakdown ---"
-echo "$SHADOW_LINES" | grep 'would route locally' | grep -oP '→ \K[^ ]+' | sort | uniq -c | sort -rn || echo "  (none)"
+echo "$SHADOW_LINES" | grep 'would route locally' | grep -oE '→ [^ ]+' | sed 's/^→ //' | sort | uniq -c | sort -rn || echo "  (none)"
 echo ""
 
 echo "--- Per-Complexity Tier ---"
-echo "$SHADOW_LINES" | grep -oP 'complexity=\KC[0-9]' | sort | uniq -c | sort -rn || echo "  (no tier data)"
+echo "$SHADOW_LINES" | grep -oE 'complexity=C[0-9]' | sed 's/^complexity=//' | sort | uniq -c | sort -rn || echo "  (no tier data)"
 echo ""
 
 echo "--- Ineligible Agents ---"
-echo "$SHADOW_LINES" | grep 'ineligible' | grep -oP 'ineligible: \K[^ ]+' | sort | uniq -c | sort -rn || echo "  (none)"
+echo "$SHADOW_LINES" | grep 'ineligible' | grep -oE 'ineligible: [^ ]+' | sed 's/^ineligible: //' | sort | uniq -c | sort -rn || echo "  (none)"
 echo ""
 
 # Readiness verdict

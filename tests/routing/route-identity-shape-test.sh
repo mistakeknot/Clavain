@@ -16,7 +16,10 @@ cd "$WORK"
 clean() { env -u CLAVAIN_ROUTING_POLICY -u CLAVAIN_ROOT "$@"; }
 
 # Without a policy, real ic fails closed: the readers must always pass one.
-if clean ic --json route identity --model=opus >/dev/null 2>&1; then
+# An empty HOME hides a developer's managed skill link, which ic would
+# otherwise follow to an installed policy.
+mkdir "$WORK/home"
+if HOME="$WORK/home" clean ic --json route identity --model=opus >/dev/null 2>&1; then
   fail "real ic resolved an identity without a policy; the --policy premise changed"
 fi
 
