@@ -789,7 +789,15 @@ doctor() {
     if [[ -n "$gateway_report" ]] && jq -e '.checks.packet_schema.ok == true' <<<"$gateway_report" >/dev/null 2>&1; then
       context_gateway_packet_schema="true"
     else
-      issues+=("context gateway tldrs packet schema check failed")
+      local packet_issue="context gateway tldrs packet schema check failed"
+      # Older gateways already return the code. Keep arbitrary report text out of diagnostics.
+      if jq -es 'length == 1 and (.[0].checks.packet_schema | .ok == false and .detail == "tldrs_exit_2")' <<<"$gateway_report" >/dev/null 2>&1; then
+        packet_issue+=" (tldrs_exit_2). Check that tldrs supports --machine packet. Set CLAVAIN_TLDRS_BIN to select a compatible executable for this process."
+      fi
+      issues+=("$packet_issue")
+      if [[ "$DOCTOR_JSON" -eq 0 ]]; then
+        echo "$packet_issue" >&2
+      fi
       status=1
     fi
     if [[ -n "$gateway_report" ]] && jq -e '.checks.receipt_directory.ok == true' <<<"$gateway_report" >/dev/null 2>&1; then

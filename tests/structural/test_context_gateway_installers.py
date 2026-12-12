@@ -1,7 +1,104 @@
 """Installer surfaces that make interactive gateway adoption observable."""
 
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+
+PACKET_HINT = (
+    "Check that tldrs supports --machine packet. "
+    "Set CLAVAIN_TLDRS_BIN to select a compatible executable for this process."
+)
+
+
+@pytest.mark.parametrize("host", ["gateway", "codex", "kimi"])
+@pytest.mark.parametrize("as_json", [True, False])
+def test_packet_exit_two_recommends_process_override(
+    project_root: Path, tmp_path: Path, host: str, as_json: bool
+) -> None:
+    scripts = project_root / "scripts"
+    tool = tmp_path / "selected tool"
+    tool.write_text("#!/bin/sh\necho private-diagnostic >&2\nexit 2\n")
+    tool.chmod(0o755)
+    if host == "gateway":
+        cmd = [sys.executable, str(scripts / "context-gateway.py"), "doctor"]
+    else:
+        installer = scripts / f"install-{host}.sh"
+        cmd = ["bash", str(installer), "doctor", "--source", str(project_root)]
+    result = subprocess.run(
+        cmd + (["--json"] if as_json else []),
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "CLAVAIN_TLDRS_BIN": str(tool),
+        },
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "private-diagnostic" not in result.stdout + result.stderr
+    if not as_json:
+        assert "tldrs_exit_2" in result.stdout + result.stderr
+        assert PACKET_HINT in result.stdout + result.stderr
+    elif host == "gateway":
+        report = json.loads(result.stdout)
+        assert report["ok"] is False
+        packet = report["checks"]["packet_schema"]
+        assert packet["ok"] is False and packet["detail"] == "tldrs_exit_2"
+        assert packet["hint"] == PACKET_HINT
+    else:
+        report = json.loads(result.stdout)
+        assert report["checks"]["context_gateway_tldrs_executable"] is True
+        assert report["checks"]["context_gateway_packet_schema"] is False
+        assert any(
+            "tldrs_exit_2" in issue and PACKET_HINT in issue for issue in report["issues"]
+        )
+
+
+@pytest.mark.parametrize("host", ["codex", "kimi"])
+@pytest.mark.parametrize("detail", ["tldrs_exit_2", "tldrs_exit_20", "malformed"])
+def test_installer_only_hints_for_known_packet_failure(
+    project_root: Path, tmp_path: Path, host: str, detail: str
+) -> None:
+    source = tmp_path / "source"
+    for folder in ("skills", "commands", "scripts"):
+        (source / folder).mkdir(parents=True)
+    (source / "README.md").touch()
+    # Older gateway reports lack a hint. Never forward arbitrary report text.
+    gateway = source / "scripts" / "context-gateway.py"
+    gateway.write_text('#!/bin/sh\necho "$REPORT"\nexit 1\n')
+    gateway.chmod(0o755)
+    payload = json.dumps(
+        {
+            "checks": {"packet_schema": {"ok": False, "detail": detail}},
+            "extra": "private-diagnostic",
+        }
+    )
+    installer = project_root / f"scripts/install-{host}.sh"
+    result = subprocess.run(
+        ["bash", str(installer), "doctor", "--source", str(source), "--json"],
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "REPORT": "{" if detail == "malformed" else payload,
+        },
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["checks"]["context_gateway_packet_schema"] is False
+    assert "private-diagnostic" not in result.stdout + result.stderr
+    assert "context gateway tldrs packet schema check failed" in result.stdout
+    assert (PACKET_HINT in result.stdout) == (detail == "tldrs_exit_2")
 
 
 def test_kimi_manifest_tracks_claude_release_version(project_root: Path) -> None:
