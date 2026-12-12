@@ -24,6 +24,9 @@ _rr_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib-verdict.sh
 # shellcheck source=lib-verdict.sh
 source "$_rr_lib_dir/lib-verdict.sh"
+# flock(1) fallback where util-linux flock is missing (macOS); see lib-flock.sh.
+# shellcheck source=lib-flock.sh
+source "$_rr_lib_dir/lib-flock.sh"
 
 _review_receipt_requested() {
   [[ -n "${RR_REPO:-}${RR_REPO_ID:-}${RR_PR:-}${RR_HEAD:-}${RR_BASE:-}" ]]
@@ -443,7 +446,9 @@ _review_receipt_write() {
       <<<"$tmp" > "$tmpf" || { rm -f "$tmpf"; echo "review receipt: not written ($file is unwritable)" >&2; return 1; }
     # Exclusive create. If another writer took the slot in the meantime, loop:
     # the free-slot search moves past it and the chain is rescanned.
-    ln -T "$tmpf" "$cand" 2>/dev/null && break
+    # Hard link as an exclusive create. GNU `ln -T` exists only on Linux; os.link
+    # is the same primitive everywhere (EEXIST if cand exists, never a dir entry).
+    python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$tmpf" "$cand" 2>/dev/null && break
     if [[ ! -e "$cand" && ! -L "$cand" ]]; then
       rm -f "$tmpf"; echo "review receipt: not written ($cand is unwritable)" >&2; return 1
     fi
