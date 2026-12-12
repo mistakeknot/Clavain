@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,7 @@ def test_compatibility_is_scoped_to_the_measured_program(legacy):
     raw = (SCRIPT.parents[1] / 'docs' / name).read_bytes()
     matrix = json.loads(raw)
     if legacy:
+        assert hashlib.sha256(raw).hexdigest() == 'a0b7949fda0eb805e16096a7d94c7fdc874fce84d28d9236e12c496b353309c0'
         assert matrix['schema'] == 'commit-subject-v1'
         assert matrix['script_sha256'] == '81056a025655ce573a2278878afd80ab1b88174249bfebd3e64932ee26df9cd9'
     else:
@@ -142,6 +144,29 @@ def test_intercore_checkout_identity_vector_and_unavailable(tmp_path):
     file.touch()
     with pytest.raises(ValueError):
         module['checkout_identity']('run42', (tmp_path, file, tmp_path))
+    with pytest.raises(FileNotFoundError):
+        module['checkout_identity']('run42', (tmp_path, tmp_path / 'absent', tmp_path))
+
+
+def test_copy_needs_no_destination_inode(project, monkeypatch):
+    proof = start(project)
+    module = runpy.run_path(str(SCRIPT))
+    args = SimpleNamespace(project='private-fixture', bundle=project.parent / 'bundle',
+                           run=proof['run_id'], pin=proof['pin'], relocated=False)
+    monkeypatch.chdir(project)
+    with monkeypatch.context() as isolated:
+        isolated.setitem(module['checkout_identity'].__globals__, 'os', SimpleNamespace(name='unsupported'))
+        with pytest.raises(ValueError):
+            module['checkout_identity'](args.run, (project,) * 3)
+
+    def unavailable(*args):
+        raise ValueError('no inode')
+
+    monkeypatch.setitem(module['verify'].__globals__, 'checkout_identity', unavailable)
+    with pytest.raises(ValueError, match='no inode'):
+        module['verify'](args)
+    args.relocated = True
+    assert module['verify'](args)['status'] == 'verified-copy'
 
 
 def test_draft_binds_directory_observations_before_and_after_generation(project):
@@ -153,7 +178,12 @@ def test_draft_binds_directory_observations_before_and_after_generation(project)
                          'repo=Path(sys.argv[1]).parent/"work"\n'
                          'old=(repo/".git").rename(repo.parent/"old.git")\n'
                          'shutil.copytree(old, repo/".git")\nprint("Test draft")\n')
-    start(project, success=False)
+    before = (project / '.git').stat()
+    error = start(project, success=False)
+    assert error['reason'] == 'operation-failed'
+    assert os.path.samestat(before, (root / 'old.git').stat())
+    assert not os.path.samestat(before, (project / '.git').stat())
+    assert git(project, 'status', '--porcelain') == ''
     assert not (root / 'bundle').exists()
 
 
