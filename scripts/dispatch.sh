@@ -4603,7 +4603,8 @@ _dispatch_report_codex_events() {
         {turns:0, cmds:0, msgs:0, active:false, usage:true, tin:0, tout:0};
         # Skip non-JSON startup notices. A broken event poisons the whole
         # count, even when earlier turns were complete.
-        if $line | test("^\\s*[\\[{]") then
+        if $line | test("^\\s*\\[[^\\]]+\\]\\s+[A-Za-z]") then .
+        elif $line | test("^\\s*[\\[{]") then
           ($line | try fromjson catch null) as $ev |
           if ($ev | type) != "object" or ($ev.type | nonblank | not) then .bad = true
           elif $ev.type == "turn.started" then
