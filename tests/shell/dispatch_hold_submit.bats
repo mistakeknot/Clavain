@@ -13,7 +13,7 @@ setup() {
     printf '%s\n' '-payload' '' > "$T/prompt"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
-if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","launch_model":"%s","independent":true}\n' "$p" "$m" "$m"; exit 0; fi
 exit 0
 FAKE
     cat > "$T/bin/claude" <<'FAKE'
@@ -274,7 +274,7 @@ FAKE
     jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-producer",profile_ref:"primary",profile:{backend:"codex",model:"gpt-test",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-test",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
-if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","launch_model":"%s","independent":true}\n' "$p" "$m" "$m"; exit 0; fi
 if [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$*" == *'route identity'* ]]; then echo '{"model_identity":"claude-producer","family":"anthropic/producer"}'; elif [[ "$1" == version ]]; then echo test; fi
 FAKE
     mkdir -p "$T/tracker/.beads"
@@ -635,7 +635,7 @@ FAKE
     jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"gpt-producer",profile_ref:"primary",profile:{backend:"claude",model:"m1",reasoning_effort:"high"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-fake",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
-if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","launch_model":"%s","independent":true}\n' "$p" "$m" "$m"; exit 0; fi
 [[ "$*" != *'route dispatch'* ]] || cat "$T/route"
 [[ "$*" != *'route identity'* ]] || echo '{"model_identity":"gpt-producer","family":"openai/producer"}'
 exit 0

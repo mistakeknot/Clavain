@@ -12,21 +12,34 @@
   confirmed yes: the outer dispatcher (each candidate), every `--role-resolved`
   child (replays, held submits, fallbacks and pool retries included) and
   route-spawn's review roles, and any tier the policy designates for review
-  when called by name (`--tier`, including the legacy resolver). A review
-  child must name its model and be replayed under the decision's own role, and
-  its seat is checked against every producer it names: the caller's flag and
-  the producer the decision records, which must agree. An ic without that
-  command (one that predates `producer_family_conflict`) therefore cannot seat
-  a reviewer under this policy.
+  when called by name (`--tier`, including the legacy resolver, which now reads
+  quoted roles). The Claude and Kimi adapters refuse a review tier by name,
+  and any tier whose role cannot be established. An ic without that command
+  (one that predates `producer_family_conflict`) therefore cannot seat a
+  reviewer under this policy.
+- The approval binds to the model and the policy bytes: dispatch launches the
+  `launch_model` ic approved, never its own spelling of it, and passes the
+  policy hash it verified, so a policy replaced since is refused. ic's answer
+  must name both identities and the launch model.
+- A review child runs as the role its decision was requested for. A seat from a
+  fallback tier that declares another role (`validation-sonnet` serving a
+  `cross-lab-review`) is accepted, but when the decision names candidates only
+  one of them (by default its selected seat), with that seat's model, may
+  launch. A decision without Intercore's policy hash is refused before the
+  check, as governed contract delivery already refused it. The seat is checked
+  against every producer it names (the caller's flag and the producer the
+  decision records, which must agree) before the context gateway runs.
 - route-spawn drops a Codex seat whose `minimum_codex_version` exceeds the local
   CLI whether or not the pool answers, sees through spellings such as
   `openai/gpt-6.3-astra`, refuses to emit a seat the CLI cannot run, and
-  records `codex_version`. The version probe runs with a minimal environment
-  and is killed with its process group on timeout.
+  records `codex_version`. An unknown version (no CLI, a failed or timed-out
+  probe) counts as too old for every seat with a minimum. The version probe
+  runs with a minimal environment and is killed with its process group on
+  timeout.
 - **Install order:** install intercore with mk-5qvgh on every host before this
   release. Without its GPT-6.3 effort ladder, floored 6.3 seats are excluded as
-  unsupported_adapter, and without `ic route independence` every review dispatch
-  and review spawn refuses. `tests/routing/review-resolver-capability-test.sh`
+  unsupported_adapter, and without an `ic route independence` that reports
+  `launch_model` every review dispatch and review spawn refuses. `tests/routing/review-resolver-capability-test.sh`
   and `roster-family-parity-test.sh` fail on an older `ic`.
 - The native-readiness assignment and the lean-startup pilot stay on GPT-6.2 Astra,
   as does experiment mk-d0h1j.1's producer pin, pending mk's ruling.

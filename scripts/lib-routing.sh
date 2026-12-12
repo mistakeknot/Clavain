@@ -35,6 +35,7 @@ declare -gA _ROUTING_SA_PHASE_CAT=()      # [phase:category]=model
 declare -gA _ROUTING_SA_OVERRIDE=()       # [agent]=model
 declare -gA _ROUTING_DISPATCH_TIER=()     # [tier]=model
 declare -gA _ROUTING_DISPATCH_DESC=()     # [tier]=description
+declare -gA _ROUTING_DISPATCH_ROLE=()     # [tier]=declared role (quotes and comments removed)
 declare -gA _ROUTING_DISPATCH_FALLBACK=() # [tier]=fallback_tier
 declare -g _ROUTING_CONFIG_PATH=""
 declare -g _ROUTING_CONFIG_SHA256=""
@@ -475,6 +476,18 @@ _routing_load_cache() {
         # model: value (6-space indent)
         if [[ -n "$current_tier" && "$line" =~ ^[[:space:]]{6}model:[[:space:]]*(.+) ]]; then
           _ROUTING_DISPATCH_TIER["$current_tier"]="${BASH_REMATCH[1]%%[[:space:]#]*}"
+          continue
+        fi
+        # role: value (6-space indent). YAML may quote it and follow it with a
+        # comment; a review tier must still read as one (mk-5qvgh round 3).
+        if [[ -n "$current_tier" && "$line" =~ ^[[:space:]]{6}role:[[:space:]]*(.+) ]]; then
+          local role_val="${BASH_REMATCH[1]}"
+          if [[ "$role_val" =~ ^\"([^\"]*)\" || "$role_val" =~ ^\'([^\']*)\' ]]; then
+            role_val="${BASH_REMATCH[1]}"
+          else
+            role_val="${role_val%%[[:space:]#]*}"
+          fi
+          _ROUTING_DISPATCH_ROLE["$current_tier"]="$role_val"
           continue
         fi
         # description: value (6-space indent)

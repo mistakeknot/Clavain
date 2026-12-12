@@ -67,7 +67,7 @@ elif [[ "$*" == *"route independence"* ]]; then
             --model=*) model="${a#--model=}" ;;
         esac
     done
-    jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
+    jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,launch_model:$m,independent:true}'
 elif [[ "$*" == *"route dispatch"* ]]; then
     cat "$IC_ROUTE_DISPATCH_JSON"
 elif [[ "$*" == *"route record"* ]]; then

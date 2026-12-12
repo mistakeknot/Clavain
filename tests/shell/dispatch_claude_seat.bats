@@ -31,7 +31,7 @@ fake_ic() {
 if [[ "$*" == *"route independence"* ]]; then
   producer="" model=""
   for a in "$@"; do case "$a" in --producer=*) producer="${a#--producer=}" ;; --model=*) model="${a#--model=}" ;; esac; done
-  jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,independent:true}'
+  jq -cn --arg p "$producer" --arg m "$model" '{producer_identity:$p,model_identity:$m,launch_model:$m,independent:true}'
   exit 0
 fi
 exit 3

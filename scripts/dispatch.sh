@@ -1731,13 +1731,18 @@ _dispatch_routing_precheck() {
 # path that launches a review seat asks `ic route independence` for the exact
 # model it will launch. An older ic has no such command, matched identities
 # exactly and would admit gpt-6.2-astra, so anything but exit 0 refuses.
-# _dispatch_require_independent_reviewer ROLE PRODUCER MODEL POLICY
+#
+# The approval covers ic's launch_model under the policy bytes POLICY_HASH
+# names (round 3): an alias can name another lab, so a caller launches
+# _INDEPENDENT_LAUNCH_MODEL, never its own spelling, and a policy that changed
+# since POLICY_HASH was taken is refused rather than judged by other aliases.
+# The answer must be one object naming both identities and the launch model.
+# _dispatch_require_independent_reviewer ROLE PRODUCER MODEL POLICY [POLICY_HASH]
 _dispatch_require_independent_reviewer() {
-  local role="$1" producer="$2" model="$3" policy="$4" out="" rc=0 reason
-  case "$role" in
-    validation|cross-lab-review|plan-review) ;;
-    *) return 0 ;;
-  esac
+  local role="$1" producer="$2" model="$3" policy="$4" hash="${5:-}" out="" rc=0 reason
+  local -a hash_args=()
+  _INDEPENDENT_PRODUCER="" _INDEPENDENT_LAUNCH_MODEL=""
+  _dispatch_is_review_role "$role" || return 0
   if [[ -z "$producer" ]]; then
     echo "Error: review role '$role' needs --producer-identity, so its seat can be checked against the producer (mk-5qvgh)." >&2
     return 1
@@ -1746,10 +1751,16 @@ _dispatch_require_independent_reviewer() {
     echo "Error: review role '$role' names no model to check against producer '$producer' (mk-5qvgh)." >&2
     return 1
   fi
-  _INDEPENDENT_PRODUCER=""
-  out="$(ic --json route independence --policy="$policy" --producer="$producer" --model="$model" 2>/dev/null)" || rc=$?
-  if [[ "$rc" == 0 ]] && jq -e '.independent == true' <<< "$out" >/dev/null 2>&1; then
-    _INDEPENDENT_PRODUCER="$(jq -r '.producer_identity // empty' <<< "$out" 2>/dev/null)"
+  [[ -z "$hash" ]] || hash_args=(--policy-hash="$hash")
+  out="$(ic --json route independence --policy="$policy" "${hash_args[@]}" --producer="$producer" --model="$model" 2>/dev/null)" || rc=$?
+  # Only an ic that reports launch_model gets past this, and that ic refuses
+  # a --policy-hash the policy no longer has (exit 2) before answering.
+  if [[ "$rc" == 0 ]] && jq -se '
+      length == 1 and (.[0] | type == "object" and .independent == true
+        and all(.producer_identity, .model_identity, .launch_model; type == "string" and length > 0))' \
+      <<< "$out" >/dev/null 2>&1; then
+    _INDEPENDENT_PRODUCER="$(jq -r '.producer_identity' <<< "$out")"
+    _INDEPENDENT_LAUNCH_MODEL="$(jq -r '.launch_model' <<< "$out")"
     return 0
   fi
   if [[ "$rc" == 4 ]]; then
@@ -1757,7 +1768,11 @@ _dispatch_require_independent_reviewer() {
     echo "Error: review role '$role' would seat '$model', which is not independent of producer '$producer' (${reason:-not independent}; mk-5qvgh)." >&2
     return 1
   fi
-  echo "Error: review role '$role' could not confirm that '$model' is independent of producer '$producer': it needs an intercore with 'ic route independence' (mk-5qvgh), and a producer spelling it recognises. Install the current ic before this routing policy." >&2
+  if [[ "$rc" == 2 && -n "$hash" ]]; then
+    echo "Error: review role '$role' was decided under policy $hash, and the policy changed since; resolve it again (mk-5qvgh)." >&2
+    return 1
+  fi
+  echo "Error: review role '$role' could not confirm that '$model' is independent of producer '$producer': it needs an intercore whose 'ic route independence' reports the launch model (mk-5qvgh), and a producer spelling it recognises. Install the current ic before this routing policy." >&2
   return 1
 }
 
@@ -1766,43 +1781,89 @@ _dispatch_is_review_role() {
   return 1
 }
 
-# A replayed decision carries its own role and producer. Take both from the
-# decision, never from a caller's flags alone: a review decision replayed with
-# no --role, another role, or another producer still gets checked, against
-# every producer it names (mk-5qvgh audit).
+# A replayed decision carries its own role, producer, candidates and policy.
+# Take them from the decision, never from a caller's flags alone (mk-5qvgh
+# audit and round 3):
+#   - the review is the one the decision was requested for. A seat from a
+#     fallback tier declares its own role (validation-sonnet serving a
+#     cross-lab-review) and that is not a mismatch;
+#   - the child must run as that role, and only a seat in the decision's own
+#     candidate chain, with that seat's model, may launch;
+#   - every producer the decision or the caller names is checked, under the
+#     policy bytes the decision was made with, and the launch model ic reports
+#     must be the model this child launches.
 _dispatch_require_resolved_review_seat() {
-  local route="${RESOLVED_ROUTE_JSON:-}" requested="" profile_role="" review="" r policy p
+  local route="${RESOLVED_ROUTE_JSON:-}" requested="" review="" policy hash p seat_model
   local -a producers=() canonical=()
-  if [[ -n "$route" ]]; then
-    requested="$(jq -r 'if type == "object" then (.requested_role // "") else "" end' <<< "$route" 2>/dev/null)" || requested=""
-    profile_role="$(jq -r 'if type == "object" then (.profile.role // "") else "" end' <<< "$route" 2>/dev/null)" || profile_role=""
+  if [[ -n "$route" ]] && ! jq -e 'type == "object"' <<< "$route" >/dev/null 2>&1; then
+    route=""
   fi
-  for r in "$ROLE" "$requested" "$profile_role"; do
-    if _dispatch_is_review_role "$r"; then review="$r"; break; fi
-  done
+  [[ -z "$route" ]] || requested="$(jq -r '.requested_role // ""' <<< "$route")"
+  if _dispatch_is_review_role "$requested"; then
+    review="$requested"
+  elif _dispatch_is_review_role "$ROLE"; then
+    review="$ROLE"
+  elif [[ -z "$requested" && -n "$route" ]]; then
+    # A decision that does not say what it was requested for is a review when
+    # its seat declares a review role; it still runs only as that role.
+    requested="$(jq -r --arg ref "$RESOLVED_PROFILE_REF" '
+      [{profile_ref, profile}] + (.fallback_chain // [])
+      | (map(select(.profile_ref == $ref)) + [.[0]]) | first | .profile.role // ""' <<< "$route" 2>/dev/null)" || requested=""
+    _dispatch_is_review_role "$requested" && review="$requested" || requested=""
+  fi
   [[ -n "$review" ]] || return 0
-  for r in "$ROLE" "$requested" "$profile_role"; do
-    [[ -z "$r" || "$r" == "$review" ]] || {
-      echo "Error: resolved review decision names role '$review' but this child runs as '${ROLE:-no role}' (requested '$requested', profile '$profile_role'); refusing (mk-5qvgh)." >&2
-      return 1
-    }
-  done
-  if [[ "$ROLE" != "$review" ]]; then
-    echo "Error: resolved review decision for '$review' must be replayed with --role $review (mk-5qvgh)." >&2
+  if [[ -n "$requested" && "$ROLE" != "$requested" ]]; then
+    if [[ -z "$ROLE" ]]; then
+      echo "Error: resolved review decision for '$review' must be replayed with --role $review (mk-5qvgh)." >&2
+    else
+      echo "Error: resolved review decision names role '$requested' but this child runs as '$ROLE'; refusing (mk-5qvgh)." >&2
+    fi
     return 1
   fi
-  policy="$(jq -r 'if type == "object" then (.policy_source // "") else "" end' <<< "${route:-null}" 2>/dev/null)" || policy=""
-  policy="${policy:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}"
-  [[ -z "$PRODUCER_IDENTITY" ]] || producers+=("$PRODUCER_IDENTITY")
+  # Governed contract delivery refuses a decision without Intercore's policy
+  # hash; this check runs before it, so refuse the same way first.
+  if [[ "$DRY_RUN" != true ]] && ! jq -e '(.policy_hash // "") | test("^[0-9a-f]{64}$")' <<< "${route:-null}" >/dev/null 2>&1; then
+    echo 'Error: governed execution requires an immutable policy hash from Intercore' >&2
+    return 1
+  fi
+  if [[ -z "$MODEL" ]]; then
+    echo "Error: review role '$review' names no model to check against its producer (mk-5qvgh)." >&2
+    return 1
+  fi
+  policy="" hash=""
   if [[ -n "$route" ]]; then
+    # A decision that names candidates binds the seat to one of them; one that
+    # names none (a bare policy record) leaves only the independence check.
+    # With no --resolved-profile-ref the child runs the decision's selected seat.
+    seat_model="$(jq -r --arg ref "$RESOLVED_PROFILE_REF" '
+      if (.profile_ref // "") == "" then "-"
+      else (if $ref == "" then .profile_ref else $ref end) as $seat
+        | [{profile_ref, profile}] + (.fallback_chain // [])
+        | map(select(.profile_ref == $seat)) | first | .profile.model // empty end' <<< "$route" 2>/dev/null)" || seat_model=""
+    if [[ "$seat_model" != "-" && ( -z "$seat_model" || "$seat_model" != "$MODEL" ) ]]; then
+      echo "Error: seat '${RESOLVED_PROFILE_REF:-none}' with model '$MODEL' is not in the decision's candidate chain for '$review'; refusing (mk-5qvgh)." >&2
+      return 1
+    fi
+    policy="$(jq -r '.policy_source // ""' <<< "$route")"
+    # A decision without Intercore's policy hash never launches: governed
+    # contract delivery refuses it below. Check the seat under the hash when
+    # the decision has one.
+    hash="$(jq -r '.policy_hash // ""' <<< "$route")"
+    [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || hash=""
     while IFS= read -r p; do
       [[ -z "$p" ]] || producers+=("$p")
-    done < <(jq -r 'if type == "object" then (.producer_identity // empty), (.producer_model // empty) else empty end' <<< "$route" 2>/dev/null)
+    done < <(jq -r '(.producer_identity // empty), (.producer_model // empty)' <<< "$route" 2>/dev/null)
   fi
+  policy="${policy:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}"
+  [[ -z "$PRODUCER_IDENTITY" ]] || producers=("$PRODUCER_IDENTITY" "${producers[@]}")
   [[ ${#producers[@]} -gt 0 ]] || producers=("")
   for p in "${producers[@]}"; do
-    _dispatch_require_independent_reviewer "$review" "$p" "$MODEL" "$policy" || return 1
-    [[ -z "$_INDEPENDENT_PRODUCER" ]] || canonical+=("$_INDEPENDENT_PRODUCER")
+    _dispatch_require_independent_reviewer "$review" "$p" "$MODEL" "$policy" "$hash" || return 1
+    canonical+=("$_INDEPENDENT_PRODUCER")
+    if [[ "$_INDEPENDENT_LAUNCH_MODEL" != "$MODEL" ]]; then
+      echo "Error: the policy launches '$_INDEPENDENT_LAUNCH_MODEL' for seat model '$MODEL'; the replayed decision does not name the model that was checked (mk-5qvgh)." >&2
+      return 1
+    fi
   done
   if [[ -n "$PRODUCER_IDENTITY" && ${#canonical[@]} -gt 1 ]]; then
     for p in "${canonical[@]:1}"; do
@@ -1889,8 +1950,17 @@ _dispatch_role_profile() {
   case "$role" in
     validation|cross-lab-review|plan-review)
       local candidate_model
+      local route_hash
+      route_hash="$(jq -r '.policy_hash // ""' <<< "$resolved")"
+      [[ "$route_hash" =~ ^[0-9a-f]{64}$ ]] || route_hash=""
       while IFS= read -r candidate_model; do
-        _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$candidate_model" "$policy_source" || return 1
+        _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$candidate_model" "$policy_source" "$route_hash" || return 1
+        # ic already resolved each seat to the model it launches; a seat the
+        # policy would launch as another model is not the seat that was checked.
+        if [[ "$_INDEPENDENT_LAUNCH_MODEL" != "$candidate_model" ]]; then
+          echo "Error: review role '$role' resolved seat model '$candidate_model', but the policy launches '$_INDEPENDENT_LAUNCH_MODEL' for it (mk-5qvgh)." >&2
+          return 1
+        fi
       done < <(jq -r '([.profile] + [(.fallback_chain // [])[] | .profile]) | .[] | .model // ""' <<< "$resolved")
       ;;
   esac
@@ -2251,8 +2321,39 @@ _dispatch_prepare_review_packet() {
 # directly from routing.yaml via scripts/tier-fallback-chain.py: `ic route
 # dispatch --tier=<name>` only ever resolves the single named tier and never
 # walks or returns its fallbacks (mk ruling 2026-09-25).
+# _dispatch_policy_tier_role TIER: print the role the routing policy declares
+# for TIER. Returns 0 (role printed, possibly empty), 1 when the policy has no
+# such tier, 2 when that cannot be established. Uses PyYAML when present and
+# the shared bash parser otherwise.
+_dispatch_policy_tier_role() {
+  local tier="$1" policy chain err rc=0
+  policy="${CLAVAIN_ROUTING_POLICY:-}"
+  if [[ -z "$policy" ]] && declare -f _routing_find_config >/dev/null 2>&1; then
+    policy="$(_routing_find_config 2>/dev/null)" || policy=""
+  fi
+  policy="${policy:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
+  [[ -r "$policy" ]] || return 2
+  err="$(mktemp "${TMPDIR:-/tmp}/clavain-tier-role.XXXXXX")" || return 2
+  chain="$(python3 "$DISPATCH_SCRIPT_DIR/tier-fallback-chain.py" --policy "$policy" --tier "$tier" 2>"$err")" || rc=$?
+  # Exit 1 means "no such tier" only when the tier asked for is the unknown
+  # one; a broken fallback list under a real tier leaves its role unknown.
+  [[ "$rc" != 1 ]] || grep -qxF "tier-fallback-chain: unknown tier '$tier'" "$err" || rc=2
+  rm -f -- "$err"
+  case "$rc" in
+    0) jq -er '.[0].role // ""' <<< "$chain" 2>/dev/null || return 2 ;;
+    1) return 1 ;;
+    3)
+      declare -f _routing_load_cache >/dev/null 2>&1 || return 2
+      CLAVAIN_ROUTING_CONFIG="$policy" _routing_load_cache || return 2
+      [[ -n "${_ROUTING_DISPATCH_TIER[$tier]:-}${_ROUTING_DISPATCH_ROLE[$tier]:-}" ]] || return 1
+      printf '%s\n' "${_ROUTING_DISPATCH_ROLE[$tier]:-}"
+      ;;
+    *) return 2 ;;
+  esac
+}
+
 _dispatch_tier_profile() {
-  local tier="$1" policy candidates candidate backend model effort service minimum role
+  local tier="$1" policy policy_hash candidates candidate backend model effort service minimum role
   local rc=1 candidate_count=0 chain_rc=0 tier_refused_seats=$'\n'
   local -a resolved_args
 
@@ -2275,6 +2376,10 @@ _dispatch_tier_profile() {
   fi
   policy="${policy:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
 
+  # Hash the policy before anything reads it: a review seat is checked under
+  # these bytes, so a policy replaced mid-walk is refused, not judged by other
+  # aliases (mk-5qvgh round 3).
+  policy_hash="$(sha256sum < "$policy" 2>/dev/null | awk '{print $1}')" || policy_hash=""
   _experiment_tier_guard "$tier"
   candidates="$(python3 "$DISPATCH_SCRIPT_DIR/tier-fallback-chain.py" --policy "$policy" --tier "$tier")"
   chain_rc=$?
@@ -2302,15 +2407,13 @@ _dispatch_tier_profile() {
     model="$(CLAVAIN_ROUTING_CONFIG="$policy" routing_resolve_dispatch_tier "$tier" 2>/dev/null)" || model=""
     [[ -n "$model" ]] || { echo "Error: could not resolve tier '$tier' from routing.yaml (legacy resolver)" >&2; return 1; }
     _experiment_tier_guard "$model"
-    # No pyyaml here: read the resolved tier's declared role from the policy
-    # text so a review-designated tier is still checked (mk-5qvgh audit).
-    role="$(awk -v tier="$alias_target" '
-      match($0, /^[ ]+/) && $0 ~ "^[ ]+" tier ":[ ]*$" { indent = RLENGTH; inside = 1; next }
-      inside && /^[ ]*$/ { next }
-      inside { match($0, /^[ ]*/); if (RLENGTH <= indent) exit
-               if ($1 == "role:") { print $2; exit } }' "$policy" 2>/dev/null)"
+    # No pyyaml here: the legacy parser's declared role (quotes and comments
+    # removed) still marks a review tier, which is checked and launched as the
+    # model ic approved (mk-5qvgh audit and round 3).
+    role="${_ROUTING_DISPATCH_ROLE[$alias_target]:-}"
     if _dispatch_is_review_role "$role"; then
-      _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$model" "$policy" || return 1
+      _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$model" "$policy" "$policy_hash" || return 1
+      model="$_INDEPENDENT_LAUNCH_MODEL"
     fi
     resolved_args=(bash "${BASH_SOURCE[0]}" --to codex --model "$model")
     resolved_args+=("${TIER_PASSTHROUGH[@]}")
@@ -2361,10 +2464,13 @@ _dispatch_tier_profile() {
     # even when called by tier name (mk-5qvgh audit). A refused candidate is
     # skipped, as role resolution skips it; if none is left, nothing launches
     # and the walk returns 1.
-    if _dispatch_is_review_role "$role" \
-      && ! _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$model" "$policy"; then
-      echo "dispatch: tier candidate '$model' is not a confirmed independent reviewer; trying its declared fallback" >&2
-      continue
+    if _dispatch_is_review_role "$role"; then
+      if ! _dispatch_require_independent_reviewer "$role" "$PRODUCER_IDENTITY" "$model" "$policy" "$policy_hash"; then
+        echo "dispatch: tier candidate '$model' is not a confirmed independent reviewer; trying its declared fallback" >&2
+        continue
+      fi
+      # Launch the model that was checked, not the policy's spelling of it.
+      model="$_INDEPENDENT_LAUNCH_MODEL"
     fi
 
     resolved_args=(bash "${BASH_SOURCE[0]}" --to "$backend" --model "$model")
@@ -3199,6 +3305,22 @@ if [[ -n "$TIER" ]]; then
     echo "Error: Cannot use both --tier and --model" >&2
     exit 1
   fi
+  if [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
+    # The Claude and Kimi adapters map only their own tier names and fall back
+    # to the CLI's default model, skipping review admission. A tier the policy
+    # designates for review runs only through the policy walker, and a tier
+    # whose role cannot be established is refused (mk-5qvgh round 3).
+    tier_role_rc=0
+    tier_role="$(_dispatch_policy_tier_role "$TIER")" || tier_role_rc=$?
+    if [[ "$tier_role_rc" == 2 ]]; then
+      echo "Error: cannot establish whether tier '$TIER' is a review tier in the routing policy; refusing to run it on the $ENGINE adapter (mk-5qvgh)." >&2
+      exit 1
+    fi
+    if _dispatch_is_review_role "$tier_role"; then
+      echo "Error: tier '$TIER' is a review tier ($tier_role) in the routing policy; the $ENGINE adapter cannot check its reviewer. Dispatch it with --tier alone or --role $tier_role (mk-5qvgh)." >&2
+      exit 1
+    fi
+  fi
   if [[ "$ENGINE" == "kimi" ]]; then
     # Kimi tiers map to kimi model aliases, not routing.yaml (which holds codex models)
     if RESOLVED_MODEL=$(resolve_tier_model_kimi "$TIER"); then
@@ -3566,6 +3688,15 @@ _apply_context_gateway() {
   return "$gateway_status"
 }
 
+# A resolved child launches exactly one seat, whoever resolved it: the outer
+# dispatcher, a replayed decision, a held submit or a pool retry. Check that
+# seat after the child's own validation and --tier resolution, so MODEL is
+# final, and before the context gateway, the contract, any hold, dry run or
+# launch (mk-5qvgh rounds 2 and 3).
+if [[ "$ROLE_RESOLVED" == true ]]; then
+  _dispatch_require_resolved_review_seat || exit 1
+fi
+
 # A verified review packet is exact evidence bytes the packet builder already
 # hashed and bound to a producer receipt; the context gateway's enrichment/
 # compaction would silently expand or alter that evidence, defeating the
@@ -3664,14 +3795,6 @@ single line \"None.\" instead of a list."
       exit 1
       ;;
   esac
-fi
-
-# A resolved child launches exactly one seat, whoever resolved it: the outer
-# dispatcher, a replayed decision, a held submit or a pool retry. Check that
-# seat after the child's own validation and --tier resolution, so MODEL is final,
-# and before any hold, dry run or launch (mk-5qvgh round 2).
-if [[ "$ROLE_RESOLVED" == true ]]; then
-  _dispatch_require_resolved_review_seat || exit 1
 fi
 
 # Early transports also receive final-prompt and isolation evidence. Direct

@@ -71,6 +71,10 @@ cat <<JSON
 JSON
 FAKE_BB
 chmod +x "$TMP_ROOT/bin/bb"
+# A known Codex CLI by default, so seats with a minimum_codex_version do not
+# depend on whatever codex this host has (mk-5qvgh round 3).
+printf '#!/usr/bin/env bash\necho "codex-cli 0.177.1"\n' > "$TMP_ROOT/bin/codex"
+chmod +x "$TMP_ROOT/bin/codex"
 cat > "$TMP_ROOT/failic/ic" <<'FAKE_IC'
 #!/usr/bin/env bash
 echo '{"partial":true}'
@@ -290,8 +294,24 @@ RC=0; OUT="$(PATH="$TMP_ROOT/codexenv:$PATH" OPENAI_API_KEY=sk-synthetic-probe G
 expect 0 "$ASTRA" "Codex 0.177.1 read with a minimal environment"
 [[ -s "$TMP_ROOT/probe-env" ]] || fail "the version probe did not run"
 ! grep -q 'synthetic-probe' "$TMP_ROOT/probe-env" || fail "the version probe received a credential: $(grep synthetic-probe "$TMP_ROOT/probe-env")"
-RC=0; OUT="$(PATH="$TMP_ROOT/codexhang:$PATH" FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
-expect 0 "$ASTRA" "a hung version probe counts as an unknown version"
+# An unknown version is no evidence the CLI meets a minimum: no seat that
+# declares one may be emitted (mk-5qvgh round 3).
+unknown_version_ok() {  # LABEL
+  [[ "$RC" == 0 ]] || fail "$1: exit $RC ($(cat "$TMP_ROOT/stderr"))"
+  [[ "$OUT" != codex\ gpt-6.3-astra* && "$OUT" != codex\ gpt-6.2-astra* ]] || fail "$1: emitted '$OUT' with no known Codex version"
+  jq -e '.codex_version == null and (.available_models | index("gpt-6.3-astra") | not) and (.available_models | index("gpt-6.2-astra") | not)' \
+    <<< "$(latest_receipt)" >/dev/null || fail "$1: receipt $(latest_receipt | jq -c '{codex_version,available_models}')"
+}
+RC=0; OUT="$(PATH="$TMP_ROOT/codexhang:$PATH" bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
+unknown_version_ok "a hung version probe"
+mkdir -p "$TMP_ROOT/codexfail"
+printf '#!/usr/bin/env bash\necho "codex: broken install" >&2\nexit 1\n' > "$TMP_ROOT/codexfail/codex"
+chmod +x "$TMP_ROOT/codexfail/codex"
+RC=0; OUT="$(PATH="$TMP_ROOT/codexfail:$PATH" bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
+unknown_version_ok "a failed version probe"
+# With Claude exhausted too, nothing is eligible: fail closed, emit nothing.
+RC=0; OUT="$(PATH="$TMP_ROOT/codexfail:$PATH" FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
+[[ "$RC" != 0 && -z "$OUT" ]] || fail "an unknown Codex version with Claude exhausted must emit no seat: exit $RC, '$OUT'"
 child="$(cat "$TMP_ROOT/probe-child" 2>/dev/null || true)"
 [[ -n "$child" ]] || fail "the hanging probe did not start its child"
 ! kill -0 "$child" 2>/dev/null || { kill "$child" 2>/dev/null; fail "the version probe left its child $child running"; }

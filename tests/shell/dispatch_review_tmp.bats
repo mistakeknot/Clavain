@@ -12,7 +12,7 @@ case "$*" in
   *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
   *"route independence"*)
     p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done
-    printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m" ;;
+    printf '{"producer_identity":"%s","model_identity":"%s","launch_model":"%s","independent":true}\n' "$p" "$m" "$m" ;;
   *"route record"*) exit 0 ;;
   *) exit 3 ;;
 esac

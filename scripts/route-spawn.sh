@@ -340,8 +340,12 @@ def main():
     too_new = set()
     for tier in (dispatch.get("tiers") or {}).values():
         minimum = tier.get("minimum_codex_version")
+        # An unknown version (no binary, a failed or timed-out probe) is no
+        # evidence the CLI meets any minimum, so it excludes every seat that
+        # declares one, as dispatch.sh's _codex_version_at_least does
+        # (mk-5qvgh round 3).
         if (tier.get("backend") == "codex" and tier.get("model") and minimum
-                and local_codex is not None and local_codex < version_tuple(minimum)):
+                and (local_codex is None or local_codex < version_tuple(minimum))):
             too_new.add(model_aliases.get(tier["model"], tier["model"]))
     # Governed roles leave capacity handling to dispatch.sh.
     if role in spawn_roles:
@@ -435,14 +439,25 @@ def main():
     if resolved_role in ("validation", "cross-lab-review", "plan-review"):
         if not producer:
             fail(f"review role {resolved_role} needs a producer identity (mk-5qvgh)")
-        check = subprocess.run(["ic", "--json", "route", "independence", f"--policy={policy}",
-                                f"--producer={producer}", f"--model={model}"],
-                               capture_output=True, text=True, timeout=ic_timeout)
+        # Round 3: the answer must name both identities and the model it
+        # approves launching, under the policy bytes this route was resolved
+        # with, and that must be the seat this script emits.
+        launch = seat.get("model") or model
+        route_hash = route.get("policy_hash")
+        check_cmd = ["ic", "--json", "route", "independence", f"--policy={policy}",
+                     f"--producer={producer}", f"--model={launch}"]
+        if isinstance(route_hash, str) and re.fullmatch(r"[0-9a-f]{64}", route_hash):
+            check_cmd.append(f"--policy-hash={route_hash}")
+        check = subprocess.run(check_cmd, capture_output=True, text=True, timeout=ic_timeout)
         try:
             answer = json.loads(check.stdout or "null")
         except ValueError:
             answer = None
-        if check.returncode != 0 or not isinstance(answer, dict) or answer.get("independent") is not True:
+        complete = isinstance(answer, dict) and all(
+            isinstance(answer.get(k), str) and answer.get(k)
+            for k in ("producer_identity", "model_identity", "launch_model"))
+        if (check.returncode != 0 or not complete or answer.get("independent") is not True
+                or answer.get("model_identity") != model or answer.get("launch_model") != launch):
             reason = answer.get("reason") if isinstance(answer, dict) else None
             fail(f"review seat {model} is not confirmed independent of producer {producer}"
                  f" ({reason or 'needs an ic with route independence'}; mk-5qvgh)")
@@ -450,9 +465,10 @@ def main():
     # host's CLI cannot run.
     minimum = seat.get("minimum_codex_version") or (
         (dispatch.get("tiers") or {}).get(route.get("profile_ref")) or {}).get("minimum_codex_version")
-    if (seat.get("backend") == "codex" and minimum and local_codex is not None
-            and local_codex < version_tuple(str(minimum))):
-        fail(f"resolved seat {model} needs Codex >= {minimum}; this host has {codex_version_seen} (mk-5qvgh)")
+    if (seat.get("backend") == "codex" and minimum
+            and (local_codex is None or local_codex < version_tuple(str(minimum)))):
+        fail(f"resolved seat {model} needs Codex >= {minimum}; this host has"
+             f" {codex_version_seen or 'no readable Codex version'} (mk-5qvgh)")
     effort = seat["reasoning_effort"]
     for label, value in (("model identity", model), ("reasoning effort", effort)):
         if not isinstance(value, str) or not value or any(c.isspace() for c in value):

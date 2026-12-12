@@ -300,7 +300,7 @@ def test_outer_dispatch_forwards_head_to_actual_child(tmp_path, decision, role, 
     # A current ic names the producer's family (mk-5qvgh review roles need it).
     identity = dict(model_identity="gpt-6.2-sol", family="openai/sol")
     # and confirms a review seat's independence (mk-5qvgh round 2).
-    independence = dict(producer_identity="gpt-6.2-sol", model_identity="dummy", independent=True)
+    independence = dict(producer_identity="gpt-6.2-sol", model_identity="dummy", launch_model="dummy", independent=True)
     ic.write_text("#!/bin/sh\ncase \"$*\" in *'route identity'*) printf '%s\\n' " +
                   shlex.quote(json.dumps(identity)) + " ;; *'route independence'*) printf '%s\\n' " +
                   shlex.quote(json.dumps(independence)) + " ;; *) printf '%s\\n' " +

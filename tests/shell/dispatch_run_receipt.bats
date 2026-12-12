@@ -21,7 +21,7 @@ setup() {
     # Fake `ic` accepts every call; fake `claude` answers with one result event.
     cat > "$T/bin/ic" <<'FAKE'
 #!/usr/bin/env bash
-if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","launch_model":"%s","independent":true}\n' "$p" "$m" "$m"; exit 0; fi
 exit "${FAKE_IC_EXIT:-0}"
 FAKE
     cat > "$T/bin/claude" <<'FAKE'

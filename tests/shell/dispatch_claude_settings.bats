@@ -44,7 +44,7 @@ dry() {
     mkdir -p "$T/bin"
     cat > "$T/bin/ic" <<'FAKE'
 #!/usr/bin/env bash
-if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","independent":true}\n' "$p" "$m"; exit 0; fi
+if [[ "$*" == *'route independence'* ]]; then p=; m=; for a; do case "$a" in --producer=*) p="${a#--producer=}" ;; --model=*) m="${a#--model=}" ;; esac; done; printf '{"producer_identity":"%s","model_identity":"%s","launch_model":"%s","independent":true}\n' "$p" "$m" "$m"; exit 0; fi
 exit 0
 FAKE
     chmod +x "$T/bin/ic"
