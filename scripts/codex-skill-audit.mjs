@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Read-only Codex discovery audit. No model turn, config write, or plugin install.
 import { spawn } from 'node:child_process';
-import { realpathSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { realpathSync, statSync, writeFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const characters = value => [...value].length;
@@ -38,6 +38,22 @@ export function summarize({ cwd, skills, errors }) {
     entries: entries.sort((a, b) => b.metadata_characters - a.metadata_characters),
     errors,
   };
+}
+
+function skillStatus({ entries, errors }, { name, file }) {
+  if (errors.length) return 'unknown';
+  const matches = entries.filter(entry => entry.name === name);
+  if (!matches.length) return 'missing';
+  if (matches.length > 1) return 'ambiguous';
+  const observed = matches[0].path;
+  if (!isAbsolute(observed)) return 'unknown';
+  try {
+    // Unlike cwd comparison, two identical missing paths must never match.
+    if (!statSync(file).isFile() || !statSync(observed).isFile()) return 'unknown';
+    return realpathSync.native(file) === realpathSync.native(observed) ? 'matched' : 'mismatch';
+  } catch {
+    return 'unknown';
+  }
 }
 
 export function querySkills(cwd, {
@@ -132,22 +148,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(canonicalPath(process.a
   try {
     let cwd = process.cwd();
     let output;
+    let required;
     for (let index = 2; index < process.argv.length; index++) {
       const flag = process.argv[index];
       if (flag === '--help') {
-        console.log('Usage: node scripts/codex-skill-audit.mjs [--cwd PATH] [--output NEW_JSON_PATH]\nRequires Node 18+ and Codex app-server skills/list. Never changes config or submits a model turn.');
+        console.log('Usage: node scripts/codex-skill-audit.mjs [--cwd PATH] [--output NEW_JSON_PATH] [--require-skill NAME ABSOLUTE_FILE]\nRequires Node 18+ and Codex app-server skills/list. Never changes config or submits a model turn.');
         process.exit(0);
+      }
+      if (flag === '--require-skill') {
+        const name = process.argv[++index];
+        const file = process.argv[++index];
+        if (required || !name?.trim() || name.startsWith('--') || !file || !isAbsolute(file)) {
+          throw new Error(`Invalid argument: ${flag} requires one NAME and an absolute file path`);
+        }
+        required = { name, file };
+        continue;
       }
       if (!['--cwd', '--output'].includes(flag) || !process.argv[index + 1] || process.argv[index + 1].startsWith('--')) throw new Error(`Invalid argument: ${flag}`);
       const value = resolve(process.argv[++index]);
       if (flag === '--cwd') cwd = value; else output = value;
     }
     const report = { schema_version: 1, observed_at: new Date().toISOString(), ...summarize(await querySkills(cwd)) };
+    if (required) report.required_skill = { name: required.name, status: skillStatus(report, required) };
     const json = JSON.stringify(report, null, 2) + '\n';
     // Evidence files are create-only; never silently replace a previous snapshot.
     if (output) writeFileSync(output, json, { flag: 'wx', mode: 0o600 });
     console.log(json);
-    if (report.errors.length) process.exitCode = 1;
+    if (report.errors.length || (required && report.required_skill.status !== 'matched')) process.exitCode = 1;
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
