@@ -28,6 +28,8 @@ setup() {
         /^_detect_codex_error\(\)[[:space:]]*\{/ { emit=1 }
         /^_write_error_verdict\(\)[[:space:]]*\{/ { emit=1 }
         /^_extract_verdict\(\)[[:space:]]*\{/ { emit=1 }
+        /^_dispatch_physical_dir\(\)[[:space:]]*\(/,/^\)/ { print; next }
+        /^_dispatch_temp_dir\(\)[[:space:]]*\{/ { emit=1 }
         /^_dispatch_role_profile\(\)[[:space:]]*\{/ { emit=1 }
         emit {
             print
