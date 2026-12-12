@@ -1,4 +1,5 @@
 """Exercise dispatch with recorded event shapes, without a model or user config."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,7 @@ cat "$HOME/events"
 exit "$PROVIDER_EXIT"
 """)
 
-    def run(events=EVENTS, payload=PAYLOAD, *, budget=False, native=False, code=0):
+    def run(events=EVENTS, payload=PAYLOAD, *, budget=False, native=False, code=0, receipt=None):
         if not native:
             shim("awk", """
 if [ "$1" = --version ]; then echo 'portable awk'; exit 0; fi
@@ -62,7 +63,21 @@ exec "$REAL_AWK" "$@"
             env.update(CLAVAIN_REQUIRE_USAGE="1", CLAVAIN_REVIEW_EVENTS=str(tmp_path / "ledger"))
         (tmp_path / "payload").write_text(payload)
         (tmp_path / "events").write_text(events)
-        proc = subprocess.run(["bash", str(DISPATCH), "--to", "codex", "--sandbox", "read-only",
+        args = []
+        if receipt is not None:
+            policy = hashlib.sha256((ROOT / "config/routing.yaml").read_bytes()).hexdigest()
+            args = ["--role", "validation", "--role-resolved", "--resolved-profile-ref", "fixture",
+                    "--resolved-route-json", json.dumps({"policy_hash": policy}),
+                    "--resolved-profile-json", '{"profile_ref":"fixture"}',
+                    "--producer-identity", "other-model", "--model", "gpt-6.2-sol"]
+            env["CLAVAIN_DISPATCH_RECEIPT_FILE"] = str(tmp_path / "receipt.jsonl")
+            if receipt == "parser-error":
+                env["REAL_PYTHON"] = shutil.which("python3")
+                shim("python3", """
+case "$*" in *provider_usage.py*) exit 1 ;; esac
+exec "$REAL_PYTHON" "$@"
+""")
+        proc = subprocess.run(["bash", str(DISPATCH), *args, "--to", "codex", "--sandbox", "read-only",
                                "-C", str(repo), "-o", str(output), "Verify the fixture"],
                               env=env, cwd=repo, capture_output=True, text=True, timeout=45)
         assert proc.returncode == code, proc.stderr
@@ -74,6 +89,20 @@ exec "$REAL_AWK" "$@"
         return output.with_suffix(".verdict").read_text(), proc.stderr, output.with_suffix(".summary")
 
     return run
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="receipt writer requires flock")
+@pytest.mark.parametrize("receipt", ["normal", "parser-error"])
+def test_display_tokens_cannot_replace_provider_usage(tmp_path, launch, receipt):
+    _, _, summary = launch(payload="VERDICT: PASS", receipt=receipt)
+    assert "Tokens: 23 in / 7 out" in summary.read_text()
+    record = json.loads((tmp_path / "receipt.jsonl").read_text())
+    if receipt == "normal":
+        assert record["usage_status"] == "complete"
+        assert (record["tokens_in"], record["tokens_out"]) == (23, 7)
+    else:
+        assert (record["tokens_in"], record["tokens_out"]) == (None, None)
+        assert record.get("usage_status") != "complete"
 
 
 @pytest.mark.parametrize("budget", [False, True])
