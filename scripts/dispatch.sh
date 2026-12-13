@@ -116,6 +116,24 @@ _seat_env_collect() {
   fi
   return 0
 }
+
+# A local reviewer must not run hooks under the dispatch caller's BB
+# identity. Keep it in dispatch for admission and receipt attribution.
+_review_child_env_collect() {
+  local name
+  REVIEW_CHILD_ENV=()
+  case "$ROLE" in
+    plan-review|validation|cross-lab-review)
+      REVIEW_CHILD_ENV=(env)
+      while IFS= read -r name; do
+        if [ "${name#BB_THREAD_}" != "$name" ] || [ "$name" = BB_PROJECT_ID ]; then
+          REVIEW_CHILD_ENV+=(-u "$name")
+        fi
+      done < <(compgen -e)
+      ;;
+  esac
+}
+
 # Codex: -c override that drops the same names from its tool commands' env.
 _seat_codex_env_args() {
   local pat list=""
@@ -3456,6 +3474,8 @@ if [[ -z "$SUBMIT_HELD" && !( -n "$HOLD_PROMPT" && "$CONTEXT_GATEWAY_MODE" == of
   _apply_context_gateway
 fi
 
+_review_child_env_collect
+
 # Governed children must receive the same contract even when user-scope
 # instructions are intentionally excluded (Claude review seats do this).
 # Add it after context compaction, with the immutable resolved decision.
@@ -3700,7 +3720,7 @@ if [[ "$VIA" == "zaka" ]]; then
     exit 1
   fi
   ZAKA_STDERR="$(mktemp "${TMPDIR:-/tmp}/clavain-zaka-error.XXXXXX")"
-  if ZAKA_SESSION="$("${ZAKA_SPAWN[@]}" 2> "$ZAKA_STDERR")"; then
+  if ZAKA_SESSION="$("${REVIEW_CHILD_ENV[@]+"${REVIEW_CHILD_ENV[@]}"}" "${ZAKA_SPAWN[@]}" 2> "$ZAKA_STDERR")"; then
     :
   else
     zaka_rc=$?
@@ -4346,7 +4366,8 @@ else
       # on implementations without private, writable, executable shared memory.
       # mk-47vtm.2: the preflight child also loses the pooled Codex alias; it
       # runs a sandbox probe and makes no model call.
-      (unset CODEX_POOL_AUTH_TOKEN; cd "${SCRATCH_CODEX_CD:-${WORKDIR:-.}}" && codex sandbox -c "sandbox_mode=$SANDBOX" \
+      (unset CODEX_POOL_AUTH_TOKEN; cd "${SCRATCH_CODEX_CD:-${WORKDIR:-.}}" &&
+        "${REVIEW_CHILD_ENV[@]}" codex sandbox -c "sandbox_mode=$SANDBOX" \
         "${_review_probe_args[@]}" -- env TMPDIR=/dev/shm python3 -c '
 import os, pathlib, subprocess, tempfile
 p = pathlib.Path("/dev/shm")
@@ -6266,8 +6287,11 @@ if [[ -n "$ROLE" && "$ROLE_RESOLVED" == true && -n "$OUTPUT" ]]; then
   rm -f "${OUTPUT}.recheck.md"
 fi
 
-
-
+# The BB supervisor spawns a thread with its own identity and needs the
+# caller's identity for parent linkage. Only wrap the local Codex launch.
+if [[ "$VIA" != bb && "$ENGINE" == codex && -n "${REVIEW_CHILD_ENV[0]:-}" ]]; then
+  CMD=("${REVIEW_CHILD_ENV[@]}" "${CMD[@]}")
+fi
 if [[ "$VIA" == bb ]]; then
   # Keep the existing admission/audit setup above and finalizers below intact.
   set +e
@@ -6338,6 +6362,11 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   _seat_env_collect "$ENGINE"
   if [[ ${#SEAT_ENV_UNSET[@]} -gt 0 ]]; then
     RUN_CMD=(env "${SEAT_ENV_UNSET[@]}" "${RUN_CMD[@]}")
+  fi
+  # The restricted pool CLI needs the caller identity for admission. The
+  # host launches its provider with a host-built environment.
+  if [[ "${DISPATCH_TRANSPORT:-}" != pool-exec && -n "${REVIEW_CHILD_ENV[0]:-}" ]]; then
+    RUN_CMD=("${REVIEW_CHILD_ENV[@]}" "${RUN_CMD[@]}")
   fi
   _experiment_start
   _hold_before_launch

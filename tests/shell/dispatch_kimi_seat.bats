@@ -233,6 +233,23 @@ agent_file_of() {
     [[ "$output" != *"mutated the checkout"* ]]
 }
 
+@test "kimi seat: the sandboxed review child loses the caller's BB identity" {
+    for entry in ID=thr_fixture "STORAGE=$T/caller" FUTURE_CONTEXT=fixture-context; do
+        export "BB_THREAD_$entry"
+    done
+    export BB_PROJECT_ID=proj_fixture BB_THREADING_FIXTURE=unrelated
+    fake_kimi "VERDICT: PASS" '
+{
+  for suffix in ID STORAGE FUTURE_CONTEXT; do
+    printenv "BB_THREAD_$suffix" || printf "%s\n" unset
+  done
+  printf "%s\n" "${BB_PROJECT_ID-unset}" "${BB_THREADING_FIXTURE-unset}"
+} > "$BWRAP_ARGV_FILE.child"'
+    run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -eq 0 ]
+    diff -u <(printf '%s\n' unset unset unset unset unrelated) "$BWRAP_ARGV_FILE.child"
+}
+
 @test "kimi seat: narration before the ruling does not hide a real final verdict" {
     fake_kimi $'VERDICT: PASS\nCRITERION: bash check.sh printed NONCE-1' "" $'Executing the verification command:'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
