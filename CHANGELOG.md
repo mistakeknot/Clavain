@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- After installing this version, mk must move existing review-round authority
+  material before granting sandbox write access to the old state directory.
+  Stop decision writers and review dispatches that could claim a decision.
+  Run `python3 scripts/move-review-round-authority.py --reviews-dir <old-reviews-dir> --dry-run`
+  to list the files. Run the same command without `--dry-run` to move and verify
+  them. Extra-round decisions are refused until the move. Ordinary reviews
+  continue to use the existing ledger, receipts and summaries.
+
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.

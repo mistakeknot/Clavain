@@ -239,7 +239,7 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None, current
     try:
         if trial_refused:
             raise DecisionRefused("review-by-risk routine round limit reached")
-        decision_id = claim(reviews, bead, head, len(failures), check_only=check_only, role=role)
+        decision_id = claim(bead, head, len(failures), check_only=check_only, role=role)
     except DecisionRefused as error:
         print(f"dispatch: review round decision refused: {error}", file=sys.stderr)
     else:

@@ -14,12 +14,14 @@ import tempfile
 import uuid
 from urllib.parse import quote
 
-from review_round_decision import REVIEW_ROLES, consumed_marker, key_bytes, mac, secure_read, validate
+from review_round_decision import (REVIEW_ROLES, authority_path, check_directory, consumed_marker,
+                                   key_bytes, mac, secure_read, validate)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reviews-dir", type=Path, required=True)
+    parser.add_argument("--reviews-dir", type=Path, required=True,
+                        help="receipt directory, accepted for compatibility; decisions use the account authority folder")
     parser.add_argument("--bead", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--accepted-failures", type=int, required=True)
@@ -34,11 +36,9 @@ def main():
     validate(data)
     key = key_bytes()
     data["mac"] = mac(data, key)
-    directory = args.reviews_dir / "round-limits/decisions"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise ValueError("unsafe decisions directory")
+    directory = authority_path() / "decisions"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    check_directory(directory)
     # Cooperating writers serialize the existence check and rename. The
     # destination appears only after the complete temporary file is flushed.
     lock_fd = os.open(directory / ".writer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
