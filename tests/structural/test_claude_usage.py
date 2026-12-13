@@ -47,6 +47,9 @@ if '--version' in sys.argv:
 sys.stdin.read()
 if os.environ.get('EXPECTED_POOL_TOKEN'):
     assert os.environ.get('ANTHROPIC_AUTH_TOKEN') == os.environ['EXPECTED_POOL_TOKEN']
+if os.environ.get('REVIEW_FIXTURE') == '1':
+    assert not any(name.startswith('BB_THREAD_') or name == 'BB_PROJECT_ID' for name in os.environ)
+    assert os.environ['BB_THREADING_FIXTURE'] == 'unrelated'
 session = sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'legacy'
 with open(os.environ['CALLS'], 'a') as f: f.write('called\\n')
 for event in json.loads(Path(os.environ['FIXTURE']).read_text()):
@@ -109,13 +112,15 @@ sys.exit(int(os.environ['PROVIDER_EXIT']))
 @pytest.mark.parametrize("mode", ["success", "refused", "unauthenticated-finalize", "wrong-host",
                                   "missing-account", "unknown-inference", "unverified-kind",
                                   "malformed-usage", "wrong-totals", "wrong-model", "provider-fail"])
-def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path, mode):
+def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path, mode, review=False):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     calls = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def do_GET(self):
+            if review:
+                assert self.path.endswith("?threadId=fixture-thread")
             self.send_response(200); self.end_headers()
             self.wfile.write(json.dumps(dict(threadId="fixture-thread", availability=dict(claude=True, codex=True))).encode())
         def do_POST(self):
@@ -151,16 +156,23 @@ def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     origin = 'http://127.0.0.1:' + str(server.server_port)
+    receipt_file = tmp_path/'dispatch-receipts.jsonl'
+    pool_env = dict(
+        BB_SERVER_URL=origin, BB_THREAD_ID='fixture-thread', CLAVAIN_BB_DIRECT_POOL='1',
+        ANTHROPIC_BASE_URL=origin+'/api/v1/plugins/account-pool/http',
+        ANTHROPIC_AUTH_TOKEN='synthetic-host-token', CODEX_POOL_AUTH_TOKEN='',
+        EXPECTED_POOL_TOKEN='synthetic-scoped-token')
+    if review:
+        pool_env.update({f'BB_THREAD_{suffix}': 'fixture' for suffix in ('STORAGE', 'FUTURE_CONTEXT')})
+        pool_env.update(BB_PROJECT_ID='proj_fixture', BB_THREADING_FIXTURE='unrelated',
+                        CLAVAIN_DISPATCH_RECEIPT_FILE=str(receipt_file), REVIEW_FIXTURE='1')
     try:
         stream = events()
         if mode == 'wrong-model':
             wrong_model = 'claude-sonnet-5-5'
             stream = [json.loads(json.dumps(event).replace(MODEL, wrong_model)) for event in stream]
-        proc, _, records = dispatch(tmp_path, stream, exit_code=7 if mode == 'provider-fail' else 0, pool_env=dict(
-            BB_SERVER_URL=origin, BB_THREAD_ID='fixture-thread', CLAVAIN_BB_DIRECT_POOL='1',
-            ANTHROPIC_BASE_URL=origin+'/api/v1/plugins/account-pool/http',
-            ANTHROPIC_AUTH_TOKEN='synthetic-host-token', CODEX_POOL_AUTH_TOKEN='',
-            EXPECTED_POOL_TOKEN='synthetic-scoped-token'))
+        proc, _, records = dispatch(tmp_path, stream, exit_code=7 if mode == 'provider-fail' else 0,
+                                    governed=review, pool_env=pool_env)
     finally:
         server.shutdown(); server.server_close(); thread.join()
     if mode == 'refused':
@@ -181,6 +193,11 @@ def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path
         data = json.loads(Path(ref['path']).read_text())
         assert data['requests'][0]['hops'][0]['account_id'] == 'fixture-account'
         assert data['requests'][1]['hops'][0]['state'] == 'unknown'
+        if review:
+            receipt = json.loads(receipt_file.read_text().splitlines()[-1])
+            assert receipt['role'] == 'plan-review'
+            assert receipt['thread_id'] == 'fixture-thread'
+            assert receipt['pool_receipt'] == ref
     else:
         assert proc.returncode != 0
         assert terminal['status'] == ('failed' if mode == 'provider-fail' else 'accounting_error')
@@ -189,6 +206,11 @@ def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path
         elif mode != 'wrong-model':
             assert not terminal['complete']
             assert 'pool_receipt' not in terminal
+
+
+@pytest.mark.requires_ic
+def test_pooled_claude_review_isolates_provider_and_keeps_accounting(tmp_path):
+    test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path, 'success', review=True)
 
 
 @pytest.mark.requires_ic

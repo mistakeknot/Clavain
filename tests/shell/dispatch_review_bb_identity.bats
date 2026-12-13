@@ -73,10 +73,58 @@ SH
     chmod +x "$T"/bin/*
 }
 
-dispatch_review() {
+teardown() {
+    if [[ -S "$T/tmux.sock" ]]; then
+        tmux -S "$T/tmux.sock" kill-server
+    fi
+}
+
+start_zaka_tmux_fixture() {
+    command -v tmux >/dev/null || skip 'tmux is required for the Zaka transport fixture'
+    unset TMUX
+    local -a server_env=(PATH="$PATH" FIXTURE_DIR="$T" BB_PROJECT_ID=proj_server BB_THREADING_FIXTURE=unrelated)
+    local entry
+    for entry in ID=thr_server "STORAGE=$T/server" FUTURE_CONTEXT=server-context; do
+        server_env+=("BB_THREAD_$entry")
+    done
+    printf '%s\n' thr_server "$T/server" server-context proj_server unrelated > "$T/server-env"
+    env -i "${server_env[@]}" tmux -S "$T/tmux.sock" -f /dev/null \
+        new-session -d -s bootstrap sleep 30
+
+    # Zaka's tmux adapter submits a new-session command through a client.
+    # Only the fixture executable runs in the pane.
+    cat > "$T/bin/zaka" <<'SH'
+#!/bin/sh
+case "$1" in
+  spawn)
+    [ "$2" = --agent ] || exit 2
+    case "$3" in claude-code|kimi) ;; *) exit 2 ;; esac
+    tmux -S "$FIXTURE_DIR/tmux.sock" new-session -d -s fixture-session \
+        "$FIXTURE_DIR/bin/fixture-tmux-agent" "$3" || exit 2
+    tmux -S "$FIXTURE_DIR/tmux.sock" wait-for fixture-captured || exit 2
+    echo fixture-session ;;
+  steer) exit 0 ;;
+  *) exit 3 ;;
+esac
+SH
+    cat > "$T/bin/fixture-tmux-agent" <<'SH'
+#!/bin/sh
+record-fixture-env > "$FIXTURE_DIR/tmux-env"
+printf '%s\n' "$1" > "$FIXTURE_DIR/tmux-agent"
+tmux -S "$FIXTURE_DIR/tmux.sock" wait-for -S fixture-captured
+SH
+    chmod +x "$T/bin/zaka" "$T/bin/fixture-tmux-agent"
+    export CLAVAIN_ZAKA_BOOT_DELAY=0
+}
+
+dispatch_resolved() {
     bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model fixture \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        -C "$T/repo" -o "$T/out" "${@:3}" 'Review fixture'
+        -C "$T/repo" -o "$T/out" "${@:3}"
+}
+
+dispatch_review() {
+    dispatch_resolved "$@" 'Review fixture'
 }
 
 assert_isolated() {
@@ -132,4 +180,70 @@ SH
     run bash "$DISPATCH" --to claude --model fixture -C "$T/repo" -o "$T/out" 'Fixture'
     [ "$status" -eq 0 ]
     diff -u "$T/caller-env" "$T/child"
+}
+
+@test "Plain Codex child retains the caller identity" {
+    run bash "$DISPATCH" --to codex --model fixture -C "$T/repo" -o "$T/out" 'Fixture'
+    [ "$status" -eq 0 ]
+    diff -u "$T/caller-env" "$T/exec"
+}
+
+@test "Held Claude and Codex review submits isolate the provider and retain caller attribution" {
+    mkdir -m 700 "$T/holds"
+    printf '%s\n' 'Review fixture' > "$T/prompt"
+    local -a route=(--resolved-profile-ref fixture --resolved-profile-json '{"profile_ref":"fixture"}'
+                    --producer-identity fixture-producer --reasoning-effort high)
+    local engine held marker
+    for engine in claude codex; do
+        held="$T/holds/$engine"
+        marker=child
+        [[ "$engine" != codex ]] || marker=exec
+        run dispatch_resolved validation "$engine" "${route[@]}" --prompt-file "$T/prompt" --hold-prompt "$held"
+        [ "$status" -eq 0 ]
+        [ ! -e "$T/$marker" ]
+        run dispatch_resolved validation "$engine" "${route[@]}" --submit-held "$held" \
+            --held-manifest-sha256 "$(sha256sum "$held.manifest.json" | cut -d' ' -f1)"
+        [ "$status" -eq 0 ]
+        jq -e '.state == "completed:0"' "$held.state"
+        assert_isolated "$T/$marker"
+        jq -es 'last.thread_id == "thr_fixture"' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    done
+}
+
+assert_tmux_review_refused() {
+    if [[ -f "$T/tmux-env" ]]; then
+        # Reaching the pane was unsafe even if dispatch eventually failed.
+        diff -u <(printf '%s\n' unset unset unset unset unrelated) "$T/tmux-env"
+    fi
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Zaka tmux transport cannot isolate BB identity for this review role'* ]]
+    [ ! -e "$T/tmux-agent" ]
+    tmux -S "$T/tmux.sock" has-session -t bootstrap
+}
+
+@test "Zaka Claude review refuses a pre-existing tmux server before spawning a pane" {
+    start_zaka_tmux_fixture
+    run dispatch_review validation claude --via zaka
+    assert_tmux_review_refused
+}
+
+@test "Zaka Kimi review refuses a pre-existing tmux server before spawning a pane" {
+    start_zaka_tmux_fixture
+    run dispatch_review validation kimi --via zaka
+    assert_tmux_review_refused
+}
+
+@test "Zaka non-review launch still uses the pre-existing tmux server environment" {
+    start_zaka_tmux_fixture
+    run bash "$DISPATCH" --to claude-code --via zaka -C "$T/repo" 'Fixture'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/tmux-agent")" = claude-code ]
+    diff -u "$T/server-env" "$T/tmux-env"
+}
+
+@test "Inherited pool transport cannot skip Claude review identity isolation" {
+    DISPATCH_TRANSPORT=pool-exec run dispatch_review plan-review claude
+    [ "$status" -eq 0 ]
+    assert_isolated "$T/child"
+    [ ! -e "$T/pool" ]
 }

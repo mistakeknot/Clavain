@@ -148,6 +148,7 @@ INJECT_DOCS_WARN_THRESHOLD=20000
 ENGINE="codex"
 ENGINE_SET=false
 VIA=""  # empty=one-shot exec (default), "zaka"=steerable tmux session via zaka
+DISPATCH_TRANSPORT=""
 SANDBOX="workspace-write"
 SANDBOX_SET=false
 WORKDIR=""
@@ -3621,6 +3622,14 @@ if [[ "$VIA" == "zaka" ]]; then
     ZAKA_AGENT="$ENGINE"
   else
     ZAKA_AGENT="claude-code"
+  fi
+
+  # A tmux pane can inherit identity from an existing server, even when the
+  # client environment is clean. Only the App Server starts from our env.
+  if [[ "$ZAKA_AGENT" != codex && -n "${REVIEW_CHILD_ENV[0]:-}" ]]; then
+    _dispatch_write_failure_class unsupported_adapter
+    echo 'Error: Zaka tmux transport cannot isolate BB identity for this review role' >&2
+    exit 1
   fi
 
   # Options that don't translate to an interactive zaka session — warn and drop.

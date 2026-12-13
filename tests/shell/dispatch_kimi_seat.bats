@@ -245,9 +245,13 @@ agent_file_of() {
   done
   printf "%s\n" "${BB_PROJECT_ID-unset}" "${BB_THREADING_FIXTURE-unset}"
 } > "$BWRAP_ARGV_FILE.child"'
-    run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
+    DISPATCH_TRANSPORT=pool-exec run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     diff -u <(printf '%s\n' unset unset unset unset unrelated) "$BWRAP_ARGV_FILE.child"
+
+    run bash "$DISPATCH" --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -eq 0 ]
+    diff -u <(printf '%s\n' thr_fixture "$T/caller" fixture-context proj_fixture unrelated) "$BWRAP_ARGV_FILE.child"
 }
 
 @test "kimi seat: narration before the ruling does not hide a real final verdict" {
