@@ -16,11 +16,12 @@ on:
 jobs:
   structural-and-shell:
     runs-on: ubuntu-latest
-    # 25, not 15 (mk-yajsi). Green runs now take 13 to nearly 15 minutes, and
-    # three PR runs were cancelled at the 15-minute cap with no failing test.
-    # 25 restores headroom; a hung job still stops. Before that, 15 replaced 5
-    # (Sylveste-psey) for the same reason. Nothing else about this job changes.
-    timeout-minutes: 25
+    # 40, not 25. Green main runs now take 18.8 to 24.5 minutes (bats tier ~16
+    # min), and a PR run (#275) was cancelled twice at the 25-minute cap with no
+    # failing test. 40 restores headroom; a hung job still stops. Earlier: 25
+    # replaced 15 (mk-yajsi), and 15 replaced 5 (Sylveste-psey), for the same
+    # reason. Splitting the bats tier into its own job is the longer-term fix.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: os/Clavain
