@@ -1744,8 +1744,17 @@ _dispatch_routing_precheck() {
   }
 }
 
+# Effort order shared with Intercore's role_effort_minimums; an unknown value
+# ranks 0 so it never satisfies a declared minimum.
+_effort_rank() {
+  case "$1" in
+    low) echo 1 ;; medium) echo 2 ;; high) echo 3 ;; xhigh) echo 4 ;; *) echo 0 ;;
+  esac
+}
+
 _dispatch_role_profile() {
   local role="$1" resolved candidates candidate profile_ref backend model effort service minimum
+  local min_effort="" min_role="" effort_override=""
   local fallback_reason="" rc=1 candidate_count=0 producer_model="" capacity_substitute=null
   local candidate_model_identity="" producer_lab="" reviewer_lab="" capacity_failure_class=""
   local capacity_failed_seats=$'\n'
@@ -1871,6 +1880,29 @@ _dispatch_role_profile() {
     resolved="$(jq -c --argjson advice "$advice" --argjson snapshot "$headroom" '
       .headroom_reorder=$advice.headroom_reorder | .headroom_snapshot=$snapshot' <<< "$resolved")" || return 1
   fi
+  # Per-role effort minimums (bead mk-cm1up.2.1). An ic with
+  # role_effort_minimums support already refuses these cases; an older ic
+  # ignores the policy key and would return a lowered effort with rc 0, so the
+  # governed path reads the same key and refuses independently. The stricter
+  # of the requested and resolved role minimums applies.
+  min_role="$(jq -r '.profile.role // empty' <<< "$resolved")"
+  min_effort="$(python3 "$DISPATCH_SCRIPT_DIR/role-effort-minimum.py" "$policy_source" "$role" ${min_role:+"$min_role"})" || {
+    echo "Error: could not read dispatch.role_effort_minimums from the routing policy; refusing role '$role'" >&2
+    return 1
+  }
+  if [[ -n "$min_effort" ]]; then
+    if [[ -n "${CLAVAIN_DECISION_CONTEXT:-}" ]]; then
+      effort_override="$(jq -r '.effort_override // empty' "$CLAVAIN_DECISION_CONTEXT")" || {
+        echo "Error: could not read effort_override from the decision context; refusing role '$role'" >&2
+        return 1
+      }
+    fi
+    [[ -n "$effort_override" ]] || effort_override="$(jq -r '.decision_context.effort_override // empty' <<< "$resolved")"
+    if [[ -n "$effort_override" ]] && (( $(_effort_rank "$effort_override") < $(_effort_rank "$min_effort") )); then
+      echo "Error: role '$role': effort_override '$effort_override' is below the role's minimum effort '$min_effort'; refusing dispatch" >&2
+      return 1
+    fi
+  fi
   _experiment_producer_check "$resolved"
   if [[ "$NEON_CODE_SLICE" == true ]]; then
     local neon_status=0
@@ -1928,6 +1960,11 @@ _dispatch_role_profile() {
     if [[ "$backend" == "main" ]]; then
       echo "Error: role '$role' is reserved for the main integrator and cannot be delegated" >&2
       return 1
+    fi
+    # A policy exclusion, not an operational skip: capacity_failure_class stays unset.
+    if [[ -n "$min_effort" ]] && (( $(_effort_rank "$effort") < $(_effort_rank "$min_effort") )); then
+      echo "dispatch: profile '$profile_ref' effort '${effort:-unset}' is below role '$role' minimum '$min_effort'; excluded" >&2
+      continue
     fi
     if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$backend" != codex && "$backend" != claude ]]; then
       fallback_reason="usage_reporting_unavailable"
@@ -2804,6 +2841,27 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Exact-seat roles (bead mk-cm1up.2.1): the receipt must name the model and
+# effort that ran, so any flag that could change them after the resolved
+# `-m`/`-c model_reasoning_effort=` is refused instead of passed or stripped.
+# Codex applies the last -c/-m it sees, and --profile, --oss and
+# --local-provider select another model source; equals and attached forms of
+# the seat flags are refused too, rather than being dropped silently.
+EXACT_SEAT_ROLES=" design-author "
+if [[ -n "$ROLE" && "$EXACT_SEAT_ROLES" == *" $ROLE "* ]]; then
+  for ((i = 0; i < ${#EXTRA_ARGS[@]}; i++)); do
+    case "${EXTRA_ARGS[$i]}" in
+      --add-dir|--output-schema|--color|-a|--ask-for-approval|--enable|--disable)
+        i=$((i + 1))
+        ;;
+      -c|-c?*|--config|--config=*|-p|-p?*|--profile|--profile=*|--oss|--oss=*|--local-provider|--local-provider=*|-m?*|--model=*|--reasoning-effort=*|--tier=*|--service-tier=*|--to=*|--engine=*)
+        echo "Error: role '$ROLE' runs one exact seat; '${EXTRA_ARGS[$i]}' could change the model or effort that runs and is refused" >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
 
 if [[ "$NEON_CODE_SLICE" == true ]]; then
   case "$ROLE" in

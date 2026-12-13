@@ -327,6 +327,15 @@ dispatch:
   effort_floor_exemptions:
     cross-lab-review: [difficult-verification]
 
+  # Per-role effort minimums (bead mk-cm1up.2.1). The resolver refuses an
+  # effort_override below a role's minimum and excludes any candidate whose
+  # final effort falls below it; the stricter of the requested and elevated
+  # role minimums applies. Requires an ic with role_effort_minimums support;
+  # an older ic ignores the key, so scripts/dispatch.sh reads it from the
+  # same policy file and enforces it independently on the governed path.
+  role_effort_minimums:
+    design-author: xhigh
+
   # Astra and Sol seats use GPT-6.2, keeping efforts and fallback order.
   # Cross-lab independence, frontier floors and authority boundaries are unchanged.
   # Floored resolution requires the GPT-6.2 effort ladder from Intercore PR #72;

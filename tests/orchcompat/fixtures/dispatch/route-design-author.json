@@ -1,0 +1,26 @@
+{
+ "classification_reasons": [],
+ "decision_context": {
+  "available_models": null,
+  "rationale": "x",
+  "reasons": []
+ },
+ "fallback_chain": [],
+ "frontier_required": false,
+ "policy_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+ "policy_profile": "default",
+ "policy_source": "<POLICY>",
+ "profile": {
+  "backend": "codex",
+  "description": "Design author, GPT-6.3 Astra at xhigh, no fallback (bead mk-cm1up.2.1)",
+  "minimum_codex_version": "0.177.1",
+  "model": "gpt-6.3-astra",
+  "model_identity": "gpt-6.3-astra",
+  "reasoning_effort": "xhigh",
+  "role": "design-author",
+  "service_tier": "standard"
+ },
+ "profile_ref": "design-author-astra",
+ "requested_role": "design-author",
+ "review_requirement": "existing-gates"
+}
