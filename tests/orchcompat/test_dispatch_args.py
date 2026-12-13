@@ -513,15 +513,22 @@ def test_dry_golden_records_both_known_policies():
 # o.ROLES with every reason set and refuse only release-authority, except these
 # pinned policies, which predate the one-shot-author role: main's baseline
 # policy refuses it as unknown, and the two older policies lack its rows.
+# Every table recorded before the design-author role (bead mk-cm1up.2.1) lacks
+# that role's rows.
 _FULL = frozenset(o.ROLES)
-_NO_ONE_SHOT = _FULL - {"one-shot-author"}
+_PRE_DESIGN = _FULL - {"design-author"}
+_NO_ONE_SHOT = _PRE_DESIGN - {"one-shot-author"}
 _PINNED_DRY_TABLES = {
     "a52fa61626006a71f8a8cfe28666eaa959f31724732484df72be8335012ce2a8":
         (_NO_ONE_SHOT, {"release-authority"}),
     "d6ab9ed082cc51405c1d5f635f09648b5950ec62e9299c3b512ce428eb8688cd":
         (_NO_ONE_SHOT, {"release-authority"}),
     "f0c1794a0c75c2e617ba368059fcd1a99b10391ff15559a10d8c3760fcb3bf0f":
-        (_FULL, {"release-authority", "one-shot-author"}),
+        (_PRE_DESIGN, {"release-authority", "one-shot-author"}),
+    "580ed19efc4528823dffbcd6b1fbd3fcda8f8e7ddc30ba1940576800c03ba4ae":
+        (_PRE_DESIGN, {"release-authority"}),
+    "6410bcff60351e1c15820892c0ec6ecc40b77ee882e720da0f49b8e546764a5a":
+        (_PRE_DESIGN, {"release-authority"}),
 }
 
 
