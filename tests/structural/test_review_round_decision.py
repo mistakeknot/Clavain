@@ -703,7 +703,9 @@ def test_operator_dry_run_keeps_archived_ruling_private(tmp_path, decision, old_
 def test_operator_counts_bad_archive_entries_privately(tmp_path, decision, old_install, options):
     archive = old_install[0].parent / "archive"
     for label in ("first", "second"):
-        (archive / f"{label}.private%20ruling.json").write_bytes(b"invalid private contents")
+        entry = archive / f"{label}.private%20ruling.json"
+        entry.write_bytes(b"invalid private contents")
+        entry.chmod(0o600)
     result = move(tmp_path, decision, *options)
     assert result.returncode == 26, result.stderr
     output = result.stdout + result.stderr
