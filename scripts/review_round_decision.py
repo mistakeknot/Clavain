@@ -10,6 +10,7 @@ import stat
 from datetime import datetime
 
 REVIEW_ROLES = {"cross-lab-review", "plan-review", "validation"}
+KEY_NAME = "review-round-decision.key"
 
 
 class DecisionRefused(ValueError):
@@ -66,11 +67,21 @@ def secure_read(path, *, key=False):
         return stream.read()
 
 
+def authority_path():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/clavain-authority"
+
+
+def check_directory(path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o022 or path.resolve(strict=True) != path):
+        raise DecisionRefused("unsafe authority directory")
+
+
 def key_bytes():
-    # Pin the authority key to the account home, independent of receipt-path
-    # redirection or caller-controlled HOME/XDG_STATE_HOME settings.
-    path = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/clavain/review-round-decision.key"
-    key = secure_read(Path(path), key=True)
+    folder = authority_path()
+    check_directory(folder)
+    key = secure_read(folder / KEY_NAME, key=True)
     if not key:
         raise DecisionRefused("empty decision key")
     return key
@@ -82,15 +93,23 @@ def mac(data, key):
     return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def claim(reviews, bead, head, failures, *, check_only=False, role=None):
+def consumed_marker(directory, decision_id):
+    return directory / (hashlib.sha256(decision_id.encode()).hexdigest() + ".consumed")
+
+
+def claim(bead, head, failures, *, check_only=False, role=None):
     if not identifier(bead):
         raise DecisionRefused("invalid bead")
-    directory = reviews / "round-limits/decisions"
+    folder = authority_path()
+    directory = folder / "decisions"
     path = directory / f"{bead}.json"
     try:
+        check_directory(folder)
+        check_directory(directory)
         raw = secure_read(path)
     except FileNotFoundError:
-        raise DecisionRefused("no recorded decision") from None
+        raise DecisionRefused("no recorded decision in the authority folder. The gate never reads the old location. "
+                              "If the decision is there, move it into the authority folder's decisions subfolder.") from None
     data = json.loads(raw)
     validate(data)
     if not head or not re.fullmatch(r"[0-9a-f]{40}", head):
@@ -99,12 +118,17 @@ def claim(reviews, bead, head, failures, *, check_only=False, role=None):
         raise DecisionRefused("decision bead or head mismatch")
     if data["accepted_failures"] != failures:
         raise DecisionRefused("decision failure count mismatch")
-    if not hmac.compare_digest(data["mac"], mac(data, key_bytes())):
+    try:
+        key = key_bytes()
+    except FileNotFoundError:
+        raise DecisionRefused("missing authority key in the authority folder. The gate never reads the old location. "
+                              "If the key is there, move it to the authority folder.") from None
+    if not hmac.compare_digest(data["mac"], mac(data, key)):
         raise DecisionRefused("decision MAC mismatch")
     if "role" in data and data["role"] != role:
         raise DecisionRefused("decision role mismatch")
     # A digest keeps marker names bounded; identical IDs always claim one inode.
-    marker = directory / (hashlib.sha256(data["decision_id"].encode()).hexdigest() + ".consumed")
+    marker = consumed_marker(directory, data["decision_id"])
     if check_only:
         if os.path.lexists(marker):
             raise DecisionRefused("decision already consumed; a new decision is needed (including after a capacity failure)")
