@@ -45,15 +45,21 @@ def dummy_python(tmp_path, key):
     shim.chmod(0o755)
 
 
+def private_fixture_dir(path):
+    path.mkdir(mode=0o700)
+    path.chmod(0o700)
+    return path
+
+
 @pytest.fixture
 def decision(tmp_path):
-    key = tmp_path / ".local/state/clavain-authority/review-round-decision.key"
-    key.parent.mkdir(parents=True, mode=0o700)
+    local = private_fixture_dir(tmp_path / ".local")
+    state = private_fixture_dir(local / "state")
+    authority = private_fixture_dir(state / "clavain-authority")
+    key = authority / "review-round-decision.key"
     key.write_bytes(b"dummy-test-key-only")
     key.chmod(0o600)
-    directory = key.parent / "decisions"
-    directory.mkdir(parents=True)
-    directory.chmod(0o700)
+    directory = private_fixture_dir(authority / "decisions")
     path = directory / "test-1.json"
     data = dict(schema_version=1, decision_id="dummy-decision", bead="test-1", head=HEAD,
                 accepted_failures=3, authority="vizier", ruling="dummy stated limit",
@@ -563,8 +569,10 @@ def legacy_paths(tmp_path):
 
 def seed_legacy(tmp_path, decision):
     old_path, old_key = legacy_paths(tmp_path)
+    private_fixture_dir(tmp_path / "reviews")
+    private_fixture_dir(old_path.parent.parent)
     for source, target in zip(decision, (old_path, old_key)):
-        target.parent.mkdir(mode=0o700, parents=True)
+        private_fixture_dir(target.parent)
         shutil.copy2(source, target)
     return old_path, old_key
 
@@ -672,8 +680,7 @@ def old_install(tmp_path, decision):
     shutil.rmtree(decision[1].parent)
     (path.parent / ".writer.lock").touch(mode=0o600)
     (path.parent / (hashlib.sha256(b"dummy-decision").hexdigest() + ".consumed")).touch(mode=0o600)
-    archive = path.parent / "archive"
-    archive.mkdir(mode=0o700)
+    archive = private_fixture_dir(path.parent / "archive")
     shutil.copy2(path, archive / "test-1.dummy.20261001T000000000000Z.json")
     return path, key
 
@@ -708,7 +715,8 @@ def test_operator_counts_bad_archive_entries_privately(tmp_path, decision, old_i
 
 
 def test_operator_counts_both_destination_collisions(tmp_path, decision, old_install):
-    decision[0].parent.mkdir(parents=True)
+    private_fixture_dir(decision[1].parent)
+    private_fixture_dir(decision[0].parent)
     decision[1].touch()
     result = move(tmp_path, decision)
     assert result.returncode == 26, result.stderr
@@ -744,6 +752,27 @@ def test_operator_move_preserves_tree_and_consumption(tmp_path, decision, old_in
     assert again.returncode == 0 and "nothing to do" in again.stdout.lower()
 
 
+def test_operator_refuses_group_writable_state_parent(tmp_path, decision, old_install):
+    path, key = old_install
+    decision[1].parent.parent.chmod(0o775)
+    tree_inode = path.parent.stat().st_ino
+    originals = {source: (source.stat().st_ino, source.read_bytes()) for source in old_install}
+
+    result = move(tmp_path, decision)
+
+    assert result.returncode == 26, result.stderr
+    assert not result.stdout
+    assert result.stderr.splitlines() == [
+        "Move refused: unsafe authority directory: 1. Current locations:",
+        ascii(str(path.parent)),
+        ascii(str(key)),
+    ]
+    assert path.parent.stat().st_ino == tree_inode
+    assert {source: (source.stat().st_ino, source.read_bytes()) for source in old_install} == originals
+    # The mover creates the destination folder before its first rename.
+    assert not decision[1].parent.exists()
+
+
 @pytest.mark.parametrize("damage", ["key-collision", "tree-collision", "archive-link", "key-link",
                                     "parent-link", "writable-lock", "archive-mac", "archive-mac-uppercase", "key-mode",
                                     "marker-directory", "decision-directory", "lock-directory",
@@ -751,11 +780,11 @@ def test_operator_move_preserves_tree_and_consumption(tmp_path, decision, old_in
 def test_operator_refuses_before_moving_anything(tmp_path, decision, old_install, damage):
     path, key = old_install
     if damage.endswith("collision"):
-        decision[1].parent.mkdir()
+        private_fixture_dir(decision[1].parent)
         if damage == "key-collision":
             decision[1].write_bytes(b"untouched")
         else:
-            decision[0].parent.mkdir()
+            private_fixture_dir(decision[0].parent)
     elif damage == "archive-link":
         (path.parent / "archive/link").symlink_to(path)
     elif damage == "key-link":
@@ -777,7 +806,7 @@ def test_operator_refuses_before_moving_anything(tmp_path, decision, old_install
         elif damage == "lock-directory":
             wrong = path.parent / ".writer.lock"
         wrong.unlink()
-        wrong.mkdir(mode=0o700)
+        private_fixture_dir(wrong)
     elif damage == "archive-file":
         archive = path.parent / "archive"
         archived, = archive.iterdir()
