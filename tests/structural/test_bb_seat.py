@@ -388,10 +388,13 @@ def test_dispatch_review_roles_default_read_only_through_helper(seat,role):
     receipt=json.loads((root/'result.receipt.json').read_text())
     assert receipt['role']==role
     assert receipt['sandbox']=='read-only'
+    assert receipt['parent_thread_id']=='thr_parent'
     calls=[json.loads(line) for line in (root/'calls').read_text().splitlines()]
     spawn=next(call for call in calls if call[:2]==['thread','spawn'])
     assert '--plan' in spawn
     assert spawn[spawn.index('--provider')+1]=='claude-code'
+    assert spawn[spawn.index('--parent-thread')+1]=='thr_parent'
+    assert spawn[spawn.index('--lifecycle-owner-thread')+1]=='thr_parent'
 
 
 @pytest.mark.requires_ic

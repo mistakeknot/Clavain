@@ -1,4 +1,5 @@
 """Run the packaged dispatcher against a synthetic authenticated pool service."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,11 +17,13 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize("mode", ["success", "refused", "missing-account", "wrong-totals",
                                   "wrong-provider", "wrong-model", "unknown-hop", "provider-fail",
                                   "truncated", "missing-cache", "budget", "array", "forged", "leak-stdout", "leak-stderr", "leak-file"])
-def test_budgeted_codex_pool(tmp_path, mode, source, no_gawk=False):
+def test_budgeted_codex_pool(tmp_path, mode, source, no_gawk=False, review=False):
     calls = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def do_GET(self):
+            if review:
+                assert self.path.endswith("?threadId=fixture-thread")
             self.send_response(200); self.end_headers()
             self.wfile.write(json.dumps(dict(threadId="fixture-thread", availability=dict(codex=True))).encode())
         def do_POST(self):
@@ -62,6 +65,9 @@ import json, os, sys
 from pathlib import Path
 if '--version' in sys.argv:
     print('codex-cli 0.167.0'); sys.exit(0)
+if os.environ['REVIEW_FIXTURE'] == '1':
+    assert not any(name.startswith('BB_THREAD_') or name == 'BB_PROJECT_ID' for name in os.environ)
+    assert os.environ['BB_THREADING_FIXTURE'] == 'unrelated'
 assert os.environ['CODEX_POOL_AUTH_TOKEN'] == ('synthetic-host-token' if os.environ['MODE'] == 'unbudgeted' else 'synthetic-scoped-token')
 assert os.environ['MODE'] == 'unbudgeted' or 'synthetic-host-token' not in os.environ.values()
 Path('called').write_text('yes')
@@ -98,16 +104,26 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
            'CLAVAIN_DISPATCH_FAILURE_FILE': str(tmp_path/'failure-class'),
            'CLAVAIN_REQUIRE_USAGE': '0' if mode == 'unbudgeted' else '1', 'CLAVAIN_REVIEW_EVENTS': str(ledger),
            'CLAVAIN_TOKEN_BUDGET': '1' if mode == 'budget' else '10000',
-           'CLAVAIN_CONTEXT_GATEWAY_MODE': 'off', 'MODE': mode}
+           'CLAVAIN_CONTEXT_GATEWAY_MODE': 'off', 'MODE': mode, 'REVIEW_FIXTURE': '1' if review else '0'}
     if source == 'borrowed':
         env.pop('CODEX_POOL_AUTH_TOKEN', None)
         env.pop('CODEX_OPENAI_BASE_URL', None)
         env.update(ANTHROPIC_AUTH_TOKEN='synthetic-host-token',
                    ANTHROPIC_BASE_URL=env['BB_SERVER_URL']+'/api/v1/plugins/account-pool/http')
+    cmd = ['bash', str(ROOT/'scripts/dispatch.sh'), '--to', 'codex',
+           '--model', 'gpt-6.2-astra', '-s', 'read-only', '-C', str(tmp_path), '-o', str(tmp_path/'review.md')]
+    receipt_file = tmp_path/'dispatch-receipts.jsonl'
+    if review:
+        subprocess.run(['ic', 'init'], cwd=tmp_path, check=True, capture_output=True)
+        policy_hash = hashlib.sha256((ROOT/'config/routing.yaml').read_bytes()).hexdigest()
+        cmd += ['--role', 'validation', '--role-resolved', '--producer-identity', 'claude-opus-5-5',
+                '--resolved-route-json', json.dumps(dict(policy_hash=policy_hash))]
+        env.update({f'BB_THREAD_{suffix}': 'fixture' for suffix in ('STORAGE', 'FUTURE_CONTEXT')})
+        env.update(BB_PROJECT_ID='proj_fixture', BB_THREADING_FIXTURE='unrelated',
+                   CLAVAIN_DISPATCH_RECEIPT_FILE=str(receipt_file))
     try:
-        proc = subprocess.run(['bash', str(ROOT/'scripts/dispatch.sh'), '--to', 'codex',
-            '--model', 'gpt-6.2-astra', '-s', 'read-only', '-C', str(tmp_path), '-o', str(tmp_path/'review.md'),
-            'Review this fixture only'], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(cmd + ['Review this fixture only'],
+                              env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
     finally:
         server.shutdown(); server.server_close(); thread.join()
     text = ledger.read_text() if ledger.exists() else ''
@@ -138,6 +154,11 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
         assert evidence.stat().st_mode & 0o777 == 0o600
         assert 'synthetic-host-token' not in evidence.read_text()
         assert 'synthetic-scoped-token' not in evidence.read_text()
+        if review:
+            receipt = json.loads(receipt_file.read_text().splitlines()[-1])
+            assert receipt['role'] == 'validation'
+            assert receipt['thread_id'] == 'fixture-thread'
+            assert receipt['pool_receipt'] == record['pool_receipt']
     else:
         assert proc.returncode != 0, proc.stderr
         assert (tmp_path/'failure-class').read_text().strip() == 'terminal_accounting'
@@ -164,3 +185,8 @@ def test_without_gawk(tmp_path, mode):
 @pytest.mark.requires_ic
 def test_unbudgeted_is_unwrapped(tmp_path):
     test_budgeted_codex_pool(tmp_path, 'unbudgeted', 'native')
+
+
+@pytest.mark.requires_ic
+def test_pooled_codex_review_isolates_provider_and_keeps_accounting(tmp_path):
+    test_budgeted_codex_pool(tmp_path, 'success', 'native', review=True)

@@ -14,7 +14,7 @@ def test_fallback_is_exclusive_when_mkdir_reports_false_success(project_root, tm
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("bash", "date", "sleep", "rmdir", "rm"):
+    for tool in ("bash", "date", "sleep", "rmdir", "rm", "realpath"):
         os.symlink(shutil.which(tool), bin_dir / tool)
     mkdir = bin_dir / "mkdir"
     mkdir.write_text(f'#!{shutil.which("bash")}\nexec {shutil.which("mkdir")} -p "$@"\n')
@@ -99,7 +99,7 @@ def test_lock_fallback_without_flock(project_root, tmp_path):
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("bash", "date", "sleep", "rm"):
+    for tool in ("bash", "date", "sleep", "rm", "realpath"):
         os.symlink(shutil.which(tool), bin_dir / tool)
     log = tmp_path / "f.tsv"
 
@@ -169,7 +169,7 @@ def test_writer_waits_while_fallback_lock_is_held(project_root, tmp_path):
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("bash", "date", "sleep", "rm"):
+    for tool in ("bash", "date", "sleep", "rm", "realpath"):
         os.symlink(shutil.which(tool), bin_dir / tool)
     log = tmp_path / "m.tsv"
     lock = tmp_path / "m.tsv.lock"
