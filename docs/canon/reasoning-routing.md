@@ -66,10 +66,12 @@ and no automatic reset. There is no override environment flag.
 ### One-use stated-limit decision
 
 Proposed authority: **vizier only**. The authority records the consequences on
-the bead and writes `<review-receipt-dir>/round-limits/decisions/<bead>.json`
+the bead and writes `~/.local/state/clavain-authority/decisions/<bead>.json`
 with `python3 scripts/review-round-decision.py --reviews-dir <review-receipt-dir>
 --bead <bead> --head <lowercase-40-hex-commit> --accepted-failures <current-count>
---ruling <recorded-decision>`. All four decision arguments are explicit. Add
+--ruling <recorded-decision>`. Existing callers keep passing their receipt
+directory with `--reviews-dir`. The writer always uses the account's authority
+folder. All four decision arguments are explicit. Add
 `--role cross-lab-review`, `--role plan-review`, or `--role validation` to
 restrict the decision to that role; omitting it preserves the shared claim. The
 writer creates the decisions directory with mode 0700, creates a fresh unique
@@ -80,24 +82,24 @@ consumed decisions and markers for audit; a later
 recorded decision requires archiving the old JSON while retaining its marker.
 
 The authority creates and holds a random key at
-`~/.local/state/clavain/review-round-decision.key`, where `~` is resolved from
-the current uid's account database home directory, not from `HOME` or
-`XDG_STATE_HOME`. The key must be a regular file owned by the current uid with
-mode **0600**. The writer never generates a key. No production key-path
-argument or environment override exists; in particular,
-`CLAVAIN_REVIEW_ROUND_TEST_KEY_FILE` is ignored. Tests inject dummy key readers
-in-process using test wrappers only. The statement “no override environment
-flag” applies to this decision path as well.
+`~/.local/state/clavain-authority/review-round-decision.key`. Both the writer
+and the gate resolve `~` from the current uid's password database entry.
+The authority folder must belong to that uid. Its path must be free of
+symlinks and only the owner may have write access. The key must be a regular
+file owned by that uid with mode **0600**. The operator supplies the key.
+The writer and gate ignore `HOME`, `XDG_STATE_HOME` and
+`CLAVAIN_REVIEW_ROUND_TEST_KEY_FILE` when locating authority material.
+The decisions, consumption markers, writer lock and archive share the
+`decisions/` directory inside the authority folder. Round-limit summaries
+stay under `<review-receipt-dir>/round-limits/`.
+Only the operator's move tool reads decisions from the old location.
 
-The whole control is a **procedural integrity control against mistakes for
-anything running as the same uid**, not an authority boundary against such a
-process. That process can alter or delete FAIL receipts, remove consumption
-markers, redirect receipt storage, or read/replace the key without satisfying
-the procedure. Receipt-directory and history environment settings still select
-the budget evidence; changing them does not grant permission to evade a gate.
-Pinning the key path removes key-path environment redirection, but does not
-isolate the key from a process sharing the account. The authority label is
-procedural, not OS isolation.
+Keep the authority folder outside sandbox write roots. A dispatch that claims
+an extra round needs permission to create its marker there. A process confined
+to receipt storage cannot spend that decision. An unrestricted process running
+as the same uid can still replace the key or remove markers. Receipt-directory
+and history settings still select the budget evidence. A process that can edit
+failed receipts can change the count used by the gate.
 
 Schema version 1 contains `decision_id`, `bead`, `head`, `accepted_failures`,
 `authority` (`vizier`), `ruling`, `decided_at` (ISO 8601 with timezone), and
