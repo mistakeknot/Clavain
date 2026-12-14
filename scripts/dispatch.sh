@@ -1752,9 +1752,30 @@ _effort_rank() {
   esac
 }
 
+# Exact-seat roles (bead mk-cm1up.2.1) run one seat with no fallback, and the
+# receipt must name the model and effort that ran. The seat and its required
+# minimum are fixed here rather than taken from the route or the policy, so a
+# lowered route from an older ic, a minimum the policy reader cannot find, or
+# a replayed decision cannot move them. Each entry is
+# "ROLE:PROFILE_REF:BACKEND:MODEL:EFFORT"; EFFORT is also the minimum that
+# dispatch.role_effort_minimums must declare for the role.
+EXACT_SEAT_ROLES=" design-author "
+EXACT_SEATS=("design-author:design-author-astra:codex:gpt-6.3-astra:xhigh")
+# Prints "PROFILE_REF BACKEND MODEL EFFORT" for an exact-seat role.
+_exact_seat() {
+  local seat
+  for seat in "${EXACT_SEATS[@]}"; do
+    [[ "${seat%%:*}" == "$1" ]] || continue
+    seat="${seat#*:}"
+    echo "${seat//:/ }"
+    return 0
+  done
+  return 1
+}
+
 _dispatch_role_profile() {
   local role="$1" resolved candidates candidate profile_ref backend model effort service minimum
-  local min_effort="" min_role="" effort_override=""
+  local min_effort="" min_role="" effort_override="" seat_role="" seat_spec=""
   local fallback_reason="" rc=1 candidate_count=0 producer_model="" capacity_substitute=null
   local candidate_model_identity="" producer_lab="" reviewer_lab="" capacity_failure_class=""
   local capacity_failed_seats=$'\n'
@@ -1890,6 +1911,25 @@ _dispatch_role_profile() {
     echo "Error: could not read dispatch.role_effort_minimums from the routing policy; refusing role '$role'" >&2
     return 1
   }
+  # An exact-seat role runs only when the policy positively declares its
+  # minimum. An absent, empty or unrecognized declaration reads as no minimum,
+  # which an older ic would also ignore, so it refuses here instead.
+  if [[ "$EXACT_SEAT_ROLES" == *" $role "* ]]; then
+    seat_role="$role"
+  elif [[ -n "$min_role" && "$EXACT_SEAT_ROLES" == *" $min_role "* ]]; then
+    seat_role="$min_role"
+  fi
+  if [[ -n "$seat_role" ]]; then
+    if [[ "$role" != "$seat_role" || ( -n "$min_role" && "$min_role" != "$seat_role" ) ]]; then
+      echo "Error: role '$role' resolved as role '$min_role'; exact-seat role '$seat_role' must be requested and resolved as itself; refusing dispatch" >&2
+      return 1
+    fi
+    seat_spec="$(_exact_seat "$seat_role")" || return 1
+    if [[ "$min_effort" != "${seat_spec##* }" ]]; then
+      echo "Error: role '$seat_role' needs dispatch.role_effort_minimums to declare '${seat_spec##* }' for it, but the policy reader found '${min_effort:-no declaration}'; refusing dispatch" >&2
+      return 1
+    fi
+  fi
   if [[ -n "$min_effort" ]]; then
     if [[ -n "${CLAVAIN_DECISION_CONTEXT:-}" ]]; then
       effort_override="$(jq -r '.effort_override // empty' "$CLAVAIN_DECISION_CONTEXT")" || {
@@ -1965,6 +2005,10 @@ _dispatch_role_profile() {
     if [[ -n "$min_effort" ]] && (( $(_effort_rank "$effort") < $(_effort_rank "$min_effort") )); then
       echo "dispatch: profile '$profile_ref' effort '${effort:-unset}' is below role '$role' minimum '$min_effort'; excluded" >&2
       continue
+    fi
+    if [[ -n "$seat_spec" && "$profile_ref $backend $model $effort" != "$seat_spec" ]]; then
+      echo "Error: role '$role' runs only '$seat_spec', but profile '$profile_ref' resolved '$backend $model ${effort:-unset}'; refusing dispatch" >&2
+      return 1
     fi
     if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$backend" != codex && "$backend" != claude ]]; then
       fallback_reason="usage_reporting_unavailable"
@@ -2527,8 +2571,17 @@ _experiment_flags
 
 # Count consumed execution controls, including their parser aliases.
 declare -A EXPERIMENT_FLAG_COUNTS=()
+# Count each execution control, aliases and equals forms included, so an
+# exact-seat role can refuse a second value that would replace the first.
+declare -A EXEC_CONTROL_COUNTS=()
 # Parse arguments
 while [[ $# -gt 0 ]]; do
+  exec_control="${1%%=*}"
+  case "$exec_control" in --engine) exec_control=--to ;; -m) exec_control=--model ;; esac
+  case "$exec_control" in
+    --role|--to|--model|--tier|--reasoning-effort|--service-tier|--minimum-codex-version|--resolved-profile-ref|--resolved-profile-json|--resolved-route-json)
+      EXEC_CONTROL_COUNTS[$exec_control]=$(( ${EXEC_CONTROL_COUNTS[$exec_control]:-0}+1 )) ;;
+  esac
   experiment_flag="$1"
   case "$experiment_flag" in --engine) experiment_flag=--to ;; -m) experiment_flag=--model ;; esac
   case "$experiment_flag" in
@@ -2847,9 +2900,146 @@ done
 # `-m`/`-c model_reasoning_effort=` is refused instead of passed or stripped.
 # Codex applies the last -c/-m it sees, and --profile, --oss and
 # --local-provider select another model source; equals and attached forms of
-# the seat flags are refused too, rather than being dropped silently.
-EXACT_SEAT_ROLES=" design-author "
+# the seat flags are refused too, rather than being dropped silently. A
+# second value for an execution control would replace the first, so repeated
+# controls are refused as well.
+EXEC_CONTROL_REPEATS=""
+for exec_control in "${!EXEC_CONTROL_COUNTS[@]}"; do
+  (( ${EXEC_CONTROL_COUNTS[$exec_control]} < 2 )) || EXEC_CONTROL_REPEATS+="${EXEC_CONTROL_REPEATS:+ }$exec_control"
+done
+
+# A replayed resolved decision for an exact-seat role is checked whatever
+# CLAVAIN_ROUTING_PRECHECK says, before any transport is chosen: the role is
+# derived from the decision and reconciled with --role, the route, the
+# resolved profile and the execution controls must all name the fixed seat,
+# the policy must declare the seat's minimum, and no decision may lower the
+# effort. Decisions that name no exact-seat role or profile pass unchanged.
+_exact_seat_replay_check() {
+  local seat trigger=false
+  for seat in "${EXACT_SEATS[@]}"; do
+    seat="${seat%%:*}"
+    if [[ "$ROLE" == "$seat" || "$RESOLVED_PROFILE_REF$RESOLVED_ROUTE_JSON$RESOLVED_PROFILE_JSON" == *"$seat"* ]]; then
+      trigger=true
+    fi
+  done
+  [[ "$trigger" == true ]] || return 0
+  python3 - "$ROLE" "$RESOLVED_PROFILE_REF" "$RESOLVED_ROUTE_JSON" "$RESOLVED_PROFILE_JSON" \
+    "$ENGINE" "$MODEL" "$REASONING_EFFORT" "$SERVICE_TIER" "$TIER" "$EXEC_CONTROL_REPEATS" \
+    "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" \
+    "$DISPATCH_SCRIPT_DIR/role-effort-minimum.py" "${CLAVAIN_DECISION_CONTEXT:-}" "${EXACT_SEATS[@]}" <<'PY'
+import json
+import subprocess
+import sys
+
+(role_arg, ref_arg, route_raw, profile_raw, engine, model, effort, service, tier,
+ repeats, policy, reader, context_file, *seat_specs) = sys.argv[1:]
+RANKS = {"low": 1, "medium": 2, "high": 3, "xhigh": 4}
+
+
+def refuse(reason):
+    print(f"Error: resolved dispatch for an exact-seat role refused: {reason}", file=sys.stderr)
+    sys.exit(1)
+
+
+def load(raw, what):
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        refuse(f"{what} is not valid JSON")
+    if not isinstance(value, dict):
+        refuse(f"{what} is not a JSON object")
+    return value
+
+
+seats = {}
+for spec in seat_specs:
+    name, ref, backend, seat_model, seat_effort = spec.split(":")
+    seats[name] = {"profile_ref": ref, "backend": backend, "model": seat_model, "reasoning_effort": seat_effort}
+
+route = load(route_raw, "--resolved-route-json")
+resolved = load(profile_raw, "--resolved-profile-json")
+route_profile = route.get("profile")
+resolved_profile = resolved.get("profile")
+if not isinstance(route_profile, dict) or not isinstance(resolved_profile, dict):
+    refuse("the resolved decision has no profile")
+
+roles = {"--role": role_arg}
+for label, holder, key in (("requested_role", route, "requested_role"),
+                           ("route profile role", route_profile, "role"),
+                           ("resolved profile role", resolved_profile, "role")):
+    if key in holder:
+        roles[label] = holder[key]
+refs = {"--resolved-profile-ref": ref_arg, "route profile_ref": route.get("profile_ref"),
+        "resolved profile_ref": resolved.get("profile_ref")}
+named = {r for r in roles.values() if r in seats}
+named |= {r for r, s in seats.items() if s["profile_ref"] in refs.values()}
+if not named:
+    sys.exit(0)
+if len(named) != 1:
+    refuse(f"the decision names more than one exact-seat role: {sorted(named)}")
+seat_role = named.pop()
+seat = seats[seat_role]
+if "requested_role" not in roles and "route profile role" not in roles:
+    refuse("the decision does not name its role")
+mismatched = {k: v for k, v in roles.items() if v != seat_role}
+if mismatched:
+    refuse(f"role '{seat_role}' conflicts with {mismatched}")
+for label, value in refs.items():
+    if value != seat["profile_ref"]:
+        refuse(f"{label} is {value!r}, not the exact seat {seat['profile_ref']!r}")
+for label, prof in (("route profile", route_profile), ("resolved profile", resolved_profile)):
+    for key in ("backend", "model", "reasoning_effort"):
+        if prof.get(key) != seat[key]:
+            refuse(f"{label} {key} is {prof.get(key)!r}, not {seat[key]!r}")
+if route.get("fallback_chain"):
+    refuse("an exact seat has no fallback, but the decision carries a fallback chain")
+for label, value, want in (("--to", engine, seat["backend"]), ("--model", model, seat["model"]),
+                           ("--reasoning-effort", effort, seat["reasoning_effort"]),
+                           ("--service-tier", service, resolved_profile.get("service_tier") or "")):
+    if value != want:
+        refuse(f"{label} is {value!r}, not {want!r}")
+if tier:
+    refuse(f"--tier {tier!r} cannot accompany an exact seat")
+if repeats:
+    refuse(f"execution controls given more than once: {repeats}")
+
+read = subprocess.run([sys.executable, reader, policy, seat_role], capture_output=True, text=True)
+if read.returncode != 0:
+    refuse(f"could not read dispatch.role_effort_minimums: {read.stderr.strip()}")
+if read.stdout.strip() != seat["reasoning_effort"]:
+    refuse(f"role '{seat_role}' needs dispatch.role_effort_minimums to declare "
+           f"{seat['reasoning_effort']!r} for it, but the policy reader found {read.stdout.strip() or 'no declaration'!r}")
+
+overrides = []
+decision_context = route.get("decision_context") or {}
+if not isinstance(decision_context, dict):
+    refuse("the decision context is not a JSON object")
+overrides.append(("route decision_context", decision_context.get("effort_override")))
+if context_file:
+    try:
+        with open(context_file, encoding="utf-8") as fh:
+            context = json.load(fh)
+    except (OSError, ValueError) as exc:
+        refuse(f"could not read the decision context: {exc}")
+    if not isinstance(context, dict):
+        refuse("the decision context is not a JSON object")
+    overrides.append(("decision context", context.get("effort_override")))
+for label, value in overrides:
+    if value in (None, ""):
+        continue
+    if RANKS.get(value, 0) < RANKS[seat["reasoning_effort"]]:
+        refuse(f"{label} effort_override {value!r} is below the role's minimum effort {seat['reasoning_effort']!r}")
+PY
+}
+if [[ "$ROLE_RESOLVED" == true ]]; then
+  _exact_seat_replay_check || exit 1
+fi
+
 if [[ -n "$ROLE" && "$EXACT_SEAT_ROLES" == *" $ROLE "* ]]; then
+  if [[ -n "$EXEC_CONTROL_REPEATS" ]]; then
+    echo "Error: role '$ROLE' runs one exact seat; execution controls given more than once ($EXEC_CONTROL_REPEATS) are refused" >&2
+    exit 1
+  fi
   for ((i = 0; i < ${#EXTRA_ARGS[@]}; i++)); do
     case "${EXTRA_ARGS[$i]}" in
       --add-dir|--output-schema|--color|-a|--ask-for-approval|--enable|--disable)

@@ -52,6 +52,11 @@ def _load_yaml(text):
 _TOP = re.compile(r"^([A-Za-z_][\w-]*):\s*(#.*)?$")
 _KEY = re.compile(r"^  role_effort_minimums:(.*)$")
 _ENTRY = re.compile(r"^    ([A-Za-z0-9_-]+):\s*([A-Za-z]+)\s*(#.*)?$")
+# A quoted key is valid YAML that the patterns above do not match; it would
+# read as an absent declaration, so it is refused instead. Other spellings
+# still read as absent, and dispatch.sh refuses an exact-seat role whose
+# minimum it cannot positively establish.
+_QUOTED_KEY = re.compile(r"""^\s*(["'])(dispatch|role_effort_minimums)\1\s*:""")
 
 
 def _load_block(text):
@@ -63,6 +68,8 @@ def _load_block(text):
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" "))
+        if _QUOTED_KEY.match(line):
+            raise PolicyShapeError(f"quoted key is not read: {stripped!r}")
         if indent == 0:
             in_block = False
             top = _TOP.match(line)

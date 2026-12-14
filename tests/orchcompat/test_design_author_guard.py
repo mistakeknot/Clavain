@@ -204,3 +204,230 @@ def test_dispatch_refuses_when_the_minimum_cannot_be_read(tmp_path):
                      CLAVAIN_ROUTING_POLICY=bad)
     _assert_nothing_ran(rig, r)
     assert "could not read dispatch.role_effort_minimums" in r.stderr
+
+
+# --- the minimum must be positively established ----------------------------
+#
+# An exact-seat role runs only when the policy declares its xhigh minimum. On a
+# host without PyYAML the block reader handles the policy; a spelling it does
+# not match, an empty declaration or a missing key must refuse, not read as
+# "no minimum" while the older ic returns a lowered seat with rc 0.
+
+MINIMUM_BLOCK = "  role_effort_minimums:\n    design-author: xhigh\n"
+
+
+def _no_pyyaml(tmp_path):
+    shim = tmp_path / "no-pyyaml"
+    shim.mkdir(exist_ok=True)
+    (shim / "yaml.py").write_text("raise ImportError('PyYAML hidden for this test')\n")
+    return {"PYTHONPATH": shim}
+
+
+def _policy(tmp_path, old, new):
+    text = POLICY.read_text()
+    assert text.count(old) == 1, old
+    p = tmp_path / "routing.yaml"
+    p.write_text(text.replace(old, new))
+    return p
+
+
+POLICY_VARIANTS = {
+    "quoted-minimums-key": (MINIMUM_BLOCK, '  "role_effort_minimums":\n    design-author: xhigh\n'),
+    "single-quoted-minimums-key": (MINIMUM_BLOCK, "  'role_effort_minimums':\n    design-author: xhigh\n"),
+    "quoted-dispatch-key": ("\ndispatch:\n", '\n"dispatch":\n'),
+    "empty-declaration": (MINIMUM_BLOCK, "  role_effort_minimums:\n"),
+    "missing-key": (MINIMUM_BLOCK, ""),
+    "lower-minimum": (MINIMUM_BLOCK, "  role_effort_minimums:\n    design-author: high\n"),
+}
+REFUSED_MINIMUM = ("could not read dispatch.role_effort_minimums",
+                   "needs dispatch.role_effort_minimums to declare 'xhigh'")
+
+
+def test_without_pyyaml_the_real_policy_still_runs_the_exact_seat(tmp_path):
+    rig = _rig(tmp_path)
+    r = rig.dispatch("--role", ROLE, *rig.base_args(), CLAVAIN_DECISION_CONTEXT=rig.ctx,
+                     **_no_pyyaml(tmp_path))
+    assert r.returncode == 0, r.stderr
+    (rec,) = rig.receipts()
+    assert (rec["model"], rec["effort"], rec["outcome"]) == (MODEL, EFFORT, "completed")
+
+
+@pytest.mark.parametrize("route_effort", ["high", EFFORT], ids=["lowered-legacy-route", "xhigh-route"])
+@pytest.mark.parametrize("variant", sorted(POLICY_VARIANTS))
+def test_without_pyyaml_an_unestablished_minimum_refuses(tmp_path, variant, route_effort):
+    rig = _rig(tmp_path, effort=route_effort)
+    policy = _policy(tmp_path, *POLICY_VARIANTS[variant])
+    r = rig.dispatch("--role", ROLE, *rig.base_args(), CLAVAIN_DECISION_CONTEXT=rig.ctx,
+                     CLAVAIN_ROUTING_POLICY=policy, **_no_pyyaml(tmp_path))
+    _assert_nothing_ran(rig, r)
+    assert any(m in r.stderr for m in REFUSED_MINIMUM), r.stderr
+
+
+@pytest.mark.parametrize("variant", ["empty-declaration", "missing-key", "lower-minimum"])
+def test_with_pyyaml_an_unestablished_minimum_refuses(tmp_path, variant):
+    rig = _rig(tmp_path, effort="high")
+    policy = _policy(tmp_path, *POLICY_VARIANTS[variant])
+    r = rig.dispatch("--role", ROLE, *rig.base_args(), CLAVAIN_DECISION_CONTEXT=rig.ctx,
+                     CLAVAIN_ROUTING_POLICY=policy)
+    _assert_nothing_ran(rig, r)
+    assert "needs dispatch.role_effort_minimums to declare 'xhigh'" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("text", [
+    'dispatch:\n  "role_effort_minimums":\n    a: high\n',
+    '"dispatch":\n  role_effort_minimums:\n    a: high\n',
+    "dispatch:\n  role_effort_minimums:\n    'a': high\n",
+], ids=["quoted-minimums-key", "quoted-dispatch-key", "quoted-entry"])
+def test_block_reader_refuses_quoted_keys(text):
+    mod = _reader()
+    with pytest.raises(mod.PolicyShapeError):
+        mod._load_block(text)
+
+
+@pytest.mark.parametrize("text", [
+    "dispatch:\n  role_effort_minimums:\n", "dispatch:\n  other: 1\n",
+], ids=["empty-declaration", "missing-key"])
+def test_block_reader_reads_no_minimum_and_dispatch_refuses_it(text):
+    # The reader reports "no minimum" here; the dispatch tests above show an
+    # exact-seat role refusing it.
+    assert _reader()._load_block(text) == {}
+
+
+@pytest.mark.parametrize("change", [
+    {"model": "gpt-6.2-astra"}, {"backend": "claude"}, {"profile_ref": "design-author-other"},
+], ids=["other-model", "other-backend", "other-profile"])
+def test_an_older_ic_returning_another_seat_is_refused(tmp_path, change):
+    rig = _rig(tmp_path)
+    route_file = rig.t / "route.json"
+    route = json.loads(route_file.read_text())
+    if "profile_ref" in change:
+        route["profile_ref"] = change["profile_ref"]
+    else:
+        route["profile"].update(change)
+    route_file.write_text(json.dumps(route))
+    r = _run(rig)
+    _assert_nothing_ran(rig, r)
+    assert "runs only 'design-author-astra codex gpt-6.3-astra xhigh'" in r.stderr, r.stderr
+
+
+def test_a_route_resolved_for_another_role_is_refused(tmp_path):
+    rig = _rig(tmp_path)
+    route_file = rig.t / "route.json"
+    route = json.loads(route_file.read_text())
+    route["profile"]["role"] = "routine-execution"
+    route_file.write_text(json.dumps(route))
+    r = _run(rig)
+    _assert_nothing_ran(rig, r)
+    assert "must be requested and resolved as itself" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("extra", [("--role", ROLE), ("--role=" + ROLE,)], ids=["repeat", "repeat-equals"])
+def test_a_repeated_role_control_is_refused(tmp_path, extra):
+    rig = _rig(tmp_path)
+    r = _run(rig, *extra)
+    _assert_nothing_ran(rig, r)
+    assert "given more than once (--role) are refused" in r.stderr, r.stderr
+
+
+# --- a replayed resolved decision ------------------------------------------
+#
+# `--role-resolved` is the entry the outer dispatch re-executes with the seat
+# Intercore chose. A caller can invoke it directly, so it checks the exact seat
+# and the minimum itself, with or without CLAVAIN_ROUTING_PRECHECK, and refuses
+# repeated or conflicting execution controls before any transport starts.
+
+PRECHECK = {"unset": {}, "off": {"CLAVAIN_ROUTING_PRECHECK": "0"}}
+
+
+def _replay(rig, *extra, route=None, profile=None, controls=None, env=None):
+    route = route or json.loads((rig.t / "route.json").read_text())
+    profile = profile or {"profile_ref": route["profile_ref"], "profile": route["profile"]}
+    flags = {"--role": ROLE, "--resolved-profile-ref": profile["profile_ref"], "--to": "codex",
+             "--model": MODEL, "--reasoning-effort": EFFORT, "--service-tier": "standard",
+             "--minimum-codex-version": "0.177.1"}
+    flags.update(controls or {})
+    args = ["--role-resolved", "--resolved-route-json", json.dumps(route),
+            "--resolved-profile-json", json.dumps(profile)]
+    for flag, value in flags.items():
+        if value is not None:
+            args += [flag, value]
+    return rig.dispatch(*args, *rig.base_args(), *extra, CLAVAIN_DECISION_CONTEXT=rig.ctx, **(env or {}))
+
+
+@pytest.mark.parametrize("precheck", sorted(PRECHECK))
+def test_a_faithful_replay_runs_the_exact_seat(tmp_path, precheck):
+    rig = _rig(tmp_path)
+    r = _replay(rig, env=PRECHECK[precheck])
+    assert r.returncode == 0, r.stderr
+    (call,) = rig.calls()
+    pairs = _pairs(call["argv"])
+    assert ["-m", MODEL] in pairs and ["-c", f"model_reasoning_effort={EFFORT}"] in pairs
+    (rec,) = rig.receipts()
+    assert (rec["backend"], rec["model"], rec["effort"], rec["outcome"]) == ("codex", MODEL, EFFORT, "completed")
+
+
+def _lowered(route, effort="high"):
+    route = json.loads(json.dumps(route))
+    route["profile"]["reasoning_effort"] = effort
+    return route
+
+
+REPLAY_REFUSALS = {
+    "repeated-model": {"extra": ("--model", "gpt-6.2-astra")},
+    "repeated-short-model": {"extra": ("-m", "gpt-6.2-astra")},
+    "repeated-effort": {"extra": ("--reasoning-effort", "low")},
+    "repeated-backend": {"extra": ("--to", "claude")},
+    "repeated-service-tier": {"extra": ("--service-tier", "fast")},
+    "repeated-role": {"extra": ("--role", ROLE)},
+    "repeated-profile-ref": {"extra": ("--resolved-profile-ref", "design-author-astra")},
+    "tier": {"extra": ("--tier", "planning")},
+    "other-model": {"controls": {"--model": "gpt-6.2-astra"}},
+    "lower-effort": {"controls": {"--reasoning-effort": "high"}},
+    "no-effort": {"controls": {"--reasoning-effort": None}},
+    "other-backend": {"controls": {"--to": "claude"}},
+    "other-profile-ref": {"controls": {"--resolved-profile-ref": "design-author-other"}},
+    "lowered-decision": {"lowered": True, "controls": {"--reasoning-effort": "high"}},
+    "conflicting-role": {"controls": {"--role": "routine-execution"}},
+    "decision-for-another-role": {"route": {"requested_role": "scout"}},
+    "fallback-chain": {"route": {"fallback_chain": [{"profile_ref": "x", "profile": {}}]}},
+    "route-override-below": {"route": {"decision_context": {"effort_override": "low"}}},
+    "context-override-below": {"context": {"effort_override": "medium"}},
+    "unestablished-minimum": {"policy": "missing-key"},
+    "quoted-minimum-without-pyyaml": {"policy": "quoted-minimums-key", "no_pyyaml": True},
+}
+
+
+@pytest.mark.parametrize("precheck", sorted(PRECHECK))
+@pytest.mark.parametrize("case", sorted(REPLAY_REFUSALS))
+def test_a_deviating_replay_is_refused_whatever_the_precheck(tmp_path, case, precheck):
+    spec = REPLAY_REFUSALS[case]
+    rig = _rig(tmp_path, **spec.get("context", {}))
+    route = json.loads((rig.t / "route.json").read_text())
+    if spec.get("lowered"):
+        route = _lowered(route)
+    route.update(spec.get("route", {}))
+    env = dict(PRECHECK[precheck])
+    if "policy" in spec:
+        env["CLAVAIN_ROUTING_POLICY"] = _policy(tmp_path, *POLICY_VARIANTS[spec["policy"]])
+    if spec.get("no_pyyaml"):
+        env.update(_no_pyyaml(tmp_path))
+    r = _replay(rig, *spec.get("extra", ()), route=route, controls=spec.get("controls"), env=env)
+    _assert_nothing_ran(rig, r)
+    assert "resolved dispatch for an exact-seat role refused" in r.stderr, r.stderr
+
+
+def test_an_ordinary_replay_is_unchanged(tmp_path):
+    rig = o.Rig(tmp_path / "rig")
+    rig.use_route("scout")
+    route = json.loads((rig.t / "route.json").read_text())
+    p = route["profile"]
+    args = ["--role-resolved", "--role", "scout", "--resolved-profile-ref", route["profile_ref"],
+            "--resolved-route-json", json.dumps(route),
+            "--resolved-profile-json", json.dumps({"profile_ref": route["profile_ref"], "profile": p}),
+            "--to", p["backend"], "--model", p["model"], "--reasoning-effort", p["reasoning_effort"],
+            "--service-tier", p["service_tier"]]
+    # A repeated control still replaces the first for an ordinary role, as before.
+    r = rig.dispatch(*args, *rig.base_args(), "--model", "gpt-6.2-astra", CLAVAIN_DECISION_CONTEXT=rig.ctx)
+    assert r.returncode == 0, r.stderr
+    (call,) = rig.calls()
+    assert ["-m", "gpt-6.2-astra"] in _pairs(call["argv"])
