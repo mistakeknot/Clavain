@@ -5,9 +5,11 @@ def test_calibration_close_gate_verifies_before_token_consumption(project_root):
     script = (project_root / "scripts" / "gates" / "bead-close.sh").read_text()
     label = script.index("close-gate:calibration-streak")
     verify = script.index("calibration-streak verify --target=10")
+    expected_flag = script.index("--expected-sprints=")
+    active_flag = script.index("--require-active-consumption")
     consume = script.index("gate_token_consume bead-close")
 
-    assert label < verify < consume
+    assert label < verify < expected_flag < active_flag < consume
 
 
 def test_calibration_close_gate_does_not_guard_every_bead(project_root):

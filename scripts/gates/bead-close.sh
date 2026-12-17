@@ -31,7 +31,9 @@ bead_has_label() {
 }
 
 if bead_has_label "$BEAD_ID" "close-gate:calibration-streak"; then
-  env -u CLAVAIN_AUTHZ_TOKEN clavain-cli calibration-streak verify --target=10
+  expected_sprints="${CLAVAIN_EXPECTED_SPRINTS_FILE:-${AUTHZ_ROOT:-$PWD}/.clavain/expected-sprints.json}"
+  env -u CLAVAIN_AUTHZ_TOKEN clavain-cli calibration-streak verify --target=10 \
+    --expected-sprints="$expected_sprints" --require-active-consumption
 fi
 
 # Runtime evidence is durable once bound. Requirement discovery therefore goes

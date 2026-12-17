@@ -12,7 +12,17 @@ import (
 	"time"
 )
 
-const maxExpectedSprintsBytes = 8 << 20 // 8 MiB safety cap
+const (
+	maxExpectedSprintsBytes   = 8 << 20 // 8 MiB safety cap
+	maxFutureReceiptClockSkew = 5 * time.Minute
+)
+
+var allowedExpectedSprintKeys = map[string]struct{}{
+	"sprint_id":        {},
+	"completed_at":     {},
+	"status":           {},
+	"exclusion_reason": {},
+}
 
 // ExpectedSprintRecord represents one independently observed completed or
 // explicitly excluded sprint from Intercore / canonical Beads, used to close
@@ -25,26 +35,31 @@ type ExpectedSprintRecord struct {
 }
 
 func readExpectedSprintRecords(path string) ([]ExpectedSprintRecord, error) {
+	return readExpectedSprintRecordsLimit(path, maxExpectedSprintsBytes)
+}
+
+func readExpectedSprintRecordsLimit(path string, maxBytes int64) ([]ExpectedSprintRecord, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("calibration-streak verify: open expected-sprints %s: %w", path, err)
 	}
 	defer f.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(f, maxExpectedSprintsBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("calibration-streak verify: read expected-sprints %s: %w", path, err)
 	}
-	if len(raw) > maxExpectedSprintsBytes {
-		return nil, fmt.Errorf("calibration-streak verify: expected-sprints %s exceeds %d bytes", path, maxExpectedSprintsBytes)
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("calibration-streak verify: expected-sprints %s exceeds %d bytes", path, maxBytes)
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, errors.New("calibration-streak verify: expected-sprints file is empty or null")
 	}
 
-	// Reject duplicate keys anywhere in the JSON document before decoding.
-	if err := rejectDuplicateJSONKeys(trimmed); err != nil {
+	// Reject exact/case-insensitive duplicate keys AND non-canonical key spellings
+	// before Go's case-insensitive struct decoder runs (M2).
+	if err := validateExpectedSprintJSONStrict(trimmed); err != nil {
 		return nil, fmt.Errorf("calibration-streak verify: expected-sprints JSON: %w", err)
 	}
 
@@ -67,24 +82,27 @@ func readExpectedSprintRecords(path string) ([]ExpectedSprintRecord, error) {
 	return records, nil
 }
 
-func rejectDuplicateJSONKeys(raw []byte) error {
+func validateExpectedSprintJSONStrict(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	return checkJSONValueNoDupKeys(dec)
-}
-
-func checkJSONValueNoDupKeys(dec *json.Decoder) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
 	}
 	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
+	if !ok || delim != '[' {
+		return errors.New("expected top-level JSON array")
 	}
-	switch delim {
-	case '{':
-		seen := make(map[string]struct{})
+	for dec.More() {
+		elemTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		elemDelim, ok := elemTok.(json.Delim)
+		if !ok || elemDelim != '{' {
+			return errors.New("expected JSON object element in expected-sprints array")
+		}
+		seenLower := make(map[string]string)
 		for dec.More() {
 			keyTok, err := dec.Token()
 			if err != nil {
@@ -94,37 +112,45 @@ func checkJSONValueNoDupKeys(dec *json.Decoder) error {
 			if !ok {
 				return errors.New("expected string key in JSON object")
 			}
-			if _, dup := seen[key]; dup {
-				return fmt.Errorf("duplicate JSON key %q", key)
+			if _, allowed := allowedExpectedSprintKeys[key]; !allowed {
+				return fmt.Errorf("disallowed or non-canonical key %q (exact lowercase schema keys required)", key)
 			}
-			seen[key] = struct{}{}
-			if err := checkJSONValueNoDupKeys(dec); err != nil {
+			lower := strings.ToLower(key)
+			if prev, dup := seenLower[lower]; dup {
+				return fmt.Errorf("duplicate JSON key %q (conflicts with %q)", key, prev)
+			}
+			seenLower[lower] = key
+			// Values in ExpectedSprintRecord must be strings (reject nested structures / null).
+			valTok, err := dec.Token()
+			if err != nil {
 				return err
 			}
-		}
-		_, err := dec.Token() // closing '}'
-		return err
-	case '[':
-		for dec.More() {
-			if err := checkJSONValueNoDupKeys(dec); err != nil {
-				return err
+			if _, isStr := valTok.(string); !isStr {
+				return fmt.Errorf("field %q must be a string", key)
 			}
 		}
-		_, err := dec.Token() // closing ']'
-		return err
-	default:
-		return nil
+		if _, err := dec.Token(); err != nil { // closing '}'
+			return err
+		}
 	}
+	if _, err := dec.Token(); err != nil { // closing ']'
+		return err
+	}
+	return nil
 }
 
 // verifyCalibrationStreakCompleteAt verifies the receipt streak AND optional
 // completeness / active-consumption predicates under a single file lock.
 func verifyCalibrationStreakCompleteAt(root string, target int, expected []ExpectedSprintRecord, requireActiveConsumption bool) error {
+	return verifyCalibrationStreakCompleteAtTime(root, target, expected, requireActiveConsumption, time.Now().UTC())
+}
+
+func verifyCalibrationStreakCompleteAtTime(root string, target int, expected []ExpectedSprintRecord, requireActiveConsumption bool, now time.Time) error {
 	if target < 1 {
 		return fmt.Errorf("calibration-streak verify: target must be positive, got %d", target)
 	}
 	return withCalibrationStreakLock(root, func() error {
-		state, migrated, err := loadCalibrationStreakUnlocked(root, time.Now().UTC())
+		state, migrated, err := loadCalibrationStreakUnlocked(root, now)
 		if err != nil {
 			return err
 		}
@@ -145,25 +171,37 @@ func verifyCalibrationStreakCompleteAt(root string, target int, expected []Expec
 			}
 		}
 		if expected != nil || requireActiveConsumption {
-			return verifyCalibrationCompleteness(state, expected, target, requireActiveConsumption)
+			return verifyCalibrationCompletenessAt(state, expected, target, requireActiveConsumption, now)
 		}
 		return nil
 	})
 }
 
-// verifyCalibrationCompleteness closes the NextSequence++ omission gap:
-// every eligible completed sprint at or after the start of the active
-// qualifying window must have either a recorded receipt in that window or a
-// dated explicit exclusion reason. When expected is non-nil, every receipt in
-// the active qualifying window must also appear in expected as "completed".
-// When requireActiveConsumption is true, each calibration loop must show at
-// least one "updated" outcome inside the active qualifying window rather than
-// passing on valid_noop sentinels alone.
 func verifyCalibrationCompleteness(
 	state CalibrationStreakState,
 	expected []ExpectedSprintRecord,
 	target int,
 	requireActiveConsumption bool,
+) error {
+	return verifyCalibrationCompletenessAt(state, expected, target, requireActiveConsumption, time.Now().UTC())
+}
+
+// verifyCalibrationCompletenessAt closes the NextSequence++ omission gap using
+// canonical sprint completion order (never delayed receipt timestamps):
+//  1. Every receipt in the active qualifying window must have a non-future timestamp
+//     and (when expected is provided) must not precede its canonical completed_at.
+//  2. Sorting all non-excluded "completed" records in expected by (completed_at, sprint_id),
+//     the trailing `target` canonical completed sprints MUST form an exact 1-to-1 match
+//     with the active `target` qualifying receipts (so delayed, backfilled, internal,
+//     or trailing omitted sprints can never be skipped).
+//  3. When requireActiveConsumption is true, each calibration loop must show at least
+//     one "updated" outcome inside the active qualifying window.
+func verifyCalibrationCompletenessAt(
+	state CalibrationStreakState,
+	expected []ExpectedSprintRecord,
+	target int,
+	requireActiveConsumption bool,
+	now time.Time,
 ) error {
 	if target < 1 {
 		return fmt.Errorf("calibration-streak verify: target must be positive, got %d", target)
@@ -184,24 +222,33 @@ func verifyCalibrationCompleteness(
 
 	window := sortedReceipts[len(sortedReceipts)-target:]
 	windowBySprint := make(map[string]CalibrationReceipt, len(window))
-	var windowStart time.Time
-	for i, r := range window {
+	receiptTimes := make(map[string]time.Time, len(window))
+	maxAllowedTs := now.UTC().Add(maxFutureReceiptClockSkew)
+
+	for _, r := range window {
 		ts, err := time.Parse(time.RFC3339Nano, r.Timestamp)
 		if err != nil {
 			return fmt.Errorf("calibration-streak verify: invalid receipt timestamp %q: %w", r.Timestamp, err)
 		}
-		if i == 0 || ts.Before(windowStart) {
-			windowStart = ts
+		if ts.UTC().After(maxAllowedTs) {
+			return fmt.Errorf("calibration-streak verify: receipt for sprint %q has future timestamp %s (now=%s)", r.SprintID, r.Timestamp, now.UTC().Format(time.RFC3339))
 		}
 		windowBySprint[r.SprintID] = r
+		receiptTimes[r.SprintID] = ts.UTC()
 	}
 
 	if expected != nil {
 		if len(expected) == 0 {
 			return errors.New("calibration-streak verify: expected-sprints list must not be empty")
 		}
-		seenExpected := make(map[string]ExpectedSprintRecord, len(expected))
-		var missingSprints []string
+		type parsedExpected struct {
+			id          string
+			completedAt time.Time
+			status      string
+		}
+		seenExpected := make(map[string]parsedExpected, len(expected))
+		completed := make([]parsedExpected, 0, len(expected))
+
 		for idx, rec := range expected {
 			id := strings.TrimSpace(rec.SprintID)
 			if id == "" {
@@ -214,8 +261,11 @@ func verifyCalibrationCompleteness(
 			if err != nil {
 				return fmt.Errorf("calibration-streak verify: expected sprint %q invalid completed_at: %w", id, err)
 			}
-			rec.SprintID = id
-			seenExpected[id] = rec
+			if completedAt.UTC().After(maxAllowedTs) {
+				return fmt.Errorf("calibration-streak verify: expected sprint %q has future completed_at %s", id, rec.CompletedAt)
+			}
+			pe := parsedExpected{id: id, completedAt: completedAt.UTC(), status: rec.Status}
+			seenExpected[id] = pe
 
 			switch rec.Status {
 			case "excluded":
@@ -223,35 +273,57 @@ func verifyCalibrationCompleteness(
 					return fmt.Errorf("calibration-streak verify: excluded sprint %q requires non-empty exclusion_reason", id)
 				}
 			case "completed":
-				if completedAt.Before(windowStart) {
-					continue
-				}
-				if _, ok := windowBySprint[id]; !ok {
-					missingSprints = append(missingSprints, id)
-				}
+				completed = append(completed, pe)
 			default:
 				return fmt.Errorf("calibration-streak verify: expected sprint %q has invalid status %q (want completed or excluded)", id, rec.Status)
 			}
 		}
 
-		if len(missingSprints) > 0 {
-			sort.Strings(missingSprints)
-			return fmt.Errorf("calibration-streak verify: incomplete proof window — %d completed sprint(s) missing receipts: %s", len(missingSprints), strings.Join(missingSprints, ", "))
+		// Deterministic canonical completion order: (completed_at ASC, sprint_id ASC).
+		sort.Slice(completed, func(i, j int) bool {
+			if completed[i].completedAt.Equal(completed[j].completedAt) {
+				return completed[i].id < completed[j].id
+			}
+			return completed[i].completedAt.Before(completed[j].completedAt)
+		})
+
+		if len(completed) < target {
+			return fmt.Errorf("calibration-streak verify: expected-sprints has only %d non-excluded completed sprint(s) for target %d", len(completed), target)
 		}
 
-		// Also verify every receipt in the qualifying window corresponds to a
-		// completed sprint in the expected canonical list (blocks fabricated IDs
-		// or passing an unrelated expected-sprints file).
+		// Every receipt in the qualifying window must appear in expected as "completed"
+		// and its receipt timestamp must not precede canonical completion time.
 		var unverifiedReceipts []string
-		for sid := range windowBySprint {
+		for sid, rts := range receiptTimes {
 			expRec, ok := seenExpected[sid]
-			if !ok || expRec.Status != "completed" {
+			if !ok || expRec.status != "completed" {
 				unverifiedReceipts = append(unverifiedReceipts, sid)
+				continue
+			}
+			if rts.Before(expRec.completedAt) {
+				return fmt.Errorf("calibration-streak verify: receipt for sprint %q timestamp %s precedes canonical completed_at %s",
+					sid, rts.Format(time.RFC3339Nano), expRec.completedAt.Format(time.RFC3339Nano))
 			}
 		}
 		if len(unverifiedReceipts) > 0 {
 			sort.Strings(unverifiedReceipts)
 			return fmt.Errorf("calibration-streak verify: qualifying receipt sprint(s) not marked completed in expected-sprints: %s", strings.Join(unverifiedReceipts, ", "))
+		}
+
+		// Canonical trailing `target` non-excluded completed sprints MUST all be present
+		// in the active qualifying receipt window (closes delayed, backfilled, internal,
+		// and trailing omission gaps completely).
+		canonicalTail := completed[len(completed)-target:]
+		var missingSprints []string
+		for _, pe := range canonicalTail {
+			if _, ok := windowBySprint[pe.id]; !ok {
+				missingSprints = append(missingSprints, pe.id)
+			}
+		}
+		if len(missingSprints) > 0 {
+			sort.Strings(missingSprints)
+			return fmt.Errorf("calibration-streak verify: incomplete proof window — %d completed sprint(s) in trailing canonical %d-sprint window missing receipts: %s",
+				len(missingSprints), target, strings.Join(missingSprints, ", "))
 		}
 	}
 

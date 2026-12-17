@@ -259,7 +259,11 @@ func cmdCalibrationStreak(args []string) error {
 		if verifyErr := verifyCalibrationStreakCompleteAt(root, target, expected, requireActive); verifyErr != nil {
 			return verifyErr
 		}
-		fmt.Printf("A:L3 calibration proof verified: %d/%d\n", target, target)
+		if expectedPath != "" && requireActive {
+			fmt.Printf("A:L3 calibration proof verified (complete + active): %d/%d\n", target, target)
+		} else {
+			fmt.Printf("A:L3 receipt-only streak verified (%d/%d; pass --expected-sprints and --require-active-consumption for complete close-gate proof)\n", target, target)
+		}
 		return nil
 	case "help", "--help", "-h":
 		printCalibrationStreakHelp()
@@ -568,8 +572,12 @@ func validateCalibrationReceipt(receipt CalibrationReceipt) error {
 	if strings.TrimSpace(receipt.Host) == "" {
 		return errors.New("calibration-streak: receipt requires host")
 	}
-	if _, err := time.Parse(time.RFC3339Nano, receipt.Timestamp); err != nil {
+	ts, err := time.Parse(time.RFC3339Nano, receipt.Timestamp)
+	if err != nil {
 		return fmt.Errorf("calibration-streak: receipt timestamp must be RFC3339: %w", err)
+	}
+	if ts.UTC().After(time.Now().UTC().Add(maxFutureReceiptClockSkew)) {
+		return fmt.Errorf("calibration-streak: receipt timestamp %s is in the future", receipt.Timestamp)
 	}
 	if len(receipt.Loops) != len(calibrationLoopNames) {
 		return fmt.Errorf("calibration-streak: receipt requires exactly %d loop outcomes", len(calibrationLoopNames))
