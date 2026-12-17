@@ -185,6 +185,54 @@ func TestCalibrationRejectsFutureReceiptsAndReceiptsBeforeCompletion(t *testing.
 	if err == nil || !strings.Contains(err.Error(), "precedes") {
 		t.Fatalf("expected receipt-before-completion rejection, got: %v", err)
 	}
+
+	// 3. Verify-side future-dated receipt (e.g. hand-written/backfilled file on disk) refused (Opus MT-1).
+	root3 := t.TempDir()
+	seedCleanReceiptsAtTimes(t, root3, []string{"s-disk-fut"}, []time.Time{now.Add(-10 * time.Minute)}, false)
+	stFuture, err := loadVerifiedCalibrationStreakAt(root3)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	stFuture.Receipts[0].Timestamp = now.Add(2 * time.Hour).Format(time.RFC3339Nano)
+	_ = refreshCalibrationCache(&stFuture)
+	expPast := []ExpectedSprintRecord{{
+		SprintID:    "s-disk-fut",
+		CompletedAt: now.Add(-1 * time.Hour).Format(time.RFC3339Nano),
+		Status:      "completed",
+	}}
+	if err := verifyCalibrationCompletenessAt(stFuture, expPast, 1, true, now); err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("expected verify-side future receipt rejection, got: %v", err)
+	}
+
+	// 4. Verify-side future completed_at in expected-sprints refused (Opus MT-1).
+	root4 := t.TempDir()
+	seedCleanReceiptsAtTimes(t, root4, []string{"s-exp-fut"}, []time.Time{now.Add(-10 * time.Minute)}, false)
+	expFuture := []ExpectedSprintRecord{{
+		SprintID:    "s-exp-fut",
+		CompletedAt: now.Add(2 * time.Hour).Format(time.RFC3339Nano),
+		Status:      "completed",
+	}}
+	if err := verifyCalibrationStreakCompleteAtTime(root4, 1, expFuture, true, now); err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("expected verify-side future completed_at rejection, got: %v", err)
+	}
+
+	// 5. Reversed receipt order (B then A for canonical A then B, and reversed tie order) rejected (Astra M1).
+	root5 := t.TempDir()
+	seedCleanReceiptsAtTimes(t, root5, []string{"B", "A"}, []time.Time{now.Add(-2 * time.Hour), now.Add(-1 * time.Hour)}, false)
+	expOrdered := []ExpectedSprintRecord{
+		{SprintID: "A", CompletedAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano), Status: "completed"},
+		{SprintID: "B", CompletedAt: now.Add(-3 * time.Hour).Format(time.RFC3339Nano), Status: "completed"},
+	}
+	if err := verifyCalibrationStreakCompleteAtTime(root5, 2, expOrdered, true, now); err == nil || !strings.Contains(err.Error(), "order mismatch") {
+		t.Fatalf("expected positional order mismatch rejection for B->A, got: %v", err)
+	}
+	expTied := []ExpectedSprintRecord{
+		{SprintID: "A", CompletedAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano), Status: "completed"},
+		{SprintID: "B", CompletedAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano), Status: "completed"},
+	}
+	if err := verifyCalibrationStreakCompleteAtTime(root5, 2, expTied, true, now); err == nil || !strings.Contains(err.Error(), "order mismatch") {
+		t.Fatalf("expected positional tie-order mismatch rejection for B->A, got: %v", err)
+	}
 }
 
 func TestCalibrationExpectedSprintsStrictParserAndCLIFlagWiring(t *testing.T) {

@@ -310,9 +310,9 @@ func verifyCalibrationCompletenessAt(
 			return fmt.Errorf("calibration-streak verify: qualifying receipt sprint(s) not marked completed in expected-sprints: %s", strings.Join(unverifiedReceipts, ", "))
 		}
 
-		// Canonical trailing `target` non-excluded completed sprints MUST all be present
-		// in the active qualifying receipt window (closes delayed, backfilled, internal,
-		// and trailing omission gaps completely).
+		// Canonical trailing `target` non-excluded completed sprints MUST match the
+		// active qualifying receipt window both in membership AND positional sequence order
+		// (closing delayed, backfilled, internal, trailing, and reversed-order B->A gaps, M1).
 		canonicalTail := completed[len(completed)-target:]
 		var missingSprints []string
 		for _, pe := range canonicalTail {
@@ -324,6 +324,12 @@ func verifyCalibrationCompletenessAt(
 			sort.Strings(missingSprints)
 			return fmt.Errorf("calibration-streak verify: incomplete proof window — %d completed sprint(s) in trailing canonical %d-sprint window missing receipts: %s",
 				len(missingSprints), target, strings.Join(missingSprints, ", "))
+		}
+		for i, pe := range canonicalTail {
+			if window[i].SprintID != pe.id {
+				return fmt.Errorf("calibration-streak verify: receipt sequence order mismatch at position %d: got sprint %q, expected canonical sprint %q",
+					i, window[i].SprintID, pe.id)
+			}
 		}
 	}
 

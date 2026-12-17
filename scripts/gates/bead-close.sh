@@ -22,17 +22,26 @@ gate_require_signer
 # beads retain the existing close path.
 bead_has_label() {
   local bead="$1" label="$2" raw
-  raw="$(env -u CLAVAIN_AUTHZ_TOKEN bd show "$bead" --json 2>/dev/null)" || return 1
+  if ! raw="$(env -u CLAVAIN_AUTHZ_TOKEN bd show "$bead" --json 2>/dev/null)"; then
+    echo "calibration-streak: failed to inspect labels for $bead (bd show error)" >&2
+    exit 1
+  fi
   if command -v jq >/dev/null 2>&1; then
-    jq -e --arg label "$label" '.[0].labels // [] | index($label) != null' <<<"$raw" >/dev/null 2>&1
+    if ! jq -e 'type == "array" and length > 0 and (.[0] | type == "object")' <<<"$raw" >/dev/null 2>&1; then
+      echo "calibration-streak: malformed bd show JSON for $bead" >&2
+      exit 1
+    fi
+    jq -e --arg label "$label" '((.[0].labels // []) | index($label) != null)' <<<"$raw" >/dev/null 2>&1
   else
+    [[ -n "$raw" ]] || { echo "calibration-streak: empty bd show output for $bead" >&2; exit 1; }
     printf '%s' "$raw" | grep -Fq "\"${label}\""
   fi
 }
 
 if bead_has_label "$BEAD_ID" "close-gate:calibration-streak"; then
-  expected_sprints="${CLAVAIN_EXPECTED_SPRINTS_FILE:-${AUTHZ_ROOT:-$PWD}/.clavain/expected-sprints.json}"
+  expected_sprints="${CLAVAIN_EXPECTED_SPRINTS_FILE:-${CLAVAIN_AUTHZ_PROJECT_ROOT}/.clavain/expected-sprints.json}"
   env -u CLAVAIN_AUTHZ_TOKEN clavain-cli calibration-streak verify --target=10 \
+    --root="${CLAVAIN_AUTHZ_PROJECT_ROOT}" \
     --expected-sprints="$expected_sprints" --require-active-consumption
 fi
 
