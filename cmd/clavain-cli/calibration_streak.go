@@ -231,6 +231,14 @@ func cmdCalibrationStreak(args []string) error {
 		if flagErr != nil {
 			return flagErr
 		}
+		expectedPath, remaining, flagErr := extractCalibrationStringFlag(remaining, "expected-sprints")
+		if flagErr != nil {
+			return flagErr
+		}
+		requireActive, remaining, flagErr := extractCalibrationBoolFlag(remaining, "require-active-consumption")
+		if flagErr != nil {
+			return flagErr
+		}
 		if len(remaining) != 0 {
 			return fmt.Errorf("calibration-streak verify: unexpected arguments: %s", strings.Join(remaining, " "))
 		}
@@ -241,7 +249,14 @@ func cmdCalibrationStreak(args []string) error {
 				return fmt.Errorf("calibration-streak verify: invalid target %q", targetText)
 			}
 		}
-		if verifyErr := verifyCalibrationStreakAt(root, target); verifyErr != nil {
+		var expected []ExpectedSprintRecord
+		if expectedPath != "" {
+			expected, flagErr = readExpectedSprintRecords(expectedPath)
+			if flagErr != nil {
+				return flagErr
+			}
+		}
+		if verifyErr := verifyCalibrationStreakCompleteAt(root, target, expected, requireActive); verifyErr != nil {
 			return verifyErr
 		}
 		fmt.Printf("A:L3 calibration proof verified: %d/%d\n", target, target)
@@ -255,7 +270,7 @@ func cmdCalibrationStreak(args []string) error {
 }
 
 func printCalibrationStreakHelp() {
-	fmt.Println("usage: clavain-cli calibration-streak <record-receipt [--file=PATH]|record-manual LOOP [REASON]|status [--json]|verify [--target=10]> [--root=DIR]")
+	fmt.Println("usage: clavain-cli calibration-streak <record-receipt [--file=PATH]|record-manual LOOP [REASON]|status [--json]|verify [--target=10] [--expected-sprints=PATH] [--require-active-consumption]> [--root=DIR]")
 	fmt.Println("record-receipt reads one schema-v2 receipt from --file or stdin")
 	fmt.Println("outcomes: updated, valid_noop, failed, timeout")
 	fmt.Println("loops: routing, gate_threshold, phase_cost")
