@@ -34,8 +34,8 @@ bead_has_label() {
     echo "calibration-streak: empty bd show output for $bead" >&2
     exit 1
   fi
-  if ! matched="$(jq -er --arg label "$label" '
-    if (type == "array" and length > 0 and (.[0] | type == "object")) then
+  if ! matched="$(jq -er --arg bead "$bead" --arg label "$label" '
+    if (type == "array" and length == 1 and (.[0] | type == "object") and (.[0].id | type == "string") and (.[0].id == $bead)) then
       if ((.[0] | has("labels") | not) or (.[0].labels == null)) then
         "false"
       elif ((.[0].labels | type == "array") and (.[0].labels | all(type == "string"))) then
@@ -44,10 +44,10 @@ bead_has_label() {
         error("malformed labels field")
       end
     else
-      error("malformed bd show output")
+      error("malformed bd show output or bead id mismatch")
     end
   ' <<<"$raw" 2>/dev/null)"; then
-    echo "calibration-streak: malformed bd show JSON or labels for $bead" >&2
+    echo "calibration-streak: malformed bd show JSON, bead identity mismatch, or invalid labels for $bead" >&2
     exit 1
   fi
   case "$matched" in

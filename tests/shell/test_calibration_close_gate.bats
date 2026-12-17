@@ -169,7 +169,7 @@ EOF
   ! grep -q '^bd:close ' "$CALL_LOG"
 }
 
-@test "malformed bd show shapes and non-array labels abort fail-closed without consuming token" {
+@test "malformed bd show shapes, mismatched bead ids, and non-string labels abort fail-closed without consuming token" {
   export CALIBRATION_VERIFY_RC=1
   export CLAVAIN_AUTHZ_TOKEN=secret-placeholder
 
@@ -178,8 +178,12 @@ EOF
     '[]' \
     '' \
     'not-json' \
+    '[{}]' \
+    '[{"id":"other","labels":[]}]' \
+    '[{"id":"proof-bead","labels":[]},{"id":"other","labels":[]}]' \
     '[{"id":"proof-bead","labels":123}]' \
-    '[{"id":"proof-bead","labels":["close-gate:calibration-streak",42]}]'
+    '[{"id":"proof-bead","labels":[{"name":"close-gate:calibration-streak"}]}]' \
+    '[{"id":"proof-bead","labels":["ordinary",42]}]'
   do
     : >"$CALL_LOG"
     export BD_SHOW_RAW="$payload"
