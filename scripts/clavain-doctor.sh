@@ -3,7 +3,7 @@
 # Replaces 500+ lines of ad-hoc markdown bash blocks with a testable executable.
 # Exit codes:
 #   0  no FAIL checks (PASS / WARN / SKIP / INFO only)
-#   1  one or more FAIL checks
+#   1  one or more FAIL checks (or JSON serialization failure)
 #   2  invalid CLI arguments
 set -uo pipefail
 
@@ -32,19 +32,31 @@ Options:
 EOF
 }
 
+_append_scopes() {
+  local raw="$1"
+  if [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
+    echo "clavain-doctor: --scope value must not contain newlines" >&2
+    exit 2
+  fi
+  local normalized="${raw//,/ }"
+  local -a tokens=()
+  read -r -a tokens <<< "$normalized"
+  if [[ ${#tokens[@]} -eq 0 ]]; then
+    echo "clavain-doctor: --scope requires at least one valid scope" >&2
+    exit 2
+  fi
+  RAW_SCOPES+=("${tokens[@]}")
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --scope=*)
-      val="${1#--scope=}"
-      [[ -n "$val" ]] || { echo "clavain-doctor: --scope requires a value" >&2; exit 2; }
-      IFS=',' read -r -a _parts <<< "$val"
-      RAW_SCOPES+=("${_parts[@]}")
+      _append_scopes "${1#--scope=}"
       shift
       ;;
     --scope)
-      [[ $# -ge 2 && -n "${2:-}" ]] || { echo "clavain-doctor: --scope requires a value" >&2; exit 2; }
-      IFS=',' read -r -a _parts <<< "$2"
-      RAW_SCOPES+=("${_parts[@]}")
+      [[ $# -ge 2 ]] || { echo "clavain-doctor: --scope requires a value" >&2; exit 2; }
+      _append_scopes "${2:-}"
       shift 2
       ;;
     --check-only)
@@ -57,6 +69,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --project-dir=*)
       PROJECT_DIR="${1#--project-dir=}"
+      [[ -n "$PROJECT_DIR" ]] || { echo "clavain-doctor: --project-dir requires a value" >&2; exit 2; }
       shift
       ;;
     --project-dir)
@@ -90,7 +103,6 @@ if [[ ${#RAW_SCOPES[@]} -eq 0 ]]; then
   RAW_SCOPES=("clavain")
 fi
 
-# Validate and expand scopes (preserving deterministic order, deduplicated).
 RUN_CLAVAIN=false
 RUN_INTERLOCK=false
 RUN_INTERWATCH=false
@@ -98,27 +110,25 @@ RUN_INTERPATH=false
 RUN_NOTION=false
 EXPANDED_SCOPES=()
 
-for _raw in "${RAW_SCOPES[@]}"; do
-  for _s in $_raw; do
-    case "$_s" in
-      clavain) RUN_CLAVAIN=true ;;
-      interlock) RUN_INTERLOCK=true ;;
-      interwatch) RUN_INTERWATCH=true ;;
-      interpath) RUN_INTERPATH=true ;;
-      notion) RUN_NOTION=true ;;
-      all)
-        RUN_CLAVAIN=true
-        RUN_INTERLOCK=true
-        RUN_INTERWATCH=true
-        RUN_INTERPATH=true
-        RUN_NOTION=true
-        ;;
-      *)
-        echo "clavain-doctor: unknown scope '$_s' (expected clavain|interlock|interwatch|interpath|notion|all)" >&2
-        exit 2
-        ;;
-    esac
-  done
+for _s in "${RAW_SCOPES[@]}"; do
+  case "$_s" in
+    clavain) RUN_CLAVAIN=true ;;
+    interlock) RUN_INTERLOCK=true ;;
+    interwatch) RUN_INTERWATCH=true ;;
+    interpath) RUN_INTERPATH=true ;;
+    notion) RUN_NOTION=true ;;
+    all)
+      RUN_CLAVAIN=true
+      RUN_INTERLOCK=true
+      RUN_INTERWATCH=true
+      RUN_INTERPATH=true
+      RUN_NOTION=true
+      ;;
+    *)
+      echo "clavain-doctor: unknown scope '$_s' (expected clavain|interlock|interwatch|interpath|notion|all)" >&2
+      exit 2
+      ;;
+  esac
 done
 
 $RUN_CLAVAIN && EXPANDED_SCOPES+=("clavain")
@@ -127,7 +137,11 @@ $RUN_INTERWATCH && EXPANDED_SCOPES+=("interwatch")
 $RUN_INTERPATH && EXPANDED_SCOPES+=("interpath")
 $RUN_NOTION && EXPANDED_SCOPES+=("notion")
 
-# Accumulate results as tab-free records in a temp NDJSON file (or parallel arrays).
+if [[ ${#EXPANDED_SCOPES[@]} -eq 0 ]]; then
+  echo "clavain-doctor: no valid scope selected" >&2
+  exit 2
+fi
+
 PASS_COUNT=0
 WARN_COUNT=0
 FAIL_COUNT=0
@@ -139,16 +153,44 @@ CHECK_NAMES=()
 CHECK_STATUSES=()
 CHECK_DETAILS=()
 CHECK_FIXES=()
+CHECK_ITEMS=()
 
+_sanitize_field() {
+  printf '%s' "$1" | tr '\r\n\036\037' '    '
+}
+
+_trunc_chars() {
+  local s="$1" max="${2:-240}"
+  python3 -c 'import sys; s=sys.stdin.buffer.read().decode("utf-8","replace").replace("\r"," ").replace("\n"," "); print(s[:int(sys.argv[1])], end="")' "$max" <<< "$s"
+}
+
+_join_capped() {
+  local max="$1"
+  shift
+  local total=$# out="" item count=0
+  for item in "$@"; do
+    count=$((count + 1))
+    if [[ "$count" -le "$max" ]]; then
+      out+="${out:+, }$item"
+    fi
+  done
+  if [[ "$total" -gt "$max" ]]; then
+    out+=" (+$((total - max)) more)"
+  fi
+  printf '%s' "$out"
+}
+
+# record_check id name status detail [fix] [items_rs_delimited]
 record_check() {
-  local id="$1" name="$2" status="$3" detail="$4" fix="${5:-}"
-  detail="$(printf '%s' "$detail" | tr '\r\n\037' '   ')"
-  fix="$(printf '%s' "$fix" | tr '\r\n\037' '   ')"
+  local id="$1" name="$2" status="$3" detail="$4" fix="${5:-}" items="${6:-}"
+  detail="$(_sanitize_field "$detail")"
+  fix="$(_sanitize_field "$fix")"
   CHECK_IDS+=("$id")
   CHECK_NAMES+=("$name")
   CHECK_STATUSES+=("$status")
   CHECK_DETAILS+=("$detail")
   CHECK_FIXES+=("$fix")
+  CHECK_ITEMS+=("$items")
   case "$status" in
     PASS) PASS_COUNT=$((PASS_COUNT + 1)) ;;
     WARN) WARN_COUNT=$((WARN_COUNT + 1)) ;;
@@ -156,6 +198,48 @@ record_check() {
     SKIP) SKIP_COUNT=$((SKIP_COUNT + 1)) ;;
     INFO) INFO_COUNT=$((INFO_COUNT + 1)) ;;
   esac
+}
+
+_is_clavain_checkout() {
+  local dir="$1"
+  local pj="$dir/.claude-plugin/plugin.json"
+  [[ -f "$pj" ]] || return 1
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if d.get("name")=="clavain" else 1)' "$pj" 2>/dev/null
+}
+
+_find_cached_file() {
+  local pattern="$1"
+  [[ -d "$DOCTOR_HOME/.claude/plugins/cache" ]] || return 1
+  local found
+  found="$(find "$DOCTOR_HOME/.claude/plugins/cache" -path "$pattern" -type f 2>/dev/null | sort -V | tail -1)"
+  [[ -n "$found" ]] && printf '%s\n' "$found"
+}
+
+_has_cached_file() {
+  local pattern="$1"
+  [[ -d "$DOCTOR_HOME/.claude/plugins/cache" ]] || return 1
+  local hit
+  hit="$(find "$DOCTOR_HOME/.claude/plugins/cache" -path "$pattern" -print -quit 2>/dev/null || true)"
+  [[ -n "$hit" ]]
+}
+
+_resolve_trusted_plugin_file() {
+  local rel="$1"
+  if [[ -f "$PLUGIN_ROOT/$rel" ]]; then
+    printf '%s\n' "$PLUGIN_ROOT/$rel"
+    return 0
+  fi
+  local cached
+  cached="$(_find_cached_file "*/clavain/*/$rel" || true)"
+  if [[ -n "$cached" ]]; then
+    printf '%s\n' "$cached"
+    return 0
+  fi
+  if _is_clavain_checkout "$PROJECT_DIR" && [[ -f "$PROJECT_DIR/$rel" ]]; then
+    printf '%s\n' "$PROJECT_DIR/$rel"
+    return 0
+  fi
+  return 1
 }
 
 _resolve_config_dir() {
@@ -254,19 +338,26 @@ check_agency_specs() {
 
 check_hook_syntax() {
   local errs=0 checked=0 hook
+  local -a bad_hooks=()
   shopt -s nullglob
-  for hook in "$PROJECT_DIR"/hooks/*.sh "$DOCTOR_HOME"/.claude/plugins/cache/*/*/hooks/*.sh; do
+  for hook in \
+    "$PROJECT_DIR"/hooks/*.sh \
+    "$DOCTOR_HOME"/.claude/plugins/cache/*/*/hooks/*.sh \
+    "$DOCTOR_HOME"/.claude/plugins/cache/*/*/*/hooks/*.sh; do
     [[ -f "$hook" ]] || continue
     checked=$((checked + 1))
     if ! bash -n "$hook" 2>/dev/null; then
       errs=$((errs + 1))
+      bad_hooks+=("$hook")
     fi
   done
   shopt -u nullglob
   if [[ "$checked" -eq 0 ]]; then
     record_check "2e" "hook_syntax" "SKIP" "no hook scripts found"
   elif [[ "$errs" -gt 0 ]]; then
-    record_check "2e" "hook_syntax" "FAIL" "$errs of $checked hook script(s) failed bash -n" "Run bash -n hooks/*.sh to locate syntax errors"
+    local items_str=""
+    items_str="$(printf '%s\036' "${bad_hooks[@]}")"
+    record_check "2e" "hook_syntax" "FAIL" "$errs of $checked hook script(s) failed bash -n: $(_join_capped 5 "${bad_hooks[@]}")" "Run bash -n hooks/*.sh to locate syntax errors" "${items_str%$'\036'}"
   else
     record_check "2e" "hook_syntax" "PASS" "$checked hook script(s) passed bash -n"
   fi
@@ -280,10 +371,10 @@ check_worktree_contract() {
   done
   if [[ -n "$wt_root" && -x "$wt_root/scripts/check-worktree-nested-repos.sh" ]]; then
     local out
-    if out="$("$wt_root/scripts/check-worktree-nested-repos.sh" 2>&1)"; then
+    if out="$(cd "$PROJECT_DIR" && "$wt_root/scripts/check-worktree-nested-repos.sh" 2>&1)"; then
       record_check "2e2" "worktree_contract" "PASS" "main checkout or nested-repo worktree"
     else
-      record_check "2e2" "worktree_contract" "FAIL" "$(printf '%s' "$out" | head -c 200)" "Use a nested-repo worktree (docs/guide-worktree-first-coordination.md)"
+      record_check "2e2" "worktree_contract" "FAIL" "$(_trunc_chars "$out" 200)" "Use a nested-repo worktree (docs/guide-worktree-first-coordination.md)"
     fi
   else
     record_check "2e2" "worktree_contract" "SKIP" "check-worktree-nested-repos.sh not found"
@@ -353,13 +444,8 @@ check_plugin_caches() {
 }
 
 check_marketplace_association() {
-  local script=""
-  for c in "$PROJECT_DIR/scripts/modpack-associate.sh" "$PLUGIN_ROOT/scripts/modpack-associate.sh"; do
-    [[ -f "$c" ]] && { script="$c"; break; }
-  done
-  if [[ -z "$script" && -d "$DOCTOR_HOME/.claude/plugins/cache" ]]; then
-    script="$(find "$DOCTOR_HOME/.claude/plugins/cache" -path '*/clavain/*/scripts/modpack-associate.sh' 2>/dev/null | sort -V | tail -1)"
-  fi
+  local script
+  script="$(_resolve_trusted_plugin_file "scripts/modpack-associate.sh" || true)"
   if [[ -z "$script" ]]; then
     record_check "2h" "marketplace_association" "SKIP" "modpack-associate.sh not found"
     return 0
@@ -370,7 +456,11 @@ check_marketplace_association() {
     record_check "2h" "marketplace_association" "SKIP" "dry-run unavailable"
     return 0
   fi
-  count="$(printf '%s' "$res" | jq '.would_associate | length' 2>/dev/null)" || count=0
+  if ! printf '%s' "$res" | jq -e '(.would_associate | type) == "array"' >/dev/null 2>&1; then
+    record_check "2h" "marketplace_association" "WARN" "malformed dry-run output from modpack-associate.sh" "bash $script --dry-run"
+    return 0
+  fi
+  count="$(printf '%s' "$res" | jq '.would_associate | length')"
   if [[ "$count" -eq 0 ]]; then
     record_check "2h" "marketplace_association" "PASS" "all cached plugins associated"
   elif $CHECK_ONLY; then
@@ -386,11 +476,9 @@ check_marketplace_association() {
 
 check_nested_repo_freshness() {
   local freshness="" c
-  for c in "$PROJECT_DIR/scripts/nested-repo-freshness.sh" "$PROJECT_DIR/os/Clavain/scripts/nested-repo-freshness.sh"; do
-    [[ -x "$c" ]] && { freshness="$c"; break; }
-  done
-  if [[ -z "$freshness" && -d "$DOCTOR_HOME/.claude/plugins/cache" ]]; then
-    freshness="$(find "$DOCTOR_HOME/.claude/plugins/cache" -path '*/clavain/*/scripts/nested-repo-freshness.sh' 2>/dev/null | sort -V | tail -1)"
+  freshness="$(_resolve_trusted_plugin_file "scripts/nested-repo-freshness.sh" || true)"
+  if [[ -z "$freshness" && -x "$PROJECT_DIR/os/Clavain/scripts/nested-repo-freshness.sh" ]]; then
+    freshness="$PROJECT_DIR/os/Clavain/scripts/nested-repo-freshness.sh"
   fi
   if [[ -z "$freshness" ]]; then
     record_check "2i" "nested_repo_freshness" "SKIP" "nested-repo-freshness.sh not found"
@@ -401,7 +489,7 @@ check_nested_repo_freshness() {
   if [[ -z "$out" ]]; then
     record_check "2i" "nested_repo_freshness" "PASS" "clean or outside monorepo"
   else
-    record_check "2i" "nested_repo_freshness" "WARN" "$(printf '%s' "$out" | tr '\n' ' ' | head -c 200)" "Run printed git -C <dir> pull --ff-only commands"
+    record_check "2i" "nested_repo_freshness" "WARN" "$(_trunc_chars "$out" 200)" "Run printed git -C <dir> pull --ff-only commands"
   fi
 }
 
@@ -410,11 +498,13 @@ check_remontoire() {
   if [[ -z "$adapter" ]]; then
     for c in \
       "$PLUGIN_ROOT/scripts/remontoire-operator.sh" \
-      "$PROJECT_DIR/scripts/remontoire-operator.sh" \
       "$DOCTOR_HOME/.codex/clavain/scripts/remontoire-operator.sh" \
       "$DOCTOR_HOME/projects/Sylveste/os/Clavain/scripts/remontoire-operator.sh"; do
       [[ -f "$c" ]] && { adapter="$c"; break; }
     done
+    if [[ -z "$adapter" ]] && _is_clavain_checkout "$PROJECT_DIR" && [[ -f "$PROJECT_DIR/scripts/remontoire-operator.sh" ]]; then
+      adapter="$PROJECT_DIR/scripts/remontoire-operator.sh"
+    fi
   fi
   if [[ -z "$adapter" || ! -f "$adapter" ]]; then
     record_check "2j" "remontoire" "SKIP" "Clavain operator adapter not installed"
@@ -425,7 +515,7 @@ check_remontoire() {
     record_check "2j" "remontoire" "PASS" "read-only Remontoire doctor healthy"
   else
     local detail
-    detail="$(printf '%s' "$report" | tr '\n' ' ' | head -c 240)"
+    detail="$(_trunc_chars "$report" 240)"
     record_check "2j" "remontoire" "WARN" "$detail" "/clavain:remontoire doctor"
   fi
 }
@@ -439,8 +529,9 @@ check_beads_suite() {
     record_check "3" "beads_health" "WARN" "bd CLI not installed"
     return 0
   fi
-  local stats_out
-  if stats_out="$(cd "$PROJECT_DIR" && timeout 5 bd stats 2>&1 | head -3 | tr '\n' ' ')"; then
+  local stats_raw stats_out
+  if stats_raw="$(cd "$PROJECT_DIR" && timeout 5 bd stats 2>&1)"; then
+    stats_out="$(printf '%s\n' "$stats_raw" | awk 'NR<=3{printf "%s ", $0}')"
     record_check "3" "beads_health" "PASS" "${stats_out:-bd stats ok}"
   else
     record_check "3" "beads_health" "FAIL" "bd stats failed or timed out (5s)" "bash .beads/recover.sh"
@@ -448,105 +539,153 @@ check_beads_suite() {
   fi
 
   # 3a. Shadow tracker detection
-  local sc=0 f
+  local -a shadow_files=()
+  local f
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     if head -10 "$f" 2>/dev/null | grep -qE '^status:[[:space:]]*(pending|open|done|complete|ready|in_progress)'; then
-      sc=$((sc + 1))
+      shadow_files+=("$f")
     fi
   done < <(find "$PROJECT_DIR" -path '*/todos/*.md' -not -path '*/.git/*' -not -path '*/node_modules/*' 2>/dev/null)
   while IFS= read -r f; do
-    [[ -n "$f" ]] && sc=$((sc + 1))
+    [[ -n "$f" ]] && shadow_files+=("$f")
   done < <(find "$PROJECT_DIR" -name 'pending-beads*.md' -not -path '*/.git/*' 2>/dev/null)
   if [[ -e "$PROJECT_DIR/.beads/config" ]]; then
+    local docs_list
+    docs_list="$(find "$PROJECT_DIR" -path '*/docs/*' -name '*.md' -not -path '*/.git/*' -not -path '*/node_modules/*' -newer "$PROJECT_DIR/.beads/config" 2>/dev/null || true)"
+    local dc=0
     while IFS= read -r f; do
       [[ -n "$f" && "$f" != */todos/* ]] || continue
+      dc=$((dc + 1))
+      [[ "$dc" -le 50 ]] || break
       if head -10 "$f" 2>/dev/null | grep -qE '^status:[[:space:]]*(pending|open|done|complete|ready|in_progress)'; then
-        sc=$((sc + 1))
+        shadow_files+=("$f")
       fi
-    done < <(find "$PROJECT_DIR" -path '*/docs/*' -name '*.md' -not -path '*/.git/*' -not -path '*/node_modules/*' -newer "$PROJECT_DIR/.beads/config" 2>/dev/null | head -50)
+    done <<< "$docs_list"
   fi
-  if [[ "$sc" -eq 0 ]]; then
+  if [[ ${#shadow_files[@]} -eq 0 ]]; then
     record_check "3a" "shadow_trackers" "PASS" "no shadow tracker files"
   else
-    record_check "3a" "shadow_trackers" "WARN" "$sc shadow tracker file(s) outside beads" "/clavain:bead-sweep"
+    local s_items
+    s_items="$(printf '%s\036' "${shadow_files[@]}")"
+    record_check "3a" "shadow_trackers" "WARN" "${#shadow_files[@]} shadow tracker file(s): $(_join_capped 5 "${shadow_files[@]}")" "/clavain:bead-sweep" "${s_items%$'\036'}"
+  fi
+
+  # Fetch open and in_progress bead lists separately so partial failure never fails open.
+  local list_open_json list_prog_json list_err=false
+  if ! list_open_json="$(cd "$PROJECT_DIR" && bd list --status=open --json 2>/dev/null)"; then
+    list_err=true
+    list_open_json="[]"
+  fi
+  if ! list_prog_json="$(cd "$PROJECT_DIR" && bd list --status=in_progress --json 2>/dev/null)"; then
+    list_err=true
+    list_prog_json="[]"
+  fi
+
+  local open_ids
+  if ! open_ids="$(printf '%s\n%s\n' "$list_open_json" "$list_prog_json" | jq -r 'if type == "array" then .[].id else empty end' 2>/dev/null | sort -u)"; then
+    list_err=true
+    open_ids=""
+  fi
+  if $list_err; then
+    record_check "3b" "zombie_beads" "WARN" "bd list failed; cannot verify zombie beads" "Run bd list --status=open --json"
+    record_check "3c" "orphan_beads" "WARN" "bd list failed; cannot verify orphan beads" "Run bd list --status=open --json"
+    return 0
   fi
 
   # 3b. Zombie bead detection (auto-close via canonical scripts/gates/bead-close.sh unless --check-only)
-  local close_gate="$PLUGIN_ROOT/scripts/gates/bead-close.sh"
-  [[ -x "$close_gate" ]] || close_gate="$PROJECT_DIR/scripts/gates/bead-close.sh"
-  local open_ids zc=0 zskip=0 zfound=0 id phase parent cur par
-  open_ids="$(cd "$PROJECT_DIR" && (bd list --status=open --json 2>/dev/null; bd list --status=in_progress --json 2>/dev/null) | jq -r '.[].id' 2>/dev/null | sort -u)" || open_ids=""
-
+  local close_gate
+  close_gate="$(_resolve_trusted_plugin_file "scripts/gates/bead-close.sh" || true)"
+  local -a closed_ids=() skipped_ids=() detected_ids=() show_errs=()
+  local id phase parent cur_full cur par_full par
   for id in $open_ids; do
     phase="$(cd "$PROJECT_DIR" && bd state "$id" phase 2>/dev/null)" || phase=""
     if [[ "$phase" == "done" ]]; then
-      zfound=$((zfound + 1))
+      detected_ids+=("$id(phase=done)")
       if $CHECK_ONLY; then
-        zskip=$((zskip + 1))
-      elif [[ -x "$close_gate" ]] && (cd "$PROJECT_DIR" && "$close_gate" "$id" "Zombie sweep: phase=done" >/dev/null 2>&1); then
-        zc=$((zc + 1))
+        skipped_ids+=("$id")
+      elif [[ -n "$close_gate" && -x "$close_gate" ]] && (cd "$PROJECT_DIR" && "$close_gate" "$id" "Zombie sweep: phase=done" >/dev/null 2>&1); then
+        closed_ids+=("$id")
       else
-        zskip=$((zskip + 1))
+        skipped_ids+=("$id")
       fi
       continue
     fi
-    parent="$(printf '%s' "$id" | grep -oE '^[A-Za-z]+-[a-z0-9]+' 2>/dev/null)" || continue
-    printf '%s' "$id" | grep -qE '\.[0-9]+$' || continue
-    [[ "$parent" != "$id" ]] || continue
-    cur="$(cd "$PROJECT_DIR" && bd show "$id" 2>/dev/null | head -1)" || continue
+    # Multi-hyphen safe dot-child detection (e.g. my-proj-1a.1 -> my-proj-1a)
+    [[ "$id" =~ ^(.+)\.[0-9]+$ ]] || continue
+    parent="${BASH_REMATCH[1]}"
+    [[ -n "$parent" && "$parent" != "$id" ]] || continue
+    if ! cur_full="$(cd "$PROJECT_DIR" && bd show "$id" 2>/dev/null)"; then
+      show_errs+=("$id")
+      continue
+    fi
+    cur="${cur_full%%$'\n'*}"
     printf '%s' "$cur" | grep -qE 'CLOSED|DEFERRED' && continue
-    par="$(cd "$PROJECT_DIR" && bd show "$parent" 2>/dev/null | head -1)" || continue
+    if ! par_full="$(cd "$PROJECT_DIR" && bd show "$parent" 2>/dev/null)"; then
+      show_errs+=("$parent")
+      continue
+    fi
+    par="${par_full%%$'\n'*}"
     if printf '%s' "$par" | grep -q "CLOSED"; then
-      zfound=$((zfound + 1))
+      detected_ids+=("$id(parent=$parent)")
       if $CHECK_ONLY; then
-        zskip=$((zskip + 1))
-      elif [[ -x "$close_gate" ]] && (cd "$PROJECT_DIR" && "$close_gate" "$id" "Zombie sweep: parent closed" >/dev/null 2>&1); then
-        zc=$((zc + 1))
+        skipped_ids+=("$id")
+      elif [[ -n "$close_gate" && -x "$close_gate" ]] && (cd "$PROJECT_DIR" && "$close_gate" "$id" "Zombie sweep: parent closed" >/dev/null 2>&1); then
+        closed_ids+=("$id")
       else
-        zskip=$((zskip + 1))
+        skipped_ids+=("$id")
       fi
     fi
   done
 
-  if [[ "$zfound" -eq 0 ]]; then
+  local z_items=""
+  if [[ ${#detected_ids[@]} -gt 0 ]]; then
+    z_items="$(printf '%s\036' "${detected_ids[@]}")"
+    z_items="${z_items%$'\036'}"
+  fi
+  if [[ ${#detected_ids[@]} -eq 0 && ${#show_errs[@]} -eq 0 ]]; then
     record_check "3b" "zombie_beads" "PASS" "no zombie beads"
+  elif [[ ${#detected_ids[@]} -eq 0 && ${#show_errs[@]} -gt 0 ]]; then
+    local e_items
+    e_items="$(printf '%s\036' "${show_errs[@]}")"
+    record_check "3b" "zombie_beads" "WARN" "bd show failed for ${#show_errs[@]} bead(s): $(_join_capped 5 "${show_errs[@]}")" "Run bd show on listed beads" "${e_items%$'\036'}"
   elif $CHECK_ONLY; then
-    record_check "3b" "zombie_beads" "WARN" "$zfound zombie bead(s) detected (skipped auto-close: --check-only)" "Re-run without --check-only or close via scripts/gates/bead-close.sh"
-  elif [[ "$zskip" -gt 0 ]]; then
-    record_check "3b" "zombie_beads" "WARN" "auto-closed $zc; skipped $zskip at canonical close gate" "Inspect skipped beads with bd show <id>"
+    record_check "3b" "zombie_beads" "WARN" "${#detected_ids[@]} zombie bead(s) detected (skipped auto-close: --check-only): $(_join_capped 8 "${detected_ids[@]}")" "Re-run without --check-only or close via scripts/gates/bead-close.sh" "$z_items"
+  elif [[ ${#skipped_ids[@]} -gt 0 || ${#show_errs[@]} -gt 0 ]]; then
+    local gate_note=""
+    [[ -z "$close_gate" || ! -x "$close_gate" ]] && gate_note=" (canonical close gate missing)"
+    record_check "3b" "zombie_beads" "WARN" "auto-closed ${#closed_ids[@]} ($(_join_capped 5 "${closed_ids[@]}")); skipped ${#skipped_ids[@]} ($(_join_capped 5 "${skipped_ids[@]}"))${gate_note}" "Inspect skipped beads with bd show <id>" "$z_items"
   else
-    record_check "3b" "zombie_beads" "PASS" "FIXED: auto-closed $zc zombie bead(s) via scripts/gates/bead-close.sh"
+    record_check "3b" "zombie_beads" "PASS" "FIXED: auto-closed ${#closed_ids[@]} zombie bead(s) via scripts/gates/bead-close.sh: $(_join_capped 8 "${closed_ids[@]}")" "" "$z_items"
   fi
 
   # 3c. Orphan bead detection (strictly read-only; never auto-closes)
-  local oc=0 hits="" pattern="" bid
+  local -a orphan_items=()
+  local hits="" pattern="" bid commit_line
   if [[ -n "$open_ids" ]] && git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    pattern="$(printf '%s\n' "$open_ids" | tr '\n' '|' | sed 's/|$//')"
+    pattern="$(printf '%s\n' "$open_ids" | sed 's/[.[\*^$()+?{|]/\\&/g' | tr '\n' '|' | sed 's/|$//')"
     hits="$(git -C "$PROJECT_DIR" log --since="90 days ago" --oneline --all 2>/dev/null | grep -oE "$pattern" | sort -u)" || hits=""
     for bid in $hits; do
       printf '%s\n' "$open_ids" | grep -qx "$bid" || continue
-      oc=$((oc + 1))
+      commit_line="$(git -C "$PROJECT_DIR" log --since="90 days ago" --oneline --all --fixed-strings --grep="$bid" -n 1 2>/dev/null || true)"
+      orphan_items+=("${bid}${commit_line:+: $commit_line}")
     done
   fi
-  if [[ "$oc" -eq 0 ]]; then
+  if [[ ${#orphan_items[@]} -eq 0 ]]; then
     record_check "3c" "orphan_beads" "PASS" "no open beads referenced in recent commits"
   else
-    record_check "3c" "orphan_beads" "WARN" "$oc open bead(s) referenced in recent commits (never auto-closed)" "Review via bd show <id>; close shipped via scripts/gates/bead-close.sh <id> \"Already shipped\""
+    local o_items
+    o_items="$(printf '%s\036' "${orphan_items[@]}")"
+    record_check "3c" "orphan_beads" "WARN" "${#orphan_items[@]} open bead(s) referenced in recent commits (never auto-closed): $(_join_capped 5 "${orphan_items[@]}")" "Review via bd show <id>; close shipped via scripts/gates/bead-close.sh <id> \"Already shipped\"" "${o_items%$'\036'}"
   fi
 }
 
 check_runtime_evidence_audit() {
   local _runtime_audit="${CLAVAIN_DOCTOR_RUNTIME_AUDIT:-}" c
   if [[ -z "$_runtime_audit" ]]; then
-    for c in \
-      "$PROJECT_DIR/scripts/runtime-evidence-audit.sh" \
-      "$PROJECT_DIR/os/Clavain/scripts/runtime-evidence-audit.sh" \
-      "$PLUGIN_ROOT/scripts/runtime-evidence-audit.sh"; do
-      if [[ -f "$c" ]]; then _runtime_audit="$c"; break; fi
-    done
-    if [[ -z "$_runtime_audit" && -d "$DOCTOR_HOME/.claude/plugins/cache" ]]; then
-      _runtime_audit="$(find "$DOCTOR_HOME/.claude/plugins/cache" -path '*/clavain/*/scripts/runtime-evidence-audit.sh' 2>/dev/null | sort -V | tail -1)"
+    _runtime_audit="$(_resolve_trusted_plugin_file "scripts/runtime-evidence-audit.sh" || true)"
+    if [[ -z "$_runtime_audit" && -f "$PROJECT_DIR/os/Clavain/scripts/runtime-evidence-audit.sh" ]]; then
+      _runtime_audit="$PROJECT_DIR/os/Clavain/scripts/runtime-evidence-audit.sh"
     fi
   fi
 
@@ -562,8 +701,14 @@ check_runtime_evidence_audit() {
     _audit_rc=$?
   fi
 
-  # Fail-closed evaluation order: schema -> rc > 1 -> supported != true -> findings.
-  if ! echo "$_audit_json" | jq -e '.schema_version == 1 and (.supported | type == "boolean") and (.findings | type == "array")' >/dev/null 2>&1; then
+  # Fail-closed evaluation order: schema (including finding objects) -> rc > 1 -> supported != true -> findings.
+  if ! echo "$_audit_json" | jq -e '
+    type == "object"
+    and .schema_version == 1
+    and (.supported | type == "boolean")
+    and (.findings | type == "array")
+    and ((.findings | all(type == "object" and (.severity | type == "string") and (.bead_id | type == "string") and (.code | type == "string") and (.message | type == "string"))))
+  ' >/dev/null 2>&1; then
     record_check "3d" "runtime_evidence_audit" "FAIL" "runtime evidence audit: FAIL (malformed audit output, rc=$_audit_rc)" "Run scripts/runtime-evidence-audit.sh --json"
   elif [ "$_audit_rc" -gt 1 ]; then
     record_check "3d" "runtime_evidence_audit" "FAIL" "runtime evidence audit: FAIL (audit could not complete, rc=$_audit_rc)" "Run scripts/runtime-evidence-audit.sh --json"
@@ -575,12 +720,22 @@ check_runtime_evidence_audit() {
     local _audit_count _audit_errors
     _audit_count="$(echo "$_audit_json" | jq '.findings | length')"
     _audit_errors="$(echo "$_audit_json" | jq '[.findings[] | select(.severity == "error")] | length')"
+    local -a finding_lines=()
+    local fl
+    while IFS= read -r fl; do
+      [[ -n "$fl" ]] && finding_lines+=("$fl")
+    done < <(echo "$_audit_json" | jq -r '.findings[] | "[\(.severity)] \(.bead_id): \(.code) — \(.message)"')
+    local f_items=""
+    if [[ ${#finding_lines[@]} -gt 0 ]]; then
+      f_items="$(printf '%s\036' "${finding_lines[@]}")"
+      f_items="${f_items%$'\036'}"
+    fi
     if [ "$_audit_rc" -eq 0 ] && [ "$_audit_count" -eq 0 ]; then
       record_check "3d" "runtime_evidence_audit" "PASS" "runtime evidence audit: PASS"
     elif [ "$_audit_errors" -gt 0 ]; then
-      record_check "3d" "runtime_evidence_audit" "FAIL" "runtime evidence audit: FAIL ($_audit_count finding(s), rc=$_audit_rc)" "Run scripts/runtime-evidence-audit.sh for finding details"
+      record_check "3d" "runtime_evidence_audit" "FAIL" "runtime evidence audit: FAIL ($_audit_count finding(s), rc=$_audit_rc): $(_join_capped 5 "${finding_lines[@]}")" "Run scripts/runtime-evidence-audit.sh for finding details" "$f_items"
     else
-      record_check "3d" "runtime_evidence_audit" "WARN" "runtime evidence audit: WARN ($_audit_count finding(s))" "Run scripts/runtime-evidence-audit.sh for finding details"
+      record_check "3d" "runtime_evidence_audit" "WARN" "runtime evidence audit: WARN ($_audit_count finding(s)): $(_join_capped 5 "${finding_lines[@]}")" "Run scripts/runtime-evidence-audit.sh for finding details" "$f_items"
     fi
   fi
 }
@@ -607,7 +762,6 @@ check_calibration_stages() {
 }
 
 check_companions() {
-  local cache_root="$DOCTOR_HOME/.claude/plugins/cache"
   local missing=() p probe
   for p in interphase interline interpath interwatch; do
     case "$p" in
@@ -616,7 +770,7 @@ check_companions() {
       interpath) probe="scripts/interpath.sh" ;;
       interwatch) probe="scripts/interwatch.sh" ;;
     esac
-    if ! find "$cache_root" -path "*/$p/*/$probe" 2>/dev/null | head -1 | grep -q .; then
+    if ! _has_cached_file "*/$p/*/$probe"; then
       missing+=("$p")
     fi
   done
@@ -687,8 +841,9 @@ peers = [
     "compound-engineering@every-marketplace",
     "gsd-plugin@jnuyens",
 ]
-active_c = [p for p in conflicts if plugins.get(p, False)]
-active_p = [p for p in peers if plugins.get(p, False)]
+# Explicit true only: unlisted plugins in enabledPlugins are not installed/enabled.
+active_c = [p for p in conflicts if plugins.get(p) is True]
+active_p = [p for p in peers if plugins.get(p) is True]
 print("C:" + ",".join(active_c))
 print("P:" + ",".join(active_p))
 PY
@@ -714,26 +869,25 @@ PY
 }
 
 check_skill_budget_and_help() {
-  local lib=""
-  for c in "$PROJECT_DIR/hooks/lib.sh" "$PLUGIN_ROOT/hooks/lib.sh"; do
-    [[ -f "$c" ]] && { lib="$c"; break; }
-  done
-  if [[ -z "$lib" && -d "$DOCTOR_HOME/.claude/plugins/cache" ]]; then
-    lib="$(find "$DOCTOR_HOME/.claude/plugins/cache" -path '*/clavain/*/hooks/lib.sh' 2>/dev/null | sort -V | tail -1)"
-  fi
+  local lib
+  lib="$(_resolve_trusted_plugin_file "hooks/lib.sh" || true)"
   if [[ -n "$lib" ]]; then
     local skills_dir out errs warns
     skills_dir="$(cd "$(dirname "$lib")/.." && pwd)/skills"
     if [[ -d "$skills_dir" ]]; then
-      out="$(bash -c 'source "$1" && declare -F skill_check_budget >/dev/null && skill_check_budget "$2" 16000 32000' _ "$lib" "$skills_dir" 2>/dev/null || true)"
-      errs="$(printf '%s\n' "$out" | grep -c '^ERROR' || true)"
-      warns="$(printf '%s\n' "$out" | grep -c '^WARN' || true)"
-      if [[ "$errs" -gt 0 ]]; then
-        record_check "5" "skill_budget" "FAIL" "$errs skill(s) over 32K budget" "Trim SKILL.md or extract to references/"
-      elif [[ "$warns" -gt 0 ]]; then
-        record_check "5" "skill_budget" "WARN" "$warns skill(s) over 16K budget" "Trim SKILL.md or extract to references/"
+      if ! bash -c 'source "$1" && declare -F skill_check_budget >/dev/null' _ "$lib" 2>/dev/null; then
+        record_check "5" "skill_budget" "SKIP" "skill_check_budget function not defined in $lib"
       else
-        record_check "5" "skill_budget" "PASS" "all skills within budget"
+        out="$(bash -c 'source "$1" && skill_check_budget "$2" 16000 32000' _ "$lib" "$skills_dir" 2>/dev/null || true)"
+        errs="$(printf '%s\n' "$out" | grep -c '^ERROR' || true)"
+        warns="$(printf '%s\n' "$out" | grep -c '^WARN' || true)"
+        if [[ "$errs" -gt 0 ]]; then
+          record_check "5" "skill_budget" "FAIL" "$errs skill(s) over 32K budget" "Trim SKILL.md or extract to references/"
+        elif [[ "$warns" -gt 0 ]]; then
+          record_check "5" "skill_budget" "WARN" "$warns skill(s) over 16K budget" "Trim SKILL.md or extract to references/"
+        else
+          record_check "5" "skill_budget" "PASS" "all skills within budget"
+        fi
       fi
     else
       record_check "5" "skill_budget" "SKIP" "skills/ directory not found"
@@ -742,10 +896,8 @@ check_skill_budget_and_help() {
     record_check "5" "skill_budget" "SKIP" "hooks/lib.sh not found"
   fi
 
-  local help_file=""
-  for c in "$PROJECT_DIR/commands/clavain-help.md" "$PLUGIN_ROOT/commands/clavain-help.md"; do
-    [[ -f "$c" ]] && { help_file="$c"; break; }
-  done
+  local help_file
+  help_file="$(_resolve_trusted_plugin_file "commands/clavain-help.md" || true)"
   if [[ -n "$help_file" ]]; then
     local cmd_dir missing=() cmd name
     cmd_dir="$(dirname "$help_file")"
@@ -765,37 +917,36 @@ check_skill_budget_and_help() {
     record_check "5b" "help_sync" "SKIP" "commands/clavain-help.md not found"
   fi
 
-  local pj="" ver="unknown"
-  for c in "$PROJECT_DIR/.claude-plugin/plugin.json" "$PLUGIN_ROOT/.claude-plugin/plugin.json"; do
-    [[ -f "$c" ]] && { pj="$c"; break; }
-  done
+  local pj ver="unknown"
+  pj="$(_resolve_trusted_plugin_file ".claude-plugin/plugin.json" || true)"
   if [[ -n "$pj" ]]; then
     ver="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version","unknown"))' "$pj" 2>/dev/null || echo unknown)"
   fi
   record_check "6" "plugin_version" "INFO" "v$ver"
 }
 
+INTERLOCK_CHECKED=false
 check_scope_interlock() {
-  local cache_root="$DOCTOR_HOME/.claude/plugins/cache"
-  if find "$cache_root" -path '*/interlock/*/scripts/interlock-register.sh' 2>/dev/null | head -1 | grep -q .; then
+  $INTERLOCK_CHECKED && return 0
+  INTERLOCK_CHECKED=true
+  if _has_cached_file "*/interlock/*/scripts/interlock-register.sh"; then
     if curl -sf --connect-timeout 2 http://127.0.0.1:7338/health >/dev/null 2>&1; then
       if ls /tmp/interlock-agent-*.json >/dev/null 2>&1; then
-        record_check "scope:interlock" "interlock" "PASS" "installed, intermute healthy, agent registered"
+        record_check "3g" "interlock" "PASS" "installed, intermute healthy, agent registered"
       else
-        record_check "scope:interlock" "interlock" "WARN" "intermute healthy, agent not registered" "/interlock:join"
+        record_check "3g" "interlock" "WARN" "intermute healthy, agent not registered" "/interlock:join"
       fi
     else
-      record_check "scope:interlock" "interlock" "WARN" "installed, intermute service not reachable on :7338" "/clavain:setup --scope interlock"
+      record_check "3g" "interlock" "WARN" "installed, intermute service not reachable on :7338" "/clavain:setup --scope interlock"
     fi
   else
-    record_check "scope:interlock" "interlock" "SKIP" "interlock not installed" "claude plugin install interlock@interagency-marketplace"
+    record_check "3g" "interlock" "SKIP" "interlock not installed" "claude plugin install interlock@interagency-marketplace"
   fi
 }
 
 check_scope_companion() {
   local name="$1" probe="$2"
-  local cache_root="$DOCTOR_HOME/.claude/plugins/cache"
-  if find "$cache_root" -path "*/$name/*/$probe" 2>/dev/null | head -1 | grep -q .; then
+  if _has_cached_file "*/$name/*/$probe"; then
     record_check "scope:$name" "$name" "PASS" "installed ($probe present)"
   else
     record_check "scope:$name" "$name" "SKIP" "$name not installed" "claude plugin install ${name}@interagency-marketplace"
@@ -803,8 +954,7 @@ check_scope_companion() {
 }
 
 check_scope_notion() {
-  local cache_root="$DOCTOR_HOME/.claude/plugins/cache"
-  if find "$cache_root" -path '*/interkasten/*' -maxdepth 4 2>/dev/null | head -1 | grep -q .; then
+  if _has_cached_file "*/interkasten/*"; then
     record_check "scope:notion" "notion_interkasten" "INFO" "interkasten cached (Notion sync is optional/legacy)"
   else
     record_check "scope:notion" "notion_interkasten" "SKIP" "interkasten not installed (Notion sync inactive)"
@@ -829,6 +979,7 @@ if $RUN_CLAVAIN; then
   check_calibration_stages
   check_companions
   check_agent_memory
+  check_scope_interlock
   check_conflicts_and_peers
   check_skill_budget_and_help
 fi
@@ -854,14 +1005,19 @@ counts = {
     "info": int(sys.argv[7]),
 }
 scopes = [s for s in sys.argv[8].split() if s]
+raw = sys.stdin.buffer.read().decode("utf-8", "replace")
 checks = []
-for line in sys.stdin:
-    parts = line.rstrip("\n").split("\x1f")
-    if len(parts) < 5:
+for line in raw.split("\n"):
+    if not line:
+        continue
+    parts = line.split("\x1f")
+    if len(parts) < 6:
         continue
     entry = {"id": parts[0], "name": parts[1], "status": parts[2], "detail": parts[3]}
     if parts[4]:
         entry["fix"] = parts[4]
+    if parts[5]:
+        entry["items"] = [x for x in parts[5].split("\x1e") if x]
     checks.append(entry)
 print(json.dumps({
     "schema_version": 1,
@@ -872,17 +1028,23 @@ print(json.dumps({
     "checks": checks,
 }, indent=2))
 '
-  for ((i = 0; i < ${#CHECK_IDS[@]}; i++)); do
-    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
-      "${CHECK_IDS[$i]}" "${CHECK_NAMES[$i]}" "${CHECK_STATUSES[$i]}" \
-      "${CHECK_DETAILS[$i]}" "${CHECK_FIXES[$i]}"
-  done | python3 -c "$_py_json" "$OVERALL" "$CHECK_ONLY" "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT" "$SKIP_COUNT" "$INFO_COUNT" "${EXPANDED_SCOPES[*]}"
+  if ! (
+    for ((i = 0; i < ${#CHECK_IDS[@]}; i++)); do
+      printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+        "${CHECK_IDS[$i]}" "${CHECK_NAMES[$i]}" "${CHECK_STATUSES[$i]}" \
+        "${CHECK_DETAILS[$i]}" "${CHECK_FIXES[$i]}" "${CHECK_ITEMS[$i]}"
+    done | python3 -c "$_py_json" "$OVERALL" "$CHECK_ONLY" "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT" "$SKIP_COUNT" "$INFO_COUNT" "${EXPANDED_SCOPES[*]}"
+  ); then
+    echo "clavain-doctor: JSON serialization failed" >&2
+    exit 1
+  fi
 else
   printf '| Check | Status | Details |\n'
   printf '|---|---|---|\n'
   for ((i = 0; i < ${#CHECK_IDS[@]}; i++)); do
     detail="${CHECK_DETAILS[$i]}"
     [[ -n "${CHECK_FIXES[$i]}" ]] && detail="${detail} — Fix: ${CHECK_FIXES[$i]}"
+    detail="${detail//|/\\|}"
     printf '| %s (%s) | %s | %s |\n' "${CHECK_NAMES[$i]}" "${CHECK_IDS[$i]}" "${CHECK_STATUSES[$i]}" "$detail"
   done
   printf '\nSummary: %s (pass=%d warn=%d fail=%d skip=%d info=%d; scopes=%s; check_only=%s)\n' \

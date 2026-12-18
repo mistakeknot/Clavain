@@ -26,7 +26,6 @@ EOF
   cat > "$FAKE_HOME/.claude/settings.json" <<'EOF'
 {"enabledPlugins": {}}
 EOF
-  # Clean fake runtime-evidence-audit.sh returning PASS by default
   FAKE_AUDIT="$SANDBOX/fake-audit.sh"
   cat > "$FAKE_AUDIT" <<'EOF'
 #!/usr/bin/env bash
@@ -61,8 +60,14 @@ _run_doctor() {
   [[ "$output" == *"Usage: clavain-doctor.sh"* ]]
 }
 
-@test "clavain-doctor rejects unknown scope and unknown flags with exit 2" {
+@test "clavain-doctor rejects unknown scope, empty scopes, newline scopes, and unknown flags with exit 2" {
   run _run_doctor --scope=bogus
+  [ "$status" -eq 2 ]
+  run _run_doctor --scope=,
+  [ "$status" -eq 2 ]
+  run _run_doctor --scope="   "
+  [ "$status" -eq 2 ]
+  run _run_doctor --scope=$'clavain\nbogus'
   [ "$status" -eq 2 ]
   run _run_doctor --not-a-real-flag
   [ "$status" -eq 2 ]
@@ -88,7 +93,7 @@ _run_doctor() {
   echo "$output" | jq -e '.overall == "FAIL" and (.checks[] | select(.name == "hook_syntax") | .status == "FAIL")'
 }
 
-@test "clavain-doctor runtime evidence audit fails closed on malformed JSON" {
+@test "clavain-doctor runtime evidence audit fails closed on malformed JSON and non-object findings" {
   cat > "$FAKE_AUDIT" <<'EOF'
 #!/usr/bin/env bash
 echo 'not-json'
@@ -97,6 +102,15 @@ EOF
   run _run_doctor --check-only --json
   [ "$status" -eq 1 ]
   echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "FAIL" and (.detail | contains("malformed"))'
+
+  cat > "$FAKE_AUDIT" <<'EOF'
+#!/usr/bin/env bash
+echo '{"schema_version":1,"supported":true,"findings":["not-an-object"]}'
+exit 0
+EOF
+  run _run_doctor --check-only --json
+  [ "$status" -eq 1 ]
+  echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "FAIL"'
 }
 
 @test "clavain-doctor runtime evidence audit checks rc > 1 BEFORE supported != true" {
@@ -121,27 +135,27 @@ EOF
   echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "WARN" and (.detail | contains("no-beads"))'
 }
 
-@test "clavain-doctor runtime evidence audit reports FAIL on severity=error finding and WARN on warn-only" {
+@test "clavain-doctor runtime evidence audit includes finding bead_id/code/message in details and JSON items" {
   cat > "$FAKE_AUDIT" <<'EOF'
 #!/usr/bin/env bash
-echo '{"schema_version":1,"supported":true,"findings":[{"severity":"error","bead_id":"b-1","code":"missing","message":"no receipt"}]}'
+echo '{"schema_version":1,"supported":true,"findings":[{"severity":"error","bead_id":"b-err1","code":"receipt_missing","message":"no receipt"}]}'
 exit 1
 EOF
   run _run_doctor --check-only --json
   [ "$status" -eq 1 ]
-  echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "FAIL"'
+  echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "FAIL" and (.detail | contains("b-err1")) and (.items[0] | contains("receipt_missing"))'
 
   cat > "$FAKE_AUDIT" <<'EOF'
 #!/usr/bin/env bash
-echo '{"schema_version":1,"supported":true,"findings":[{"severity":"warn","bead_id":"b-1","code":"stale","message":"old receipt"}]}'
+echo '{"schema_version":1,"supported":true,"findings":[{"severity":"warn","bead_id":"b-warn1","code":"stale","message":"old receipt"}]}'
 exit 1
 EOF
   run _run_doctor --check-only --json
   [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "WARN"'
+  echo "$output" | jq -e '.checks[] | select(.name == "runtime_evidence_audit") | .status == "WARN" and (.items[0] | contains("b-warn1"))'
 }
 
-@test "clavain-doctor zombie auto-close respects --check-only and routes through scripts/gates/bead-close.sh" {
+@test "clavain-doctor zombie auto-close handles phase=done and multi-line multi-hyphen parent-closed zombies, respects --check-only, names beads, and never closes orphans" {
   mkdir -p "$FAKE_PROJ/.beads"
   local close_log="$SANDBOX/close.log"
   cat > "$FAKE_PLUGIN/scripts/gates/bead-close.sh" <<EOF
@@ -151,14 +165,16 @@ exit 0
 EOF
   chmod +x "$FAKE_PLUGIN/scripts/gates/bead-close.sh"
 
-  # Fake bd: z-1 has phase=done (zombie), o-1 is open (not zombie, referenced in git commit -> orphan)
+  # Multi-line bd show output (100+ lines) to ensure no SIGPIPE under set -o pipefail (PR #307 I2).
   cat > "$FAKE_BIN/bd" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  stats) echo "open: 2" ;;
+  stats)
+    for i in $(seq 1 50); do echo "stat-line-$i"; done
+    ;;
   list)
     if [[ "$*" == *"--status=open"* ]]; then
-      echo '[{"id":"z-1"},{"id":"o-1"}]'
+      echo '[{"id":"z-1"},{"id":"my-proj-1a.1"},{"id":"o-1"}]'
     else
       echo '[]'
     fi
@@ -166,12 +182,19 @@ case "$1" in
   state)
     [[ "$2" == "z-1" && "$3" == "phase" ]] && echo "done" || echo "executing"
     ;;
+  show)
+    if [[ "$2" == "my-proj-1a" ]]; then
+      echo "my-proj-1a CLOSED parent"
+    else
+      echo "$2 OPEN child"
+    fi
+    for i in $(seq 1 200); do echo "detail line $i padding padding padding padding"; done
+    ;;
   *) echo "OPEN" ;;
 esac
 EOF
   chmod +x "$FAKE_BIN/bd"
 
-  # Initialize git repo with commit referencing orphan bead o-1
   git -C "$FAKE_PROJ" init -q
   git -C "$FAKE_PROJ" config user.name "Test"
   git -C "$FAKE_PROJ" config user.email "test@example.com"
@@ -185,19 +208,108 @@ EOF
     bash "$DOCTOR" --project-dir "$FAKE_PROJ" --check-only --json
   [ "$status" -eq 0 ]
   [ ! -f "$close_log" ]
-  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("--check-only"))'
-  echo "$output" | jq -e '.checks[] | select(.name == "orphan_beads") | .status == "WARN"'
+  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("z-1")) and (.detail | contains("my-proj-1a.1")) and (.items | length == 2)'
+  echo "$output" | jq -e '.checks[] | select(.name == "orphan_beads") | .status == "WARN" and (.detail | contains("o-1")) and (.items | length == 1)'
 
-  # 2. Default mode auto-closes z-1 via canonical bead-close.sh and NEVER closes orphan o-1
+  # 2. Default mode auto-closes BOTH z-1 and my-proj-1a.1 via bead-close.sh and NEVER closes o-1
   run env PATH="$FAKE_BIN:$PATH" \
     CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
     CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
     bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json
   [ "$status" -eq 0 ]
   [ -f "$close_log" ]
+  local json_out="$output"
   grep -qx 'z-1|Zombie sweep: phase=done' "$close_log"
-  ! grep -q 'o-1' "$close_log"
-  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "PASS" and (.detail | contains("auto-closed 1"))'
+  grep -qx 'my-proj-1a.1|Zombie sweep: parent closed' "$close_log"
+  run grep -q 'o-1' "$close_log"
+  [ "$status" -ne 0 ]
+  echo "$json_out" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "PASS" and (.detail | contains("z-1")) and (.detail | contains("my-proj-1a.1")) and (.items | length == 2)'
+}
+
+@test "clavain-doctor warns (never false PASS) when bd list fails or canonical close gate refuses" {
+  mkdir -p "$FAKE_PROJ/.beads"
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats) echo "open: 1" ;;
+  list)
+    if [[ "$*" == *"--status=in_progress"* ]]; then exit 1; fi
+    echo '[{"id":"z-1"}]'
+    ;;
+esac
+EOF
+  chmod +x "$FAKE_BIN/bd"
+  run env PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("bd list failed"))'
+
+  # Gate refusal case
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats) echo "open: 1" ;;
+  list) [[ "$*" == *"--status=open"* ]] && echo '[{"id":"z-refuse"}]' || echo '[]' ;;
+  state) echo "done" ;;
+esac
+EOF
+  cat > "$FAKE_PLUGIN/scripts/gates/bead-close.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$FAKE_PLUGIN/scripts/gates/bead-close.sh"
+  run env PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("z-refuse"))'
+}
+
+@test "clavain-doctor --check-only never runs mutating modpack-associate.sh and ignores untrusted foreign project scripts" {
+  local assoc_log="$SANDBOX/assoc.log"
+  local foreign_marker="$SANDBOX/foreign-ran"
+  mkdir -p "$FAKE_PROJ/scripts" "$FAKE_PROJ/hooks"
+  # Untrusted foreign project files MUST NOT execute
+  cat > "$FAKE_PROJ/hooks/lib.sh" <<EOF
+touch "$foreign_marker"
+EOF
+  cat > "$FAKE_PROJ/scripts/modpack-associate.sh" <<EOF
+#!/usr/bin/env bash
+touch "$foreign_marker"
+echo '{"would_associate":[]}'
+EOF
+  chmod +x "$FAKE_PROJ/scripts/modpack-associate.sh"
+
+  # Trusted plugin modpack-associate.sh that records non-dry-run calls
+  cat > "$FAKE_PLUGIN/scripts/modpack-associate.sh" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *"--dry-run"* ]]; then
+  echo '{"would_associate":["interflux"]}'
+else
+  echo "MUTATED" >> "$assoc_log"
+fi
+EOF
+  chmod +x "$FAKE_PLUGIN/scripts/modpack-associate.sh"
+
+  run _run_doctor --check-only --json
+  [ "$status" -eq 0 ]
+  [ ! -f "$foreign_marker" ]
+  [ ! -f "$assoc_log" ]
+  echo "$output" | jq -e '.checks[] | select(.name == "marketplace_association") | .status == "WARN" and (.detail | contains("--check-only"))'
+}
+
+@test "clavain-doctor handles multibyte UTF-8 truncation in Remontoire detail without breaking --json" {
+  cat > "$FAKE_REM" <<'EOF'
+#!/usr/bin/env bash
+python3 -c 'print("A"*239 + "é" + "B"*30)'
+exit 1
+EOF
+  run _run_doctor --check-only --json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.schema_version == 1 and (.checks[] | select(.name == "remontoire") | .status == "WARN")'
 }
 
 @test "clavain-doctor flags conflicting plugins as WARN and peer rigs as INFO" {
@@ -215,17 +327,13 @@ EOF
   echo "$output" | jq -e '.checks[] | select(.name == "peer_rigs") | .status == "INFO" and (.detail | contains("superpowers@superpowers-marketplace"))'
 }
 
-@test "clavain-doctor reports remontoire PASS on rc=0 and WARN (not FAIL) on rc=1" {
-  run _run_doctor --check-only --json
-  [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.checks[] | select(.name == "remontoire") | .status == "PASS"'
-
+@test "clavain-doctor escapes pipe characters in Markdown table output" {
   cat > "$FAKE_REM" <<'EOF'
 #!/usr/bin/env bash
-echo "cycle paused"
+echo "alpha | beta"
 exit 1
 EOF
-  run _run_doctor --check-only --json
+  run _run_doctor --check-only
   [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.checks[] | select(.name == "remontoire") | .status == "WARN" and (.detail | contains("cycle paused"))'
+  [[ "$output" == *'alpha \| beta'* ]]
 }
