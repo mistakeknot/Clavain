@@ -1,6 +1,7 @@
 # Clavain Doctor — Detailed Check Procedures
 
-Full shell check procedures extracted from `commands/clavain-doctor.md` to keep the slash command under 10 KB.
+Canonical executable implementation: `scripts/clavain-doctor.sh` (`--scope=...`, `--check-only`, `--json`).
+This document preserves the background check rationale and `agent-rig` sync markers extracted from `commands/clavain-doctor.md`.
 
 ## Checks
 
