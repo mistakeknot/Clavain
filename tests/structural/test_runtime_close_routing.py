@@ -10,6 +10,23 @@ def _read(project_root: Path, relative: str) -> str:
     return (project_root / relative).read_text(encoding="utf-8")
 
 
+def _land_mode_section(text: str, heading: str, next_heading: str) -> str:
+    start = text.index(heading)
+    end = text.index(next_heading, start)
+    return text[start:end]
+
+
+def _assert_push_before_close_in_mode(text: str, mode_heading: str, next_heading: str, label: str) -> None:
+    section = _land_mode_section(text, mode_heading, next_heading)
+    assert CANONICAL_CLOSE in section, (label, mode_heading, "missing canonical close")
+    assert "git push" in section, (label, mode_heading, "missing git push")
+    assert section.index("git push") < section.index(CANONICAL_CLOSE), (
+        label,
+        mode_heading,
+        "git push must precede canonical close",
+    )
+
+
 def test_managed_close_surfaces_route_through_canonical_wrapper(project_root):
     routed = [
         "scripts/bead-close-shipped.sh",
@@ -25,14 +42,42 @@ def test_managed_close_surfaces_route_through_canonical_wrapper(project_root):
     for relative in routed:
         assert CANONICAL_CLOSE in _read(project_root, relative), relative
 
+    for relative in ("skills/land/SKILL.md", "skills/land/SKILL-compact.md"):
+        text = _read(project_root, relative)
+        assert CANONICAL_CLOSE in _land_mode_section(
+            text, "## Mode A: `trunk-land`", "## Mode B: `quick-ship`"
+        ), (relative, "trunk-land")
+        assert CANONICAL_CLOSE in _land_mode_section(
+            text, "## Mode B: `quick-ship`", "## Mode C: `pr-full-stop`"
+        ), (relative, "quick-ship")
+
 
 def test_landing_and_ship_push_before_gated_close(project_root):
-    for relative in [
+    for relative in (
         "skills/land/SKILL.md",
         "skills/land/SKILL-compact.md",
-    ]:
+    ):
         text = _read(project_root, relative)
-        assert text.index("git push") < text.index(CANONICAL_CLOSE), relative
+        _assert_push_before_close_in_mode(
+            text, "## Mode A: `trunk-land`", "## Mode B: `quick-ship`", relative
+        )
+        _assert_push_before_close_in_mode(
+            text, "## Mode B: `quick-ship`", "## Mode C: `pr-full-stop`", relative
+        )
+
+
+def test_quick_ship_push_before_close_catches_removed_push(project_root):
+    """Rejection control: removing quick-ship's push must fail even though trunk-land pushes earlier."""
+    import pytest
+
+    text = _read(project_root, "skills/land/SKILL.md")
+    mode_b = _land_mode_section(text, "## Mode B: `quick-ship`", "## Mode C: `pr-full-stop`")
+    mutated = text.replace(mode_b, mode_b.replace("git push", "git status"), 1)
+    assert mutated != text
+    with pytest.raises(AssertionError):
+        _assert_push_before_close_in_mode(
+            mutated, "## Mode B: `quick-ship`", "## Mode C: `pr-full-stop`", "mutated"
+        )
 
 
 def test_no_unmanaged_raw_close_in_active_surfaces(project_root):

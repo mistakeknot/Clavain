@@ -10,7 +10,7 @@ plan, builds and tests the feature, and gathers review findings for you to inspe
 
 ## What you get
 
-Clavain includes 21 skills, 4 agents, and 64 commands.
+Clavain includes 21 skills, 4 agents, and 63 commands.
 
 - A guided path from feature idea to tested, reviewed code.
 - Standalone commands for planning, debugging, review, and finishing a change.
@@ -116,9 +116,9 @@ hooks, customization, and routing. Advanced permission handoffs are covered in
 
 [Specialist agents](docs/component-reference.md#all-agents-4).
 
-### Commands (64)
+### Commands (63)
 
-[Command inventory](docs/component-reference.md#all-commands-64).
+[Command inventory](docs/component-reference.md#all-commands-63).
 
 ## Other install options
 

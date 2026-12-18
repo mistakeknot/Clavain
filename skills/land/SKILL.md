@@ -132,9 +132,15 @@ git push                      # only for "Commit and push"
 
 **Review first:** Show `git diff --stat && git diff`, return to Step 4.
 
-### Step 5.5: Post-Push Canary (rsj.1.2)
+### Step 5.5: Post-Push Canary & Landed Artifact (rsj.1.2)
 
-After a push that puts the commit on the base branch succeeds, and inside a sprint (`CLAVAIN_BEAD_ID` set), run a lightweight canary check on the merged state:
+After a push that puts the commit on the base branch succeeds, register the landed artifact (skip it for a PR, kept branch, local commit, or discard):
+
+```bash
+clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "landed" "$(git rev-parse HEAD)" 2>/dev/null || true
+```
+
+Inside a sprint (`CLAVAIN_BEAD_ID` set), also run a lightweight canary check on the merged state:
 
 ```bash
 if [[ -n "${CLAVAIN_BEAD_ID:-}" ]] && [[ "${CLAVAIN_SKIP_CANARY:-}" != "true" ]]; then
@@ -252,7 +258,7 @@ Use when verification is already done and you need to commit, push, close beads,
    Push the work branch and open the PR **ready for review, not draft** (`gh pr create`, no `--draft`). Use `/describe-pr` for the body. Then `sonnerie register owner/repo#N`. The PR exists before review because the review receipt is keyed to the PR number and head SHA.
 
 3. **Cross-lab review loop:**
-   Run the packaged reviewer against the exact head and base (for T3-owned work under ratified `policy-v1.4`, native T3 cross-lab `delegate_task` may execute the same independent review contract while preserving exact head/base pinning, receipts, and BLOCK tracking):
+   Run the packaged reviewer against the exact head and base:
 
    ```bash
    dispatch.sh --role cross-lab-review -s read-only --producer-identity <model that authored the change, from its receipt> \
@@ -281,7 +287,7 @@ Use when verification is already done and you need to commit, push, close beads,
 ## Red Flags (All Modes)
 
 - Never push without verified tests (except `quick-ship` where verification was already confirmed at current HEAD)
-- Never close a bead before its implementation commit is pushed to the base branch
+- Never close a bead before its implementation commit is pushed (and in `trunk-land` / `pr-full-stop`, pushed to the base branch; a PR or feature-branch push does not qualify)
 - Never `git add .` — stage specific files
 - Never push without the user choosing a push option (`trunk-land`) or explicit ship/full-stop authorization
 - Never skip the evidence checklist (`trunk-land` / `pr-full-stop`)

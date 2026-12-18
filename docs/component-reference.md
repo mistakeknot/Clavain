@@ -39,7 +39,7 @@ Agents are specialized execution units dispatched by skills and commands. They r
 
 **Workflow:** Codex delegation, PR comment resolution, and targeted UI polish.
 
-### Commands (64)
+### Commands (63)
 
 Slash commands are the user-facing entry points. Most of them load a skill underneath.
 
@@ -81,7 +81,7 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/clodex-toggle` | Toggle Codex-first execution mode |
 | `/model-routing` | Toggle subagent model tier (economy vs quality) |
 | `/codex-bootstrap` | Refresh Codex discovery links and run health checks |
-| `/land` | Run landing checklist for trunk-based handoff |
+| `/land` | Unified `land` skill (`trunk-land`, `quick-ship`, `pr-full-stop`) |
 | `/triage` | Categorize and prioritize findings |
 | `/resolve` | Resolve findings from any source (auto-detects TODOs, PR comments, or todo files) |
 | `/remontoire` | Operate Remontoire on its scheduler host: status, shadow, proposal, decisions, resume, receipts |
@@ -262,7 +262,7 @@ The following tables enumerate the source tree for this revision.
 | [pr-comment-resolver](../agents/workflow/pr-comment-resolver.md) | Addresses PR review comments by implementing requested changes and reporting resolutions. Use when code review feedback needs to be resolved with code changes. |
 | [ui-polish](../agents/workflow/ui-polish.md) | Iterates on UI refinements — tooltips, labels, layouts, mobile fixes, spacing, chart styling. Takes a screenshot or URL + natural language instruction and makes targeted frontend edits. Use when the user provides visual feedback about a web or TUI interface. |
 
-### All commands (64)
+### All commands (63)
 
 | Component | Description |
 |---|---|
@@ -295,7 +295,6 @@ The following tables enumerate the source tree for this revision.
 | [handoff](../commands/handoff.md) | Generate a concise session handoff summary as a dated markdown file, grounded in intercore run state |
 | [heal-skill](../commands/heal-skill.md) | Fix incorrect SKILL.md files when a skill has wrong instructions or outdated API references |
 | [interserve](../commands/interserve.md) | Run Codex-first execution flow for larger scope work |
-| [land](../commands/land.md) | Run the landing workflow for trunk-based handoff |
 | [migration-safety](../commands/migration-safety.md) | Slash-command entry that fans out three parallel agents for a full pre-deploy safety assessment of a DB migration or data change. For a single-reviewer validation of migration code against production data, use the data-migration-expert skill instead. |
 | [model-routing](../commands/model-routing.md) | Toggle subagent model routing between economy (smart defaults) and quality (all opus) mode |
 | [next-goal](../commands/next-goal.md) | Generate a Next-goal block (2-4 leverage-ranked candidates + recommendation + ready-to-paste /goal text) — invoke manually after a /goal completes or whenever you want a fresh set of candidates |

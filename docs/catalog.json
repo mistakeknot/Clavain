@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-18T16:28:34Z",
+  "generated": "2026-12-18T18:05:01Z",
   "counts": {
     "skills": 21,
     "agents": 4,
-    "commands": 64,
+    "commands": 63,
     "hooks": 22,
     "mcp_servers": 0,
     "review": 1,
@@ -233,10 +233,6 @@
     {
       "name": "interserve",
       "description": "Run Codex-first execution flow for larger scope work"
-    },
-    {
-      "name": "land",
-      "description": "Run the unified land workflow (trunk-land, quick-ship, or pr-full-stop)"
     },
     {
       "name": "migration-safety",
