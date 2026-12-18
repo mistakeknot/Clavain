@@ -40,9 +40,7 @@ func testLivePreparationKernelPhases(t *testing.T, mode string) {
 	os.WriteFile(filepath.Join(s.Project, ".gitignore"), []byte(".clavain/\n"), 0600)
 	reviewRun(s.Project, "git", "add", ".gitignore")
 	reviewRun(s.Project, "git", "commit", "-m", "ignore fixture kernel")
-	if _, err := reviewRun(parent, "ic", "init"); err != nil {
-		t.Fatal(err)
-	}
+	wantDB := initLiveKernelDB(t, parent)
 	fake := t.TempDir()
 	os.Mkdir(filepath.Join(fake, "scripts"), 0700)
 	script := filepath.Join(fake, "scripts", "dispatch.sh")
@@ -95,8 +93,8 @@ out.with_suffix(out.suffix+'.verdict').write_text('--- VERDICT ---\nSTATUS: pass
 	if r.Status != "reviewed" || len(r.Attempts) != 1 || prepareUsage(r) != wantUsage || r.BundleDigest == "" {
 		t.Fatalf("bad preparation receipt: %+v", r)
 	}
-	if r.KernelDB == "" {
-		t.Fatal("missing pinned kernel")
+	if r.KernelDB != wantDB {
+		t.Fatalf("pinned kernel %q, want %q", r.KernelDB, wantDB)
 	}
 	// A new nearer database must not capture resumed accounting.
 	if _, err := reviewRun(s.Project, "ic", "--db="+filepath.Join(s.Project, ".clavain", "intercore.db"), "init"); err != nil {
