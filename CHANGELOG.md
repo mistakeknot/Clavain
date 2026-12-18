@@ -15,6 +15,14 @@
   routing examples. Older roster identities remain available for attribution.
 - Live effort-floor resolution requires the GPT-6.2 effort ladder from Intercore
   PR #72; installations without that support may reject floored seats.
+- Add the `design-author` role (bead mk-cm1up.2.1): tier `design-author-astra`
+  resolves GPT-6.3 Astra at xhigh directly, with no fallback and no
+  substitution, and requires Codex 0.177.1 or newer. `gpt-6.3-astra` joins
+  `reasoning.frontier_models` and the roster registry (slug marked UNVERIFIED
+  until a snapshot lists it) and is in no other role's chain, so every other
+  role resolves as before. Floored reasoning contexts need the GPT-6.3 effort
+  ladder from Intercore PR #79; an older intercore refuses the seat rather than
+  substituting.
 
 ## 0.6.343
 

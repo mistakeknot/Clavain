@@ -2,16 +2,16 @@
 
 What the characterization suite pins, and what it does not. A row marked
 "not covered" is deliberate; the reason is given, nothing is skipped silently.
-Counts are the tests collected per module (230 in all; 229 run on current main, one applies to the older script only).
+Counts are the tests collected per module (257 in all; 256 run on current main, one applies to the older script only).
 
 ## Covered
 
 | Behavior | Where | How it is pinned |
 |----------|-------|------------------|
-| Resolved backend, model, effort, tier, fallbacks, exclusions and floors for each of the 17 dispatch roles, for each reason set (none, each of the five reasons, all five) and each producer identity (none, Opus 5.5, Fable 5.2, OpenAI) | `test_role_resolution.py` (8) | Golden table `role_resolution.json`, keyed by policy sha256; both baseline and main tables recorded |
+| Resolved backend, model, effort, tier, fallbacks, exclusions and floors for each of the 18 dispatch roles, for each reason set (none, each of the five reasons, all five) and each producer identity (none, Opus 5.5, Fable 5.2, GPT-6.2 Sol, GPT-6.3 Astra) | `test_role_resolution.py` (8) | Golden table `role_resolution.json`, keyed by policy sha256; both baseline and main tables recorded |
 | Refusals from `ic route dispatch`: review roles without a producer identity, unknown role, unknown classification reason, the reserved `release-authority` role, missing policy file | `test_role_resolution.py`, `test_dispatch_args.py` (real-`ic` tests) | Exit code and message asserted |
 | The role list itself | `test_role_resolution.py` | Pinned list; adding or removing a role fails |
-| `roster-slugs.yaml` and `roster-families.yaml` as shipped: slug count, families, labs | `test_roster_config.py` (80) | Golden `roster_config.json` |
+| `roster-slugs.yaml` and `roster-families.yaml` as shipped: slug count, families, labs | `test_roster_config.py` (82) | Golden `roster_config.json` |
 | Slug-to-family lookup, unmapped model, unknown slug (reported as a gap, not guessed), family identity mismatch, duplicate or provider-prefixed rows, waiver status rules, `ref` rows, `-latest` aliases | `test_roster_config.py` | Synthetic configs through `generate.py` functions |
 | Shape validation errors and snapshot freshness | `test_roster_config.py` | Synthetic configs, exact problem text |
 | `generate.py` command line: missing flags, missing routing file (exit 2), self-test | `test_roster_config.py` | Subprocess exit code and output |
@@ -22,7 +22,7 @@ Counts are the tests collected per module (230 in all; 229 run on current main, 
 | A malformed policy still renders (it is only hashed) | `test_contract_generator.py` | Pinned as current behavior |
 | Write, check and dry-run modes; marker handling (duplicates, legacy markers, symlinks, missing directory) | `test_contract_generator.py` | File effects and diff output |
 | `check-instruction-contract.sh`: current, missing file, no receipt, version drift, policy drift, content drift, usage errors, renderer error | `test_contract_generator.py` | Exit codes 0/1/2 and drift codes |
-| `dispatch.sh --role` argument handling: role validation, optional decision-context file, inline JSON refused, unreadable context, missing `ic`, bead-id charset, incompatible flags, help | `test_dispatch_args.py` (54) | Fake `ic`, `codex`, `claude` on PATH; exit code and message |
+| `dispatch.sh --role` argument handling: role validation, optional decision-context file, inline JSON refused, unreadable context, missing `ic`, bead-id charset, incompatible flags, help | `test_dispatch_args.py` (60) | Fake `ic`, `codex`, `claude` on PATH; exit code and message |
 | What `dispatch.sh` hands to `ic` and to the seat: policy argument, role, context file, resolved model and effort, claude and codex command lines | `test_dispatch_args.py` | Fake CLIs record their arguments |
 | Dispatch receipt: fields, producer and bead, one line per dispatch, failed model exit recorded with that code, started and terminal routing decisions | `test_dispatch_args.py` | JSONL read back; the expected shape (with or without `observed_*`/`usage_*`) is chosen from git history, not from the receipt |
 | `--review-scratch` and `--repo` on a non-review role | `test_dispatch_args.py` | Refused (main) or warned and run (baseline), chosen from git history, not from the script text |
@@ -32,6 +32,7 @@ Counts are the tests collected per module (230 in all; 229 run on current main, 
 | `ic` answers for the policy that was passed | `test_role_resolution.py`, `test_policy_binding.py` (4) | Returned `policy_hash` equals the sha256 of the policy bytes before any row is compared |
 | The strict gate | `test_gate.py` (3) | Child pytest with a PATH missing `yq` or `jq`: errors under `--orchcompat-require-ic`, announced in the header otherwise |
 | `dispatch.sh --dry-run` output for every role and reason set | `test_dispatch_args.py` | Golden `dispatch_dry_run.json`, both policies |
+| The `design-author` seat (bead mk-cm1up.2.1): GPT-6.3 Astra at xhigh with no fallback, held by no other role's chain; each reason set either resolves exactly that seat or refuses; refusal when the model is unavailable, when Codex is older than 0.177.1, and for seat overrides, `--neon-code-slice` and `--via bb` | `test_design_author.py` (19) | Policy shape read from `routing.yaml`; real `ic` and `dispatch.sh --dry-run` with fake CLIs; passes with an `ic` with or without the GPT-6.3 effort ladder |
 
 ## Not covered
 

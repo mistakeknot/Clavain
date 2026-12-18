@@ -124,7 +124,9 @@ reasoning:
   # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
   # every other seat stays as it was. Fable-authored work is reviewed by another
   # lab through cross_lab_first (see the note above `cross_lab_first`).
-  frontier_models: [gpt-6.2-astra, claude-opus-5-5, claude-fable-5-2]
+  # gpt-6.3-astra (GPT-6.3 Astra) is listed for the design-author seat only
+  # (bead mk-cm1up.2.1); likewise no other role's chain names it.
+  frontier_models: [gpt-6.2-astra, claude-opus-5-5, claude-fable-5-2, gpt-6.3-astra]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
   strikes: 2
@@ -248,6 +250,9 @@ dispatch:
     # end by one session) is authored by the latest frontier model, currently
     # Fable 5.2. Author seat only; it grants no review, validation or planning.
     one-shot-author: one-shot-fable
+    # bead mk-cm1up.2.1: the design author is GPT-6.3 Astra at xhigh, direct,
+    # with no fallback. Author seat only.
+    design-author: design-author-astra
     main-integrator: main-astra
     scout: scout-sol
     # Execution roles default to GPT-6.1 Sol at high effort, with Sonnet 5.5 at
@@ -321,6 +326,15 @@ dispatch:
   # floor).
   effort_floor_exemptions:
     cross-lab-review: [difficult-verification]
+
+  # Per-role effort minimums (bead mk-cm1up.2.1). The resolver refuses an
+  # effort_override below a role's minimum and excludes any candidate whose
+  # final effort falls below it; the stricter of the requested and elevated
+  # role minimums applies. Requires an ic with role_effort_minimums support;
+  # an older ic ignores the key, so scripts/dispatch.sh reads it from the
+  # same policy file and enforces it independently on the governed path.
+  role_effort_minimums:
+    design-author: xhigh
 
   # Astra and Sol seats use GPT-6.2, keeping efforts and fallback order.
   # Cross-lab independence, frontier floors and authority boundaries are unchanged.
@@ -457,6 +471,23 @@ dispatch:
       service_tier: standard
       minimum_codex_version: 0.153.1
       description: One-shot author fallback when the Claude lane is out of usage
+    # bead mk-cm1up.2.1: the governed design author is GPT-6.3 Astra at xhigh,
+    # direct, with no fallback and no substitution. If this model or effort is
+    # unavailable the role refuses (empty chain) instead of picking another
+    # seat. Author seat only: it grants no review, validation or planning, and
+    # no other role's chain names this tier or model. Floored contexts need an
+    # ic with the GPT-6.3 effort ladder; an older ic refuses (fail closed).
+    # 0.177.1 is the codex version the bead records as meeting the model's
+    # minimum.
+    design-author-astra:
+      role: design-author
+      backend: codex
+      model: gpt-6.3-astra
+      reasoning_effort: xhigh
+      service_tier: standard
+      minimum_codex_version: 0.177.1
+      fallbacks: []
+      description: Design author, GPT-6.3 Astra at xhigh, no fallback (bead mk-cm1up.2.1)
     pilot-opus:
       role: main-integrator
       backend: main
