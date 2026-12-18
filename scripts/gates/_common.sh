@@ -126,15 +126,24 @@ gate_bd_state() {
 # Populates CLAVAIN_VETTED_AT / CLAVAIN_VETTED_SHA / CLAVAIN_TESTS_PASSED /
 # CLAVAIN_SPRINT_OR_WORK from bd state if not already set in the env. Called
 # by wrappers that accept a bead context.
+# Fail-closed validation: require a canonical positive decimal Unix timestamp
+# (no leading zero octal ambiguity, bounded digit length) and a 7-64 hex
+# vetted_sha; clear both if either is missing or malformed so a cleared or
+# ambiguous vetting stamp never silently satisfies downstream authz gates.
 gate_populate_vetting() {
   local bead="$1"
   if [[ -z "${CLAVAIN_VETTED_AT:-}" ]]; then
     local v; v="$(gate_bd_state "$bead" vetted_at)"
-    [[ -n "$v" ]] && CLAVAIN_VETTED_AT="$v"
+    CLAVAIN_VETTED_AT="$v"
   fi
   if [[ -z "${CLAVAIN_VETTED_SHA:-}" ]]; then
     local v; v="$(gate_bd_state "$bead" vetted_sha)"
-    [[ -n "$v" ]] && CLAVAIN_VETTED_SHA="$v"
+    CLAVAIN_VETTED_SHA="$v"
+  fi
+  if ! [[ "${CLAVAIN_VETTED_AT:-}" =~ ^[1-9][0-9]{0,18}$ ]] \
+     || ! [[ "${CLAVAIN_VETTED_SHA:-}" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
+    CLAVAIN_VETTED_AT=""
+    CLAVAIN_VETTED_SHA=""
   fi
   if [[ -z "${CLAVAIN_TESTS_PASSED:-}" ]]; then
     local v; v="$(gate_bd_state "$bead" tests_passed)"

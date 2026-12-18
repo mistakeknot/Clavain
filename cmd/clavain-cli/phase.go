@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -327,18 +329,60 @@ func cmdSprintShouldPause(args []string) error {
 	return fmt.Errorf("continue")
 }
 
+// gateExitError carries an explicit tri-state exit code (1=blocked, 3=unverifiable)
+// for strict gate enforcement.
+type gateExitError struct {
+	code int
+	msg  string
+}
+
+func (e gateExitError) Error() string { return e.msg }
+func (e gateExitError) ExitCode() int { return e.code }
+
+func strictGateFail(code int, format string, args ...any) error {
+	msg := fmt.Sprintf(format, args...)
+	fmt.Fprintln(os.Stderr, msg)
+	return gateExitError{code: code, msg: msg}
+}
+
 // cmdEnforceGate enforces gate prerequisites for a phase transition.
-// Respects CLAVAIN_SKIP_GATE env var. Fail-open: if ic unavailable, gates pass.
-// Usage: enforce-gate <bead_id> <target_phase> [artifact_path]
+// Usage: enforce-gate [--strict] <bead_id> <target_phase> [artifact_path]
+// In --strict mode (used before recording authz vetting evidence), skip env vars,
+// missing specs/contracts, unresolved runs, unavailable ic, artifact-listing errors,
+// and operational ic failures fail closed with exit code 3 (UNVERIFIABLE), while
+// evaluated gate/contract failures fail closed with exit code 1 (BLOCKED).
 func cmdEnforceGate(args []string) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: enforce-gate <bead_id> <target_phase> [artifact_path]")
+	strict := false
+	pos := make([]string, 0, len(args))
+	endOfFlags := false
+	for _, a := range args {
+		if !endOfFlags && a == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !endOfFlags && a == "--strict" {
+			strict = true
+			continue
+		}
+		if !endOfFlags && len(a) > 1 && a[0] == '-' {
+			return strictGateFail(3, "enforce-gate: unknown flag %q (usage: enforce-gate [--strict] <bead_id> <target_phase> [artifact_path])", a)
+		}
+		pos = append(pos, a)
 	}
-	beadID := args[0]
-	targetPhase := args[1]
+	if len(pos) < 2 || len(pos) > 3 {
+		if strict {
+			return strictGateFail(3, "enforce-gate: invalid arguments (usage: enforce-gate [--strict] <bead_id> <target_phase> [artifact_path])")
+		}
+		return fmt.Errorf("usage: enforce-gate [--strict] <bead_id> <target_phase> [artifact_path]")
+	}
+	beadID := pos[0]
+	targetPhase := pos[1]
 
 	// Check CLAVAIN_SKIP_GATE env var
 	if os.Getenv("CLAVAIN_SKIP_GATE") != "" {
+		if strict {
+			return strictGateFail(3, "enforce-gate: UNVERIFIABLE — CLAVAIN_SKIP_GATE is forbidden in --strict mode for %s", targetPhase)
+		}
 		fmt.Fprintf(os.Stderr, "enforce-gate: skipping gate for %s (CLAVAIN_SKIP_GATE set)\n", targetPhase)
 		// Audit event: gate was skipped — important for calibration signal quality
 		runID, resolveErr := resolveRunID(beadID)
@@ -356,21 +400,34 @@ func cmdEnforceGate(args []string) error {
 		var gateMode string
 		if specErr == nil {
 			gateMode = getGateModeForPhase(spec, targetPhase)
+		} else if strict {
+			return strictGateFail(3, "enforce-gate: UNVERIFIABLE — agency spec unavailable in --strict mode: %v", specErr)
 		} else {
 			gateMode = "shadow"
 		}
 
-		handoffResults := checkHandoffContracts(beadID, targetPhase)
+		var handoffResults []HandoffResult
+		if strict {
+			var handoffErr error
+			handoffResults, handoffErr = checkHandoffContractsStrict(beadID, targetPhase)
+			if handoffErr != nil {
+				return strictGateFail(3, "enforce-gate: UNVERIFIABLE — handoff evaluation failed in --strict mode: %v", handoffErr)
+			}
+		} else {
+			handoffResults = checkHandoffContracts(beadID, targetPhase)
+		}
 		for _, r := range handoffResults {
 			if r.Result == "fail" {
-				if gateMode == "enforce" {
-					return fmt.Errorf("handoff contract failed for %s: %s", r.ArtifactType, summarizeFailures(r))
+				if gateMode == "enforce" || strict {
+					return strictGateFail(1, "enforce-gate: BLOCKED — handoff contract failed for %s: %s", r.ArtifactType, summarizeFailures(r))
 				}
 				// Shadow mode: warn on stderr, continue
 				fmt.Fprintf(os.Stderr, "enforce-gate: handoff WARN: %s validation failed (%s) [shadow mode]\n",
 					r.ArtifactType, summarizeFailures(r))
 			}
 		}
+	} else if strict {
+		return strictGateFail(3, "enforce-gate: UNVERIFIABLE — CLAVAIN_SKIP_HANDOFF is forbidden in --strict mode for %s", targetPhase)
 	}
 
 	// Satisfaction gate check for shipping phase
@@ -379,11 +436,17 @@ func cmdEnforceGate(args []string) error {
 		var gateMode string
 		if specErr == nil {
 			gateMode = getGateModeForPhase(spec, targetPhase)
+		} else if strict {
+			return strictGateFail(3, "enforce-gate: UNVERIFIABLE — agency spec unavailable for shipping gate: %v", specErr)
 		} else {
 			gateMode = "shadow"
 		}
 
-		if err := satisfactionGateCheck(beadID); err != nil {
+		if strict {
+			if err := satisfactionGateCheckStrict(beadID); err != nil {
+				return err
+			}
+		} else if err := satisfactionGateCheck(beadID); err != nil {
 			if gateMode == "enforce" {
 				return fmt.Errorf("enforce-gate: %w", err)
 			}
@@ -391,15 +454,21 @@ func cmdEnforceGate(args []string) error {
 		}
 	}
 
-	// Resolve run ID — fail-open if no run
+	// Resolve run ID — fail closed with exit 3 in --strict mode
 	runID, err := resolveRunID(beadID)
 	if err != nil {
+		if strict {
+			return strictGateFail(3, "enforce-gate: UNVERIFIABLE — no ic run for bead %q: %v", beadID, err)
+		}
 		fmt.Fprintf(os.Stderr, "enforce-gate: skipped — no ic run for bead %q\n", beadID)
 		return nil
 	}
 
-	// Run ic gate check — fail-open if ic unavailable
+	// Run ic gate check — fail closed with exit 3 in --strict mode if ic unavailable
 	if !icAvailable() {
+		if strict {
+			return strictGateFail(3, "enforce-gate: UNVERIFIABLE — ic binary unavailable in --strict mode")
+		}
 		return nil
 	}
 
@@ -412,6 +481,13 @@ func cmdEnforceGate(args []string) error {
 
 	_, gateErr := runIC(gateArgs...)
 	if gateErr != nil {
+		if strict {
+			var exitErr *exec.ExitError
+			if errors.As(gateErr, &exitErr) && exitErr.ExitCode() == 1 {
+				return strictGateFail(1, "enforce-gate: BLOCKED — ic gate check failed for %s", targetPhase)
+			}
+			return strictGateFail(3, "enforce-gate: UNVERIFIABLE — ic gate check operational error for %s: %v", targetPhase, gateErr)
+		}
 		return fmt.Errorf("gate blocked for %s", targetPhase)
 	}
 

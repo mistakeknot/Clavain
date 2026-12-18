@@ -641,22 +641,38 @@ func cmdValidateLinkage(args []string) error {
 // ─── Gate Integration ────────────────────────────────────────────
 
 // checkHandoffContracts validates artifacts for the current phase against contracts.
-// Returns nil if no contracts loaded or no artifacts to check.
+// Returns nil if no contracts loaded or no artifacts to check (legacy non-strict mode).
 func checkHandoffContracts(beadID, targetPhase string) []HandoffResult {
+	results, err := checkHandoffContractsMode(beadID, targetPhase, false)
+	if err != nil {
+		return nil
+	}
+	return results
+}
+
+// checkHandoffContractsStrict validates artifacts and surfaces contract-load,
+// run-resolution, artifact-listing, and artifact-read errors separately from
+// evaluated contract failures (so strict callers map unavailable inputs to exit 3
+// and evaluated content failures to exit 1).
+func checkHandoffContractsStrict(beadID, targetPhase string) ([]HandoffResult, error) {
+	return checkHandoffContractsMode(beadID, targetPhase, true)
+}
+
+func checkHandoffContractsMode(beadID, targetPhase string, strict bool) ([]HandoffResult, error) {
 	contracts, err := loadHandoffContracts()
 	if err != nil {
-		return nil // No contracts = nothing to check
+		return nil, fmt.Errorf("load handoff contracts: %w", err)
 	}
 
 	// Get artifacts from ic
 	runID, err := resolveRunID(beadID)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("resolve run for handoff check: %w", err)
 	}
 
 	var artifacts []Artifact
 	if err := runICJSON(&artifacts, "run", "artifact", "list", runID); err != nil {
-		return nil
+		return nil, fmt.Errorf("list run artifacts for %s: %w", runID, err)
 	}
 
 	var results []HandoffResult
@@ -668,6 +684,9 @@ func checkHandoffContracts(beadID, targetPhase string) []HandoffResult {
 
 		content, err := os.ReadFile(art.Path)
 		if err != nil {
+			if strict {
+				return nil, fmt.Errorf("read artifact %s (%s): %w", art.Type, art.Path, err)
+			}
 			results = append(results, HandoffResult{
 				ArtifactType: art.Type,
 				ArtifactPath: art.Path,
@@ -685,7 +704,7 @@ func checkHandoffContracts(beadID, targetPhase string) []HandoffResult {
 		result.ArtifactType = art.Type
 		results = append(results, result)
 	}
-	return results
+	return results, nil
 }
 
 // getGateMode reads the gate_mode from agency-spec defaults.
