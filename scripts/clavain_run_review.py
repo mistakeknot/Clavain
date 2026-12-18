@@ -391,9 +391,10 @@ class Interrupt:
     process = None
 
     def kill(self):
-        if self.process is not None:
+        proc = self.process
+        if proc is not None and proc.returncode is None:
             try:
-                os.killpg(self.process.pid, signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -406,13 +407,58 @@ class NotStarted(Exception):
     """Positive evidence that the reviewer could not have submitted work."""
 
 
+class SupervisionUnavailable(RuntimeError):
+    """Safe process-group supervision (os.waitid + os.WNOWAIT + SIGCHLD=SIG_DFL) is unavailable."""
+
+
+class SupervisionLost(RuntimeError):
+    """Safe process-group supervision was lost after child spawn (e.g. unexpected ECHILD)."""
+
+
+def _require_safe_supervision():
+    if not (callable(getattr(os, "waitid", None))
+            and all(isinstance(getattr(os, name, None), int)
+                    and not isinstance(getattr(os, name, None), bool)
+                    for name in ("P_PID", "WEXITED", "WNOHANG", "WNOWAIT"))):
+        raise SupervisionUnavailable("safe_process_group_supervision_unavailable")
+    if hasattr(signal, "SIGCHLD") and signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise SupervisionUnavailable("unsafe_sigchld_disposition")
+
+
+def _assert_live_supervision(proc, interrupt=None):
+    """Verify supervision remains intact after spawn; disarm killpg immediately if lost."""
+    try:
+        _require_safe_supervision()
+    except SupervisionUnavailable as exc:
+        if interrupt is not None and interrupt.process is proc:
+            interrupt.process = None
+        raise SupervisionLost(str(exc)) from exc
+
+
+def _leader_exited(proc, interrupt=None):
+    """Check whether the session leader exited without reaping its PID/PGID."""
+    if proc.returncode is not None:
+        if interrupt is not None and interrupt.process is proc:
+            interrupt.process = None
+        return True
+    _assert_live_supervision(proc, interrupt)
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError as exc:
+        if interrupt is not None and interrupt.process is proc:
+            interrupt.process = None
+        raise SupervisionLost("child_reaped_unexpectedly") from exc
+
+
 def capture(cmd, env, cwd, stdin, timeout, interrupt):
     """Bound each pipe during execution, including when descendants inherit it."""
     if interrupt.stopped:
         raise NotStarted("interrupted")
+    _require_safe_supervision()
     deadline = time.monotonic() + timeout
     stdout, stderr = bytearray(), bytearray()
     failure = None
+    supervision_lost = False
     with selectors.DefaultSelector() as selector:
         try:
             proc = subprocess.Popen(cmd, shell=False, cwd=cwd, env=env, start_new_session=True,
@@ -420,20 +466,24 @@ def capture(cmd, env, cwd, stdin, timeout, interrupt):
         except OSError as exc:
             raise NotStarted("launcher_unavailable") from exc
         interrupt.process = proc
+        if interrupt.stopped:
+            interrupt.kill()
         try:
             selector.register(proc.stdout, selectors.EVENT_READ, stdout)
             selector.register(proc.stderr, selectors.EVENT_READ, stderr)
-            while selector.get_map() or proc.poll() is None:
+            while selector.get_map() or not _leader_exited(proc, interrupt):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     failure = "timeout"
                     break
-                if interrupt.stopped or proc.poll() is not None:
-                    # Close inherited pipe writers before waiting for EOF.
+                if interrupt.stopped or _leader_exited(proc, interrupt):
+                    # Close inherited pipe writers while leader PID/PGID stays unreaped.
                     interrupt.kill()
                 if not selector.get_map():
-                    proc.wait(timeout=remaining)
-                    break
+                    if _leader_exited(proc, interrupt):
+                        break
+                    time.sleep(min(.01, remaining))
+                    continue
                 for key, _ in selector.select(min(.1, remaining)):
                     buf = key.data
                     chunk = os.read(key.fd, min(65536, LIMIT + 1 - len(buf)))
@@ -445,15 +495,38 @@ def capture(cmd, env, cwd, stdin, timeout, interrupt):
                         break
                 if failure:
                     break
+        except SupervisionLost:
+            supervision_lost = True
+            failure = "supervision_lost"
         except subprocess.TimeoutExpired:
             failure = "timeout"
         finally:
-            interrupt.kill()
-            proc.wait()
+            if not supervision_lost:
+                try:
+                    _assert_live_supervision(proc, interrupt)
+                except SupervisionLost:
+                    supervision_lost = True
+                    failure = "supervision_lost"
+            if not supervision_lost:
+                interrupt.kill()
+            # Disarm signal-driven killpg BEFORE reaping so PID reuse cannot target another group.
             interrupt.process = None
+            if not supervision_lost:
+                if proc.returncode is None:
+                    try:
+                        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+                    except ChildProcessError:
+                        supervision_lost = True
+                        failure = "supervision_lost"
+                        proc.poll()
+                if not supervision_lost:
+                    proc.wait()
+            else:
+                proc.poll()
             proc.stdout.close()
             proc.stderr.close()
-    return proc.returncode, bytes(stdout), bytes(stderr), failure
+    code = None if supervision_lost else proc.returncode
+    return code, bytes(stdout), bytes(stderr), failure
 
 
 def review(a, spec, scratch, prompt, interrupt, family, model):
@@ -492,7 +565,8 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
         envelope = events[0]
         if envelope.get("is_error") or envelope.get("subtype", "success") != "success":
             failure = "executor_failed"
-        raw = envelope["result"].encode("utf-8")
+        result_text = envelope.get("result")
+        raw = result_text.encode("utf-8") if isinstance(result_text, str) else b""
 
     obj = object_or_empty(raw) if len(raw) <= LIMIT else {}
     if obj.get("verdict") == "SAFETY_REFUSAL" or refusal_event(obj):
@@ -512,10 +586,14 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
             raise NotStarted("prelaunch_hold")
 
     digest = sha256(raw).hexdigest()
+    if failure == "supervision_lost":
+        return "UNKNOWN", "supervision_lost", digest, (None, None)
     if interrupt.stopped or failure or code:
         reason = "interrupted" if interrupt.stopped else failure or "executor_failed"
         return "UNKNOWN", reason, digest, (None, None)
     verdict = parse_answer(obj, trailer)
+    if interrupt.stopped:
+        return "UNKNOWN", "interrupted", digest, (None, None)
     try:
         observed = identity([*events, diagnostic, obj], family, model, a.strict_identity)
         attested = bool(observed[1])
@@ -524,7 +602,11 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
                            for data in (obj, obj.get("metadata", {})))
         gate.require(not a.strict_identity or attested, "missing_reviewer_identity")
     except gate.Denied as exc:
+        if interrupt.stopped:
+            return "UNKNOWN", "interrupted", digest, (None, None)
         return "UNKNOWN", str(exc), digest, (None, None)
+    if interrupt.stopped:
+        return "UNKNOWN", "interrupted", digest, (None, None)
     notes = "structured_observed_identity" if attested else "pinned_adapter_identity"
     return verdict, notes, digest, observed
 
@@ -571,6 +653,7 @@ def one_turn(a, check, policy, tier, plan, quota, data, interrupt):
             if merge_status(a, check, commit, policy, tier):
                 return
             gate.require(not interrupt.stopped, "interrupted")
+            _require_safe_supervision()
             issued = gate.admit(admit, commit, policy, tier)
             # Keep the repository/tree/head locks through consumption. No
             # executor starts with an unspent or concurrently replaceable ID.
@@ -582,6 +665,9 @@ def one_turn(a, check, policy, tier, plan, quota, data, interrupt):
         try:
             verdict, notes, response, observed = review(
                 a, spec, scratch, prompt, interrupt, family, model)
+        except SupervisionUnavailable:
+            expire_unstarted(admit, issued)
+            raise
         except NotStarted as exc:
             expire_unstarted(admit, issued)
             raise gate.Denied(str(exc)) from exc
@@ -589,8 +675,8 @@ def one_turn(a, check, policy, tier, plan, quota, data, interrupt):
             verdict, notes, response = "UNKNOWN", "invalid_or_missing_response", None
         plan.update(admitted=True, admission_id=admit.admission_id,
                     observed_family=observed[0], observed_model=observed[1])
-        if interrupt.stopped and verdict != "SAFETY_REFUSAL":
-            verdict, notes = "UNKNOWN", "interrupted"
+        if interrupt.stopped and verdict == "UNKNOWN" and notes != "supervision_lost":
+            notes = "interrupted"
         evidence = gate.digest(dict(packet_sha256=plan["packet_sha256"], response_sha256=response,
                                     classifier_sha256=plan["classifier_sha256"]))
         # The gate requires the admitted pair even on UNKNOWN/refusal. Never
@@ -608,6 +694,8 @@ def one_turn(a, check, policy, tier, plan, quota, data, interrupt):
                 admit.verdict, admit.notes = "UNKNOWN", "concurrent_refusal"
                 receipt = gate.record_receipt(admit, commit)
         plan.update(verdict=receipt["verdict"], receipt_sha256=receipt["receipt_sha256"])
+        if verdict == "UNKNOWN" and notes == "supervision_lost":
+            raise SupervisionLost("supervision_lost")
 
 
 def merge_status(a, check, commit, policy, tier):
@@ -630,6 +718,8 @@ def merge_status(a, check, commit, policy, tier):
 
 
 def run(a, check, plan, interrupt):
+    if hasattr(signal, "SIGCHLD") and signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise SupervisionUnavailable("unsafe_sigchld_disposition")
     policy = gate.load_policy(check.policy)
     gate.validate(policy["schema_version"] in ("1.2", "1.3"), "invalid_policy_version")
     tier = gate.validate_tier(check, policy)  # Direct classify_diff and tree revalidation.
@@ -653,7 +743,12 @@ def run(a, check, plan, interrupt):
             gate.validate(gate.load_policy(check.policy) == policy
                           and gate.validate_tier(check, policy) == tier, "classification_changed")
             with gate.commit_lock(check) as commit:
-                result = merge_status(a, check, commit, policy, tier)
+                try:
+                    result = merge_status(a, check, commit, policy, tier)
+                except gate.Denied as exc:
+                    if interrupt.stopped and str(exc) == "unchanged_candidate":
+                        raise gate.Denied("interrupted") from exc
+                    raise
                 gate.require(result, "passing_review_required")
     if result and "receipt_sha256" in result:
         plan.setdefault("receipt_sha256", result["receipt_sha256"])

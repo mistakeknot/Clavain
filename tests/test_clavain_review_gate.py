@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -759,6 +760,1034 @@ class GateTests(unittest.TestCase):
         denied = self.run_gate("check-merge", ci_passed="true", head_sha=new_head,
                                tree_sha=new_tree, work_key="MK-9.1", denied=True)
         self.assertEqual(denied["reason"], "safety_refusal_active")
+
+    def test_failed_admit_transition_cleans_dangling_active_index(self):
+        # INTEROP-1: An I/O error writing admissions/<id>.json after trees/<repo>/<tree>/active.json
+        # must unlink active.json so subsequent admits are not permanently wedged on unknown_admission.
+        with patch.object(gate, "transition", side_effect=OSError("disk full")):
+            self.run_gate("admit", denied=True)
+        self.assertFalse((self.state / "trees" / REPO / TREE / "active.json").exists())
+        fresh = self.run_gate("admit")
+        self.assertEqual(fresh["status"], "issued")
+
+    def test_interrupted_safety_refusal_retry_preserves_original_receipt_digest(self):
+        # INTEROP-1: Crash either mid-marker (pending present) or post-marker (before receipts/<aid>.json)
+        # must resume the exact original refusal receipt so every marker and receipt share receipt_sha256.
+        for fail_on in ("trees", "receipts"):
+            with self.subTest(fail_on=fail_on):
+                self.state = self.state.parent / f"refusal-{fail_on}"
+                self.classify()
+                aid = self.consumed(work_key="PR-42")
+                orig_save = gate.save
+
+                def interrupt(path, data):
+                    if fail_on == "trees" and self.state / "trees" in path.parents:
+                        raise OSError("disk full")
+                    if fail_on == "receipts" and path.parent.name == "receipts":
+                        raise OSError("disk full")
+                    orig_save(path, data)
+
+                with patch.object(gate, "save", interrupt):
+                    self.run_gate("record-receipt", admission_id=aid, verdict="SAFETY_REFUSAL",
+                                  work_key="PR-42", denied=True)
+                # Ensure wall-clock timestamp advances before retry.
+                time.sleep(0.01)
+                resumed = self.run_gate("record-receipt", admission_id=aid, verdict="SAFETY_REFUSAL",
+                                        work_key="PR-42")
+                commit_dir = self.state / "commits" / REPO / HEAD
+                tree_marker = gate.read_json(self.state / "trees" / REPO / TREE / "safety_refusal.json")
+                wk_marker = gate.read_json(self.state / "work_keys" / REPO / "pr-42" / "safety_refusal.json")
+                commit_marker = gate.read_json(commit_dir / "safety_refusal.json")
+                saved_receipt = gate.read_json(commit_dir / "receipts" / f"{aid}.json")
+                for doc in (tree_marker, wk_marker, commit_marker, saved_receipt):
+                    self.assertEqual(doc["receipt_sha256"], resumed["receipt_sha256"])
+                    self.assertEqual(doc["recorded_utc"], resumed["recorded_utc"])
+
+    def test_safety_refusal_persists_pending_before_work_keys_mkdir(self):
+        # P0-1: Durable pending refusal MUST be persisted BEFORE any fallible alias directory creation
+        # (e.g., work_keys mkdir). An OSError creating work_keys must leave durable refusal evidence so
+        # subsequent PASS retry and check-merge are DENIED, and retry preserves original sealed evidence.
+        aid = self.consumed(work_key="PR-99")
+        orig_dir_exists = gate.directory_exists
+
+        def fail_work_keys(directory, create=False, parents=False):
+            if create and "work_keys" in directory.parts:
+                raise OSError("work_keys mkdir failed")
+            return orig_dir_exists(directory, create=create, parents=parents)
+
+        with patch.object(gate, "directory_exists", side_effect=fail_work_keys):
+            self.run_gate("record-receipt", admission_id=aid, verdict="SAFETY_REFUSAL",
+                          work_key="PR-99", denied=True)
+
+        pending = self.state / "commits" / REPO / ".pending-refusals" / f"{aid}.json"
+        self.assertTrue(pending.is_file(), "durable pending refusal must exist before work_keys mkdir")
+        original = gate.read_json(pending)
+
+        # A subsequent PASS retry on the same consumed admission MUST be DENIED.
+        denied_pass = self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                    work_key="PR-99", denied=True)
+        self.assertEqual(denied_pass["reason"], "safety_refusal_active")
+        # check-merge MUST return DENY.
+        denied_merge = self.run_gate("check-merge", ci_passed="true", work_key="PR-99", denied=True)
+        self.assertEqual(denied_merge["reason"], "safety_refusal_active")
+
+        # Retrying SAFETY_REFUSAL after the transient OSError clears must preserve original sealed evidence.
+        time.sleep(0.01)
+        resumed = self.run_gate("record-receipt", admission_id=aid, verdict="SAFETY_REFUSAL", work_key="PR-99")
+        self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+        self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+        wk_marker = gate.read_json(self.state / "work_keys" / REPO / "pr-99" / "safety_refusal.json")
+        self.assertEqual(wk_marker["receipt_sha256"], original["receipt_sha256"])
+
+    def test_admit_index_sync_failure_after_replace_cleans_dangling_active(self):
+        # P1-2: An OSError/fsync failure inside save(index, ...) AFTER os.replace() places active.json
+        # on disk must clean up the dangling active.json so subsequent admissions are not wedged.
+        orig_sync = gate.sync_directory
+        failed = {"done": False}
+        tree_path = self.state / "trees" / REPO / TREE
+
+        def fail_on_active_sync(path):
+            if not failed["done"] and path == tree_path and (tree_path / "active.json").exists():
+                failed["done"] = True
+                raise OSError("directory fsync failed after active.json replace")
+            return orig_sync(path)
+
+        with patch.object(gate, "sync_directory", side_effect=fail_on_active_sync):
+            self.run_gate("admit", denied=True)
+        self.assertTrue(failed["done"], "injected fsync failure must have fired after active.json replace")
+        self.assertFalse((tree_path / "active.json").exists())
+        fresh = self.run_gate("admit")
+        self.assertEqual(fresh["status"], "issued")
+
+    def test_safety_refusal_pending_mkdir_failure_still_blocks_pass_and_merge(self):
+        # R3 P0: Even if .pending-refusals mkdir fails (mocked OSError or read-only parent dir),
+        # defense-in-depth fallback persists durable refusal artifacts across commit/tree/work_key/
+        # admission paths so a subsequent PASS retry & check-merge are DENIED and refusal retry
+        # preserves the original sealed digest.
+        for mode in ("mock_mkdir", "readonly_parent"):
+            with self.subTest(mode=mode):
+                self.state = self.state.parent / f"refusal-mkdir-{mode}"
+                self.classify()
+                aid = self.consumed(work_key="PR-101")
+                repo_dir = self.state / "commits" / REPO
+                pending_dir = repo_dir / ".pending-refusals"
+                precreated = pending_dir.is_dir()
+                if precreated:
+                    pending_dir.rmdir()
+
+                if mode == "mock_mkdir":
+                    orig_mkdir = Path.mkdir
+
+                    def fail_pending_mkdir(path_self, *args, **kwargs):
+                        if path_self == pending_dir:
+                            raise OSError("pending mkdir failed")
+                        return orig_mkdir(path_self, *args, **kwargs)
+
+                    with patch.object(Path, "mkdir", autospec=True, side_effect=fail_pending_mkdir):
+                        out = self.run_gate("record-receipt", admission_id=aid,
+                                            verdict="SAFETY_REFUSAL", work_key="PR-101", denied=True)
+                    self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+                else:
+                    repo_dir.chmod(0o555)
+                    try:
+                        code, out = self.cli("record-receipt", admission_id=aid,
+                                             verdict="SAFETY_REFUSAL", work_key="PR-101")
+                    finally:
+                        repo_dir.chmod(0o700)
+                    self.assertEqual((code, out["reason"]), (2, "invalid_or_unavailable_evidence"))
+
+                # After FS recovers, PASS retry and check-merge MUST both be DENIED.
+                denied_pass = self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                            work_key="PR-101", denied=True)
+                self.assertEqual(denied_pass["reason"], "safety_refusal_active")
+                denied_merge = self.run_gate("check-merge", ci_passed="true", work_key="PR-101", denied=True)
+                self.assertEqual(denied_merge["reason"], "safety_refusal_active")
+
+                self.assertTrue(precreated, "admit/consume must pre-create .pending-refusals")
+                commit_marker = gate.read_json(repo_dir / HEAD / "safety_refusal.json")
+                adm_doc = gate.read_json(repo_dir / HEAD / "admissions" / f"{aid}.json")
+                self.assertEqual(adm_doc["status"], "refusal_write_failed")
+
+                time.sleep(0.01)
+                resumed = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", work_key="PR-101")
+                self.assertEqual(resumed["receipt_sha256"], commit_marker["receipt_sha256"])
+                self.assertEqual(resumed["recorded_utc"], commit_marker["recorded_utc"])
+                final_adm = gate.read_json(repo_dir / HEAD / "admissions" / f"{aid}.json")
+                self.assertEqual(final_adm["status"], "completed")
+                self.assertNotIn("refusal_receipt", final_adm)
+
+    def test_safety_refusal_pending_temp_write_failure_still_blocks_pass_and_merge(self):
+        # R3 P0: OSError while writing the temp file for .pending-refusals/<aid>.json must still
+        # leave durable refusal artifacts that reject subsequent PASS and check-merge.
+        aid = self.consumed(work_key="PR-102")
+        pending_dir = self.state / "commits" / REPO / ".pending-refusals"
+        orig_ntf = tempfile.NamedTemporaryFile
+
+        class FailingWriter:
+            def __init__(self, inner):
+                self._inner = inner
+                self.name = inner.name
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+            def write(self, _data):
+                raise OSError("pending temp write failed")
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+        def fail_pending_write(*args, **kwargs):
+            fh = orig_ntf(*args, **kwargs)
+            if Path(kwargs.get("dir", "")) == pending_dir:
+                return FailingWriter(fh)
+            return fh
+
+        with patch.object(tempfile, "NamedTemporaryFile", side_effect=fail_pending_write):
+            out = self.run_gate("record-receipt", admission_id=aid,
+                                verdict="SAFETY_REFUSAL", work_key="PR-102", denied=True)
+        self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+
+        denied_pass = self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                    work_key="PR-102", denied=True)
+        self.assertEqual(denied_pass["reason"], "safety_refusal_active")
+        denied_merge = self.run_gate("check-merge", ci_passed="true", work_key="PR-102", denied=True)
+        self.assertEqual(denied_merge["reason"], "safety_refusal_active")
+
+        original = gate.read_json(self.state / "commits" / REPO / HEAD / "safety_refusal.json")
+        time.sleep(0.01)
+        resumed = self.run_gate("record-receipt", admission_id=aid,
+                                verdict="SAFETY_REFUSAL", work_key="PR-102")
+        self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+        self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+
+    def test_safety_refusal_pending_replace_and_readonly_dir_still_blocks_pass_and_merge(self):
+        # R3 P0: OSError on .pending-refusals/<aid>.json os.replace, real chmod 0555 read-only
+        # .pending-refusals dir, or marker-blocked admission-poison fallback must all deny
+        # subsequent PASS & check-merge and preserve original sealed digest on refusal retry.
+        for mode in ("os_replace", "chmod_0555", "admission_poison_only"):
+            with self.subTest(mode=mode):
+                self.state = self.state.parent / f"refusal-replace-{mode}"
+                self.classify()
+                aid = self.consumed(work_key="PR-103")
+                repo_dir = self.state / "commits" / REPO
+                pending_dir = repo_dir / ".pending-refusals"
+                pending_file = pending_dir / f"{aid}.json"
+
+                if mode == "os_replace":
+                    orig_replace = os.replace
+
+                    def fail_pending_replace(src, dst):
+                        if Path(dst) == pending_file:
+                            raise OSError("pending os.replace failed")
+                        return orig_replace(src, dst)
+
+                    with patch.object(os, "replace", side_effect=fail_pending_replace):
+                        out = self.run_gate("record-receipt", admission_id=aid,
+                                            verdict="SAFETY_REFUSAL", work_key="PR-103", denied=True)
+                    self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+                elif mode == "chmod_0555":
+                    pending_dir.mkdir(mode=0o700, exist_ok=True)
+                    pending_dir.chmod(0o555)
+                    try:
+                        code, out = self.cli("record-receipt", admission_id=aid,
+                                             verdict="SAFETY_REFUSAL", work_key="PR-103")
+                    finally:
+                        pending_dir.chmod(0o700)
+                    self.assertEqual((code, out["reason"]), (2, "invalid_or_unavailable_evidence"))
+                else:
+                    orig_save = gate.save
+
+                    def fail_pending_and_markers(path, data):
+                        if path == pending_file or path.name == "safety_refusal.json":
+                            raise OSError("marker write failed")
+                        return orig_save(path, data)
+
+                    with patch.object(gate, "save", side_effect=fail_pending_and_markers):
+                        out = self.run_gate("record-receipt", admission_id=aid,
+                                            verdict="SAFETY_REFUSAL", work_key="PR-103", denied=True)
+                    self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+
+                denied_pass = self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                            work_key="PR-103", denied=True)
+                self.assertEqual(denied_pass["reason"], "safety_refusal_active")
+                denied_merge = self.run_gate("check-merge", ci_passed="true", work_key="PR-103", denied=True)
+                self.assertEqual(denied_merge["reason"], "safety_refusal_active")
+                denied_admit = self.run_gate("admit", work_key="PR-103", denied=True)
+                self.assertEqual(denied_admit["reason"], "safety_refusal_active")
+
+                adm_doc = gate.read_json(repo_dir / HEAD / "admissions" / f"{aid}.json")
+                self.assertEqual(adm_doc["status"], "refusal_write_failed")
+                original = adm_doc["refusal_receipt"]
+
+                time.sleep(0.01)
+                resumed = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", work_key="PR-103")
+                self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+                self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+                for marker in (
+                    repo_dir / HEAD / "safety_refusal.json",
+                    self.state / "trees" / REPO / TREE / "safety_refusal.json",
+                    self.state / "work_keys" / REPO / "pr-103" / "safety_refusal.json",
+                    repo_dir / HEAD / "receipts" / f"{aid}.json",
+                ):
+                    doc = gate.read_json(marker)
+                    self.assertEqual(doc["receipt_sha256"], original["receipt_sha256"])
+                    self.assertEqual(doc["recorded_utc"], original["recorded_utc"])
+
+    def test_safety_refusal_lookup_chmod_0600_still_blocks_pass_and_merge(self):
+        # R4 P0-1: Non-searchable (0600) .pending-refusals, work_keys, or trees during initial
+        # SAFETY_REFUSAL lookup must trigger protected multi-location refusal persistence BEFORE
+        # failing closed, so restoring perms still denies PASS & check-merge and preserves digest.
+        for target in (".pending-refusals", "work_keys", "trees"):
+            with self.subTest(target=target):
+                self.state = self.state.parent / f"refusal-0600-{target.lstrip('.')}"
+                self.classify()
+                aid = self.consumed(work_key="MK-9.1")
+                if target == ".pending-refusals":
+                    bad_dir = self.state / "commits" / REPO / ".pending-refusals"
+                    bad_dir.mkdir(mode=0o700, exist_ok=True)
+                elif target == "work_keys":
+                    bad_dir = self.state / "work_keys"
+                    bad_dir.mkdir(mode=0o700, exist_ok=True)
+                else:
+                    bad_dir = self.state / "trees"
+                bad_dir.chmod(0o600)
+                try:
+                    code, out = self.cli("record-receipt", admission_id=aid,
+                                         verdict="SAFETY_REFUSAL", work_key="MK-9.1")
+                finally:
+                    bad_dir.chmod(0o700)
+                self.assertEqual((code, out["reason"]), (2, "invalid_or_unavailable_evidence"))
+
+                denied_pass = self.run_gate("record-receipt", admission_id=aid,
+                                            verdict="PASS", work_key="MK-9.1", denied=True)
+                self.assertEqual(denied_pass["reason"], "safety_refusal_active")
+                denied_merge = self.run_gate("check-merge", ci_passed="true",
+                                             work_key="MK-9.1", denied=True)
+                self.assertEqual(denied_merge["reason"], "safety_refusal_active")
+
+                adm_doc = gate.read_json(self.state / "commits" / REPO / HEAD / "admissions" / f"{aid}.json")
+                if target == ".pending-refusals":
+                    self.assertEqual(adm_doc["status"], "refusal_write_failed")
+                    original = adm_doc["refusal_receipt"]
+                else:
+                    pending_file = self.state / "commits" / REPO / ".pending-refusals" / f"{aid}.json"
+                    self.assertTrue(pending_file.is_file(), "fallback must persist pending refusal when writable")
+                    original = gate.read_json(pending_file)
+
+                time.sleep(0.01)
+                resumed = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", work_key="MK-9.1")
+                self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+                self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+                final_adm = gate.read_json(self.state / "commits" / REPO / HEAD / "admissions" / f"{aid}.json")
+                self.assertEqual(final_adm["status"], "completed")
+                self.assertFalse((self.state / "trees" / REPO / TREE / "active.json").exists())
+
+    def test_safety_refusal_fallback_protects_work_key_across_new_head_and_tree(self):
+        # R4 P0-2: Even when .pending-refusals and work_keys are 0555, OR when ONLY
+        # admissions/<aid>.json survives, OR when ONLY trees/<tree>/active.json survives,
+        # a NEW head + NEW tree with the SAME canonical work_key (MK-9.1) MUST be denied.
+        for mode in ("chmod_0555_pending_and_work_keys", "admission_only", "index_only"):
+            with self.subTest(mode=mode):
+                self.state = self.state.parent / f"refusal-wk-{mode}"
+                self.classify()
+                aid = self.consumed(work_key="mk-9.1")
+                repo_dir = self.state / "commits" / REPO
+                pending_dir = repo_dir / ".pending-refusals"
+                wk_dir = self.state / "work_keys"
+                adm_file = repo_dir / HEAD / "admissions" / f"{aid}.json"
+                active_file = self.state / "trees" / REPO / TREE / "active.json"
+
+                if mode == "chmod_0555_pending_and_work_keys":
+                    pending_dir.mkdir(mode=0o700, exist_ok=True)
+                    wk_dir.mkdir(mode=0o700, exist_ok=True)
+                    pending_dir.chmod(0o555)
+                    wk_dir.chmod(0o555)
+                    try:
+                        code, out = self.cli("record-receipt", admission_id=aid,
+                                             verdict="SAFETY_REFUSAL", work_key="mk-9.1")
+                    finally:
+                        pending_dir.chmod(0o700)
+                        wk_dir.chmod(0o700)
+                    self.assertEqual((code, out["reason"]), (2, "invalid_or_unavailable_evidence"))
+                else:
+                    orig_save = gate.save
+                    keep_path = adm_file if mode == "admission_only" else active_file
+
+                    def allow_only_single_fallback(path, data):
+                        if path != keep_path:
+                            raise OSError(f"blocked write to {path.name}")
+                        return orig_save(path, data)
+
+                    from contextlib import ExitStack
+
+                    with ExitStack() as stack:
+                        stack.enter_context(patch.object(gate, "save", side_effect=allow_only_single_fallback))
+                        if hasattr(gate, "append_refusal_log"):
+                            stack.enter_context(patch.object(gate, "append_refusal_log",
+                                                             side_effect=OSError("log blocked")))
+                        out = self.run_gate("record-receipt", admission_id=aid,
+                                            verdict="SAFETY_REFUSAL", work_key="mk-9.1", denied=True)
+                    self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+
+                self.assertFalse((wk_dir / REPO / "mk-9.1" / "safety_refusal.json").exists(),
+                                 "work_key marker must be absent before retry to test fallback enforcement")
+
+                # Same head/tree PASS & check-merge must be denied.
+                self.assertEqual(
+                    self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                  work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+                self.assertEqual(
+                    self.run_gate("check-merge", ci_passed="true", work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+
+                # NEW head + NEW tree + SAME canonical work_key (MK-9.1) MUST be denied on admit & check-merge.
+                new_head, new_tree = "f" * 40, "e" * 40
+                self.classify("TIER_2", head_sha=new_head)
+                self.assertEqual(
+                    self.run_gate("admit", head_sha=new_head, tree_sha=new_tree,
+                                  work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+                self.assertEqual(
+                    self.run_gate("check-merge", ci_passed="true", head_sha=new_head,
+                                  tree_sha=new_tree, work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+
+                # Unrelated head/tree/work_key must NOT be overblocked.
+                unrelated = self.run_gate("admit", head_sha=new_head, tree_sha=new_tree, work_key="MK-OTHER")
+                self.assertEqual(unrelated["status"], "issued")
+
+                # Retry SAFETY_REFUSAL on original admission preserves sealed digest and writes work_keys marker.
+                if mode == "index_only":
+                    original = gate.read_json(active_file)["refusal_receipt"]
+                else:
+                    original = gate.read_json(adm_file)["refusal_receipt"]
+                time.sleep(0.01)
+                resumed = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", work_key="mk-9.1")
+                self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+                self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+                wk_marker = gate.read_json(wk_dir / REPO / "mk-9.1" / "safety_refusal.json")
+                self.assertEqual(wk_marker["receipt_sha256"], original["receipt_sha256"])
+
+    def test_safety_refusal_repo_log_survives_readonly_repo_dir(self):
+        # R4 P0-2: Pre-created refusals/<repo>/safety_refusals.jsonl appends durably even if
+        # commits/<repo>, refusals/<repo>, and work_keys are read-only (0555), protecting
+        # canonical work_key across a new head + new tree.
+        aid = self.consumed(work_key="MK-9.2")
+        repo_dir = self.state / "commits" / REPO
+        refusals_dir = self.state / "refusals" / REPO
+        log_path = refusals_dir / "safety_refusals.jsonl"
+        self.assertTrue(log_path.is_file(), "admit/consume must pre-create safety_refusals.jsonl")
+        pending_dir = repo_dir / ".pending-refusals"
+        wk_dir = self.state / "work_keys"
+        wk_dir.mkdir(mode=0o700, exist_ok=True)
+        pending_dir.chmod(0o555)
+        wk_dir.chmod(0o555)
+        repo_dir.chmod(0o555)
+        refusals_dir.chmod(0o555)
+        try:
+            code, out = self.cli("record-receipt", admission_id=aid,
+                                 verdict="SAFETY_REFUSAL", work_key="MK-9.2")
+        finally:
+            refusals_dir.chmod(0o700)
+            repo_dir.chmod(0o700)
+            wk_dir.chmod(0o700)
+            pending_dir.chmod(0o700)
+        self.assertEqual((code, out["reason"]), (2, "invalid_or_unavailable_evidence"))
+        records = gate.read_refusal_log(gate.argparse.Namespace(state_dir=self.state, repo_id=REPO))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["work_key"], "mk-9.2")
+        new_head, new_tree = "f" * 40, "e" * 40
+        self.classify("TIER_2", head_sha=new_head)
+        self.assertEqual(
+            self.run_gate("admit", head_sha=new_head, tree_sha=new_tree,
+                          work_key="MK-9.2", denied=True)["reason"],
+            "safety_refusal_active",
+        )
+
+    def test_safety_refusal_post_receipt_finalization_faults_recover_idempotently(self):
+        # R4 P2-1: Interrupted post-receipt finalization (receipt dir sync, completed admission
+        # transition, active.json unlink, or tree dir sync) must recover idempotently on retry,
+        # preserving original receipt digest, completing admission, and removing active.json.
+        for fault in ("receipt_dir_sync", "completed_transition", "active_unlink", "tree_dir_sync"):
+            with self.subTest(fault=fault):
+                self.state = self.state.parent / f"refusal-finalize-{fault}"
+                self.classify()
+                aid = self.consumed(work_key="PR-201")
+                commit_dir = self.state / "commits" / REPO / HEAD
+                receipt_dir = commit_dir / "receipts"
+                receipt_file = receipt_dir / f"{aid}.json"
+                adm_file = commit_dir / "admissions" / f"{aid}.json"
+                tree_dir = self.state / "trees" / REPO / TREE
+                active_file = tree_dir / "active.json"
+
+                if fault == "receipt_dir_sync":
+                    orig_sync = gate.sync_directory
+
+                    def fail_receipt_sync(path):
+                        if path == receipt_dir and receipt_file.exists():
+                            raise OSError("receipt dir sync failed")
+                        return orig_sync(path)
+
+                    ctx = patch.object(gate, "sync_directory", side_effect=fail_receipt_sync)
+                elif fault == "completed_transition":
+                    orig_transition = gate.transition
+
+                    def fail_completed(commit, admission, status, **changes):
+                        if status == "completed":
+                            raise OSError("completed transition failed")
+                        return orig_transition(commit, admission, status, **changes)
+
+                    ctx = patch.object(gate, "transition", side_effect=fail_completed)
+                elif fault == "active_unlink":
+                    orig_unlink = Path.unlink
+
+                    def fail_active_unlink(path_self, *args, **kwargs):
+                        if path_self == active_file:
+                            raise OSError("active unlink failed")
+                        return orig_unlink(path_self, *args, **kwargs)
+
+                    ctx = patch.object(Path, "unlink", autospec=True, side_effect=fail_active_unlink)
+                else:
+                    orig_sync = gate.sync_directory
+
+                    def fail_tree_sync(path):
+                        if path == tree_dir and receipt_file.exists() and not active_file.exists():
+                            raise OSError("tree dir sync failed")
+                        return orig_sync(path)
+
+                    ctx = patch.object(gate, "sync_directory", side_effect=fail_tree_sync)
+
+                with ctx:
+                    out = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", work_key="PR-201",
+                                        notes="provider_safety_refusal", denied=True)
+                self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+                self.assertTrue(receipt_file.is_file(), "receipt file must already exist at this fault point")
+                original = gate.read_json(receipt_file)
+
+                # Non-identical or PASS retries must remain strictly denied.
+                self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                              work_key="PR-201", denied=True)
+                self.run_gate("record-receipt", admission_id=aid, verdict="SAFETY_REFUSAL",
+                              work_key="PR-201", notes="different_notes", denied=True)
+                self.assertEqual(
+                    self.run_gate("check-merge", ci_passed="true", work_key="PR-201", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+
+                # Identical SAFETY_REFUSAL retry must reconcile idempotently without changing digest.
+                time.sleep(0.01)
+                resumed = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", work_key="PR-201",
+                                        notes="provider_safety_refusal")
+                self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+                self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+                final_adm = gate.read_json(adm_file)
+                self.assertEqual(final_adm["status"], "completed")
+                self.assertEqual(final_adm["receipt_sha256"], original["receipt_sha256"])
+                self.assertNotIn("refusal_receipt", final_adm)
+                self.assertFalse(active_file.exists(), "active.json must be removed on reconciliation")
+                self.assertEqual(
+                    self.run_gate("check-merge", ci_passed="true", work_key="PR-201", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+
+    def test_safety_refusal_rejects_mismatched_completed_or_different_refusal_retry(self):
+        # R4 P2-1 fail-closed guard: idempotent reconciliation must NEVER accept a SAFETY_REFUSAL
+        # against a completed PASS admission or an interrupted PASS receipt.
+        pass_aid = self.review("PASS", work_key="PR-202")
+        denied = self.run_gate("record-receipt", admission_id=pass_aid,
+                               verdict="SAFETY_REFUSAL", work_key="PR-202", denied=True)
+        self.assertEqual(denied["reason"], "admission_mismatch")
+        self.assertFalse((self.state / "commits" / REPO / HEAD / "safety_refusal.json").exists())
+
+        # Interrupted PASS (receipt exists, admission still consumed) must also reject SAFETY_REFUSAL.
+        self.state = self.state.parent / "interrupted-pass-vs-refusal"
+        self.classify()
+        aid = self.consumed(work_key="PR-203")
+        with patch.object(gate, "transition", side_effect=OSError("write failed")):
+            self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                          work_key="PR-203", denied=True)
+        denied_refusal = self.run_gate("record-receipt", admission_id=aid,
+                                       verdict="SAFETY_REFUSAL", work_key="PR-203", denied=True)
+        self.assertEqual(denied_refusal["reason"], "receipt_already_exists")
+        self.assertFalse((self.state / "commits" / REPO / HEAD / "safety_refusal.json").exists())
+
+    def test_safety_refusal_commit_dirs_pre_snapshot_chmod_cli_blocks_pass_merge_and_admit(self):
+        # R5 residual P0: chmod 0600 or 0000 on state/commits, commits/<repo>,
+        # commits/<repo>/<head>, or admissions before snapshot load in commit_lock()
+        # must still persist durable refusal state (via trees/*/active.json recovery)
+        # even when --work-key is omitted on CLI, blocking PASS, check-merge, and
+        # new-head/new-tree admit with the same work_key after restoring 0700.
+        import elench_metrics
+
+        for target in ("state/commits", "commits/<repo>", "commits/<repo>/<head>", "admissions"):
+            for mode in (0o600, 0o000):
+                for pass_wk in (True, False):
+                    if not pass_wk and mode == 0o600:
+                        continue
+                    with self.subTest(target=target, mode=oct(mode), pass_wk=pass_wk):
+                        self.state = self.state.parent / f"r5-pre-{target.replace('/', '_').replace('<', '').replace('>', '')}-{oct(mode)}-{pass_wk}"
+                        self.classify()
+                        aid = self.consumed(work_key="MK-9.1")
+                        path_map = {
+                            "state/commits": self.state / "commits",
+                            "commits/<repo>": self.state / "commits" / REPO,
+                            "commits/<repo>/<head>": self.state / "commits" / REPO / HEAD,
+                            "admissions": self.state / "commits" / REPO / HEAD / "admissions",
+                        }
+                        bad_dir = path_map[target]
+                        bad_dir.chmod(mode)
+                        try:
+                            extra = {"work_key": "MK-9.1"} if pass_wk else {}
+                            code, out = self.cli("record-receipt", admission_id=aid,
+                                                 verdict="SAFETY_REFUSAL", **extra)
+                        finally:
+                            bad_dir.chmod(0o700)
+                        self.assertEqual((code, out["reason"]), (2, "invalid_or_unavailable_evidence"))
+
+                        code_pass, out_pass = self.cli("record-receipt", admission_id=aid,
+                                                       verdict="PASS", work_key="MK-9.1")
+                        self.assertEqual((code_pass, out_pass.get("reason")), (1, "safety_refusal_active"))
+                        code_merge, out_merge = self.cli("check-merge", ci_passed="true", work_key="MK-9.1")
+                        self.assertEqual((code_merge, out_merge.get("reason")), (1, "safety_refusal_active"))
+
+                        new_head, new_tree = "f" * 40, "e" * 40
+                        self.classify("TIER_2", head_sha=new_head)
+                        code_admit, out_admit = self.cli("admit", head_sha=new_head,
+                                                         tree_sha=new_tree, work_key="MK-9.1")
+                        self.assertEqual((code_admit, out_admit.get("reason")), (1, "safety_refusal_active"))
+                        code_other, out_other = self.cli("admit", head_sha=new_head,
+                                                         tree_sha=new_tree, work_key="MK-OTHER")
+                        self.assertEqual((code_other, out_other.get("status")), (0, "issued"))
+
+                        original = gate.read_json(self.state / "work_keys" / REPO / "mk-9.1" / "safety_refusal.json")
+                        time.sleep(0.01)
+                        code_retry, resumed = self.cli("record-receipt", admission_id=aid,
+                                                       verdict="SAFETY_REFUSAL", work_key="MK-9.1")
+                        self.assertEqual(code_retry, 0)
+                        self.assertEqual(resumed["receipt_sha256"], original["receipt_sha256"])
+                        self.assertEqual(resumed["recorded_utc"], original["recorded_utc"])
+                        final_adm = gate.read_json(self.state / "commits" / REPO / HEAD / "admissions" / f"{aid}.json")
+                        self.assertEqual(final_adm["status"], "completed")
+                        self.assertFalse((self.state / "trees" / REPO / TREE / "active.json").exists())
+
+                        now = datetime.now(timezone.utc) + timedelta(seconds=1)
+                        state_kind, errors, _, _, _ = elench_metrics.read_state(
+                            [self.state], now - timedelta(days=1), now
+                        )
+                        self.assertEqual((state_kind, errors), ("observed", 0))
+
+    def test_safety_refusal_full_11_dir_by_4_mode_matrix(self):
+        # R5 residual P0 matrix: probe ALL 11 state directories x 4 restrictive modes
+        # (0600, 0500, 0555, 0000) and verify that after SAFETY_REFUSAL under fault and
+        # restoring 0700: PASS, check-merge, and new-head/new-tree same-work_key admit are
+        # DENIED (safety_refusal_active), unrelated work_key admit succeeds, and retry
+        # finalizes cleanly to completed.
+        targets = (
+            "state/commits",
+            "commits/<repo>",
+            "commits/<repo>/<head>",
+            "admissions",
+            ".pending-refusals",
+            "work_keys",
+            "trees",
+            "trees/<repo>/<tree>",
+            "refusals",
+            "refusals/<repo>",
+            "receipts",
+        )
+        modes = (0o600, 0o500, 0o555, 0o000)
+        for idx, target in enumerate(targets):
+            for mode in modes:
+                with self.subTest(target=target, mode=oct(mode)):
+                    self.state = self.state.parent / f"r5-matrix-{idx}-{oct(mode)}"
+                    self.classify()
+                    aid = self.consumed(work_key="MK-9.1")
+                    (self.state / "work_keys").mkdir(mode=0o700, exist_ok=True)
+                    path_map = {
+                        "state/commits": self.state / "commits",
+                        "commits/<repo>": self.state / "commits" / REPO,
+                        "commits/<repo>/<head>": self.state / "commits" / REPO / HEAD,
+                        "admissions": self.state / "commits" / REPO / HEAD / "admissions",
+                        ".pending-refusals": self.state / "commits" / REPO / ".pending-refusals",
+                        "work_keys": self.state / "work_keys",
+                        "trees": self.state / "trees",
+                        "trees/<repo>/<tree>": self.state / "trees" / REPO / TREE,
+                        "refusals": self.state / "refusals",
+                        "refusals/<repo>": self.state / "refusals" / REPO,
+                        "receipts": self.state / "commits" / REPO / HEAD / "receipts",
+                    }
+                    bad_dir = path_map[target]
+                    bad_dir.chmod(mode)
+                    try:
+                        buf = io.StringIO()
+                        argv = self.args("record-receipt", admission_id=aid,
+                                         verdict="SAFETY_REFUSAL", work_key="MK-9.1")
+                        with redirect_stdout(buf), patch.dict(os.environ, self.hook_env(argv), clear=True):
+                            code = gate.main(argv)
+                        self.assertIn(code, (0, 2))
+                    finally:
+                        bad_dir.chmod(0o700)
+
+                    self.assertEqual(
+                        self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                      work_key="MK-9.1", denied=True)["reason"],
+                        "safety_refusal_active",
+                    )
+                    self.assertEqual(
+                        self.run_gate("check-merge", ci_passed="true",
+                                      work_key="MK-9.1", denied=True)["reason"],
+                        "safety_refusal_active",
+                    )
+                    new_head, new_tree = "f" * 40, "e" * 40
+                    self.classify("TIER_2", head_sha=new_head)
+                    self.assertEqual(
+                        self.run_gate("admit", head_sha=new_head, tree_sha=new_tree,
+                                      work_key="MK-9.1", denied=True)["reason"],
+                        "safety_refusal_active",
+                    )
+                    unrelated = self.run_gate("admit", head_sha=new_head,
+                                              tree_sha=new_tree, work_key="MK-OTHER")
+                    self.assertEqual(unrelated["status"], "issued")
+
+                    resumed = self.run_gate("record-receipt", admission_id=aid,
+                                            verdict="SAFETY_REFUSAL", work_key="MK-9.1")
+                    final_adm = gate.read_json(
+                        self.state / "commits" / REPO / HEAD / "admissions" / f"{aid}.json"
+                    )
+                    self.assertEqual(final_adm["status"], "completed")
+                    self.assertEqual(final_adm["receipt_sha256"], resumed["receipt_sha256"])
+                    self.assertFalse((self.state / "trees" / REPO / TREE / "active.json").exists())
+
+    def test_safety_refusal_deny_only_tombstone_when_commits_and_trees_unavailable(self):
+        # R5 residual P0: even when BOTH commits/ and trees/ are inaccessible (0000), OR when
+        # active.json has only legacy minimal fields while commits/ is 0000, a sealed deny-only
+        # tombstone must persist to every writable target, block PASS/check-merge/same-work_key
+        # admit after restore, leave unrelated work_keys unblocked, and promote cleanly to a
+        # full canonical receipt on identical SAFETY_REFUSAL retry (clean for elench_metrics).
+        import elench_metrics
+
+        for mode in ("both_0000_with_wk", "both_0000_no_wk", "legacy_active_commits_0000"):
+            with self.subTest(mode=mode):
+                self.state = self.state.parent / f"r5-tombstone-{mode}"
+                self.classify()
+                aid = self.consumed(work_key="MK-9.1")
+                commits_dir = self.state / "commits"
+                trees_dir = self.state / "trees"
+                active_file = trees_dir / REPO / TREE / "active.json"
+                if mode == "legacy_active_commits_0000":
+                    # Simulate pre-R5 minimal active.json lacking full admission snapshot fields.
+                    minimal = gate.sealed({"head_sha": HEAD, "admission_id": aid}, "index_sha256")
+                    gate.save(active_file, minimal)
+
+                commits_dir.chmod(0o000)
+                if mode.startswith("both_0000"):
+                    trees_dir.chmod(0o000)
+                try:
+                    extra = {"work_key": "MK-9.1"} if mode == "both_0000_with_wk" else {}
+                    out = self.run_gate("record-receipt", admission_id=aid,
+                                        verdict="SAFETY_REFUSAL", notes="provider_stop",
+                                        denied=True, **extra)
+                finally:
+                    commits_dir.chmod(0o700)
+                    if mode.startswith("both_0000"):
+                        trees_dir.chmod(0o700)
+                self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+
+                log_records = gate.read_refusal_log(
+                    gate.argparse.Namespace(state_dir=self.state, repo_id=REPO)
+                )
+                self.assertEqual(len(log_records), 1)
+                tombstone = log_records[0]
+                self.assertTrue(tombstone.get("deny_only_tombstone"))
+                self.assertEqual(tombstone["admission_id"], aid)
+                if mode == "both_0000_with_wk":
+                    wk_marker = gate.read_json(self.state / "work_keys" / REPO / "mk-9.1" / "safety_refusal.json")
+                    self.assertTrue(wk_marker.get("deny_only_tombstone"))
+                elif mode == "legacy_active_commits_0000":
+                    self.assertEqual(tombstone["tree_sha"], TREE)
+                    self.assertTrue(gate.read_json(active_file).get("safety_refusal"))
+
+                self.assertEqual(
+                    self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                  work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+                self.assertEqual(
+                    self.run_gate("check-merge", ci_passed="true",
+                                  work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+                new_head, new_tree = "f" * 40, "e" * 40
+                self.classify("TIER_2", head_sha=new_head)
+                self.assertEqual(
+                    self.run_gate("admit", head_sha=new_head, tree_sha=new_tree,
+                                  work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+                self.assertEqual(
+                    self.run_gate("admit", head_sha=new_head, tree_sha=new_tree,
+                                  work_key="MK-OTHER")["status"],
+                    "issued",
+                )
+
+                # Mismatched retry must be rejected.
+                self.assertEqual(
+                    self.run_gate("record-receipt", admission_id=aid, verdict="SAFETY_REFUSAL",
+                                  notes="different_notes", work_key="MK-9.1", denied=True)["reason"],
+                    "safety_refusal_active",
+                )
+
+                # Identical retry promotes tombstone cleanly to full canonical receipt.
+                time.sleep(0.01)
+                promoted = self.run_gate("record-receipt", admission_id=aid,
+                                         verdict="SAFETY_REFUSAL", notes="provider_stop",
+                                         work_key="MK-9.1")
+                self.assertNotIn("deny_only_tombstone", promoted)
+                self.assertEqual(promoted["recorded_utc"], tombstone["recorded_utc"])
+                for marker_path in (
+                    self.state / "commits" / REPO / HEAD / "safety_refusal.json",
+                    self.state / "trees" / REPO / TREE / "safety_refusal.json",
+                    self.state / "work_keys" / REPO / "mk-9.1" / "safety_refusal.json",
+                    self.state / "commits" / REPO / HEAD / "receipts" / f"{aid}.json",
+                ):
+                    doc = gate.read_json(marker_path)
+                    self.assertNotIn("deny_only_tombstone", doc)
+                    self.assertEqual(doc["receipt_sha256"], promoted["receipt_sha256"])
+                    self.assertEqual(doc["recorded_utc"], tombstone["recorded_utc"])
+
+                final_adm = gate.read_json(self.state / "commits" / REPO / HEAD / "admissions" / f"{aid}.json")
+                self.assertEqual(final_adm["status"], "completed")
+                self.assertEqual(final_adm["receipt_sha256"], promoted["receipt_sha256"])
+                self.assertFalse(active_file.exists())
+
+                # Idempotent re-retry after promotion also succeeds cleanly.
+                again = self.run_gate("record-receipt", admission_id=aid,
+                                      verdict="SAFETY_REFUSAL", notes="provider_stop",
+                                      work_key="MK-9.1")
+                self.assertEqual(again["receipt_sha256"], promoted["receipt_sha256"])
+
+                now = datetime.now(timezone.utc) + timedelta(seconds=1)
+                state_kind, errors, _, _, _ = elench_metrics.read_state(
+                    [self.state], now - timedelta(days=1), now
+                )
+                self.assertEqual((state_kind, errors), ("observed", 0))
+
+    def test_safety_refusal_pre_snapshot_fault_never_poisons_unconsumed_or_completed_pass(self):
+        # R5 fail-closed/anti-overblock guard: pre-snapshot OSError fallback must NOT poison
+        # an unconsumed (issued) admission, a completed PASS admission, or a mismatched work_key.
+        issued_aid = self.run_gate("admit", work_key="MK-9.1")["admission_id"]
+        (self.state / "commits").chmod(0o000)
+        try:
+            out = self.run_gate("record-receipt", admission_id=issued_aid,
+                                verdict="SAFETY_REFUSAL", work_key="MK-9.1", denied=True)
+        finally:
+            (self.state / "commits").chmod(0o700)
+        self.assertEqual(out["reason"], "invalid_or_unavailable_evidence")
+        self.assertEqual(
+            gate.read_refusal_log(gate.argparse.Namespace(state_dir=self.state, repo_id=REPO)),
+            [],
+        )
+        self.run_gate("consume", admission_id=issued_aid)
+        self.run_gate("record-receipt", admission_id=issued_aid, verdict="PASS", work_key="MK-9.1")
+        self.assertEqual(self.run_gate("check-merge", ci_passed="true", work_key="MK-9.1")["decision"], "ALLOW")
+
+        # Completed PASS + faulted trees/ 0600 must NOT persist a refusal marker.
+        (self.state / "trees").chmod(0o600)
+        try:
+            out2 = self.run_gate("record-receipt", admission_id=issued_aid,
+                                 verdict="SAFETY_REFUSAL", work_key="MK-9.1", denied=True)
+        finally:
+            (self.state / "trees").chmod(0o700)
+        self.assertEqual(out2["reason"], "invalid_or_unavailable_evidence")
+        self.assertFalse((self.state / "commits" / REPO / HEAD / "safety_refusal.json").exists())
+        self.assertEqual(self.run_gate("check-merge", ci_passed="true", work_key="MK-9.1")["decision"], "ALLOW")
+
+        # Consumed admission + commits/ 0000 + mismatched CLI work_key must NOT persist a refusal.
+        self.state = self.state.parent / "r5-mismatched-wk"
+        self.classify()
+        aid3 = self.consumed(work_key="MK-9.1")
+        (self.state / "commits").chmod(0o000)
+        try:
+            out3 = self.run_gate("record-receipt", admission_id=aid3,
+                                 verdict="SAFETY_REFUSAL", work_key="MK-WRONG", denied=True)
+        finally:
+            (self.state / "commits").chmod(0o700)
+        self.assertEqual(out3["reason"], "invalid_or_unavailable_evidence")
+        self.assertEqual(
+            gate.read_refusal_log(gate.argparse.Namespace(state_dir=self.state, repo_id=REPO)),
+            [],
+        )
+
+    def test_refusal_log_atomic_rewrite_survives_mid_write_failure_and_preserves_0555_fallback(self):
+        # R5 P3-1: append_refusal_log() performs atomic temp+fsync+os.replace when refusals/<repo>
+        # is writable, leaving existing log untouched on mid-write/fsync/replace failures and NOT
+        # falling back to O_APPEND on ENOSPC; falls back to O_APPEND only on EACCES/EROFS/EPERM.
+        import errno
+
+        aid1 = self.review("SAFETY_REFUSAL", work_key="MK-301")
+        log_path = self.state / "refusals" / REPO / "safety_refusals.jsonl"
+        refusals_dir = log_path.parent
+        original_bytes = log_path.read_bytes()
+        ns = gate.argparse.Namespace(state_dir=self.state, repo_id=REPO)
+        r1 = gate.read_refusal_log(ns)[0]
+        r2 = gate.sealed(
+            {k: v for k, v in r1.items() if k != "receipt_sha256"}
+            | {"admission_id": "2" * 64, "head_sha": "2" * 40, "work_key": "mk-302"},
+            "receipt_sha256",
+        )
+
+        # Part A: Mid-write partial write failure leaves existing log byte-for-byte clean.
+        orig_ntf = tempfile.NamedTemporaryFile
+
+        class PartialFailWriter:
+            def __init__(self, inner):
+                self._inner = inner
+                self.name = inner.name
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+            def write(self, data):
+                self._inner.write(data[:10])
+                raise OSError(errno.EIO, "simulated mid-write crash")
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+        def fail_write(*args, **kwargs):
+            fh = orig_ntf(*args, **kwargs)
+            if Path(kwargs.get("dir", "")) == refusals_dir:
+                return PartialFailWriter(fh)
+            return fh
+
+        with patch.object(tempfile, "NamedTemporaryFile", side_effect=fail_write):
+            with self.assertRaises(OSError):
+                gate.append_refusal_log(ns, r2)
+        self.assertEqual(log_path.read_bytes(), original_bytes)
+        self.assertEqual(sorted(p.name for p in refusals_dir.iterdir()), [".lock", "safety_refusals.jsonl"])
+
+        # os.replace failure also leaves existing log clean and cleans up temp file.
+        orig_replace = os.replace
+
+        def fail_log_replace(src, dst):
+            if Path(dst) == log_path:
+                raise OSError(errno.EIO, "simulated replace failure")
+            return orig_replace(src, dst)
+
+        with patch.object(os, "replace", side_effect=fail_log_replace):
+            with self.assertRaises(OSError):
+                gate.append_refusal_log(ns, r2)
+        self.assertEqual(log_path.read_bytes(), original_bytes)
+        self.assertEqual(sorted(p.name for p in refusals_dir.iterdir()), [".lock", "safety_refusals.jsonl"])
+
+        # Part B: ENOSPC creating temp file must NOT fall back to O_APPEND.
+        with patch.object(tempfile, "NamedTemporaryFile",
+                          side_effect=OSError(errno.ENOSPC, "no space left")):
+            with self.assertRaises(OSError):
+                gate.append_refusal_log(ns, r2)
+        self.assertEqual(log_path.read_bytes(), original_bytes)
+
+        # Part C: Read-only refusals/<repo> (0555) falls back to O_APPEND + fsync cleanly.
+        refusals_dir.chmod(0o555)
+        try:
+            gate.append_refusal_log(ns, r2)
+        finally:
+            refusals_dir.chmod(0o700)
+        records = gate.read_refusal_log(ns)
+        self.assertEqual([r["receipt_sha256"] for r in records], [r1["receipt_sha256"], r2["receipt_sha256"]])
+
+    def test_refusal_log_all_12_corruption_modes_fail_closed(self):
+        # R5 P3-1: all 12 corruption modes on refusals/<repo>/safety_refusals.jsonl must
+        # fail closed on read_refusal_log(), admit, check-merge, and record-receipt PASS.
+        base_aid = self.review("SAFETY_REFUSAL", work_key="MK-401")
+        valid_record = gate.read_json(self.state / "commits" / REPO / HEAD / "receipts" / f"{base_aid}.json")
+        valid_line = gate.encode(valid_record) + b"\n"
+        bad_digest_rec = dict(valid_record, receipt_sha256=("0" if valid_record["receipt_sha256"][0] != "0" else "1") + valid_record["receipt_sha256"][1:])
+        wrong_verdict_rec = gate.sealed(
+            {k: v for k, v in valid_record.items() if k != "receipt_sha256"} | {"verdict": "PASS"},
+            "receipt_sha256",
+        )
+        wrong_repo_rec = gate.sealed(
+            {k: v for k, v in valid_record.items() if k != "receipt_sha256"} | {"repo_id": "999"},
+            "receipt_sha256",
+        )
+        missing_digest_rec = {k: v for k, v in valid_record.items() if k != "receipt_sha256"}
+
+        corruptions = {
+            "truncated_json": b'{"admission_id":"abc\n',
+            "missing_trailing_newline": gate.encode(valid_record),
+            "blank_line": valid_line + b"\n",
+            "invalid_utf8": b"\xff\xfe\n",
+            "non_object_json": b"[]\n",
+            "duplicate_keys": b'{"a":1,"a":2}\n',
+            "missing_receipt_sha256": gate.encode(missing_digest_rec) + b"\n",
+            "bad_receipt_sha256": gate.encode(bad_digest_rec) + b"\n",
+            "wrong_verdict": gate.encode(wrong_verdict_rec) + b"\n",
+            "wrong_repo_id": gate.encode(wrong_repo_rec) + b"\n",
+            "symlink_log": None,
+            "unreadable_0000": valid_line,
+        }
+        self.assertEqual(len(corruptions), 12)
+
+        for name, payload in corruptions.items():
+            with self.subTest(corruption=name):
+                self.state = self.state.parent / f"r5-corrupt-{name}"
+                self.classify()
+                aid = self.consumed(work_key="MK-402")
+                log_path = self.state / "refusals" / REPO / "safety_refusals.jsonl"
+                if name == "symlink_log":
+                    decoy = self.state / "refusals" / REPO / "decoy.jsonl"
+                    decoy.write_bytes(valid_line)
+                    log_path.unlink()
+                    log_path.symlink_to(decoy)
+                else:
+                    log_path.write_bytes(payload)
+                    if name == "unreadable_0000":
+                        log_path.chmod(0o000)
+                try:
+                    ns = gate.argparse.Namespace(state_dir=self.state, repo_id=REPO)
+                    with self.assertRaises((OSError, ValueError, KeyError, TypeError)):
+                        gate.read_refusal_log(ns)
+                    self.assertEqual(
+                        self.run_gate("record-receipt", admission_id=aid, verdict="PASS",
+                                      work_key="MK-402", denied=True)["decision"],
+                        "DENY",
+                    )
+                    new_head, new_tree = "f" * 40, "e" * 40
+                    self.classify("TIER_2", head_sha=new_head)
+                    self.assertEqual(
+                        self.run_gate("admit", head_sha=new_head, tree_sha=new_tree,
+                                      work_key="MK-403", denied=True)["decision"],
+                        "DENY",
+                    )
+                    self.assertEqual(
+                        self.run_gate("check-merge", ci_passed="true", head_sha=new_head,
+                                      tree_sha=new_tree, work_key="MK-403", denied=True)["decision"],
+                        "DENY",
+                    )
+                finally:
+                    if name == "unreadable_0000":
+                        log_path.chmod(0o600)
 
     def test_isolated_shebang(self):
         self.assertEqual(CLI.read_text().splitlines()[0], "#!/usr/bin/env -S python3 -I")

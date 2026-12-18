@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -632,6 +634,497 @@ out.mkdir()
                        dict(ci=None), dict(extra=["--ci-failed"]), dict(extra=["--tier", "TIER_2"])):
             with self.subTest(kwargs=kwargs):
                 self.blocked(2, **kwargs)
+
+    def test_post_pass_sigterm_does_not_burn_tree_as_unknown(self):
+        # INTEROP-2: A SIGTERM arriving AFTER review() already returned a verified PASS must still
+        # honor interruption for the CLI exit code without overwriting the receipt or writing negative.json.
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_review_gate as gate
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+        self.quota.write_text(json.dumps(self.q))
+        a, check = runner.arguments([
+            "run", "--repo-dir", str(self.repo), "--repo-id", "123",
+            "--base", self.base, "--head", self.head, "--work-key", "MK-sig",
+            "--policy", str(POLICY), "--state-dir", str(self.state),
+            "--producer-family", "openai", "--reviewer-family", "anthropic",
+            "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+            "--executor", "custom-cmd", "--executor-cmd", stub(answer()), "--ci-passed",
+        ])
+        orig_review = runner.review
+
+        def review_then_sigterm(args_a, spec, scratch, prompt, interrupt, family, model):
+            res = orig_review(args_a, spec, scratch, prompt, interrupt, family, model)
+            interrupt(signal.SIGTERM, None)
+            return res
+
+        interrupt = runner.Interrupt()
+        plan = dict(decision="DENY", admitted=False)
+        with patch.object(runner, "review", side_effect=review_then_sigterm):
+            with self.assertRaises(gate.Denied) as cm:
+                runner.run(a, check, plan, interrupt)
+        self.assertEqual(str(cm.exception), "interrupted")
+        self.assertEqual(plan.get("verdict"), "PASS")
+        tree = self.git("rev-parse", f"{self.head}^{{tree}}")
+        self.assertFalse((self.state / "trees" / "123" / tree / "negative.json").exists())
+        # Subsequent merge check sees the verified PASS receipt intact without re-running review.
+        self.invoke(0, work_key="MK-sig")
+
+    def test_capture_never_killpg_after_proc_reap(self):
+        # INTEROP-2: capture() must keep leader unreaped while killpg runs and clear
+        # interrupt.process BEFORE proc.wait() so a late signal cannot kill a reused PID.
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+        events = []
+        orig_killpg = os.killpg
+        orig_wait = subprocess.Popen.wait
+
+        def traced_killpg(pgid, sig):
+            events.append(("killpg", pgid))
+            return orig_killpg(pgid, sig)
+
+        def traced_wait(proc_self, *args, **kwargs):
+            events.append(("wait_with_interrupt_process", interrupt.process is not None))
+            return orig_wait(proc_self, *args, **kwargs)
+
+        interrupt = runner.Interrupt()
+        with tempfile.TemporaryFile() as stdin:
+            with patch.object(os, "killpg", side_effect=traced_killpg), \
+                 patch.object(subprocess.Popen, "wait", autospec=True, side_effect=traced_wait):
+                code, stdout, _, failure = runner.capture(
+                    [sys.executable, "-IB", "-c", "print('ok')"],
+                    {"PATH": os.defpath}, self.root, stdin, 10, interrupt,
+                )
+        self.assertEqual((code, stdout.strip(), failure), (0, b"ok", None))
+        wait_idx = next(i for i, e in enumerate(events) if e[0] == "wait_with_interrupt_process")
+        self.assertFalse(events[wait_idx][1], "interrupt.process must be None before proc.wait() reaps PID")
+        self.assertFalse(any(e[0] == "killpg" for e in events[wait_idx + 1:]),
+                         "os.killpg must never run after proc.wait() reaps leader PID")
+
+    def test_claude_error_envelope_without_result_field(self):
+        self.install_fixture("claude", "print(json.dumps({'type':'result','is_error':True,'subtype':'error_max_turns'}))")
+        self.invoke(1, executor="claude", executor_cmd=None)
+        receipt = self.completed("UNKNOWN")
+        self.assertEqual(receipt["notes"], "executor_failed")
+
+    def test_sigterm_during_parse_answer_or_identity_never_records_pass(self):
+        # P1-1: Real SIGTERM delivered inside parse_answer() (before identity verification completes)
+        # or inside identity() must report interrupted with NO PASS recorded, so a subsequent invocation
+        # never returns ALLOW_MERGE.
+        import io
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+        self.quota.write_text(json.dumps(self.q))
+        for stage in ("parse_answer", "identity"):
+            with self.subTest(stage=stage):
+                self.state = self.root / f"state-sig-{stage}"
+                argv = [
+                    "run", "--repo-dir", str(self.repo), "--repo-id", "123",
+                    "--base", self.base, "--head", self.head, "--work-key", "MK-blind",
+                    "--policy", str(POLICY), "--state-dir", str(self.state),
+                    "--producer-family", "openai", "--reviewer-family", "anthropic",
+                    "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                    "--executor", "custom-cmd", "--executor-cmd", stub(answer()), "--ci-passed",
+                ]
+                orig_fn = getattr(runner, stage)
+
+                def trigger_real_sigterm(*args, _orig=orig_fn, **kwargs):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    return _orig(*args, **kwargs)
+
+                saved_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+                buf = io.StringIO()
+                try:
+                    with patch.object(runner, stage, side_effect=trigger_real_sigterm), \
+                         patch.object(sys, "stdout", buf):
+                        code = runner.main(argv)
+                finally:
+                    for s, h in saved_handlers.items():
+                        signal.signal(s, h)
+
+                plan = json.loads(buf.getvalue())
+                self.assertEqual(code, 1)
+                self.assertEqual(plan["decision"], "DENY")
+                self.assertEqual(plan["reason"], "interrupted")
+                self.assertEqual(plan.get("verdict"), "UNKNOWN")
+                receipt = self.completed("UNKNOWN")
+                self.assertEqual(receipt["notes"], "interrupted")
+                # Subsequent invocation MUST NOT return ALLOW_MERGE.
+                later = self.invoke(1, state_dir=self.state)
+                self.assertNotEqual(later["decision"], "ALLOW_MERGE")
+                self.assertEqual(later["reason"], "unchanged_candidate")
+
+    def test_capture_without_wnowait_fails_closed_before_spawn_no_descendant_leak(self):
+        # R3 P2: When safe process-group supervision (os.waitid + os.WNOWAIT) is unavailable,
+        # capture() and main() MUST fail closed BEFORE spawning any subprocess so neither
+        # post-reap PID-reuse killpg nor orphaned delayed-write descendants can occur.
+        import io
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+
+        for missing_attr in ("WNOWAIT", "waitid"):
+            with self.subTest(missing_attr=missing_attr):
+                marker = self.root / f"descendant-wrote-{missing_attr}"
+                fixture_body = (
+                    "import subprocess, sys\n"
+                    f"subprocess.Popen([sys.executable, '-IB', '-c', "
+                    f"\"import time; time.sleep(0.3); open({str(marker)!r}, 'w').write('leaked')\"])\n"
+                )
+                procs_seen = []
+                cli_reviewer_procs = []
+                killpg_calls = []
+                orig_popen = subprocess.Popen
+                orig_killpg = os.killpg
+
+                def track_popen(*args, **kwargs):
+                    p = orig_popen(*args, **kwargs)
+                    procs_seen.append(p)
+                    return p
+
+                def track_cli_popen(*args, **kwargs):
+                    p = orig_popen(*args, **kwargs)
+                    cmd = args[0] if args else kwargs.get("args")
+                    if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == sys.executable:
+                        cli_reviewer_procs.append(p)
+                    return p
+
+                def track_killpg(pgid, sig):
+                    killpg_calls.append((pgid, sig))
+                    return orig_killpg(pgid, sig)
+
+                has_attr = hasattr(os, missing_attr)
+                saved_attr = getattr(os, missing_attr, None)
+                interrupt = runner.Interrupt()
+                capture_exc = None
+                try:
+                    if has_attr:
+                        delattr(os, missing_attr)
+                    with tempfile.TemporaryFile() as stdin, \
+                         patch.object(subprocess, "Popen", side_effect=track_popen), \
+                         patch.object(os, "killpg", side_effect=track_killpg):
+                        try:
+                            runner.capture(
+                                [sys.executable, "-IB", "-c", fixture_body],
+                                {"PATH": os.defpath}, self.root, stdin, 0.15, interrupt,
+                            )
+                        except Exception as exc:
+                            capture_exc = exc
+                    # Full CLI path must also fail closed with exit 2 and zero reviewer spawns.
+                    self.quota.write_text(json.dumps(self.q))
+                    cli_state = self.root / f"state-no-{missing_attr}"
+                    buf = io.StringIO()
+                    saved_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+                    try:
+                        with patch.object(subprocess, "Popen", side_effect=track_cli_popen), \
+                             patch.object(sys, "stdout", buf):
+                            code = runner.main([
+                                "run", "--repo-dir", str(self.repo), "--repo-id", "123",
+                                "--base", self.base, "--head", self.head, "--work-key", "MK-sup",
+                                "--policy", str(POLICY), "--state-dir", str(cli_state),
+                                "--producer-family", "openai", "--reviewer-family", "anthropic",
+                                "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                                "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
+                                "--ci-passed",
+                            ])
+                    finally:
+                        for s, h in saved_handlers.items():
+                            signal.signal(s, h)
+                finally:
+                    if has_attr:
+                        setattr(os, missing_attr, saved_attr)
+
+                time.sleep(0.4)
+                plan = json.loads(buf.getvalue())
+                self.assertFalse(marker.exists(), "descendant must never have launched or written after timeout")
+                self.assertEqual(procs_seen, [], "capture() must not spawn any subprocess without safe supervision")
+                self.assertEqual(cli_reviewer_procs, [], "main() must not spawn reviewer without safe supervision")
+                self.assertEqual(killpg_calls, [], "must not call os.killpg when no subprocess spawned")
+                self.assertIsNotNone(capture_exc, "capture() must fail closed when supervision is unavailable")
+                self.assertIsInstance(capture_exc, runner.SupervisionUnavailable)
+                self.assertEqual(code, 2)
+                self.assertEqual(plan["decision"], "DENY")
+                self.assertEqual(plan["reason"], "invalid_or_unavailable_evidence")
+
+    def test_capture_with_wnowait_kills_delayed_write_descendant_without_post_reap_killpg(self):
+        # Normal Linux WNOWAIT path: leader exits while descendant holds stdout open;
+        # capture() must kill the descendant before it writes AND never call killpg after reap.
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+        marker = self.root / "wnowait-descendant-wrote"
+        fixture_body = (
+            "import subprocess, sys\n"
+            f"subprocess.Popen([sys.executable, '-IB', '-c', "
+            f"\"import time; time.sleep(0.35); open({str(marker)!r}, 'w').write('leaked')\"])\n"
+        )
+        killpg_after_reap = []
+        procs_seen = []
+        orig_popen = subprocess.Popen
+        orig_killpg = os.killpg
+
+        def track_popen(*args, **kwargs):
+            p = orig_popen(*args, **kwargs)
+            procs_seen.append(p)
+            return p
+
+        def traced_killpg(pgid, sig):
+            for p in procs_seen:
+                if p.pid == pgid and p.returncode is not None:
+                    killpg_after_reap.append((pgid, p.returncode, sig))
+            return orig_killpg(pgid, sig)
+
+        interrupt = runner.Interrupt()
+        with tempfile.TemporaryFile() as stdin, \
+             patch.object(subprocess, "Popen", side_effect=track_popen), \
+             patch.object(os, "killpg", side_effect=traced_killpg):
+            code, _, _, failure = runner.capture(
+                [sys.executable, "-IB", "-c", fixture_body],
+                {"PATH": os.defpath}, self.root, stdin, 1.0, interrupt,
+            )
+        time.sleep(0.45)
+        self.assertEqual((code, failure), (0, None))
+        self.assertEqual(killpg_after_reap, [])
+        self.assertFalse(marker.exists(), "descendant holding inherited stdout must be terminated cleanly")
+
+    def test_sigchld_ign_fails_closed_before_spawn_never_turns_exit_42_into_allow(self):
+        # R4 P0-3: Inherited SIGCHLD=SIG_IGN on Linux causes kernel auto-reap (ECHILD -> Popen
+        # returncode 0), which would turn exit 42 (SAFETY_REFUSAL) with valid PASS JSON into
+        # ALLOW_MERGE. Runner and capture() MUST fail closed BEFORE spawning any subprocess.
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+
+        self.quota.write_text(json.dumps(self.q))
+        launched = self.root / "sigchld-reviewer-launched"
+        fixture_body = (
+            "import sys\nfrom pathlib import Path\n"
+            f"Path({str(launched)!r}).write_text('launched')\n"
+            + answer() + "\nsys.exit(42)\n"
+        )
+        cli_state = self.root / "state-sigchld-ign"
+        argv = [
+            sys.executable, "-IB", str(CLI),
+            "run", "--repo-dir", str(self.repo), "--repo-id", "123",
+            "--base", self.base, "--head", self.head, "--work-key", "MK-sigchld",
+            "--policy", str(POLICY), "--state-dir", str(cli_state),
+            "--producer-family", "openai", "--reviewer-family", "anthropic",
+            "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+            "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
+            "--ci-passed",
+        ]
+
+        def set_sigchld_ign():
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+        proc = subprocess.run(argv, preexec_fn=set_sigchld_ign, capture_output=True, text=True, timeout=15)
+        plan = json.loads(proc.stdout)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(plan["decision"], "DENY")
+        self.assertEqual(plan["reason"], "invalid_or_unavailable_evidence")
+        self.assertFalse(plan["admitted"])
+        self.assertFalse(launched.exists(), "reviewer must NEVER be spawned when SIGCHLD is SIG_IGN")
+        self.assertFalse(cli_state.exists(), "no state or admission must be created under SIGCHLD=SIG_IGN")
+
+        # Direct capture() must also fail closed for SIG_IGN and any non-default SIGCHLD handler
+        # with zero Popen calls and zero killpg calls.
+        for label, disposition in (("SIG_IGN", signal.SIG_IGN), ("custom_handler", lambda *_: None)):
+            with self.subTest(disposition=label):
+                procs_seen = []
+                killpg_calls = []
+                orig_popen = subprocess.Popen
+                orig_killpg = os.killpg
+                saved = signal.getsignal(signal.SIGCHLD)
+                try:
+                    signal.signal(signal.SIGCHLD, disposition)
+                    with tempfile.TemporaryFile() as stdin, \
+                         patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: procs_seen.append(a) or orig_popen(*a, **kw)), \
+                         patch.object(os, "killpg", side_effect=lambda *a: killpg_calls.append(a) or orig_killpg(*a)):
+                        with self.assertRaises(runner.SupervisionUnavailable):
+                            runner.capture(
+                                [sys.executable, "-IB", "-c", fixture_body],
+                                {"PATH": os.defpath}, self.root, stdin, 1.0, runner.Interrupt(),
+                            )
+                finally:
+                    signal.signal(signal.SIGCHLD, saved)
+                self.assertEqual(procs_seen, [])
+                self.assertEqual(killpg_calls, [])
+
+    def test_sigchld_changed_after_admit_expires_unstarted_admission_without_launch(self):
+        # R4 P0-3: If SIGCHLD transitions away from SIG_DFL between admission and capture(),
+        # one_turn() must expire the unstarted reservation and fail closed with exit 2 and 0 launches.
+        import io
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_review_gate as gate
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+
+        self.quota.write_text(json.dumps(self.q))
+        launched = self.root / "midwindow-launched"
+        fixture_body = (
+            "import sys\nfrom pathlib import Path\n"
+            f"Path({str(launched)!r}).write_text('launched')\n"
+            + answer() + "\nsys.exit(42)\n"
+        )
+        cli_state = self.root / "state-sigchld-midwindow"
+        orig_consume = gate.consume
+        saved_sigchld = signal.getsignal(signal.SIGCHLD)
+        saved_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+
+        def flip_sigchld_after_consume(admit_args, commit):
+            res = orig_consume(admit_args, commit)
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+            return res
+
+        buf = io.StringIO()
+        try:
+            with patch.object(gate, "consume", side_effect=flip_sigchld_after_consume), \
+                 patch.object(sys, "stdout", buf):
+                code = runner.main([
+                    "run", "--repo-dir", str(self.repo), "--repo-id", "123",
+                    "--base", self.base, "--head", self.head, "--work-key", "MK-mid",
+                    "--policy", str(POLICY), "--state-dir", str(cli_state),
+                    "--producer-family", "openai", "--reviewer-family", "anthropic",
+                    "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                    "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
+                    "--ci-passed",
+                ])
+        finally:
+            signal.signal(signal.SIGCHLD, saved_sigchld)
+            for s, h in saved_handlers.items():
+                signal.signal(s, h)
+
+        plan = json.loads(buf.getvalue())
+        self.assertEqual(code, 2)
+        self.assertEqual(plan["decision"], "DENY")
+        self.assertEqual(plan["reason"], "invalid_or_unavailable_evidence")
+        self.assertFalse(launched.exists(), "reviewer must never launch after SIGCHLD becomes SIG_IGN")
+        self.assertFalse(list(cli_state.rglob("active.json")), "unstarted admission must be expired cleanly")
+        adms = list((cli_state / "commits" / "123" / self.head / "admissions").glob("*.json"))
+        self.assertEqual(len(adms), 1)
+        self.assertEqual(gate.read_json(adms[0])["status"], "expired")
+
+    def test_unexpected_echild_in_waitid_disarms_killpg_and_rejects_pass(self):
+        # R4 P0-3 defense-in-depth: If os.waitid ever raises ChildProcessError (ECHILD) on a
+        # running/exited leader, _leader_exited()/capture() must IMMEDIATELY disarm interrupt.process
+        # (zero killpg calls!) and reject even syntactically valid PASS JSON as UNKNOWN / exit 2.
+        import errno
+        import io
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import clavain_review_gate as gate
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+
+        self.quota.write_text(json.dumps(self.q))
+        fixture_body = "import sys\n" + answer() + "\nsys.exit(42)\n"
+        fixture_cmd = json.loads(stub(fixture_body))
+        for mode in ("immediate_echild", "echild_after_pass_stdout"):
+            with self.subTest(mode=mode):
+                killpg_calls = []
+                spawned = []
+                orig_popen = subprocess.Popen
+                orig_killpg = os.killpg
+                orig_waitid = os.waitid
+
+                def track_popen(*args, **kwargs):
+                    p = orig_popen(*args, **kwargs)
+                    spawned.append(p)
+                    return p
+
+                def track_killpg(pgid, sig):
+                    killpg_calls.append((pgid, sig))
+                    return orig_killpg(pgid, sig)
+
+                def fake_waitid(*args, **kwargs):
+                    if mode == "immediate_echild":
+                        raise ChildProcessError(errno.ECHILD, "No child processes")
+                    res = orig_waitid(*args, **kwargs)
+                    if res is not None:
+                        raise ChildProcessError(errno.ECHILD, "No child processes")
+                    return None
+
+                # 1. Direct capture() unit probe.
+                interrupt = runner.Interrupt()
+                try:
+                    with tempfile.TemporaryFile() as stdin, \
+                         patch.object(subprocess, "Popen", side_effect=track_popen), \
+                         patch.object(os, "killpg", side_effect=track_killpg), \
+                         patch.object(os, "waitid", side_effect=fake_waitid):
+                        code, stdout, _, failure = runner.capture(
+                            fixture_cmd,
+                            {"PATH": os.defpath}, self.root, stdin, 5.0, interrupt,
+                        )
+                finally:
+                    for p in spawned:
+                        if p.poll() is None:
+                            p.wait(timeout=5)
+                self.assertIsNone(code, "capture() must not return a trusted exit code after ECHILD")
+                self.assertEqual(failure, "supervision_lost")
+                self.assertIsNone(interrupt.process, "interrupt.process must be disarmed on ECHILD")
+                self.assertEqual(killpg_calls, [], "os.killpg must NEVER run after ECHILD")
+                if mode == "echild_after_pass_stdout":
+                    self.assertIn(b'"verdict": "PASS"', stdout)
+
+                # 2. Full runner main() probe: valid PASS stdout + exit 42 + ECHILD must NEVER yield ALLOW_MERGE.
+                cli_state = self.root / f"state-echild-{mode}"
+                killpg_calls.clear()
+                spawned.clear()
+                buf = io.StringIO()
+                saved_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+                try:
+                    with patch.object(subprocess, "Popen", side_effect=track_popen), \
+                         patch.object(os, "killpg", side_effect=track_killpg), \
+                         patch.object(os, "waitid", side_effect=fake_waitid), \
+                         patch.object(sys, "stdout", buf):
+                        cli_code = runner.main([
+                            "run", "--repo-dir", str(self.repo), "--repo-id", "123",
+                            "--base", self.base, "--head", self.head, "--work-key", f"MK-{mode}",
+                            "--policy", str(POLICY), "--state-dir", str(cli_state),
+                            "--producer-family", "openai", "--reviewer-family", "anthropic",
+                            "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                            "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
+                            "--ci-passed",
+                        ])
+                finally:
+                    for s, h in saved_handlers.items():
+                        signal.signal(s, h)
+                    for p in spawned:
+                        if p.poll() is None:
+                            p.wait(timeout=5)
+
+                plan = json.loads(buf.getvalue())
+                self.assertEqual(cli_code, 2)
+                self.assertEqual(plan["decision"], "DENY")
+                self.assertEqual(plan["verdict"], "UNKNOWN")
+                self.assertEqual(plan["reason"], "invalid_or_unavailable_evidence")
+                self.assertEqual(killpg_calls, [], "main() must never call killpg after ECHILD")
+                receipts = list((cli_state / "commits" / "123" / self.head / "receipts").glob("*.json"))
+                self.assertEqual(len(receipts), 1)
+                receipt = gate.read_json(receipts[0])
+                self.assertEqual(receipt["verdict"], "UNKNOWN")
+                self.assertEqual(receipt["notes"], "supervision_lost")
+                # Subsequent invocation must NEVER allow merge.
+                later = self.invoke(1, state_dir=cli_state, work_key=f"MK-{mode}")
+                self.assertNotEqual(later["decision"], "ALLOW_MERGE")
+                self.assertEqual(later["reason"], "unchanged_candidate")
 
     def test_cli_isolation(self):
         (self.repo / "clavain_review_gate.py").write_text("raise RuntimeError()")
