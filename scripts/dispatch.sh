@@ -11,10 +11,19 @@
 
 set -euo pipefail
 
-# mk-ouz83: these two bearer tokens never reach any dispatch child. The
-# pooled Anthropic token (ANTHROPIC_AUTH_TOKEN) is handled per backend below:
-# a Claude-backed run keeps it, every other backend loses it.
-unset BB_ACCOUNT_POOL_PARENT_TOKEN CLAUDE_CODE_MESSAGING_TOKEN
+# mk-ouz83: these two bearer tokens never reach any dispatch child. Remember
+# their values only in a private, unexported shell array for physical-path
+# guards before unsetting the variables; they are never exported or passed to
+# token-leak-scan.py or any child. The pooled Anthropic token
+# (ANTHROPIC_AUTH_TOKEN) is handled per backend below: a Claude-backed run
+# keeps it, every other backend loses it.
+_DISPATCH_SCRUBBED_BEARER_VALUES=()
+for _scrub_name in BB_ACCOUNT_POOL_PARENT_TOKEN CLAUDE_CODE_MESSAGING_TOKEN; do
+  if [[ -n "${!_scrub_name-}" ]]; then
+    _DISPATCH_SCRUBBED_BEARER_VALUES+=("${!_scrub_name}")
+  fi
+done
+unset _scrub_name BB_ACCOUNT_POOL_PARENT_TOKEN CLAUDE_CODE_MESSAGING_TOKEN
 
 # mk-ouz83: the literal value of ANTHROPIC_AUTH_TOKEN, and of
 # CODEX_POOL_AUTH_TOKEN (the same bearer under its Codex alias), is remembered
@@ -34,6 +43,46 @@ _token_leak_capture() {
   done
 }
 _token_leak_capture
+
+# Check TMPDIR in pure Bash before any external command can inherit it or
+# expand a symlink whose physical path carries a bearer token value. If a
+# neutral TMPDIR alias resolves to a bearer-bearing physical path, export only
+# a non-secret boolean guard (CLAVAIN_DISPATCH_NO_TMPDIR_EXPAND=1) so nested
+# --role-resolved re-entry preserves the decision without exporting the
+# scrubbed bearer values.
+if [[ -n "${TMPDIR:-}" ]]; then
+  _startup_td="$TMPDIR"
+  while [[ "$_startup_td" != "/" && "$_startup_td" == */ ]]; do
+    _startup_td="${_startup_td%/}"
+  done
+  if [[ "$_startup_td" == "/" ]]; then
+    _startup_td_slash="/"
+  else
+    _startup_td_slash="${_startup_td}/"
+  fi
+  for _startup_tok in ${TOKEN_LEAK_TOKENS[@]+"${TOKEN_LEAK_TOKENS[@]}"} \
+                      ${_DISPATCH_SCRUBBED_BEARER_VALUES[@]+"${_DISPATCH_SCRUBBED_BEARER_VALUES[@]}"}; do
+    if [[ -n "$_startup_tok" ]] && { [[ "$TMPDIR" == *"$_startup_tok"* ]] || [[ "$_startup_td_slash" == *"$_startup_tok"* ]]; }; then
+      echo "Error: dispatch: refusing temp directory path carrying a bearer token value" >&2
+      exit 1
+    fi
+  done
+  if _startup_phys="$(CDPATH='' cd -P -- "$_startup_td" >/dev/null 2>&1 && pwd -P)" && [[ -n "$_startup_phys" ]]; then
+    if [[ "$_startup_phys" == "/" ]]; then
+      _startup_phys_slash="/"
+    else
+      _startup_phys_slash="${_startup_phys}/"
+    fi
+    for _startup_tok in ${TOKEN_LEAK_TOKENS[@]+"${TOKEN_LEAK_TOKENS[@]}"} \
+                        ${_DISPATCH_SCRUBBED_BEARER_VALUES[@]+"${_DISPATCH_SCRUBBED_BEARER_VALUES[@]}"}; do
+      if [[ -n "$_startup_tok" && "$_startup_phys_slash" == *"$_startup_tok"* ]]; then
+        export CLAVAIN_DISPATCH_NO_TMPDIR_EXPAND=1
+        break
+      fi
+    done
+  fi
+  unset _startup_td _startup_td_slash _startup_phys _startup_phys_slash _startup_tok
+fi
 
 # mk-1w54d: inherited secrets stay out of what a seat's own shell commands see.
 # Names (case-insensitive globs) treated as secrets. Codex receives them as its
@@ -482,7 +531,23 @@ _finalize_hold() {
   _token_leak_capture
   HELD_LEAK_SCAN=no_tokens
   (( ${#TOKEN_LEAK_TOKENS[@]} == 0 )) || HELD_LEAK_SCAN=clean
-  _token_leak_scan "$prompt_tmp" "$manifest_tmp" "$argv_tmp"
+  local scan_parent scan_prompt scan_manifest scan_argv
+  if ! scan_parent="$(CDPATH='' cd -P -- "$parent" >/dev/null 2>&1 && pwd -P)" || [[ -z "$scan_parent" ]]; then
+    echo 'leak scan could not run' >&2
+    exit 3
+  fi
+  if declare -F _token_leak_dir_has_value >/dev/null 2>&1 && _token_leak_dir_has_value "$scan_parent"; then
+    echo 'leak scan could not run' >&2
+    exit 3
+  fi
+  scan_prompt="$scan_parent/${prompt_tmp##*/}"
+  scan_manifest="$scan_parent/${manifest_tmp##*/}"
+  scan_argv="$scan_parent/${argv_tmp##*/}"
+  if [[ ! -f "$scan_prompt" || ! -f "$scan_manifest" || ! -f "$scan_argv" ]]; then
+    echo 'leak scan could not run' >&2
+    exit 3
+  fi
+  _token_leak_scan "$scan_prompt" "$scan_manifest" "$scan_argv"
   found="$TOKEN_LEAK_FOUND"; error="$TOKEN_LEAK_ERROR"
   [[ "$saved_found" != true ]] || TOKEN_LEAK_FOUND=true
   [[ "$saved_error" != true ]] || TOKEN_LEAK_ERROR=true
@@ -782,7 +847,12 @@ _review_scratch_state_dir() {
   [[ ! -L "$dir" ]] || { echo "Error: --review-scratch: refusing symlinked state directory $dir" >&2; return 1; }
   mkdir -p -m 700 -- "$dir" 2>/dev/null || return 1
   [[ -d "$dir" && ! -L "$dir" ]] || return 1
-  printf '%s\n' "$dir"
+  local phys_dir
+  if phys_dir="$(_dispatch_phys_dir "$dir")" && [[ -n "$phys_dir" ]] && ! _token_leak_dir_has_value "$phys_dir"; then
+    printf '%s\n' "$phys_dir"
+  else
+    printf '%s\n' "$dir"
+  fi
 }
 
 # Fails closed when the source checkout's .clavain (at -C and at the repository
@@ -967,12 +1037,123 @@ _token_leak_safe_text() {
   printf '%s' "$text"
 }
 
+# Resolve a directory to its physical path without honoring CDPATH or
+# leaking cd stdout into command substitutions.
+_dispatch_phys_dir() {
+  local d="$1"
+  [[ -n "$d" ]] || return 1
+  (CDPATH='' cd -P -- "$d" >/dev/null 2>&1 && pwd -P)
+}
+
+# Pure-Bash dirname so token-bearing paths never appear on external argv.
+_token_leak_dirname() {
+  local p="$1"
+  case "$p" in
+    */*)
+      while [[ "$p" != "/" && "$p" == */ ]]; do
+        p="${p%/}"
+      done
+      if [[ "$p" == "/" ]]; then
+        printf '/\n'
+      else
+        p="${p%/*}"
+        printf '%s\n' "${p:-/}"
+      fi
+      ;;
+    *)
+      printf '.\n'
+      ;;
+  esac
+}
+
+# Return 0 if text carries any captured or live bearer token value (pure Bash).
+_token_leak_has_value() {
+  local s="$1" v
+  [[ -n "$s" ]] || return 1
+  for v in ${TOKEN_LEAK_TOKENS[@]+"${TOKEN_LEAK_TOKENS[@]}"} \
+           ${_DISPATCH_SCRUBBED_BEARER_VALUES[@]+"${_DISPATCH_SCRUBBED_BEARER_VALUES[@]}"} \
+           "${ANTHROPIC_AUTH_TOKEN:-}" "${CODEX_POOL_AUTH_TOKEN:-}" \
+           "${BB_ACCOUNT_POOL_PARENT_TOKEN:-}" "${CLAUDE_CODE_MESSAGING_TOKEN:-}"; do
+    [[ -n "$v" && "$s" == *"$v"* ]] && return 0
+  done
+  return 1
+}
+
+# Return 0 if a directory path (or its joined "<dir>/" prefix) carries any
+# captured, scrubbed, or live bearer token value (pure Bash).
+_token_leak_dir_has_value() {
+  local d="$1" joined
+  [[ -n "$d" ]] || return 1
+  if [[ "$d" == "/" ]]; then
+    joined="/"
+  else
+    joined="${d%/}/"
+  fi
+  _token_leak_has_value "$d" || _token_leak_has_value "$joined"
+}
+
+# Resolve symlinked system temp prefixes (e.g. macOS /tmp -> /private/tmp and
+# /var -> /private/var) without honoring CDPATH and without ever exposing a
+# bearer token value from an expanded physical path on child argv.
+_dispatch_phys_tmpdir() {
+  local raw="${TMPDIR:-/tmp}" d phys
+  d="$raw"
+  while [[ "$d" != "/" && "$d" == */ ]]; do
+    d="${d%/}"
+  done
+  if _token_leak_dir_has_value "$raw" || _token_leak_dir_has_value "$d"; then
+    echo "Error: dispatch: refusing temp directory path carrying a bearer token value" >&2
+    return 1
+  fi
+  if [[ "${CLAVAIN_DISPATCH_NO_TMPDIR_EXPAND:-0}" == 1 ]]; then
+    printf '%s\n' "$d"
+    return 0
+  fi
+  if phys="$(_dispatch_phys_dir "$d")" && [[ -n "$phys" ]]; then
+    if ! _token_leak_dir_has_value "$phys"; then
+      printf '%s\n' "$phys"
+      return 0
+    fi
+    # Expanding the symlink would put a bearer value onto child argv; keep
+    # the neutral supplied path so the scanner fails closed instead.
+    printf '%s\n' "$d"
+    return 0
+  fi
+  printf '%s\n' "$d"
+}
+
+# Canonicalize only a literal /tmp/<basename> path to <physical /tmp>/<basename>
+# without resolving the leaf. Used strictly for dispatch's own STATE_FILE
+# family (/tmp/clavain-dispatch-$$.json*) so macOS /tmp -> /private/tmp works
+# without adding shared /tmp to --root. A symlink at the leaf still fails closed.
+_token_leak_phys_tmp_file() {
+  local p="$1" base phys_tmp
+  case "$p" in
+    /tmp/*)
+      base="${p#/tmp/}"
+      if [[ -n "$base" && "$base" != */* && "$base" != "." && "$base" != ".." ]]; then
+        if phys_tmp="$(_dispatch_phys_dir /tmp)" && [[ -n "$phys_tmp" ]] && ! _token_leak_dir_has_value "$phys_tmp"; then
+          printf '%s/%s\n' "$phys_tmp" "$base"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  printf '%s\n' "$p"
+}
+
 # Scan (and redact) the given files; later passes add to the same hit record.
 _token_leak_scan() {
   _token_leak_enabled || return 0
-  local rc=0
+  local rc=0 hits_td=""
   if [[ -z "$TOKEN_LEAK_HITS" ]]; then
-    TOKEN_LEAK_HITS="$(mktemp "${TMPDIR:-/tmp}/clavain-token-leak-hits.XXXXXX")" || {
+    if declare -F _dispatch_phys_tmpdir >/dev/null 2>&1; then
+      hits_td="$(_dispatch_phys_tmpdir)" || {
+        TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; return 0; }
+    else
+      hits_td="${TMPDIR:-/tmp}"
+    fi
+    TOKEN_LEAK_HITS="$(mktemp "${hits_td}/clavain-token-leak-hits.XXXXXX")" || {
       TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; return 0; }
   fi
   local -a files=()
@@ -980,15 +1161,57 @@ _token_leak_scan() {
   for f in "$@"; do [[ -z "$f" ]] || files+=("$f"); done
   (( ${#files[@]} > 0 )) || return 0
   # A symlinked artifact is followed only into the run's own roots: the output
-  # directory, the review receipt directory, the run receipt (state) directory
-  # and the interband directory. Anything else is unscannable and fails closed.
+  # directory, the review receipt directory, the run receipt (state) directory,
+  # the interband directory, and any per-run kimi sandbox directory. Shared
+  # /tmp and $TMPDIR are never added as roots. Paths are sent via --spec-stdin
+  # so neither roots nor file paths appear on child argv or collide with flags.
   local -a roots=()
-  local r
+  local r rd
   for r in "${OUTPUT:-}" "${REVIEW_RECEIPT_PATH:-}" "${INTERBAND_DISPATCH_FILE:-}" \
            "${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/clavain/dispatch-receipts.jsonl}"; do
-    [[ -z "$r" ]] || roots+=(--root "$(dirname -- "$r")")
+    [[ -n "$r" ]] || continue
+    case "$r" in
+      */*)
+        rd="$r"
+        while [[ "$rd" != "/" && "$rd" == */ ]]; do rd="${rd%/}"; done
+        if [[ "$rd" == "/" ]]; then rd="/"; else rd="${rd%/*}"; rd="${rd:-/}"; fi
+        ;;
+      *) rd="." ;;
+    esac
+    roots+=("$rd")
   done
-  _token_leak_py scan --hits "$TOKEN_LEAK_HITS" ${roots[@]+"${roots[@]}"} -- "${files[@]}" || rc=$?
+  if [[ -n "${KIMI_SANDBOX:-}" && -d "$KIMI_SANDBOX" && ! -L "$KIMI_SANDBOX" ]]; then
+    roots+=("$KIMI_SANDBOX")
+  fi
+  {
+    for r in ${roots[@]+"${roots[@]}"}; do printf 'R%s\0' "$r"; done
+    for f in "${files[@]}"; do printf 'F%s\0' "$f"; done
+  } | _token_leak_py scan --hits "$TOKEN_LEAK_HITS" --spec-stdin || rc=$?
+  case "$rc" in
+    0) ;;
+    3) TOKEN_LEAK_FOUND=true; TOKEN_LEAK_DIRTY=true ;;
+    5) TOKEN_LEAK_FOUND=true; TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true ;;
+    *) TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true ;;
+  esac
+}
+
+# Scan one caller-configured file (such as CLAVAIN_DISPATCH_FAILURE_FILE) with
+# only its own parent directory as --root, appending to the same TOKEN_LEAK_HITS
+# file without widening the roots available to OUTPUT or other artifacts.
+_token_leak_scan_isolated_file() {
+  _token_leak_enabled || return 0
+  local f="$1" rc=0 hits_td=""
+  [[ -n "$f" ]] || return 0
+  if [[ -z "$TOKEN_LEAK_HITS" ]]; then
+    hits_td="$(_dispatch_phys_tmpdir)" || {
+      TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; return 0; }
+    TOKEN_LEAK_HITS="$(mktemp "${hits_td}/clavain-token-leak-hits.XXXXXX")" || {
+      TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; return 0; }
+  fi
+  {
+    printf 'R%s\0' "$(_token_leak_dirname "$f")"
+    printf 'F%s\0' "$f"
+  } | _token_leak_py scan --hits "$TOKEN_LEAK_HITS" --spec-stdin || rc=$?
   case "$rc" in
     0) ;;
     3) TOKEN_LEAK_FOUND=true; TOKEN_LEAK_DIRTY=true ;;
@@ -1015,8 +1238,10 @@ TOKEN_LEAK_EXTRA_FILES=()
 TOKEN_LEAK_ENUM=()
 _token_leak_enum() {
   TOKEN_LEAK_ENUM=()
-  local tmp f rc=0
-  tmp="$(mktemp "${TMPDIR:-/tmp}/clavain-token-leak-enum.XXXXXX")" || {
+  local tmp f rc=0 enum_td=""
+  enum_td="$(_dispatch_phys_tmpdir)" || {
+    TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; return 0; }
+  tmp="$(mktemp "${enum_td}/clavain-token-leak-enum.XXXXXX")" || {
     TOKEN_LEAK_ERROR=true; TOKEN_LEAK_DIRTY=true; return 0; }
   find "$@" -print0 > "$tmp" 2>/dev/null || rc=$?
   while IFS= read -r -d '' f; do TOKEN_LEAK_ENUM+=("$f"); done < "$tmp"
@@ -1030,10 +1255,12 @@ _token_leak_enum() {
 # fails (status 97, so a caller that tolerates the command's own failure can
 # tell the two apart). Reads the caller's stdin, so no pipe into this function.
 _routing_call() {
-  local __var="$1" __out __err __rc=0 __o
+  local __var="$1" __out __err __rc=0 __o __td
   shift
-  __err="$(mktemp "${TMPDIR:-/tmp}/clavain-route-err.XXXXXX")" || return 97
-  __o="$(mktemp "${TMPDIR:-/tmp}/clavain-route-out.XXXXXX")" || { rm -f "$__err"; return 97; }
+  __td="$(_dispatch_phys_tmpdir)" || return 97
+  [[ -n "$__td" ]] || return 97
+  __err="$(mktemp "${__td}/clavain-route-err.XXXXXX")" || return 97
+  __o="$(mktemp "${__td}/clavain-route-out.XXXXXX")" || { rm -f "$__err"; return 97; }
   "$@" > "$__o" 2> "$__err" || __rc=$?
   if ! _token_leak_scan_now "$__err" "$__o"; then
     rm -f "$__err" "$__o"
@@ -1049,8 +1276,13 @@ _routing_call() {
 # Everything this run writes that could carry a value (missing files are
 # skipped by the helper; unscannable symlinks fail the run).
 _token_leak_scan_all() {
-  local -a files=("${STDERR_FILE:-}" "${PROVIDER_EVENTS:-}" "${PROMPT_STDIN_FILE:-}"
-                  "${SUMMARY_FILE:-}" "${CLAVAIN_DISPATCH_FAILURE_FILE:-}"
+  local stderr_scan="${STDERR_FILE:-}" events_scan="${PROVIDER_EVENTS:-}"
+  [[ -z "$stderr_scan" ]] || stderr_scan="$(_token_leak_phys_tmp_file "$stderr_scan")"
+  if [[ -z "${OUTPUT:-}" && -n "$events_scan" ]]; then
+    events_scan="$(_token_leak_phys_tmp_file "$events_scan")"
+  fi
+  local -a files=("$stderr_scan" "$events_scan" "${PROMPT_STDIN_FILE:-}"
+                  "${SUMMARY_FILE:-}"
                   "${DISPATCH_INTERCEPT_EVIDENCE_PATH:-}" "${REVIEW_RECEIPT_PATH:-}"
                   "${KIMI_FINAL_FILE:-}" "${KIMI_AGENT:-}")
   local f
@@ -1067,7 +1299,7 @@ _token_leak_scan_all() {
     fi
   fi
   if [[ -n "${STATE_FILE:-}" ]]; then
-    files+=("$STATE_FILE" "${STATE_FILE}.tmp")
+    files+=("$(_token_leak_phys_tmp_file "$STATE_FILE")" "$(_token_leak_phys_tmp_file "${STATE_FILE}.tmp")")
   fi
   if [[ -n "${INTERBAND_DISPATCH_FILE:-}" ]]; then
     files+=("$INTERBAND_DISPATCH_FILE" "${INTERBAND_DISPATCH_FILE}.tmp")
@@ -1092,6 +1324,9 @@ _token_leak_scan_all() {
     files+=("${CLAVAIN_DISPATCH_RECEIPT_FILE:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/clavain/dispatch-receipts.jsonl}")
   fi
   _token_leak_scan "${files[@]}"
+  if [[ -n "${CLAVAIN_DISPATCH_FAILURE_FILE:-}" ]]; then
+    _token_leak_scan_isolated_file "$CLAVAIN_DISPATCH_FAILURE_FILE"
+  fi
 }
 
 # Returns 1 when the run must fail (a hit, or a file that could not be
@@ -1642,7 +1877,14 @@ _run_candidate_with_policy() {
     [[ "$previous_arg" != --to ]] || candidate_backend="$candidate_arg"
     previous_arg="$candidate_arg"
   done
-  failure_file="$(mktemp "${TMPDIR:-/tmp}/clavain-dispatch-failure.XXXXXX")"
+  local fail_td
+  if declare -F _dispatch_phys_tmpdir >/dev/null 2>&1; then
+    fail_td="$(_dispatch_phys_tmpdir)" || return 1
+  else
+    fail_td="${TMPDIR:-/tmp}"
+  fi
+  [[ -n "$fail_td" ]] || return 1
+  failure_file="$(mktemp "${fail_td}/clavain-dispatch-failure.XXXXXX")" || return 1
 
   while true; do
     : > "$failure_file"
@@ -1815,9 +2057,11 @@ _dispatch_role_profile() {
   # Resolve against the control-plane checkout, not the task repository (which
   # can live outside Sylveste and need not carry its own routing.yaml).
   local context_note=""
-  local route_err route_out route_rc=0
-  route_err="$(mktemp "${TMPDIR:-/tmp}/clavain-route-err.XXXXXX")" || return 1
-  route_out="$(mktemp "${TMPDIR:-/tmp}/clavain-route-out.XXXXXX")" || { rm -f "$route_err"; return 1; }
+  local route_err route_out route_rc=0 route_td
+  route_td="$(_dispatch_phys_tmpdir)" || return 1
+  [[ -n "$route_td" ]] || return 1
+  route_err="$(mktemp "${route_td}/clavain-route-err.XXXXXX")" || return 1
+  route_out="$(mktemp "${route_td}/clavain-route-out.XXXXXX")" || { rm -f "$route_err"; return 1; }
   "${route_cmd[@]}" "${context_args[@]}" > "$route_out" 2> "$route_err" || route_rc=$?
   # mk-47vtm.3: scan both streams before stderr is mirrored, stdout is used or
   # either file is removed; a hit mirrors nothing and fails the run.
@@ -1845,6 +2089,12 @@ _dispatch_role_profile() {
         capacity_dir="$(_review_scratch_state_dir capacity)" || return 1
       else
         mkdir -p "$capacity_dir" || return 1
+        if [[ ! -L "$capacity_dir" ]]; then
+          local cap_phys
+          if cap_phys="$(_dispatch_phys_dir "$capacity_dir")" && [[ -n "$cap_phys" ]] && ! _token_leak_dir_has_value "$cap_phys"; then
+            capacity_dir="$cap_phys"
+          fi
+        fi
       fi
       # Python's suffix support is portable; BSD mktemp requires trailing Xs.
       evidence="$(python3 -c 'import os,sys,tempfile; fd,path=tempfile.mkstemp(dir=sys.argv[1], prefix=sys.argv[2]+"-", suffix="-headroom.json"); os.close(fd); print(path)' "$capacity_dir" "$(date -u +%Y%m%dT%H%M%SZ)")" || return 1
@@ -4328,32 +4578,49 @@ def _scan_and_conclude(rc):
             output_path + ".recheck.md",
             output_path + ".receipt.json",
         ])
-    for extra in (autofa_path, failure_file, receipt_path):
+    for extra in (autofa_path, receipt_path):
         if extra:
             files.append(extra)
-    if not files:
+    if not files and not failure_file:
         return rc
 
     tmp_dir = os.environ.get("TMPDIR") or "/tmp"
+    tmp_dir_joined = os.path.join(tmp_dir, "")
+    if _safe_text(tmp_dir) != tmp_dir or _safe_text(tmp_dir_joined) != tmp_dir_joined:
+        if _safe_text("/tmp") == "/tmp" and _safe_text("/tmp/") == "/tmp/":
+            tmp_dir = "/tmp"
+        else:
+            sys.stderr.write("Error: dispatch: token leak scan failed closed (unsafe temp dir)\n")
+            return 1
     hits_fd, hits_path = tempfile.mkstemp(prefix="clavain-token-leak-hits.", dir=tmp_dir)
     os.close(hits_fd)
     try:
-        scan_cmd = [sys.executable, "-I", scanner_path, "scan", "--hits", hits_path]
-        for name in token_envs:
-            scan_cmd.extend(["--token-env", name])
-        roots = []
-        for p in (output_path, autofa_path, failure_file, receipt_path):
-            if p:
-                d = os.path.dirname(os.path.abspath(p))
-                if d and d not in roots:
-                    roots.append(d)
-        for r in roots:
-            scan_cmd.extend(["--root", r])
-        scan_cmd.append("--")
-        scan_cmd.extend(files)
-        scan_res = subprocess.run(scan_cmd, env=scan_env, check=False)
-        found = scan_res.returncode in (3, 5)
-        err = scan_res.returncode not in (0, 3)
+        def _run_spec_scan(scan_roots, scan_files):
+            spec = b"".join(b"R" + os.fsencode(r) + b"\x00" for r in scan_roots) + \
+                   b"".join(b"F" + os.fsencode(f) + b"\x00" for f in scan_files)
+            cmd = [sys.executable, "-I", scanner_path, "scan", "--hits", hits_path, "--spec-stdin"]
+            for name in token_envs:
+                cmd.extend(["--token-env", name])
+            return subprocess.run(cmd, input=spec, env=scan_env, check=False)
+
+        found = False
+        err = False
+        if files:
+            roots = []
+            for p in (output_path, autofa_path, receipt_path):
+                if p:
+                    d = os.path.dirname(os.path.abspath(p))
+                    if d and d not in roots:
+                        roots.append(d)
+            scan_res = _run_spec_scan(roots, files)
+            found = found or scan_res.returncode in (3, 5)
+            err = err or scan_res.returncode not in (0, 3)
+        if failure_file:
+            fail_dir = os.path.dirname(os.path.abspath(failure_file))
+            fail_roots = [fail_dir] if fail_dir else []
+            fail_res = _run_spec_scan(fail_roots, [failure_file])
+            found = found or fail_res.returncode in (3, 5)
+            err = err or fail_res.returncode not in (0, 3)
         if not found and not err:
             return rc
 
@@ -4558,7 +4825,9 @@ elif [[ "$ENGINE" == "kimi" ]]; then
       echo "Warning: dispatch: no usable bwrap sandbox (or CLAVAIN_SEAT_BWRAP=0); the kimi seat falls back to the toolless profile and cannot run a plan's Verification" >&2
     fi
     if [[ "$KIMI_SEAT_TOOLS" == true ]]; then
-      KIMI_AGENT="$(mktemp -t clavain-kimi-seat.XXXXXX.md)"
+      _kimi_td="$(_dispatch_phys_tmpdir)" || exit 1
+      [[ -n "$_kimi_td" ]] || exit 1
+      KIMI_AGENT="$(CLAVAIN_KIMI_TMPDIR="$_kimi_td" python3 -I -c 'import os,tempfile; fd,p=tempfile.mkstemp(dir=os.environ["CLAVAIN_KIMI_TMPDIR"], prefix="clavain-kimi-seat.", suffix=".md"); os.close(fd); print(p)')" || exit 1
       cat > "$KIMI_AGENT" <<'AGENT'
 ---
 name: clavain-review-seat
@@ -4579,7 +4848,9 @@ punctuation or suffix around it. It must contain that one verdict and no other. 
 (narration, quoted output) is ignored.
 AGENT
     else
-    KIMI_AGENT="$(mktemp -t clavain-kimi-notools.XXXXXX.md)"
+    _kimi_td="$(_dispatch_phys_tmpdir)" || exit 1
+    [[ -n "$_kimi_td" ]] || exit 1
+    KIMI_AGENT="$(CLAVAIN_KIMI_TMPDIR="$_kimi_td" python3 -I -c 'import os,tempfile; fd,p=tempfile.mkstemp(dir=os.environ["CLAVAIN_KIMI_TMPDIR"], prefix="clavain-kimi-notools.", suffix=".md"); os.close(fd); print(p)')" || exit 1
     cat > "$KIMI_AGENT" <<'AGENT'
 ---
 name: clavain-text-only
@@ -4728,7 +4999,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
     # Cover early exits (the full EXIT trap is installed later and also cleans).
     trap '[[ -z "${POOL_SEAT_DIR:-}" ]] || rm -rf -- "$POOL_SEAT_DIR"; [[ -z "${PROMPT_STDIN_FILE:-}" ]] || rm -f -- "$PROMPT_STDIN_FILE"' EXIT
     POOL_SEAT_DIR=$(mktemp -d "${WORKDIR:-.}/.dispatch-pool.XXXXXX")
-    POOL_SEAT_DIR=$(cd "$POOL_SEAT_DIR" && pwd)
+    POOL_SEAT_DIR=$(CDPATH='' cd -- "$POOL_SEAT_DIR" >/dev/null 2>&1 && pwd)
     if [[ -n "$PLAN_FILE" ]]; then
       cp -- "$PLAN_FILE" "$POOL_SEAT_DIR/plan.md"
       PROMPT="${PROMPT//"$PLAN_FILE"/"$POOL_SEAT_DIR/plan.md"}"
@@ -4747,7 +5018,12 @@ elif [[ "$ENGINE" == "claude" ]]; then
     PROMPT+=$'\nRestricted review: Read, Glob and Grep only. Caller evidence is staged in '
     PROMPT+="$POOL_SEAT_DIR. Use the staged plan, diff.txt, diffstat.txt, log.txt and files.txt; do not attempt command execution."
     PROMPT_STDIN_FILE=$(mktemp "${WORKDIR:-.}/.dispatch-prompt.XXXXXX")
-    PROMPT_STDIN_FILE="$(cd "$(dirname "$PROMPT_STDIN_FILE")" && pwd)/$(basename "$PROMPT_STDIN_FILE")"
+    _prompt_parent="$(_token_leak_dirname "$PROMPT_STDIN_FILE")"
+    if _prompt_phys="$(_dispatch_phys_dir "$_prompt_parent")" && [[ -n "$_prompt_phys" ]] && ! _token_leak_dir_has_value "$_prompt_phys"; then
+      PROMPT_STDIN_FILE="${_prompt_phys}/${PROMPT_STDIN_FILE##*/}"
+    else
+      PROMPT_STDIN_FILE="$(CDPATH='' cd -- "$_prompt_parent" >/dev/null 2>&1 && pwd)/${PROMPT_STDIN_FILE##*/}"
+    fi
     # --prompt-file is a pool option, never a Claude child option.
     CMD=("${BB_CLI:-bb}" pool exec --prompt-file "$PROMPT_STDIN_FILE" -- claude -p
       --restricted --safe-mode "--tools=Read,Glob,Grep" --permission-mode=dontAsk
@@ -4757,7 +5033,9 @@ elif [[ "$ENGINE" == "claude" ]]; then
     [[ -z "$MODEL" ]] || CMD+=(--model "$MODEL")
     [[ -z "$REASONING_EFFORT" ]] || CMD+=(--effort "$REASONING_EFFORT")
   else
-    PROMPT_STDIN_FILE=$(mktemp "${TMPDIR:-/tmp}/dispatch-claude-prompt.XXXXXX")
+    _claude_td="$(_dispatch_phys_tmpdir)" || exit 1
+    [[ -n "$_claude_td" ]] || exit 1
+    PROMPT_STDIN_FILE=$(mktemp "${_claude_td}/dispatch-claude-prompt.XXXXXX") || exit 1
     CMD+=(-p)
   fi
   printf '%s' "$PROMPT" > "$PROMPT_STDIN_FILE"
@@ -5379,8 +5657,10 @@ _kimi_state_binds() {
 # KIMI_SANDBOX, KIMI_RUN_DIR, KIMI_RUN_CMD, KIMI_SANDBOX_MODE and
 # KIMI_FINAL_FILE.
 _kimi_seat_prepare() {
-  local src="${WORKDIR:-.}" top prefix head dirty a
-  KIMI_SANDBOX="$(mktemp -d -t clavain-kimi-sandbox.XXXXXX)" || return 1
+  local src="${WORKDIR:-.}" top prefix head dirty a kimi_td
+  kimi_td="$(_dispatch_phys_tmpdir)" || return 1
+  [[ -n "$kimi_td" ]] || return 1
+  KIMI_SANDBOX="$(mktemp -d "${kimi_td}/clavain-kimi-sandbox.XXXXXX")" || return 1
   mkdir -p "$KIMI_SANDBOX/tmp" || return 1
   if top="$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)" \
      && head="$(git -C "$src" rev-parse HEAD 2>/dev/null)"; then
@@ -5444,7 +5724,9 @@ _kimi_seat_prepare() {
   KIMI_SANDBOX_MODE="bwrap: root read-only; the copy, its temp dir and scratch copies of kimi's state dirs writable; other credential directories under HOME masked"
   # The ruling file is outside the sandbox's writable mounts. Under bwrap the
   # seat cannot replace it; without bwrap it could, if it guessed the name.
-  KIMI_FINAL_FILE="$(mktemp -t clavain-kimi-final.XXXXXX)" || return 1
+  kimi_td="$(_dispatch_phys_tmpdir)" || return 1
+  [[ -n "$kimi_td" ]] || return 1
+  KIMI_FINAL_FILE="$(mktemp "${kimi_td}/clavain-kimi-final.XXXXXX")" || return 1
   # Settle the copy's index (stat data refreshed, racily clean entries
   # re-verified) so a later read-only git command in the seat leaves it alone.
   if [[ -e "$KIMI_SANDBOX/checkout/.git/index" ]]; then

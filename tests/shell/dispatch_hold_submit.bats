@@ -130,6 +130,14 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     printf 'dummy-token-0000' > "$T/prompt"
     ANTHROPIC_AUTH_TOKEN=dummy-token-0000 run hold
     [ "$status" = 3 ]; [ ! -e "$T/holds/p" ]
+    mkdir -p "$T/rel-holds"; chmod 700 "$T/rel-holds"
+    run bash -c 'cd "$1" && CDPATH=. ANTHROPIC_AUTH_TOKEN=dummy-token-0000 bash "$2" \
+        --role validation --role-resolved --resolved-profile-ref p1 \
+        --resolved-route-json "{\"policy_hash\":\"$3\"}" --resolved-profile-json '\''{"profile_ref":"p1"}'\'' \
+        --producer-identity gpt-test --to claude --model m1 --reasoning-effort high \
+        -C "$1/repo" -o "$1/out" --prompt-file "$1/prompt" --hold-prompt "rel-holds/p"' \
+        _ "$T" "$DISPATCH" "$POLICY_HASH"
+    [ "$status" = 3 ]; [ ! -e "$T/rel-holds/p" ]; [ ! -e "$T/rel-holds/p.manifest.json" ]; [ ! -e "$T/rel-holds/p.state" ]
     printf clean > "$T/prompt"; printf file > "$T/block"
     CLAVAIN_DISPATCH_RECEIPT_FILE="$T/block/receipt" run hold
     [ "$status" = 4 ]; [ ! -e "$T/holds/p" ]
