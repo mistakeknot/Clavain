@@ -1,22 +1,26 @@
 ---
 name: clavain-doctor
-description: Quick health check — verifies MCP servers, external tools, beads, and plugin configuration without making changes
+description: Quick health check — verifies MCP servers, tools, beads, and plugins (safe auto-fixes; --check-only for read-only)
 argument-hint: "[optional: --scope=clavain|interpath|interwatch|interlock|notion|all, --check-only]"
 disable-model-invocation: true
 ---
 
 # Doctor
 
-Thin wrapper over `scripts/clavain-doctor.sh` (check rationale: `docs/reference/clavain-doctor-checks.md`).
+Thin wrapper over `scripts/clavain-doctor.sh` (rationale: `docs/reference/clavain-doctor-checks.md`).
 
 ## Execution
 
 1. **MCP probe (session-only):** if live MCP tools are active, verify `context7` (required) and `qmd` (optional).
 2. **Run deterministic checks:**
    ```bash
-   bash "${CLAVAIN_SOURCE_DIR:-${CLAUDE_PLUGIN_ROOT:-.}}/scripts/clavain-doctor.sh" $ARGUMENTS
+   _r="${CLAUDE_PLUGIN_ROOT}"
+   _doc="${CLAVAIN_SOURCE_DIR:-$_r}/scripts/clavain-doctor.sh"
+   [ -f "$_doc" ] || _doc="$(find "$HOME/.claude/plugins/cache" -path '*/clavain/*/scripts/clavain-doctor.sh' 2>/dev/null | sort -V | tail -1)"
+   [ -f "$_doc" ] || { echo "clavain-doctor: scripts/clavain-doctor.sh not found" >&2; exit 1; }
+   bash "$_doc" $ARGUMENTS
    ```
    - Scopes (`clavain` default): `clavain`, `interlock`, `interwatch`, `interpath`, `notion`, `all`.
-   - `--check-only` skips safe local auto-fixes (marketplace association and §3b zombie auto-close via `scripts/gates/bead-close.sh`); `--json` emits `schema_version: 1` JSON.
-   - Delegates agency health to `scripts/remontoire-operator.sh doctor` and fail-closed runtime reconciliation to `scripts/runtime-evidence-audit.sh --json`. Never installs plugins, edits `settings.json`, runs `bd init` (`/clavain:setup`), or auto-closes orphan beads.
-3. **Output:** Present the `Check | Status | Details` table (plus MCP probes if run) and one-line summary with fixes for any `WARN`/`FAIL`.
+   - `--check-only` skips auto-fixes (marketplace association, §3b zombie auto-close via `scripts/gates/bead-close.sh`); `--json` emits `schema_version: 1` JSON.
+   - Delegates agency health to `scripts/remontoire-operator.sh doctor` and fail-closed reconciliation to `scripts/runtime-evidence-audit.sh --json`. Never installs plugins, edits `settings.json`, runs `bd init`, or auto-closes orphans.
+3. **Output:** Present the `Check | Status | Details` table and summary with fixes for any `WARN`/`FAIL`.

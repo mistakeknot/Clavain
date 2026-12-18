@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-18T19:59:33Z",
+  "generated": "2026-12-18T22:05:50Z",
   "counts": {
     "skills": 18,
     "agents": 4,
@@ -128,7 +128,7 @@
     },
     {
       "name": "clavain-doctor",
-      "description": "Quick health check \u2014 verifies MCP servers, external tools, beads, and plugin configuration without making changes"
+      "description": "Quick health check \u2014 verifies MCP servers, tools, beads, and plugins (safe auto-fixes; --check-only for read-only)"
     },
     {
       "name": "clavain-help",
