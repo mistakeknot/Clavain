@@ -11,7 +11,7 @@ unset SKAFFEN_MAX_TURNS SKAFFEN_TEMPERATURE SKAFFEN_EXPORT_AUTOFA SKAFFEN_SESSIO
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-WORK_ROOT="$(mktemp -d)"
+WORK_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$WORK_ROOT"' EXIT
 git init -q "$WORK_ROOT"
 
@@ -360,6 +360,31 @@ OUT_LEAK="$WORK_ROOT/out-leak.txt"
 if SKAFFEN_BIN="$LEAK_STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
     bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$OUT_LEAK" "test leak" >/dev/null 2>&1; then
   fail "expected post-run token leak scan to fail when output contains ANTHROPIC_AUTH_TOKEN"
+fi
+
+# 6b. Symlinked output parent directory (simulates macOS /tmp -> /private/tmp):
+# clean run with absent sidecars (.summary/.verdict) must pass; leaked output
+# must fail & redact; dangling sidecar symlink must still fail closed.
+REAL_SYM_OUT="$WORK_ROOT/real-sym-out"
+SYM_OUT_DIR="$WORK_ROOT/sym-out-dir"
+mkdir -p "$REAL_SYM_OUT"
+ln -s "$REAL_SYM_OUT" "$SYM_OUT_DIR"
+
+SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+  bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/clean.txt" "clean symlinked parent" >/dev/null
+[[ -s "$REAL_SYM_OUT/clean.txt" ]] || fail "symlinked parent clean output missing"
+
+if SKAFFEN_BIN="$LEAK_STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+    bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/leaked.txt" "leak symlinked parent" >/dev/null 2>&1; then
+  fail "expected leak through symlinked output parent to fail"
+fi
+not_contains "$(cat "$REAL_SYM_OUT/leaked.txt")" "$SYN_POOL"
+contains "$(cat "$REAL_SYM_OUT/leaked.txt")" "[REDACTED:"
+
+ln -s "$WORK_ROOT/does-not-exist" "$SYM_OUT_DIR/dangling.txt.summary"
+if SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+    bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/dangling.txt" "dangling sidecar" >/dev/null 2>&1; then
+  fail "expected dangling sidecar symlink under symlinked parent to fail closed"
 fi
 
 # 7. INT and TERM cancel running skaffen shell stub and its child process promptly

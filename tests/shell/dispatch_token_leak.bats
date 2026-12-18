@@ -570,6 +570,52 @@ review_setup() {
     [ "$status" -eq 1 ]
 }
 
+@test "scanner: absent sidecar beneath a symlinked parent inside the root is absent, while escaping/dangling/unreadable fail closed" {
+    export ANTHROPIC_AUTH_TOKEN=abc12
+    mkdir -p "$T/real_tmp/run" "$T/outside"
+    ln -s "$T/real_tmp" "$T/sym_tmp"
+    printf 'clean\n' > "$T/real_tmp/run/out.md"
+
+    # Absent sidecar under symlinked root (macOS /tmp -> /private/tmp layout) is clean (exit 0)
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+        --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/out.md" "$T/sym_tmp/run/out.md.summary"
+    [ "$status" -eq 0 ]
+
+    # Non-symlink directory inside symlinked root is absent (not artifact storage)
+    mkdir -p "$T/real_tmp/run/subdir"
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+        --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/subdir"
+    [ "$status" -eq 0 ]
+
+    # Symlink to a directory inside root still fails closed
+    ln -s "$T/real_tmp/run/subdir" "$T/real_tmp/run/dir-link"
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+        --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/dir-link"
+    [ "$status" -eq 4 ]
+
+    # Dangling symlink inside symlinked root still fails closed
+    ln -s "$T/real_tmp/run/nowhere" "$T/real_tmp/run/dangling"
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+        --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/dangling"
+    [ "$status" -eq 4 ]
+
+    # Absent leaf beneath a symlinked parent escaping root still fails closed
+    ln -s "$T/outside" "$T/real_tmp/run/escape"
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+        --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/escape/missing.txt"
+    [ "$status" -eq 4 ]
+
+    # Unreadable parent directory fails closed rather than looking absent
+    if [ "$(id -u)" -ne 0 ]; then
+        mkdir -p "$T/real_tmp/run/locked"
+        chmod 000 "$T/real_tmp/run/locked"
+        run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+            --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/locked/out.md"
+        chmod 700 "$T/real_tmp/run/locked"
+        [ "$status" -eq 4 ]
+    fi
+}
+
 @test "scanner: a value that matches a fixed key of the hit record never reaches the hits file" {
     for tok in count file unscanned; do
         export ANTHROPIC_AUTH_TOKEN="$tok"
