@@ -169,3 +169,53 @@ def test_next_goal_helper_records_a_receipt(project_root):
     assert "record_provenance false" in helper
 
 
+def test_top_five_command_monoliths_stay_under_10kb(project_root):
+    """Wave 2C size cap: top 5 command monoliths stay <= 10 KB by referencing docs/reference/."""
+    cap = 10240
+    for name in ("model-routing", "sprint", "next-goal", "quality-gates", "clavain-doctor"):
+        size = (project_root / "commands" / f"{name}.md").stat().st_size
+        assert size <= cap, f"commands/{name}.md is {size} B (cap {cap} B)"
+
+
+def test_quality_gates_documents_exact_review_gate_flags(project_root):
+    """Regression guard (PR #300 Minor N2): derive required flags from clavain_review_gate.py."""
+    import re
+    import subprocess
+    import sys
+
+    script = project_root / "scripts" / "clavain_review_gate.py"
+    subcommands = ("admit", "consume", "record-receipt", "check-merge")
+    required_by_sub = {}
+    for sub in subcommands:
+        proc = subprocess.run(
+            [sys.executable, str(script), sub, "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        # Keep only the usage block (before positional/optional argument sections).
+        usage = proc.stdout.split("\n\n", 1)[0]
+        # Strip bracketed optional arguments (nesting not used in usage lines).
+        required_only = re.sub(r"\[[^\]]*\]", "", usage)
+        required_by_sub[sub] = set(re.findall(r"--[a-z][a-z0-9-]+", required_only))
+
+    common_required = set.intersection(*(required_by_sub[s] for s in subcommands))
+    admit_check_required = required_by_sub["admit"] & required_by_sub["check-merge"]
+    all_required = set.union(*(required_by_sub[s] for s in subcommands))
+    assert common_required >= {"--state-dir", "--repo-id", "--head-sha"}
+    assert admit_check_required >= {"--work-key", "--policy", "--base-sha"}
+
+    for rel in ("commands/quality-gates.md", "commands/model-routing.md"):
+        text = (project_root / rel).read_text(encoding="utf-8")
+        for flag in sorted(admit_check_required):
+            assert flag in text, f"{rel} missing required clavain_review_gate.py flag {flag}"
+        assert "clavain_review_gate.py --help" in text, f"{rel} missing --help pointer for subcommand flags"
+        assert "--repo`/`--policy`/`--base`/`--head`" not in text
+
+    guide = (project_root / "docs" / "reference" / "quality-gates-guide.md").read_text(encoding="utf-8")
+    for flag in sorted(all_required):
+        assert flag in guide, f"docs/reference/quality-gates-guide.md missing required flag {flag}"
+    assert "--help" in guide
+
+
+

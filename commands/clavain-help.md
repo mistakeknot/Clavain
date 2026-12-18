@@ -48,7 +48,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 ### Review
 | `/interflux:flux-drive` | Deep multi-agent review |
 |---|---|
-| `/clavain:review-discipline` | Disciplined code review + feedback triage |
+| `/clavain:code-review-discipline` | Disciplined code review + feedback triage (skill) |
 | `/clavain:quality-gates` | Quick review from git diff |
 | `/clavain:clavain-review` | PR-focused multi-agent review |
 | `/clavain:review-doc` | Single-pass doc refinement |
@@ -69,7 +69,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 ### Debug
 | `/clavain:repro-first-debugging` | Reproduce-first bug investigation |
 |---|---|
-| `/clavain:refactor` | Refactors with duplication/risk controls |
+| `/clavain:refactor-safely` | Refactors with duplication/risk controls (skill) |
 
 ### Guardrails
 | `/clavain:freeze` | Restrict edits to declared paths (scope lock) |
