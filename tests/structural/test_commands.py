@@ -169,3 +169,20 @@ def test_next_goal_helper_records_a_receipt(project_root):
     assert "record_provenance false" in helper
 
 
+def test_top_five_command_monoliths_stay_under_10kb(project_root):
+    """Wave 2C size cap: top 5 command monoliths stay <= 10 KB by referencing docs/reference/."""
+    cap = 10240
+    for name in ("model-routing", "sprint", "next-goal", "quality-gates", "clavain-doctor"):
+        size = (project_root / "commands" / f"{name}.md").stat().st_size
+        assert size <= cap, f"commands/{name}.md is {size} B (cap {cap} B)"
+
+
+def test_quality_gates_documents_exact_review_gate_flags(project_root):
+    """Regression guard (PR #300 Minor N2): clavain_review_gate.py requires --state-dir/--repo-id/--head-sha."""
+    text = (project_root / "commands" / "quality-gates.md").read_text(encoding="utf-8")
+    for flag in ("--state-dir", "--repo-id", "--head-sha", "--work-key", "--policy", "--base-sha"):
+        assert flag in text, f"commands/quality-gates.md missing clavain_review_gate.py flag {flag}"
+    assert "--repo`/`--policy`/`--base`/`--head`" not in text
+
+
+

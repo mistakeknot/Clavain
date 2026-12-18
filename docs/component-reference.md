@@ -37,7 +37,7 @@ Agents are specialized execution units dispatched by skills and commands. They r
 
 **Workflow:** Codex delegation, PR comment resolution, and targeted UI polish.
 
-### Commands (63)
+### Commands (61)
 
 Slash commands are the user-facing entry points. Most of them load a skill underneath.
 
@@ -60,7 +60,6 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/flux-drive` | Multi-agent document/repo review |
 | `/work` | Execute a plan autonomously |
 | `/clavain:clavain-review` | Multi-agent code review |
-| `/review-discipline` | Disciplined code review and feedback triage |
 | `/execute-plan` | Execute a plan continuously with a final review |
 | `/plan-review` | Parallel plan review |
 | `/quality-gates` | Gate orchestrator — delegates review to flux-drive, enforces pass/fail |
@@ -70,7 +69,6 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/smoke-test` | End-to-end smoke test: detect app, walk user journeys, report results |
 | `/repro-first-debugging` | Disciplined bug investigation |
 | `/debate` | Structured Claude↔Codex debate |
-| `/refactor` | Plan and execute safe refactors with risk controls |
 | `/interpeer` | Quick cross-AI peer review |
 | `/verify` | Run completion verification before declaring work done |
 | `/migration-safety` | Data migration risk assessment |
@@ -257,7 +255,7 @@ The following tables enumerate the source tree for this revision.
 | [pr-comment-resolver](../agents/workflow/pr-comment-resolver.md) | Addresses PR review comments by implementing requested changes and reporting resolutions. Use when code review feedback needs to be resolved with code changes. |
 | [ui-polish](../agents/workflow/ui-polish.md) | Iterates on UI refinements — tooltips, labels, layouts, mobile fixes, spacing, chart styling. Takes a screenshot or URL + natural language instruction and makes targeted frontend edits. Use when the user provides visual feedback about a web or TUI interface. |
 
-### All commands (63)
+### All commands (61)
 
 | Component | Description |
 |---|---|
@@ -299,13 +297,11 @@ The following tables enumerate the source tree for this revision.
 | [prototype](../commands/prototype.md) | Build disposable code to answer one design question, record the evidence and answer, then remove or quarantine the experiment |
 | [quality-gates](../commands/quality-gates.md) | Gate orchestrator — prepares diff, delegates review to flux-drive, enforces pass/fail gate |
 | [recall](../commands/recall.md) | Search across all knowledge systems — curated docs, memory files, legacy entries |
-| [refactor](../commands/refactor.md) | Plan and execute safe refactors with explicit risk controls |
 | [reflect](../commands/reflect.md) | Capture sprint learnings and register the reflection artifact |
 | [remontoire](../commands/remontoire.md) | Operate the Remontoire portfolio agency across hosts with explicit approval and receipt boundaries |
 | [repro-first-debugging](../commands/repro-first-debugging.md) | Disciplined bug investigation — reproduce first, then diagnose. Composes debugging agents. |
 | [resolve](../commands/resolve.md) | Resolve findings from any source — auto-detects TODOs, PR comments, or todo files, then resolves in parallel |
 | [retro](../commands/retro.md) | Read a session, a PR with its session, or a week of merged PRs and propose ranked changes to the environment that would have stopped repeated mistakes |
-| [review-discipline](../commands/review-discipline.md) | Run disciplined code review and feedback triage |
 | [review-doc](../commands/review-doc.md) | Quick single-pass document refinement — assess clarity, score quality, fix issues, offer iteration |
 | [route](../commands/route.md) | Universal entry point — discovers work, resumes sprints, classifies tasks, and dispatches to /sprint or /work |
 | [setup](../commands/setup.md) | Bootstrap Clavain for the active runtime (Codex or Claude Code) and verify health |

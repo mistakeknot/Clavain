@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-18T18:48:18Z",
+  "generated": "2026-12-18T19:59:33Z",
   "counts": {
     "skills": 18,
     "agents": 4,
-    "commands": 63,
+    "commands": 61,
     "hooks": 22,
     "mcp_servers": 0,
     "review": 1,
@@ -259,10 +259,6 @@
       "description": "Search across all knowledge systems \u2014 curated docs, memory files, legacy entries"
     },
     {
-      "name": "refactor",
-      "description": "Plan and execute safe refactors with explicit risk controls"
-    },
-    {
       "name": "reflect",
       "description": "Capture sprint learnings and register the reflection artifact"
     },
@@ -281,10 +277,6 @@
     {
       "name": "retro",
       "description": "Read a session, a PR with its session, or a week of merged PRs and propose ranked changes to the environment that would have stopped repeated mistakes"
-    },
-    {
-      "name": "review-discipline",
-      "description": "Run disciplined code review and feedback triage"
     },
     {
       "name": "review-doc",
