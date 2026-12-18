@@ -1,0 +1,10 @@
+{
+  "mode": "shadow",
+  "note": "Opt-in Skaffen local-SLM / 1-strike cascade adapter for dispatch.sh --to skaffen. Stays shadow/opt-in until parity evals clear promotion; never selected by --to auto or governed roles.",
+  "provider": "local-openai",
+  "local_base_url": "http://127.0.0.1:8421",
+  "recommended_local_model": "Qwen4-35B-A3B-UD-Q5_K_M",
+  "frontier_provider": "anthropic",
+  "temperature": 0,
+  "max_turns": 8
+}
