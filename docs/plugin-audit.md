@@ -21,7 +21,7 @@ Audited 2026-02-08. 32 plugins enabled, 1 local dev.
 | **code-review** | 1 cmd (`/review-pr`) | `/review` + `/flux-drive` + 21 review agents | Clavain's review is multi-agent with convergence mapping. The official plugin is a single-pass PR review. |
 | **pr-review-toolkit** | 6 agents, 1 cmd | Clavain has equivalent agents: `code-simplicity-reviewer`, `security-sentinel`, `pattern-recognition-specialist`, `architecture-strategist`, `concurrency-reviewer`, `plan-reviewer` | Same agents by different names. Having both means duplicate agents in the Task tool roster, confusing routing. Clavain's versions are opinionated and integrated with flux-drive. |
 | **code-simplifier** | 1 agent | `code-simplicity-reviewer` agent | Direct duplicate. |
-| **commit-commands** | 3 cmds (`/commit`, `/clean-gone`, `/commit-push-pr`) | `landing-a-change` skill | Clavain's landing skill includes commit but also verification, issue updates, and push. `/clean-gone` is useful but niche — if needed, make it a Clavain command. |
+| **commit-commands** | 3 cmds (`/commit`, `/clean-gone`, `/commit-push-pr`) | `land` skill | Clavain's landing skill includes commit but also verification, issue updates, and push. `/clean-gone` is useful but niche — if needed, make it a Clavain command. |
 | **feature-dev** | 3 agents, 1 cmd (`/feature-dev`) | `/work` + `/lfg` + `/brainstorm` + explore agents | Clavain's workflow is more comprehensive: brainstorm → plan → execute → review → ship. |
 | **claude-md-management** | 1 skill, 1 cmd | `engineering-docs` skill + AGENTS.md conventions | Clavain already manages CLAUDE.md/AGENTS.md with its own opinions. |
 | **frontend-design** | 1 skill | `distinctive-design` skill | Same skill, Clavain's is customized. |
@@ -73,5 +73,5 @@ Audited 2026-02-08. 32 plugins enabled, 1 local dev.
 ## Notes
 
 - **explanatory-output-style**: The hook logic could be merged into Clavain as a modpack setting. It currently injects an educational output style. If you want this, add it as a config option in Clavain's session-start.sh rather than a separate plugin.
-- **commit-commands**: The `/commit` shortcut is convenient. Consider adding a thin `/commit` command to Clavain that delegates to `landing-a-change` with a "just commit" flag.
+- **commit-commands**: The `/commit` shortcut is convenient. Consider adding a thin `/commit` command to Clavain that delegates to `land` with a "just commit" flag.
 - **pr-review-toolkit**: The biggest overlap. 6 agents with near-identical function to Clavain agents. Keeping both doubles the agent roster and causes routing confusion.

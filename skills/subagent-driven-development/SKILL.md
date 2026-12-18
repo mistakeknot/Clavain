@@ -129,7 +129,7 @@ you ledger.
 Report every ledger `Ruling:` line with its cost if wrong under "Rulings I made";
 a ruling that dies with the workspace was made in secret. Once the review is
 clean and fixes are committed, delete this plan's workspace (not its siblings)
-and use `clavain:landing-a-change`.
+and use `clavain:land`.
 
 ## Red Flags
 
@@ -149,5 +149,5 @@ and use `clavain:landing-a-change`.
 - **clavain:executing-plans** runs the same plan natively in one context
 - **clavain:code-review-discipline** supplies the final review template
 - **intertest:test-driven-development** governs each implementer's work
-- **clavain:landing-a-change** finishes the branch
+- **clavain:land** finishes the branch
 - **clavain:interserve** routes Codex implementers while Claude orchestrates

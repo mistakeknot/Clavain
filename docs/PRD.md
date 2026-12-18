@@ -66,9 +66,9 @@ Clavain encodes engineering and product discipline into four component types tha
 
 | Type | Count | Purpose | Example |
 |------|-------|---------|---------|
-| **Skills** | 23 | Reusable discipline knowledge | `systematic-debugging`, `writing-plans`, `flux-drive` |
+| **Skills** | 21 | Reusable discipline knowledge | `systematic-debugging`, `writing-plans`, `flux-drive` |
 | **Agents** | 4 | Autonomous specialists (review + workflow) | `data-migration-expert`, `pr-comment-resolver` |
-| **Commands** | 64 | User-invocable entry points | `/sprint`, `/interpeer`, `/write-plan` |
+| **Commands** | 63 | User-invocable entry points | `/sprint`, `/interpeer`, `/write-plan` |
 | **Hooks** | 21 | Event-driven automation | `session-start.sh`, `auto-compound.sh`, `interspect-evidence.sh` |
 | **MCP Servers** | 1 | External tool integration | context7 (runtime doc fetching) |
 
@@ -92,7 +92,7 @@ Routing is injected into every session via the `SessionStart` hook, which loads 
 | Execution | Plan execution, work, cross-AI dispatch | `executing-plans` skill, `/work`, `/sprint`, clodex |
 | Review | Multi-agent review, cross-AI peer review | `flux-drive` (interflux), `/interpeer`, `/quality-gates` |
 | Testing | TDD, smoke tests, verification | `test-driven-development` skill, `/fixbuild` |
-| Shipping | Landing changes, resolving findings | `landing-a-change` skill, `/resolve` |
+| Shipping | Landing changes, resolving findings | `land` skill, `/resolve` |
 | Learning | Knowledge capture, auto-compounding | `compound` skill, `auto-compound` hook |
 
 ### 4.4 Companion Plugins (the inter-* constellation)

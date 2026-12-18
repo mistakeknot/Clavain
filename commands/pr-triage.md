@@ -11,7 +11,7 @@ Triage open PR backlog. Complements `/triage` (internal findings) and `/resolve`
 
 <pr_target> #$ARGUMENTS </pr_target>
 
-With a PR reference (`owner/repo#N` or URL), run one follow-up pass on your own PR as described in the `clavain:landing-a-change` skill's `references/pr-follow-up.md`, then stop. With no argument, run Steps 1–7.
+With a PR reference (`owner/repo#N` or URL), run one follow-up pass on your own PR as described in the `clavain:land` skill's `references/pr-follow-up.md`, then stop. With no argument, run Steps 1–7.
 
 ## Step 1: Gather Context (parallel)
 

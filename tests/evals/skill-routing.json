@@ -141,13 +141,13 @@
   },
   {
     "prompt": "Wrap up: commit, push, close the beads and sync",
-    "expected": "ship",
-    "why": "session close ceremony"
+    "expected": "land",
+    "why": "land quick-ship mode (session close ceremony)"
   },
   {
     "prompt": "Land this verified feature branch onto trunk",
-    "expected": "landing-a-change",
-    "why": "landing a change"
+    "expected": "land",
+    "why": "land trunk-land mode"
   },
   {
     "prompt": "Run the landing workflow for trunk-based handoff",
@@ -156,8 +156,8 @@
   },
   {
     "prompt": "Own this change end to end up to a merge-ready pull request, full stop",
-    "expected": "full-stop",
-    "why": "full-stop trigger"
+    "expected": "land",
+    "why": "land pr-full-stop mode (full-stop trigger)"
   },
   {
     "prompt": "Read this session and propose changes that would have prevented the repeated mistakes",

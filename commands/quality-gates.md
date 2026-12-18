@@ -385,7 +385,7 @@ that matter (Kambhampati/Stechly). So a CLEAN synthesis only counts as *clean*
 when corroborated by one of two concrete signals that already exist:
 
 - `test-pass-sha` equal to current HEAD — the sprint test phase's durable
-  artifact (same freshness rule `landing-a-change` applies: a sha that predates
+  artifact (same freshness rule `land` applies: a sha that predates
   HEAD proves nothing about HEAD);
 - fresh `criteria-results` with `CONFORMANCE: PASS` from Phase 2b — exit codes
   of the criteria's own check blocks.

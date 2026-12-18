@@ -12,7 +12,7 @@ Core principle: Understand -> Protect -> Change -> Verify -> Simplify.
 4. Establish green baseline before any structural edits.
 5. Plan staged batches with `writing-plans`.
 6. For each batch: change -> run affected tests -> run `fd-quality` -> commit.
-7. Final pass: full suite, final `fd-quality`, complexity/footprint comparison, then `landing-a-change`.
+7. Final pass: full suite, final `fd-quality`, complexity/footprint comparison, then `clavain:land`.
 
 ## Non-Negotiable Rules
 

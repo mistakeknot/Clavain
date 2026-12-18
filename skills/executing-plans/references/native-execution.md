@@ -84,7 +84,7 @@ a ruling you ledger. Then:
 List every `Ruling:` line (with its cost if wrong) and every deferred minor in
 the final report. Once every Critical and Important finding is fixed and
 re-reviewed clean, or a human has ruled on it, and the fixes are committed, delete
-this plan's workspace directory, then use `clavain:landing-a-change`.
+this plan's workspace directory, then use `clavain:land`.
 
 | Excuse | Reality |
 |--------|---------|
