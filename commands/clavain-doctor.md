@@ -1,7 +1,7 @@
 ---
 name: clavain-doctor
 description: Quick health check — verifies MCP servers, external tools, beads, and plugin configuration without making changes
-argument-hint: ""
+argument-hint: "[optional: --scope=clavain|interpath|interwatch|interlock|notion|all, --check-only]"
 disable-model-invocation: true
 ---
 
@@ -11,8 +11,9 @@ Quick health check for Clavain. Runs checks in sequence and prints a compact sta
 
 ## Scope
 
+- Scopes (space-separated; `clavain` default): `clavain` (full checks), `interlock` (coordination), `interwatch` (doc drift), `interpath` (artifact workflows), `notion` (via `interkasten`), `all`. `--check-only` skips auto-fixes.
 - **Read-only checks** for infrastructure, tools, companions, plugins, and config.
-- **Safe local auto-fix** for zombie beads (expired claim >24h or dead session PID → release claim) and orphaned bead advisory (never auto-closes).
+- **Safe local auto-fix** for zombie beads (§3b auto-closes zombies with `phase=done` and dot-children of closed parents via `bead-close.sh`) and orphaned bead advisory (never auto-closes).
 - Does **not** install plugins, edit `settings.json`, or run `bd init` (use `/clavain:setup`).
 
 ## Check Index (Full Shell Procedures in `docs/reference/clavain-doctor-checks.md`)
@@ -26,7 +27,7 @@ Execute each check from `docs/reference/clavain-doctor-checks.md` in order (plus
 5. **Routing Status & Shadow Report (`2e`, `2f`):** check `routing_resolve_model` activation and `routing-shadow.jsonl` telemetry.
 6. **Plugin Cache, Marketplace & Nested Repos (`2g`, `2h`, `2i`):** verify `~/.claude/plugins/cache`, `installed_plugins.json` marketplace keys, and `scripts/nested-repo-freshness.sh --quiet`.
 7. **Remontoire Agency (`2j`):** inline below.
-8. **Beads Health (`3`, `3a`, `3b`, `3c`, `3d`, `3e`):** `timeout 5 bd stats`, shadow-tracker scan, zombie-bead release, orphan-bead scan (`3c` inline below), runtime evidence reconciliation (`3d` inline below), calibration stage maturity (`docs/calibration-stages.yaml`).
+8. **Beads Health (`3`, `3a`, `3b`, `3c`, `3d`, `3e`):** `timeout 5 bd stats`, shadow-tracker scan, zombie-bead auto-close, orphan-bead scan (`3c` inline below), runtime evidence reconciliation (`3d` inline below), calibration stage maturity (`docs/calibration-stages.yaml`).
 9. **Companions, Agent Memory & Coordination (`3b`, `3f`, `3g`):** verify enabled companion plugins, `.clavain/` memory layout, and `interlock` coordination health.
 10. **Conflicting Plugins & Peer Rigs (`4`, `4b`):** flag conflicting plugins in `installed_plugins.json`; report peer rigs (`superpowers`, GSD, `compound-engineering`) as informational.
 11. **Skill Budget, Help Sync & Plugin Version (`5`, `5b`, `6`):** measure total skill description bytes against budget, verify `clavain-help.md` matches `commands/*.md`, and print `.claude-plugin/plugin.json` version.
