@@ -7429,15 +7429,16 @@ else
       exit 1
     fi
     # The Go supervisor parses raw JSONL independently of optional GNU awk.
-    # Stock macOS awk must not prevent budget-governed execution.
+    # Stock macOS awk must not prevent budget-governed execution, and raw JSONL
+    # events must never mirror to stdout before _token_leak_scan_all runs.
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   else
     [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
-    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS"
+    _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" >/dev/null
     CODEX_EXIT="${PIPESTATUS[0]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored
