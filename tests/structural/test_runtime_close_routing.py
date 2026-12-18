@@ -31,6 +31,7 @@ def test_managed_close_surfaces_route_through_canonical_wrapper(project_root):
     routed = [
         "scripts/bead-close-shipped.sh",
         "scripts/bead-land.sh",
+        "scripts/clavain-doctor.sh",
         "hooks/lib-sprint.sh",
         "commands/bead-sweep.md",
         "commands/campaign.md",
@@ -129,12 +130,15 @@ def test_reflected_sprint_resumes_at_terminal_ship_step(project_root):
 
 
 def test_doctor_runs_full_runtime_evidence_audit(project_root):
-    doctor = _read(project_root, "commands/clavain-doctor.md")
+    doctor_cmd = _read(project_root, "commands/clavain-doctor.md")
+    doctor_cli = _read(project_root, "scripts/clavain-doctor.sh")
 
-    assert "scripts/runtime-evidence-audit.sh" in doctor
-    assert '"$_runtime_audit" --json' in doctor
-    assert "runtime evidence audit: PASS" in doctor
-    assert "runtime evidence audit: FAIL" in doctor
-    rc_failure = doctor.index('elif [ "$_audit_rc" -gt 1 ]')
-    unsupported = doctor.index('elif [ "$(echo "$_audit_json" | jq -r \'.supported\')" != "true" ]')
+    assert "scripts/clavain-doctor.sh" in doctor_cmd
+    assert "scripts/runtime-evidence-audit.sh" in doctor_cmd
+    assert "scripts/runtime-evidence-audit.sh" in doctor_cli
+    assert '"$_runtime_audit" --json' in doctor_cli
+    assert "runtime evidence audit: PASS" in doctor_cli
+    assert "runtime evidence audit: FAIL" in doctor_cli
+    rc_failure = doctor_cli.index('elif [ "$_audit_rc" -gt 1 ]')
+    unsupported = doctor_cli.index('elif [ "$(echo "$_audit_json" | jq -r \'.supported\')" != "true" ]')
     assert rc_failure < unsupported

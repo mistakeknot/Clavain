@@ -177,6 +177,17 @@ def test_top_five_command_monoliths_stay_under_10kb(project_root):
         assert size <= cap, f"commands/{name}.md is {size} B (cap {cap} B)"
 
 
+def test_clavain_doctor_is_thin_cli_wrapper(project_root):
+    """Wave 3-Infra-A: clavain-doctor.md is a <= 1.5 KB wrapper over executable scripts/clavain-doctor.sh."""
+    import os
+
+    cmd = project_root / "commands" / "clavain-doctor.md"
+    cli = project_root / "scripts" / "clavain-doctor.sh"
+    assert cmd.stat().st_size <= 1500, f"commands/clavain-doctor.md is {cmd.stat().st_size} B (cap 1500 B)"
+    assert "scripts/clavain-doctor.sh" in cmd.read_text(encoding="utf-8")
+    assert cli.is_file() and os.access(cli, os.X_OK), "scripts/clavain-doctor.sh must exist and be executable"
+
+
 def test_quality_gates_documents_exact_review_gate_flags(project_root):
     """Regression guard (PR #300 Minor N2): derive required flags from clavain_review_gate.py."""
     import re
