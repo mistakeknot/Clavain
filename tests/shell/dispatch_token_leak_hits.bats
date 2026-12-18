@@ -7,7 +7,7 @@
 setup() {
     ROOT="$BATS_TEST_DIRNAME/../.."
     SCAN="$ROOT/scripts/token-leak-scan.py"
-    T="$(mktemp -d)"
+    T="$(cd -P "$(mktemp -d)" && pwd -P)"
     unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN
     DEF=dummydefaultvalue0123
     NAMED=dummynamedvalue4567

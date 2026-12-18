@@ -11,7 +11,7 @@ setup() {
     # same policy instead of whatever routing policy the caller inherited.
     export CLAVAIN_ROUTING_POLICY="$ROOT/config/routing.yaml"
     unset CLAVAIN_POLICY_PROFILE
-    T="$(mktemp -d)"
+    T="$(cd -P "$(mktemp -d)" && pwd -P)"
     DUMMY=sk-test-dummy-0123456789abcdef
     mkdir -p "$T/bin" "$T/repo"
     git -C "$T/repo" init -q
@@ -237,7 +237,7 @@ SPY
     [ "$status" -eq 3 ]
     grep -qF '[REDACTED:anthropic-token]' "$T/ev.jsonl"
     ! grep -qF 'quoted' "$T/ev.jsonl"
-    [ "$(stat -c %a "$T/ev.jsonl")" = 640 ]
+    [ "$(python3 -I -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$T/ev.jsonl")" = 640 ]
 }
 
 # ---- every engine is scanned -----------------------------------------------
@@ -581,6 +581,11 @@ review_setup() {
         --root "$T/sym_tmp/run" -- "$T/sym_tmp/run/out.md" "$T/sym_tmp/run/out.md.summary"
     [ "$status" -eq 0 ]
 
+    # Without an authorizing --root, a missing leaf under a symlinked parent still fails closed (exit 4)
+    run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
+        -- "$T/sym_tmp/run/out.md.summary"
+    [ "$status" -eq 4 ]
+
     # Non-symlink directory inside symlinked root is absent (not artifact storage)
     mkdir -p "$T/real_tmp/run/subdir"
     run python3 -I "$ROOT/scripts/token-leak-scan.py" scan --hits "$T/hits" \
@@ -614,6 +619,312 @@ review_setup() {
         chmod 700 "$T/real_tmp/run/locked"
         [ "$status" -eq 4 ]
     fi
+}
+
+@test "dispatch with symlinked TMPDIR and output parent passes clean runs for claude and codex without adding TMPDIR to roots" {
+    mkdir -p "$T/real_tmp" "$T/real_out" "$T/real_fail"
+    ln -s "$T/real_tmp" "$T/sym_tmp"
+    ln -s "$T/real_out" "$T/sym_out"
+    ln -s "$T/real_fail" "$T/sym_fail"
+
+    # Clean governed claude run with symlinked TMPDIR, output parent, and separate absent failure file
+    TMPDIR="$T/sym_tmp" CLAVAIN_DISPATCH_FAILURE_FILE="$T/sym_fail/absent.json" \
+        run governed -o "$T/sym_out/claude.md"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/real_out/claude.md")" = "clean answer" ]
+    [ ! -e "$T/real_out/claude.md.token-leak.json" ]
+
+    # Clean codex run with symlinked TMPDIR and output parent
+    TMPDIR="$T/sym_tmp" CLAVAIN_DISPATCH_FAILURE_FILE="$T/sym_fail/absent.json" \
+        run bash "$DISPATCH" --to codex -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/sym_out/codex.md"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/real_out/codex.md.token-leak.json" ]
+
+    # Leaking CLAVAIN_DISPATCH_FAILURE_FILE in symlinked dir fails & reports hit
+    printf 'leak %s\n' "$DUMMY" > "$T/real_fail/leaked.json"
+    TMPDIR="$T/sym_tmp" CLAVAIN_DISPATCH_FAILURE_FILE="$T/sym_fail/leaked.json" \
+        run governed -o "$T/sym_out/leaked-fail.md"
+    [ "$status" -ne 0 ]
+    run grep -qF "$DUMMY" "$T/real_fail/leaked.json"
+    [ "$status" -eq 1 ]
+    [ -f "$T/real_out/leaked-fail.md.token-leak.json" ]
+    jq -e '.files | map(select(.path | endswith("leaked.json"))) | length == 1' "$T/real_out/leaked-fail.md.token-leak.json" >/dev/null
+
+    # Neither TMPDIR nor CLAVAIN_DISPATCH_FAILURE_FILE's dir becomes a root for output sidecars
+    printf 'victim-tmp %s\n' "$DUMMY" > "$T/real_tmp/victim.txt"
+    printf 'victim-fail %s\n' "$DUMMY" > "$T/real_fail/victim.txt"
+    ln -s "$T/real_tmp/victim.txt" "$T/real_out/escape-tmp.md.provider-events.zz.jsonl"
+    TMPDIR="$T/sym_tmp" run governed -o "$T/sym_out/escape-tmp.md"
+    [ "$status" -ne 0 ]
+    grep -qF "$DUMMY" "$T/real_tmp/victim.txt"
+
+    ln -s "$T/real_fail/victim.txt" "$T/real_out/escape-fail.md.provider-events.zz.jsonl"
+    TMPDIR="$T/sym_tmp" CLAVAIN_DISPATCH_FAILURE_FILE="$T/sym_fail/absent.json" \
+        run governed -o "$T/sym_out/escape-fail.md"
+    [ "$status" -ne 0 ]
+    grep -qF "$DUMMY" "$T/real_fail/victim.txt"
+}
+
+@test "physical-only bearer token in symlinked TMPDIR or failure path never appears on child argv" {
+    local outside_tmp
+    outside_tmp="$(cd -P "$(mktemp -d)" && pwd -P)"
+    mkdir -p "$T/spy" "$T/fail-$DUMMY" "$outside_tmp/phys-$DUMMY"
+    ln -s "$outside_tmp/phys-$DUMMY" "$T/sym_secret_out"
+    local real_py real_mktemp real_dirname
+    real_py="$(command -v python3)"
+    real_mktemp="$(command -v mktemp)"
+    real_dirname="$(command -v dirname)"
+    local pair name bin
+    for pair in "python3:$real_py" "mktemp:$real_mktemp" "dirname:$real_dirname"; do
+        name="${pair%%:*}"
+        bin="${pair#*:}"
+        cat > "$T/spy/$name" <<SPY
+#!/usr/bin/env bash
+printf '%s\\0' "$name" "\$@" >> "$T/child-argv.log"
+exec "$bin" "\$@"
+SPY
+        chmod +x "$T/spy/$name"
+    done
+
+    # Check all four distinct bearer values: neutral alias inside output root (must not
+    # expand onto child argv and must preserve env scrub) and directly supplied TMPDIR (must refuse).
+    local tok_anth="anth-""phys-marker-1111"
+    local tok_codex="codex-""phys-marker-2222"
+    local tok_parent="parent-""phys-marker-3333"
+    local tok_msg="msg-""phys-marker-4444"
+    local entry label val
+    for entry in "anth:$tok_anth" "codex:$tok_codex" "parent:$tok_parent" "msg:$tok_msg"; do
+        label="${entry%%:*}"
+        val="${entry#*:}"
+        mkdir -p "$T/phys-$val"
+        ln -s "$T/phys-$val" "$T/sym-$label"
+
+        : > "$T/child-argv.log"
+        ANTHROPIC_AUTH_TOKEN="$tok_anth" \
+        CODEX_POOL_AUTH_TOKEN="$tok_codex" \
+        BB_ACCOUNT_POOL_PARENT_TOKEN="$tok_parent" \
+        CLAUDE_CODE_MESSAGING_TOKEN="$tok_msg" \
+        PATH="$T/spy:$PATH" TMPDIR="$T/sym-$label" \
+            run governed -o "$T/out-phys-$label.md"
+        [ "$status" -eq 0 ]
+        grep -aq 'mktemp' "$T/child-argv.log"
+        grep -aq 'token-leak-scan.py' "$T/child-argv.log"
+        run grep -aqF "$val" "$T/child-argv.log"
+        [ "$status" -eq 1 ]
+        grep -qx 'bbparent:' "$T/env.log"
+        grep -qx 'message:' "$T/env.log"
+
+        : > "$T/child-argv.log"
+        ANTHROPIC_AUTH_TOKEN="$tok_anth" \
+        CODEX_POOL_AUTH_TOKEN="$tok_codex" \
+        BB_ACCOUNT_POOL_PARENT_TOKEN="$tok_parent" \
+        CLAUDE_CODE_MESSAGING_TOKEN="$tok_msg" \
+        PATH="$T/spy:$PATH" TMPDIR="$T/phys-$val" \
+            run governed -o "$T/out-direct-$label.md"
+        [ "$status" -ne 0 ]
+        run grep -aqF "$val" "$T/child-argv.log"
+        [ "$status" -eq 1 ]
+    done
+
+    # Physical-only token behind symlinked TMPDIR outside output root: never expands
+    # onto child argv and fails closed because the symlinked parent is outside --root.
+    : > "$T/child-argv.log"
+    PATH="$T/spy:$PATH" TMPDIR="$T/sym_secret_out" run governed -o "$T/out-phys-out.md"
+    rm -rf "$outside_tmp"
+    local dispatch_out="$output"
+    [ "$status" -ne 0 ]
+    [[ "$dispatch_out" != *"$DUMMY"* ]]
+    grep -aq 'mktemp' "$T/child-argv.log"
+    grep -aq 'token-leak-scan.py' "$T/child-argv.log"
+    run grep -aqF "$DUMMY" "$T/child-argv.log"
+    [ "$status" -eq 1 ]
+
+    # Token-bearing CLAVAIN_DISPATCH_FAILURE_FILE parent: must not reach python3 or dirname argv.
+    : > "$T/child-argv.log"
+    PATH="$T/spy:$PATH" CLAVAIN_DISPATCH_FAILURE_FILE="$T/fail-$DUMMY/absent.json" run governed -o "$T/out-fail-ok.md"
+    [ "$status" -eq 0 ]
+    grep -aq 'token-leak-scan.py' "$T/child-argv.log"
+    run grep -aqF "$DUMMY" "$T/child-argv.log"
+    [ "$status" -eq 1 ]
+
+    printf 'leak %s\n' "$DUMMY" > "$T/fail-$DUMMY/hit.json"
+    : > "$T/child-argv.log"
+    PATH="$T/spy:$PATH" CLAVAIN_DISPATCH_FAILURE_FILE="$T/fail-$DUMMY/hit.json" run governed -o "$T/out-fail-hit.md"
+    [ "$status" -ne 0 ]
+    grep -aq 'token-leak-scan.py' "$T/child-argv.log"
+    run grep -aqF "$DUMMY" "$T/child-argv.log"
+    [ "$status" -eq 1 ]
+    run grep -qF "$DUMMY" "$T/fail-$DUMMY/hit.json"
+    [ "$status" -eq 1 ]
+    [ -f "$T/out-fail-hit.md.token-leak.json" ]
+    run grep -qF "$DUMMY" "$T/out-fail-hit.md.token-leak.json"
+    [ "$status" -eq 1 ]
+}
+
+@test "ordinary --role validation preserves physical-only TMPDIR guard across re-entry and refuses direct token TMPDIR before helpers" {
+    mkdir -p "$T/spy"
+    cat > "$T/route.json" <<JSON
+{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"m1","reasoning_effort":"high"},"fallback_chain":[]}
+JSON
+    cat > "$T/bin/ic" <<'IC'
+#!/usr/bin/env bash
+if [[ "$*" == *"route dispatch"* ]]; then
+  cat "$ROUTE_JSON"
+fi
+exit 0
+IC
+    chmod +x "$T/bin/ic"
+
+    local real_py real_mktemp real_dirname real_grep
+    real_py="$(command -v python3)"
+    real_mktemp="$(command -v mktemp)"
+    real_dirname="$(command -v dirname)"
+    real_grep="$(command -v grep)"
+    local pair name bin
+    for pair in "python3:$real_py" "mktemp:$real_mktemp" "dirname:$real_dirname" "grep:$real_grep" "ic:$T/bin/ic"; do
+        name="${pair%%:*}"
+        bin="${pair#*:}"
+        cat > "$T/spy/$name" <<SPY
+#!/usr/bin/env bash
+printf '%s\\0' "$name" "\$@" >> "$T/ord-argv.log"
+exec "$bin" "\$@"
+SPY
+        chmod +x "$T/spy/$name"
+    done
+
+    local tok_anth="anth-""ord-marker-1111"
+    local tok_codex="codex-""ord-marker-2222"
+    local tok_parent="parent-""ord-marker-3333"
+    local tok_msg="msg-""ord-marker-4444"
+    local entry label val
+    for entry in "anth:$tok_anth" "codex:$tok_codex" "parent:$tok_parent" "msg:$tok_msg"; do
+        label="${entry%%:*}"
+        val="${entry#*:}"
+        mkdir -p "$T/ord-phys-$val"
+        ln -s "$T/ord-phys-$val" "$T/ord-sym-$label"
+
+        # Neutral alias across ordinary --role validation -> --role-resolved re-entry
+        : > "$T/ord-argv.log"
+        ROUTE_JSON="$T/route.json" \
+        ANTHROPIC_AUTH_TOKEN="$tok_anth" \
+        CODEX_POOL_AUTH_TOKEN="$tok_codex" \
+        BB_ACCOUNT_POOL_PARENT_TOKEN="$tok_parent" \
+        CLAUDE_CODE_MESSAGING_TOKEN="$tok_msg" \
+        PATH="$T/spy:$PATH" TMPDIR="$T/ord-sym-$label" \
+            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+                -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-$label.md"
+        [ "$status" -eq 0 ]
+        grep -aq 'ic' "$T/ord-argv.log"
+        grep -aq 'mktemp' "$T/ord-argv.log"
+        grep -aq 'token-leak-scan.py' "$T/ord-argv.log"
+        run grep -aqF "$val" "$T/ord-argv.log"
+        [ "$status" -eq 1 ]
+        grep -qx 'bbparent:' "$T/env.log"
+        grep -qx 'message:' "$T/env.log"
+
+        # Directly supplied token-bearing TMPDIR: refused in pure Bash before any helper runs
+        : > "$T/ord-argv.log"
+        ROUTE_JSON="$T/route.json" \
+        ANTHROPIC_AUTH_TOKEN="$tok_anth" \
+        CODEX_POOL_AUTH_TOKEN="$tok_codex" \
+        BB_ACCOUNT_POOL_PARENT_TOKEN="$tok_parent" \
+        CLAUDE_CODE_MESSAGING_TOKEN="$tok_msg" \
+        PATH="$T/spy:$PATH" TMPDIR="$T/ord-phys-$val" \
+            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+                -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-direct-$label.md"
+        [ "$status" -eq 1 ]
+        [ ! -s "$T/ord-argv.log" ]
+    done
+
+    # Also test bearer values ending in '/' (trailing separator joined when building temp files)
+    local sl_anth="anth-""slash-1111/"
+    local sl_codex="codex-""slash-2222/"
+    local sl_parent="parent-""slash-3333/"
+    local sl_msg="msg-""slash-4444/"
+    local base_val
+    for entry in "anth:$sl_anth" "codex:$sl_codex" "parent:$sl_parent" "msg:$sl_msg"; do
+        label="${entry%%:*}"
+        val="${entry#*:}"
+        base_val="${val%/}"
+        mkdir -p "$T/ord-sl-$base_val"
+        ln -s "$T/ord-sl-$base_val" "$T/ord-sl-sym-$label"
+
+        : > "$T/ord-argv.log"
+        ROUTE_JSON="$T/route.json" \
+        ANTHROPIC_AUTH_TOKEN="$sl_anth" \
+        CODEX_POOL_AUTH_TOKEN="$sl_codex" \
+        BB_ACCOUNT_POOL_PARENT_TOKEN="$sl_parent" \
+        CLAUDE_CODE_MESSAGING_TOKEN="$sl_msg" \
+        PATH="$T/spy:$PATH" TMPDIR="$T/ord-sl-sym-$label" \
+            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+                -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-sl-$label.md"
+        [ "$status" -eq 0 ]
+        grep -aq 'ic' "$T/ord-argv.log"
+        grep -aq 'mktemp' "$T/ord-argv.log"
+        grep -aq 'token-leak-scan.py' "$T/ord-argv.log"
+        run grep -aqF "$val" "$T/ord-argv.log"
+        [ "$status" -eq 1 ]
+        grep -qx 'bbparent:' "$T/env.log"
+        grep -qx 'message:' "$T/env.log"
+
+        : > "$T/ord-argv.log"
+        ROUTE_JSON="$T/route.json" \
+        ANTHROPIC_AUTH_TOKEN="$sl_anth" \
+        CODEX_POOL_AUTH_TOKEN="$sl_codex" \
+        BB_ACCOUNT_POOL_PARENT_TOKEN="$sl_parent" \
+        CLAUDE_CODE_MESSAGING_TOKEN="$sl_msg" \
+        PATH="$T/spy:$PATH" TMPDIR="$T/ord-sl-$val" \
+            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+                -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-sl-direct-$label.md"
+        [ "$status" -eq 1 ]
+        [ ! -s "$T/ord-argv.log" ]
+    done
+}
+
+@test "dash-prefixed relative CLAVAIN_DISPATCH_FAILURE_FILE parent works for absent and leaking files" {
+    mkdir -p "$T/cwd/-nested"
+    run bash -c 'cd "$1/cwd" && CLAVAIN_DISPATCH_FAILURE_FILE="-nested/absent.json" bash "$2" \
+        --role validation --role-resolved --resolved-profile-ref p1 \
+        --resolved-route-json "{\"policy_hash\":\"$3\"}" \
+        --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
+        --to claude --model m1 --reasoning-effort high -C "$1/repo" \
+        --prompt-file "$1/prompt.md" -o "$1/out-dash-ok.md"' \
+        _ "$T" "$DISPATCH" "$POLICY_HASH"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/out-dash-ok.md.token-leak.json" ]
+
+    printf 'leak %s\n' "$DUMMY" > "$T/cwd/-nested/hit.json"
+    run bash -c 'cd "$1/cwd" && CLAVAIN_DISPATCH_FAILURE_FILE="-nested/hit.json" bash "$2" \
+        --role validation --role-resolved --resolved-profile-ref p1 \
+        --resolved-route-json "{\"policy_hash\":\"$3\"}" \
+        --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
+        --to claude --model m1 --reasoning-effort high -C "$1/repo" \
+        --prompt-file "$1/prompt.md" -o "$1/out-dash-hit.md"' \
+        _ "$T" "$DISPATCH" "$POLICY_HASH"
+    [ "$status" -ne 0 ]
+    run grep -qF "$DUMMY" "$T/cwd/-nested/hit.json"
+    [ "$status" -eq 1 ]
+    [ -f "$T/out-dash-hit.md.token-leak.json" ]
+    jq -e '.files | map(select(.path | endswith("hit.json"))) | length == 1' "$T/out-dash-hit.md.token-leak.json" >/dev/null
+}
+
+@test "scanner: --spec-stdin handles dash-prefixed roots and rejects malformed streams" {
+    export ANTHROPIC_AUTH_TOKEN=abc12
+    mkdir -p "$T/cwd/-root"
+    printf 'x abc12 y\n' > "$T/cwd/-root/f.txt"
+    run bash -c 'cd "$1/cwd" && { printf "R-root\0F-root/f.txt\0"; } | python3 -I "$2" scan --hits "$1/hits" --spec-stdin' \
+        _ "$T" "$ROOT/scripts/token-leak-scan.py"
+    [ "$status" -eq 3 ]
+    run grep -q abc12 "$T/cwd/-root/f.txt"
+    [ "$status" -eq 1 ]
+
+    # Missing trailing NUL or unknown tag must fail with exit 2
+    run bash -c 'printf "F%s" "$1/cwd/-root/f.txt" | python3 -I "$2" scan --hits "$1/hits" --spec-stdin' \
+        _ "$T" "$ROOT/scripts/token-leak-scan.py"
+    [ "$status" -eq 2 ]
+    run bash -c 'printf "X%s\0" "$1/cwd/-root/f.txt" | python3 -I "$2" scan --hits "$1/hits" --spec-stdin' \
+        _ "$T" "$ROOT/scripts/token-leak-scan.py"
+    [ "$status" -eq 2 ]
 }
 
 @test "scanner: a value that matches a fixed key of the hit record never reaches the hits file" {

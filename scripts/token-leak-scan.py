@@ -393,14 +393,14 @@ def redact_file(path, forms, roots=()):
         st = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         # Nothing exists at path (lstat succeeds on a dangling symlink, so a
-        # broken link at path itself never reaches here). When roots are given,
-        # still fail closed if a symlinked ancestor escapes every root; an
-        # absent file beneath a symlinked ancestor inside a root (such as macOS
-        # /tmp -> /private/tmp) is absent, not unscannable.
+        # broken link at path itself never reaches here). When a symlinked
+        # ancestor is present, allow "absent" only when the resolved path lies
+        # under one of `roots` (such as macOS /tmp -> /private/tmp with
+        # --root); escaping ancestors and omitted roots both fail closed.
         target = os.path.realpath(path)
         if target != os.path.normpath(os.path.abspath(path)):
             real_roots = [os.path.realpath(r) for r in roots if r]
-            if real_roots and not _under(target, real_roots):
+            if not _under(target, real_roots):
                 return 0, "unscannable"
         return 0, "absent"
     except OSError:
@@ -525,7 +525,42 @@ def _write_hits(hits, lines, forms):
     return True
 
 
+def _read_spec_stdin():
+    """Read NUL-delimited R<root> / F<file> records from stdin.
+
+    Returns (roots, files), or (None, None) on malformed input.
+    """
+    raw = sys.stdin.buffer.read()
+    if not raw:
+        return [], []
+    if not raw.endswith(b"\x00"):
+        return None, None
+    roots = []
+    files = []
+    for rec in raw[:-1].split(b"\x00"):
+        if len(rec) < 2:
+            return None, None
+        tag = rec[:1]
+        val = os.fsdecode(rec[1:])
+        if tag == b"R":
+            roots.append(val)
+        elif tag == b"F":
+            files.append(val)
+        else:
+            return None, None
+    return roots, files
+
+
 def cmd_scan(args):
+    roots = list(args.root or ())
+    files = list(args.files or ())
+    if args.spec_stdin:
+        in_roots, in_files = _read_spec_stdin()
+        if in_roots is None:
+            _emit("token-leak-scan: invalid arguments")
+            return 2
+        roots.extend(in_roots)
+        files.extend(in_files)
     tokens = load_tokens(_all_envs(args))
     if not tokens:
         return 0
@@ -534,13 +569,13 @@ def cmd_scan(args):
     failed = False
     lines = []
     with open(args.hits, "a", encoding="utf-8") as hits:
-        for path in args.files:
+        for path in files:
             try:
                 safe = sanitize(os.fsdecode(path), tokens)
             except Unredactable:
                 safe = "<unprintable name>"
             try:
-                count, status = redact_file(path, forms, args.root or ())
+                count, status = redact_file(path, forms, roots)
             except OSError:
                 count, status = 0, "unscannable"
             if status == "unscannable":
@@ -641,6 +676,7 @@ def build_parser():
     scan.add_argument("--hits", required=True)
     scan.add_argument("--token-env", action="append")
     scan.add_argument("--root", action="append")
+    scan.add_argument("--spec-stdin", action="store_true")
     scan.add_argument("files", nargs="*")
     scan.set_defaults(func=cmd_scan)
     report = sub.add_parser("report", allow_abbrev=False)

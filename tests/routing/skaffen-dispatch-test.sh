@@ -387,6 +387,84 @@ if SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
   fail "expected dangling sidecar symlink under symlinked parent to fail closed"
 fi
 
+# 6c. CLAVAIN_DISPATCH_FAILURE_FILE in a separate symlinked directory is scanned
+# under its own isolated root without widening --root for output sidecars.
+REAL_FAIL_DIR="$WORK_ROOT/real-fail-dir"
+SYM_FAIL_DIR="$WORK_ROOT/sym-fail-dir"
+mkdir -p "$REAL_FAIL_DIR"
+ln -s "$REAL_FAIL_DIR" "$SYM_FAIL_DIR"
+
+SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+CLAVAIN_DISPATCH_FAILURE_FILE="$SYM_FAIL_DIR/absent-failure.json" \
+  bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/with-fail-dir.txt" "clean with absent failure file" >/dev/null
+[[ -s "$REAL_SYM_OUT/with-fail-dir.txt" ]] || fail "output missing with separate symlinked failure dir"
+
+printf 'leaked %s\n' "$SYN_POOL" > "$REAL_FAIL_DIR/leaked-failure.json"
+if SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+    CLAVAIN_DISPATCH_FAILURE_FILE="$SYM_FAIL_DIR/leaked-failure.json" \
+    bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/with-leaked-fail.txt" "leaked failure file" >/dev/null 2>&1; then
+  fail "expected leaked CLAVAIN_DISPATCH_FAILURE_FILE to fail dispatch"
+fi
+not_contains "$(cat "$REAL_FAIL_DIR/leaked-failure.json")" "$SYN_POOL"
+contains "$(cat "$REAL_FAIL_DIR/leaked-failure.json")" "[REDACTED:"
+
+printf 'victim %s\n' "$SYN_POOL" > "$REAL_FAIL_DIR/victim.txt"
+ln -s "$REAL_FAIL_DIR/victim.txt" "$SYM_OUT_DIR/escape-into-fail.txt.summary"
+if SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+    CLAVAIN_DISPATCH_FAILURE_FILE="$SYM_FAIL_DIR/absent-failure.json" \
+    bash scripts/dispatch.sh --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/escape-into-fail.txt" "escape into failure dir" >/dev/null 2>&1; then
+  fail "expected output sidecar symlink into failure_file dir to fail closed"
+fi
+contains "$(cat "$REAL_FAIL_DIR/victim.txt")" "$SYN_POOL"
+
+# Token-bearing CLAVAIN_DISPATCH_FAILURE_FILE parent must not appear on the actual
+# supervisor -> token-leak-scan.py subprocess argv, and the isolated failure scan must run.
+TOK_FAIL_DIR="$WORK_ROOT/fail-$SYN_POOL"
+SPY_TREE="$WORK_ROOT/spy-dispatch"
+mkdir -p "$TOK_FAIL_DIR" "$SPY_TREE"
+cp -r "$ROOT/scripts" "$SPY_TREE/scripts"
+ln -s "$ROOT/config" "$SPY_TREE/config"
+cat > "$SPY_TREE/scripts/token-leak-scan.py" <<PY
+import os, runpy, sys
+argv_log = "$WORK_ROOT/skaffen-scanner-argv.log"
+calls_log = "$WORK_ROOT/skaffen-scanner-calls.log"
+with open(argv_log, "ab") as fh:
+    for arg in sys.argv:
+        fh.write(os.fsencode(arg) + b"\\x00")
+    fh.write(b"\\n")
+with open(calls_log, "a", encoding="utf-8") as fh:
+    fh.write("scan\\n" if len(sys.argv) > 1 and sys.argv[1] == "scan" else "other\\n")
+runpy.run_path("$ROOT/scripts/token-leak-scan.py", run_name="__main__")
+PY
+: > "$WORK_ROOT/skaffen-scanner-argv.log"
+: > "$WORK_ROOT/skaffen-scanner-calls.log"
+SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+CLAVAIN_DISPATCH_FAILURE_FILE="$TOK_FAIL_DIR/absent.json" \
+  bash "$SPY_TREE/scripts/dispatch.sh" --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/with-tok-fail.txt" "token failure parent" >/dev/null
+scan_count="$(grep -cx 'scan' "$WORK_ROOT/skaffen-scanner-calls.log" || true)"
+[[ "$scan_count" -eq 2 ]] || fail "expected 2 scanner calls (main + isolated failure_file), got $scan_count"
+grep -aq 'token-leak-scan.py' "$WORK_ROOT/skaffen-scanner-argv.log" || fail "scanner spy did not record argv"
+grep_rc=0
+grep -aqF "$SYN_POOL" "$WORK_ROOT/skaffen-scanner-argv.log" || grep_rc=$?
+[[ "$grep_rc" -eq 1 ]] || fail "skaffen supervisor exposed token-bearing failure_file path on scanner argv (grep rc=$grep_rc)"
+
+# Also verify leaking failure_file inside token-bearing dir fails, redacts, and never puts token on argv
+printf 'leaked %s\n' "$SYN_POOL" > "$TOK_FAIL_DIR/hit.json"
+: > "$WORK_ROOT/skaffen-scanner-argv.log"
+: > "$WORK_ROOT/skaffen-scanner-calls.log"
+if SKAFFEN_BIN="$STUB" ANTHROPIC_AUTH_TOKEN="$SYN_POOL" \
+    CLAVAIN_DISPATCH_FAILURE_FILE="$TOK_FAIL_DIR/hit.json" \
+    bash "$SPY_TREE/scripts/dispatch.sh" --to skaffen -m slm -C "$WORK_ROOT" -o "$SYM_OUT_DIR/with-tok-fail-hit.txt" "token failure parent hit" >/dev/null 2>&1; then
+  fail "expected leaking failure_file inside token-bearing dir to fail dispatch"
+fi
+scan_count="$(grep -cx 'scan' "$WORK_ROOT/skaffen-scanner-calls.log" || true)"
+[[ "$scan_count" -eq 2 ]] || fail "expected 2 scanner calls on hit run, got $scan_count"
+grep_rc=0
+grep -aqF "$SYN_POOL" "$WORK_ROOT/skaffen-scanner-argv.log" || grep_rc=$?
+[[ "$grep_rc" -eq 1 ]] || fail "skaffen supervisor exposed token on scanner argv during hit run (grep rc=$grep_rc)"
+not_contains "$(cat "$TOK_FAIL_DIR/hit.json")" "$SYN_POOL"
+contains "$(cat "$TOK_FAIL_DIR/hit.json")" "[REDACTED:"
+
 # 7. INT and TERM cancel running skaffen shell stub and its child process promptly
 # (including when dispatch.sh is launched in background with inherited SIG_IGN for INT),
 # closing capture pipes immediately and preventing completion.
