@@ -204,6 +204,28 @@ def test_clavain_doctor_is_thin_cli_wrapper(project_root):
     assert cli_entries == ref_entries, f"Plugin list drift: cli-ref={cli_entries - ref_entries}, ref-cli={ref_entries - cli_entries}"
 
 
+def test_quality_gates_and_sprint_are_thin_gate_wrappers(project_root):
+    """Wave 3-Infra-B: quality-gates.md and sprint.md stay <= 3 KB wrappers over executable gate scripts."""
+    import os
+
+    pairs = [
+        ("commands/quality-gates.md", "scripts/quality-gates-gate.sh", ("analyze", "phase2-guard", "plan-conformance", "ground", "finalize", "enforce")),
+        ("commands/sprint.md", "scripts/sprint-gate.sh", ("step6-vetting", "step7-gate", "step10-reflect-gate", "step10-ship-close")),
+    ]
+    for cmd_rel, cli_rel, subcommands in pairs:
+        cmd = project_root / cmd_rel
+        cli = project_root / cli_rel
+        cmd_text = cmd.read_text(encoding="utf-8")
+
+        assert cmd.stat().st_size <= 3072, f"{cmd_rel} is {cmd.stat().st_size} B (cap 3072 B)"
+        assert cli.is_file() and os.access(cli, os.X_OK), f"{cli_rel} must exist and be executable"
+        assert f'"${{CLAUDE_PLUGIN_ROOT}}/{cli_rel}"' in cmd_text, (
+            f"{cmd_rel} must invoke {cli_rel} via exact ${{CLAUDE_PLUGIN_ROOT}}"
+        )
+        for sub in subcommands:
+            assert sub in cmd_text, f"{cmd_rel} missing delegation to {cli_rel} {sub}"
+
+
 def test_quality_gates_documents_exact_review_gate_flags(project_root):
     """Regression guard (PR #300 Minor N2): derive required flags from clavain_review_gate.py."""
     import re

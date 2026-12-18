@@ -12,17 +12,10 @@ setup() {
     load test_helper
 
     QG_DOC="$BATS_TEST_DIRNAME/../../commands/quality-gates.md"
+    QG_GATE="$BATS_TEST_DIRNAME/../../scripts/quality-gates-gate.sh"
     TMPDIR_T="$(mktemp -d)"
 
-    # Extract the first bash fence after the "### 3a0" heading.
-    GROUNDING="$TMPDIR_T/grounding.sh"
-    awk '
-        /^### 3a0/ { in_section=1 }
-        in_section && /^```bash$/ { in_fence=1; next }
-        in_fence && /^```$/ { exit }
-        in_fence { print }
-    ' "$QG_DOC" > "$GROUNDING"
-    [ -s "$GROUNDING" ] || { echo "3a0 grounding block not found in quality-gates.md" >&2; return 1; }
+    [ -x "$QG_GATE" ] || { echo "scripts/quality-gates-gate.sh missing or not executable" >&2; return 1; }
 
     # Sandbox repo with one commit, so HEAD exists.
     SANDBOX="$TMPDIR_T/repo"
@@ -59,8 +52,9 @@ _run_grounding() {
       DIFF_PATH="${DIFF_PATH:-/nonexistent}" \
       results_path="${results_path:-}" \
       bash -c '
-        source "'"$GROUNDING"'"
-        echo "grounded=${GROUNDED}"
+        out="$(bash "'"$QG_GATE"'" ground)"
+        grounded="${out#GROUNDED=}"
+        echo "grounded=${grounded}"
         if [[ -f .clavain/verdicts/grounding.json ]]; then
             jq -r '"'"'"status=" + .status + " state=" + .verification_state'"'"' .clavain/verdicts/grounding.json
         else
@@ -123,8 +117,10 @@ _run_grounding() {
 # The tripwire's tripwire: the doc must keep an extractable 3a0 block. If the
 # section is renamed or the fence dropped, setup() fails every test above —
 # but say it plainly here too.
-@test "quality-gates.md still carries the 3a0 grounding fence" {
+@test "quality-gates.md still carries 3a0 grounding delegation to quality-gates-gate.sh" {
     grep -q "### 3a0" "$QG_DOC"
     grep -q "NEEDS_VERIFICATION" "$QG_DOC"
     grep -q "test-pass-sha" "$QG_DOC"
+    grep -q "scripts/quality-gates-gate.sh" "$QG_DOC"
+    grep -q 'ground' "$QG_DOC"
 }

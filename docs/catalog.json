@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-18T22:05:50Z",
+  "generated": "2026-12-18T23:10:41Z",
   "counts": {
     "skills": 18,
     "agents": 4,
@@ -300,7 +300,7 @@
     },
     {
       "name": "sprint",
-      "description": "Phase sequencer \u2014 brainstorm, strategize, plan, execute, review, ship. Use /route for smart dispatch."
+      "description": "10-step OODARC phase sequencer. Use /route for smart dispatch."
     },
     {
       "name": "sprint-dag",

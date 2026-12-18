@@ -30,14 +30,20 @@ check_file() {
 }
 
 check_file "commands/work.md"                    "/clavain:work Phase 3"
-check_file "commands/sprint.md"                  "/clavain:sprint Step 6"
+check_file "scripts/sprint-gate.sh"              "/clavain:sprint Step 6/7 gate"
 check_file "skills/executing-plans/SKILL.md"     "executing-plans Step 2D"
 
-# sprint.md additionally refreshes vetting signals after Step 7 quality gates.
-# Require at least 2 bd set-state blocks for vetted_at (one per insertion point).
-count="$(grep -c 'bd set-state.*vetted_at' "${ROOT}/commands/sprint.md" || true)"
+# sprint.md must delegate Step 6 and Step 7 vetting writes to scripts/sprint-gate.sh,
+# and sprint-gate.sh must contain >= 2 non-empty vetted_at writes (Step 6 + Step 7 refresh).
+if ! grep -q 'scripts/sprint-gate.sh' "${ROOT}/commands/sprint.md" \
+  || ! grep -q 'step6-vetting' "${ROOT}/commands/sprint.md" \
+  || ! grep -q 'step7-gate' "${ROOT}/commands/sprint.md"; then
+  echo "FAIL: commands/sprint.md must delegate step6-vetting and step7-gate to scripts/sprint-gate.sh"
+  fail=1
+fi
+count="$(grep -c 'bd set-state.*vetted_at="\$(' "${ROOT}/scripts/sprint-gate.sh" || true)"
 if [[ "${count:-0}" -lt 2 ]]; then
-  echo "FAIL: sprint.md should have ≥2 vetted_at bd set-state blocks (step 6 + step 7), got ${count}"
+  echo "FAIL: scripts/sprint-gate.sh should have >=2 non-empty vetted_at bd set-state writes (step 6 + step 7), got ${count}"
   fail=1
 fi
 

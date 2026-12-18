@@ -32,6 +32,7 @@ def test_managed_close_surfaces_route_through_canonical_wrapper(project_root):
         "scripts/bead-close-shipped.sh",
         "scripts/bead-land.sh",
         "scripts/clavain-doctor.sh",
+        "scripts/sprint-gate.sh",
         "hooks/lib-sprint.sh",
         "commands/bead-sweep.md",
         "commands/campaign.md",
