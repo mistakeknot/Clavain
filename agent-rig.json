@@ -5,7 +5,7 @@
       "source": "config/CLAUDE.md"
     }
   },
-  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 6 agents, 66 commands, 28 skills, 0 MCP servers. Companions: interphase, interline, interslack, interform, intercraft, interdev.",
+  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 64 commands, 22 skills, 0 MCP servers. Companions: interphase, interline, interslack, interform, intercraft, interdev.",
   "environment": {
     "DISPLAY": ":99",
     "CHROME_PATH": "/usr/local/bin/google-chrome-wrapper"
@@ -172,18 +172,15 @@
     "peers": [
       {
         "source": "superpowers@superpowers-marketplace",
-        "reason": "Peer agent rig. Clavain shares vocabulary (vendored skills) but does not replace it. Both rigs coexist.",
-        "bridge_skill": "skills/interop-with-superpowers"
+        "reason": "Peer agent rig. Clavain shares vocabulary (vendored skills) but does not replace it. Both rigs coexist."
       },
       {
         "source": "compound-engineering@every-marketplace",
-        "reason": "Peer agent rig. Predecessor of several Clavain skills (file-todos); coexistence supported.",
-        "bridge_skill": "skills/interop-with-superpowers"
+        "reason": "Peer agent rig. Historical predecessor of several Clavain skills; coexistence supported."
       },
       {
         "source": "gsd-plugin@jnuyens",
-        "reason": "Peer agent rig (Get Stuff Done — spec-driven workflow). Coexistence supported. NOTE: marketplace identifier unconfirmed; may need adjustment when first user reports.",
-        "bridge_skill": "skills/interop-with-gsd"
+        "reason": "Peer agent rig (Get Stuff Done — spec-driven workflow). Coexistence supported. NOTE: marketplace identifier unconfirmed; may need adjustment when first user reports."
       }
     ],
     "profiles": {

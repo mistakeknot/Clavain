@@ -476,6 +476,7 @@ agents:
   plan-reviewer:
     source: clavain
     category: review
+    orphaned_at: "2026-12-18"
     capability_level: 1  # L1: analysis only, no mutations
     description: "Reviews completed implementation steps against the original plan and coding standards"
     capabilities:
@@ -495,6 +496,7 @@ agents:
   bug-reproduction-validator:
     source: clavain
     category: workflow
+    orphaned_at: "2026-12-18"
     capability_level: 2  # L2: local mutations (file edits)
     description: "Systematically reproduces and validates bug reports to confirm whether reported behavior is an actual bug"
     capabilities:

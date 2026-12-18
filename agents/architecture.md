@@ -5,11 +5,11 @@
 ```
 Clavain/
 ├── .claude-plugin/plugin.json     # Plugin manifest (name, version, MCP servers)
-├── skills/                        # 20 discipline skills (ls skills/*/SKILL.md)
+├── skills/                        # 22 discipline skills (ls skills/*/SKILL.md)
 ├── agents/
-│   ├── review/                    # 2: plan-reviewer, data-migration-expert
-│   └── workflow/                  # 2: bug-reproduction-validator, pr-comment-resolver
-├── commands/                      # 56 slash commands (ls commands/*.md)
+│   ├── review/                    # 1: data-migration-expert
+│   └── workflow/                  # 3: codex-delegate, pr-comment-resolver, ui-polish
+├── commands/                      # 64 slash commands (ls commands/*.md)
 │   └── interpeer.md              # Quick cross-AI peer review (+ 43 others)
 ├── hooks/                         # 7 active hooks + 8 lib-*.sh libraries
 │   ├── hooks.json                 # Hook registration (4 event types, 6 bindings)

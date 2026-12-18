@@ -445,11 +445,65 @@ def test_duplication_cap_rejects_copied_engine_text():
     assert _shared_shingles(delegate + "\n" + engine, engine) > _MAX_SHARED_SHINGLES
 
 
-def test_interop_with_gsd_uses_current_repo_names():
-    """GSD moved to open-gsd/gsd-core; the plugin repo is buildomator/buildomator.
-    The old locations may be named only as former names, never linked."""
-    text = (REPO_ROOT / "skills" / "interop-with-gsd" / "SKILL.md").read_text(encoding="utf-8")
-    assert "](https://github.com/gsd-build/get-shit-done" not in text
-    assert "](https://github.com/jnuyens/gsd-plugin" not in text
-    assert "https://github.com/open-gsd/gsd-core" in text
-    assert "https://github.com/buildomator/buildomator" in text
+_GPT62_RE = re.compile(r"gpt-6\.2(?:-[a-z0-9.*-]+)?", re.IGNORECASE)
+_GPT62_PROHIBITION_RE = re.compile(
+    r"\b(forbid|forbids|forbidden|never|do not|don't|refuse|ban|banned|deny|prohibit)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_SEP_RE = re.compile(r"(?:\.\s+|[;|]|—)")
+
+
+def _gpt62_recommendation_violations(text: str) -> list[tuple[int, str]]:
+    """Return (lineno, line) pairs that mention gpt-6.2 outside a local prohibition clause.
+
+    Splits lines on sentence/clause separators ('. ', ';', '|', '—') rather than
+    dots inside filenames or model IDs, and requires prohibition language within
+    the same clause and a tight window around each gpt-6.2 occurrence so unrelated
+    negations elsewhere on the line ('never inspect', 'do not spawn') never hide
+    a real recommendation.
+    """
+    offenders: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for match in _GPT62_RE.finditer(line):
+            left_bound = 0
+            for sep in _CLAUSE_SEP_RE.finditer(line, 0, match.start()):
+                left_bound = sep.end()
+            right_match = _CLAUSE_SEP_RE.search(line, match.end())
+            right_bound = right_match.start() if right_match else len(line)
+            window_start = max(left_bound, match.start() - 55)
+            window_end = min(right_bound, match.end() + 35)
+            window = line[window_start:window_end]
+            if not _GPT62_PROHIBITION_RE.search(window):
+                offenders.append((lineno, line.strip()))
+                break
+    return offenders
+
+
+def test_no_forbidden_gpt62_recommendations_in_skills_and_commands():
+    """Ratified fleet-policy.yaml forbids gpt-6.2 as primary or fallback model."""
+    offenders = []
+    for subdir in ("skills", "commands"):
+        for path in sorted((REPO_ROOT / subdir).rglob("*.md")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for lineno, line in _gpt62_recommendation_violations(text):
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {line}")
+    assert not offenders, (
+        "Forbidden gpt-6.2 recommendation found in skills/ or commands/:\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_gpt62_guard_rejects_real_base_offenders():
+    """Rejection control: exact pre-Wave-1A offending lines must fail the guard."""
+    base_model_routing_line = (
+        "| Cross-lab second review at gates | gpt-6.2-sol via codex peer (sandboxed) — "
+        "reviewer must RE-DERIVE from requirements, never inspect the incumbent plan (consensus 10) |"
+    )
+    base_dispatching_line = (
+        "With Claude exhausted, lane, main-session and coordinator-seat fall back to gpt-6.2-astra medium. "
+        "With no eligible seat, route-spawn exits 3: report it and do not spawn."
+    )
+    assert _gpt62_recommendation_violations(base_model_routing_line), "must catch model-routing gpt-6.2-sol line"
+    assert _gpt62_recommendation_violations(base_dispatching_line), "must catch dispatching gpt-6.2-astra line"
+    allowed_prohibition = "Never use forbidden gpt-6.2-astra or gpt-6.2-sol as primary or fallback."
+    assert _gpt62_recommendation_violations(allowed_prohibition) == []

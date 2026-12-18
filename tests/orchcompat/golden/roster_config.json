@@ -134,7 +134,7 @@
    [
     "bug-reproduction-validator"
    ],
-   false
+   true
   ],
   "data-migration-expert": [
    "review",
@@ -278,7 +278,7 @@
    [
     "plan-reviewer"
    ],
-   false
+   true
   ],
   "pr-comment-resolver": [
    "workflow",

@@ -17,9 +17,9 @@ Load the `systematic-debugging` skill for the full debugging methodology.
 
 Every spawn names a model — execution `model: sonnet`, validation `model: opus`, frontier-in-the-loop `model: inherit` (routing doctrine, commands/model-routing.md). Unpinned spawns inherit the session model.
 
-Spawn `bug-reproduction-validator`:
+Run a focused reproduction pass following `intertest:systematic-debugging` Phase 1 (either in-session or via a scoped `sonnet` subagent):
 ```
-Task(bug-reproduction-validator, model="sonnet"): "Reproduce this bug: <bug_description>. Find minimal steps to trigger it reliably."
+Task(subagent_type="general-purpose", model="sonnet"): "Reproduce this bug using systematic-debugging Phase 1: <bug_description>. Find minimal steps to trigger it reliably."
 ```
 
 - **Success**: capture exact steps, proceed to Phase 2
@@ -60,7 +60,7 @@ If root cause reveals a systemic issue, suggest `/clavain:compound`.
 
 | Agent | Phase |
 |-------|-------|
-| `bug-reproduction-validator` | 1 — reliable reproduction |
+| `intertest:systematic-debugging` (Phase 1) | 1 — reliable reproduction |
 | `interflux:research:git-history-analyzer` | 2 — find suspect commits |
 | `systematic-debugging` skill | 2 — structured evidence collection |
 | `interflux:research:repo-research-analyst` | 2 — unfamiliar code areas |

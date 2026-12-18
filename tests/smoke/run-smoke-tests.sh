@@ -21,7 +21,6 @@ AGENTS=(
   "agents/review/fd-safety.md"
   "agents/review/fd-correctness.md"
   "agents/review/fd-user-product.md"
-  "agents/review/plan-reviewer.md"
   "agents/review/agent-native-reviewer.md"
   "agents/review/data-migration-expert.md"
   "agents/review/fd-game-design.md"
@@ -31,9 +30,8 @@ AGENTS=(
   "agents/research/git-history-analyzer.md"
   "agents/research/learnings-researcher.md"
   "agents/research/repo-research-analyst.md"
-  # Workflow (2)
+  # Workflow (1)
   "agents/workflow/pr-comment-resolver.md"
-  "agents/workflow/bug-reproduction-validator.md"
 )
 
 # Command roster — must match smoke-prompt.md

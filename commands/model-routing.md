@@ -9,7 +9,14 @@ disable-model-invocation: true
 
 <routing_arg> #$ARGUMENTS </routing_arg>
 
-Single source of truth: `config/routing.yaml`.
+Single source of truth: `config/routing.yaml` (role/seat chains) and `config/fleet-policy.yaml` (ratified fleet governance).
+
+## Fleet Governance & Mechanical Policy Enforcers
+
+- **Policy source:** `config/fleet-policy.yaml` (keeps the immutable `policy-v1.3` Wave B enforcer pin intact for `clavain_verify_tier` / `clavain_review_gate` consumers; ratified `policy-v1.4` extends governance with native T3 independent cross-lab review via `delegate_task` for T3-owned work without BB Vizier round-trips).
+- **Forbidden models (primary and fallback):** `config/fleet-policy.yaml` forbids `gpt-6.2-astra` and `gpt-6.2-sol` as primary or fallback models; legacy `gpt-5.*` seats are also retired by routing policy. Use current policy-eligible seats (such as `gpt-6.3-astra`, `gpt-6.1-sol`, `claude-opus-5-5`, `claude-sonnet-5-5`, or `gemini-4-neon`).
+- **Mechanical Option C verification tiers:** Run `scripts/clavain_verify_tier.py` to classify git diffs into Tier 1 (mandatory independent cross-lab review + single-use admission) vs. Tier 2 (automated isolated verification only). Authors never self-classify.
+- **Single-use review admission & receipts:** Run `scripts/clavain_review_gate.py` (`admit` / `consume` / `record-receipt` / `check-merge`) for Wave C gate custody; T3-owned work executes native T3 cross-lab `delegate_task` reviews directly under ratified `policy-v1.4`.
 
 ## Role dispatch (Astra adoption)
 
@@ -25,7 +32,7 @@ Execution authority is explicit. Resolve the complete profile with `ic route dis
 | `validation` | Claude Opus 5.5 high | Must differ from the producer; Sonnet 5.5, then Sol, then Kimi fallbacks. Fable left routine validation on 2026-09-08 and every other seat on 2026-09-25 (owner rulings) |
 | `release-preparation` | GPT-6.1 Sol medium | Returns a compact release packet; Sonnet 5.5 high is the capacity seat when the Codex lane is out |
 | `release-authority` | main integrator | Never delegated implicitly. No capacity seat: substituting release authority is an authority change, not a fallback |
-| `cross-lab-review` | GPT-6.1 Sol medium | Sealed first-pass findings from a provider/model unlike the producer. Opus 5.5 is moved ahead for OpenAI-produced work, then Kimi (owner ruling 2026-09-26, which replaced GPT-5.6 Sol with GPT-6 Sol medium in every seat except the authority, planning and deep-execution seats, which run high. owner ruling 2026-09-29 then moved every Sol seat to GPT-6.1 Sol at the same effort) |
+| `cross-lab-review` | GPT-6.1 Sol medium | Sealed first-pass findings from a provider/model unlike the producer. Opus 5.5 is moved ahead for OpenAI-produced work, then Kimi (owner rulings moved Sol seats to GPT-6.1 Sol at the role's required effort; forbidden `gpt-6.2-*` seats are never eligible) |
 | `one-shot-author` | Fable 5.2 high (`one-shot-fable`) | Authors a one-shot prototype, game, app or isolated module end to end (bead mk-f0z9d). Fable 5.2 is frontier-eligible but holds this seat only: it is in no other role's chain. Falls back to Opus 5.5 high, then Astra high. Under a floored reasoning context (foundational-invariants, difficult-verification, capability-failure) the intercore effort ladder does not know Fable, so the seat is excluded as `unsupported_adapter` and Opus 5.5 takes it. Promotion review is cross-lab: a Fable-produced artifact resolves `cross-lab-review` to Sol, `validation` to Sol and `plan-review` to Astra (`cross_lab_first` plus `producer_model_conflict`); Opus 5.5 stays the plan-review seat otherwise |
 
 Frontier authoring (`planning`, `frontier-planning`, `escalation`) resolves unelevated planning to `planning-sol` (GPT-6.1 Sol high: Rule 6 bars a judgment seat at Sol-medium), then Sonnet 5.5; an elevated context (`frontier-planning`, `escalation`) instead runs Astra xhigh, then Opus 5.5 high (mk ruling 2026-09-18 — Opus already reviews frontier plans, which is the harder job, so refusing to let it author in an emergency was arbitrary; Opus 5.5 replaced the Fable 5.1 seat between them on 2026-09-25). The substitute is last, so a reachable Astra still authors every elevated plan. What keeps a review substitute from changing authoring is that the two lanes are separate profile chains, asserted by `tests/routing/reasoning-contract-test.sh` — not a refusal to resolve.
@@ -107,10 +114,9 @@ This section retains historical Claude-pool observations; its model assignments 
 ## Routing-table v2 — cross-provider (2026-07-27)
 
 Source: flux-melange `subsidized-fleet-orchestration` (3 rounds + 3-round parley
-vs a gpt-5.6-sol mirror; 24/31 findings upheld; contested collapsed 7→2→1) plus
+against a historical Sol mirror; 24/31 findings upheld; contested collapsed 7→2→1) plus
 pilot-1 evidence and primary-source pool facts. Entries carry `verified_at` and
-expire — model facts here rot in weeks, not quarters (K3 launched 07-16,
-GPT-5.6 07-09; consensus 16).
+expire — model facts here rot in weeks, not quarters (consensus 16).
 
 ### Pool facts (verified 2026-07-27, support.claude.com art. 15424964; mirrored in `ic state get model.fable.pool global`)
 
@@ -135,7 +141,7 @@ GPT-5.6 07-09; consensus 16).
 | Validation | opus, against FROZEN criteria only | per plan | verification asymmetry; criteria frozen before execution, exogenous to the treatment in any A/B (parley item 33) |
 | Scouts — correctness (recuttable) | haiku / cheap lane | wide | wrong candidates leave artifacts a verifier can reject |
 | Scouts — coverage (propagates) | frontier or adversarial second scout | narrow | omitted candidates leave NO artifact; verification cannot see gaps (f-030, consensus 4). Pattern D requires a coverage adversary, not just a frontier synthesizer |
-| Cross-lab second review at gates | gpt-6.2-sol via codex peer (sandboxed) — reviewer must RE-DERIVE from requirements, never inspect the incumbent plan (consensus 10); K3 via kimi CLI lane (interflux ≥0.2.85) as third seat when warranted | gate-tier only | sealed first-pass + disposition field (upheld/dismissed), never raw disagreement counts (consensus 11) |
+| Cross-lab second review at gates | Policy-resolved cross-lab seat via `config/fleet-policy.yaml` + `scripts/clavain_review_gate.py` (e.g., `claude-opus-5-5` high, `gpt-6.3-astra`, or `gpt-6.1-sol` — never forbidden `gpt-6.2-sol` / `gpt-6.2-astra`; native T3 `delegate_task` under ratified `policy-v1.4` for T3-owned work); reviewer must RE-DERIVE from requirements, never inspect the incumbent plan (consensus 10); K3 via kimi CLI lane (interflux ≥0.2.85) as third seat when warranted | gate-tier only | sealed first-pass + disposition field (upheld/dismissed), never raw disagreement counts (consensus 11) |
 | Escalation / tie-break | fable | reserve-protected | two-strikes, with STRIKE TAXONOMY below |
 
 ### Rules added in v2

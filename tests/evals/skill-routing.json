@@ -21,8 +21,8 @@
   },
   {
     "prompt": "I finished step 3 of the plan, check it against the plan and our coding standards",
-    "expected": "plan-reviewer",
-    "why": "review a completed step against its plan"
+    "expected": "code-review-discipline",
+    "why": "review a completed step against its plan and standards"
   },
   {
     "prompt": "A reviewer left feedback on my PR; help me decide which of it is actually correct before I change code",
@@ -66,7 +66,7 @@
   },
   {
     "prompt": "Can you confirm this bug report is real? Reproduce it first",
-    "expected": "bug-reproduction-validator",
+    "expected": "repro-first-debugging",
     "why": "reproduce and validate a bug report"
   },
   {
