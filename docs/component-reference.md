@@ -2,7 +2,7 @@
 
 ## What's included
 
-### Skills (22)
+### Skills (23)
 
 Skills are workflow disciplines: they guide **how** you work, not what tools to call. Each one is a markdown playbook that Claude follows step by step.
 
@@ -227,12 +227,13 @@ This routes to the right skill, agent, or command for each task. You don't need 
 
 The following tables enumerate the source tree for this revision.
 
-### All skills (22)
+### All skills (23)
 
 | Component | Description |
 |---|---|
 | [code-review-discipline](../skills/code-review-discipline/SKILL.md) | Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates. |
 | [codex-delegate](../skills/codex-delegate/SKILL.md) | Delegate well-scoped implementation, exploration, search, test-generation, or code-review tasks to Codex CLI. Not for architecture or interactive work. |
+| [comms-polish](../skills/comms-polish/SKILL.md) | Explicitly opt-in (user/operator-requested only; never self-invoke) bounded max-2-round zero-context blind-read and compression workflow for high-stakes or external communications. |
 | [data-migration-expert](../skills/data-migration-expert/SKILL.md) | Validate one migration, backfill, ID mapping, column rename, enum conversion, or schema change against production reality, as a single focused reviewer. For a full multi-agent pre-deploy assessment, use /migration-safety. |
 | [dispatching-parallel-agents](../skills/dispatching-parallel-agents/SKILL.md) | Use for 2+ independent tasks with no shared state or sequential dependency. |
 | [engineering-docs](../skills/engineering-docs/SKILL.md) | Document a solved problem as a searchable solution with YAML frontmatter. |

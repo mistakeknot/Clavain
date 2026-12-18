@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-18T08:45:42Z",
+  "generated": "2026-12-18T15:10:12Z",
   "counts": {
-    "skills": 22,
+    "skills": 23,
     "agents": 4,
     "commands": 64,
     "hooks": 22,
@@ -17,6 +17,10 @@
     {
       "name": "codex-delegate",
       "description": "Delegate well-scoped implementation, exploration, search, test-generation, or code-review tasks to Codex CLI. Not for architecture or interactive work."
+    },
+    {
+      "name": "comms-polish",
+      "description": "Explicitly opt-in (user/operator-requested only; never self-invoke) bounded max-2-round zero-context blind-read and compression workflow for high-stakes or external communications (client emails, negotiations, public announcements, major RFCs). Never use for internal fleet handoffs or operator reports."
     },
     {
       "name": "data-migration-expert",

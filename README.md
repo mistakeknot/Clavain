@@ -10,7 +10,7 @@ plan, builds and tests the feature, and gathers review findings for you to inspe
 
 ## What you get
 
-Clavain includes 22 skills, 4 agents, and 64 commands.
+Clavain includes 23 skills, 4 agents, and 64 commands.
 
 - A guided path from feature idea to tested, reviewed code.
 - Standalone commands for planning, debugging, review, and finishing a change.
@@ -108,7 +108,7 @@ optional Codex delegation, and authorization setup. The
 hooks, customization, and routing. Advanced permission handoffs are covered in
 [scoped delegation tokens](docs/delegation-tokens.md).
 
-### Skills (22)
+### Skills (23)
 
 [Workflow playbooks](docs/component-reference.md#all-skills-28).
 
