@@ -196,11 +196,12 @@ def test_clavain_doctor_is_thin_cli_wrapper(project_root):
     assert "${CLAUDE_PLUGIN_ROOT:-" not in cmd_text
     assert cli.is_file() and os.access(cli, os.X_OK), "scripts/clavain-doctor.sh must exist and be executable"
 
-    # Keep conflict & peer-rig lists in sync with agent-rig-marked reference doc (PR #307 M6).
-    entries = re.findall(r"'([a-z0-9-]+@[a-z0-9-]+)'", ref_text)
-    assert len(entries) >= 11, f"Expected >= 11 plugin entries in reference doc, got {len(entries)}"
-    for needle in entries:
-        assert f'"{needle}"' in cli_text, f"scripts/clavain-doctor.sh missing plugin entry {needle} from reference doc"
+    # Keep conflict & peer-rig lists bidirectionally in sync with agent-rig-marked reference doc (PR #307 M6).
+    ref_entries = set(re.findall(r"'([a-z0-9-]+@[a-z0-9-]+)'", ref_text))
+    cli_block = cli_text[cli_text.index("conflicts = ["):cli_text.index("active_c =")]
+    cli_entries = set(re.findall(r'"([a-z0-9-]+@[a-z0-9-]+)"', cli_block))
+    assert len(ref_entries) >= 11, f"Expected >= 11 plugin entries in reference doc, got {len(ref_entries)}"
+    assert cli_entries == ref_entries, f"Plugin list drift: cli-ref={cli_entries - ref_entries}, ref-cli={ref_entries - cli_entries}"
 
 
 def test_quality_gates_documents_exact_review_gate_flags(project_root):

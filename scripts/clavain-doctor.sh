@@ -475,9 +475,9 @@ check_marketplace_association() {
 }
 
 check_nested_repo_freshness() {
-  local freshness="" c
+  local freshness=""
   freshness="$(_resolve_trusted_plugin_file "scripts/nested-repo-freshness.sh" || true)"
-  if [[ -z "$freshness" && -x "$PROJECT_DIR/os/Clavain/scripts/nested-repo-freshness.sh" ]]; then
+  if [[ -z "$freshness" ]] && _is_clavain_checkout "$PROJECT_DIR/os/Clavain" && [[ -x "$PROJECT_DIR/os/Clavain/scripts/nested-repo-freshness.sh" ]]; then
     freshness="$PROJECT_DIR/os/Clavain/scripts/nested-repo-freshness.sh"
   fi
   if [[ -z "$freshness" ]]; then
@@ -571,105 +571,263 @@ check_beads_suite() {
     record_check "3a" "shadow_trackers" "WARN" "${#shadow_files[@]} shadow tracker file(s): $(_join_capped 5 "${shadow_files[@]}")" "/clavain:bead-sweep" "${s_items%$'\036'}"
   fi
 
-  # Fetch open and in_progress bead lists separately so partial failure never fails open.
+  # Fetch open and in_progress bead lists separately and validate both are JSON arrays.
   local list_open_json list_prog_json list_err=false
-  if ! list_open_json="$(cd "$PROJECT_DIR" && bd list --status=open --json 2>/dev/null)"; then
+  if ! list_open_json="$(cd "$PROJECT_DIR" && bd list --status=open --json 2>/dev/null)" \
+    || ! printf '%s' "$list_open_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
     list_err=true
-    list_open_json="[]"
   fi
-  if ! list_prog_json="$(cd "$PROJECT_DIR" && bd list --status=in_progress --json 2>/dev/null)"; then
+  if ! list_prog_json="$(cd "$PROJECT_DIR" && bd list --status=in_progress --json 2>/dev/null)" \
+    || ! printf '%s' "$list_prog_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
     list_err=true
-    list_prog_json="[]"
   fi
 
-  local open_ids
-  if ! open_ids="$(printf '%s\n%s\n' "$list_open_json" "$list_prog_json" | jq -r 'if type == "array" then .[].id else empty end' 2>/dev/null | sort -u)"; then
-    list_err=true
-    open_ids=""
-  fi
   if $list_err; then
-    record_check "3b" "zombie_beads" "WARN" "bd list failed; cannot verify zombie beads" "Run bd list --status=open --json"
-    record_check "3c" "orphan_beads" "WARN" "bd list failed; cannot verify orphan beads" "Run bd list --status=open --json"
+    record_check "3b" "zombie_beads" "WARN" "bd list failed or returned invalid JSON; cannot verify zombie beads" "Run bd list --status=open --json"
+    record_check "3c" "orphan_beads" "WARN" "bd list failed or returned invalid JSON; cannot verify orphan beads" "Run bd list --status=open --json"
     return 0
   fi
 
-  # 3b. Zombie bead detection (auto-close via canonical scripts/gates/bead-close.sh unless --check-only)
+  # Single-pass O(N) classification using JSON already returned by bd list:
+  # - phase:done label or phase=="done" avoids O(N) bd state subprocesses
+  # - dot-children whose parent is in active_ids are known open (0 bd show calls)
+  # - closed parents resolved via one bd list --status=closed --json call when available
+  local list_closed_json="" closed_ok=false
+  if list_closed_json="$(cd "$PROJECT_DIR" && bd list --status=closed --json 2>/dev/null)" \
+    && printf '%s' "$list_closed_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    closed_ok=true
+  fi
+
+  local _py_beads='
+import json, re, sys
+
+closed_ok = sys.argv[1] == "true"
+chunks = sys.stdin.read().split("\n\x1e\n")
+open_arr = json.loads(chunks[0]) if len(chunks) > 0 and chunks[0].strip() else []
+prog_arr = json.loads(chunks[1]) if len(chunks) > 1 and chunks[1].strip() else []
+closed_arr = json.loads(chunks[2]) if closed_ok and len(chunks) > 2 and chunks[2].strip() else []
+
+active = {}
+for item in open_arr + prog_arr:
+    if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+        active[item["id"]] = item
+
+closed_ids = {
+    item["id"] for item in closed_arr
+    if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+}
+
+for bid in sorted(active):
+    print(f"OPEN\t{bid}")
+
+list_has_full_schema = any(
+    any(k in item for k in ("labels", "phase", "created_at", "issue_type"))
+    for item in active.values()
+)
+
+dot_re = re.compile(r"^(.+)\.[0-9]+$")
+for bid in sorted(active):
+    item = active[bid]
+    status = str(item.get("status") or "").lower()
+    if status in ("closed", "deferred"):
+        continue
+    has_meta = list_has_full_schema or ("labels" in item) or ("phase" in item)
+    labels = item.get("labels") or []
+    phase = str(item.get("phase") or "").lower()
+    if ("phase:done" in labels) or (phase == "done"):
+        print(f"ZDONE\t{bid}")
+        continue
+    if not has_meta:
+        print(f"NEED_STATE\t{bid}")
+    m = dot_re.match(bid)
+    if not m:
+        continue
+    parent = m.group(1)
+    if not parent or parent == bid or parent in active:
+        continue
+    if closed_ok:
+        if parent in closed_ids:
+            print(f"ZPAR\t{bid}\t{parent}")
+    else:
+        print(f"NEED_PARENT\t{bid}\t{parent}")
+'
+  local parsed_beads
+  parsed_beads="$(python3 -c "$_py_beads" "$closed_ok" <<< "$(printf '%s\n\x1e\n%s\n\x1e\n%s\n' "$list_open_json" "$list_prog_json" "$list_closed_json")")"
+
   local close_gate
   close_gate="$(_resolve_trusted_plugin_file "scripts/gates/bead-close.sh" || true)"
-  local -a closed_ids=() skipped_ids=() detected_ids=() show_errs=()
-  local id phase parent cur_full cur par_full par
-  for id in $open_ids; do
-    phase="$(cd "$PROJECT_DIR" && bd state "$id" phase 2>/dev/null)" || phase=""
-    if [[ "$phase" == "done" ]]; then
-      detected_ids+=("$id(phase=done)")
-      if $CHECK_ONLY; then
-        skipped_ids+=("$id")
-      elif [[ -n "$close_gate" && -x "$close_gate" ]] && (cd "$PROJECT_DIR" && "$close_gate" "$id" "Zombie sweep: phase=done" >/dev/null 2>&1); then
-        closed_ids+=("$id")
-      else
-        skipped_ids+=("$id")
-      fi
-      continue
-    fi
-    # Multi-hyphen safe dot-child detection (e.g. my-proj-1a.1 -> my-proj-1a)
-    [[ "$id" =~ ^(.+)\.[0-9]+$ ]] || continue
-    parent="${BASH_REMATCH[1]}"
-    [[ -n "$parent" && "$parent" != "$id" ]] || continue
-    if ! cur_full="$(cd "$PROJECT_DIR" && bd show "$id" 2>/dev/null)"; then
-      show_errs+=("$id")
-      continue
-    fi
-    cur="${cur_full%%$'\n'*}"
-    printf '%s' "$cur" | grep -qE 'CLOSED|DEFERRED' && continue
-    if ! par_full="$(cd "$PROJECT_DIR" && bd show "$parent" 2>/dev/null)"; then
-      show_errs+=("$parent")
-      continue
-    fi
-    par="${par_full%%$'\n'*}"
-    if printf '%s' "$par" | grep -q "CLOSED"; then
-      detected_ids+=("$id(parent=$parent)")
-      if $CHECK_ONLY; then
-        skipped_ids+=("$id")
-      elif [[ -n "$close_gate" && -x "$close_gate" ]] && (cd "$PROJECT_DIR" && "$close_gate" "$id" "Zombie sweep: parent closed" >/dev/null 2>&1); then
-        closed_ids+=("$id")
-      else
-        skipped_ids+=("$id")
-      fi
-    fi
-  done
+  local -a all_open_ids=() closed_ids_out=() skipped_ids=() detected_ids=() check_errs=()
+  local -A parent_status_cache=()
+  local -A already_detected=()
+  local kind bid parent phase cur_full cur par_full par_status
 
+  _try_close_zombie() {
+    local zid="$1" reason="$2"
+    if $CHECK_ONLY; then
+      skipped_ids+=("$zid")
+      return 0
+    fi
+    if [[ -n "$close_gate" && -x "$close_gate" ]]; then
+      echo "clavain-doctor: auto-closing zombie $zid ($reason) via scripts/gates/bead-close.sh" >&2
+      if (cd "$PROJECT_DIR" && "$close_gate" "$zid" "$reason" >/dev/null 2>&1); then
+        closed_ids_out+=("$zid")
+      else
+        skipped_ids+=("$zid")
+      fi
+    else
+      skipped_ids+=("$zid")
+    fi
+  }
+
+  while IFS=$'\t' read -r kind bid parent; do
+    [[ -n "$kind" ]] || continue
+    case "$kind" in
+      OPEN)
+        all_open_ids+=("$bid")
+        ;;
+      ZDONE)
+        already_detected["$bid"]=1
+        detected_ids+=("$bid(phase=done)")
+        _try_close_zombie "$bid" "Zombie sweep: phase=done"
+        ;;
+      NEED_STATE)
+        if ! phase="$(cd "$PROJECT_DIR" && bd state "$bid" phase 2>/dev/null)"; then
+          check_errs+=("$bid:bd-state-failed")
+        elif [[ "$phase" == "done" ]]; then
+          already_detected["$bid"]=1
+          detected_ids+=("$bid(phase=done)")
+          _try_close_zombie "$bid" "Zombie sweep: phase=done"
+        fi
+        ;;
+      ZPAR)
+        [[ -n "${already_detected[$bid]:-}" ]] && continue
+        already_detected["$bid"]=1
+        detected_ids+=("$bid(parent=$parent)")
+        _try_close_zombie "$bid" "Zombie sweep: parent closed"
+        ;;
+      NEED_PARENT)
+        [[ -n "${already_detected[$bid]:-}" ]] && continue
+        # Verify child status when not supplied in list JSON.
+        if ! cur_full="$(cd "$PROJECT_DIR" && bd show "$bid" --json 2>/dev/null)"; then
+          if ! cur_full="$(cd "$PROJECT_DIR" && bd show "$bid" 2>/dev/null)"; then
+            check_errs+=("$bid:bd-show-failed")
+            continue
+          fi
+        fi
+        cur="$(python3 -c '
+import json, re, sys
+raw = sys.stdin.read().strip()
+try:
+    d = json.loads(raw)
+    if isinstance(d, list) and d: d = d[0]
+    if isinstance(d, dict) and "status" in d:
+        print(str(d["status"]).lower()); sys.exit(0)
+except Exception:
+    pass
+first = raw.splitlines()[0] if raw else ""
+m = re.search(r"\[[^\]]*\b(CLOSED|DEFERRED|OPEN|IN_PROGRESS)\b[^\]]*\]", first)
+if m:
+    print(m.group(1).lower())
+else:
+    m2 = re.search(r"^\S+\s+(CLOSED|DEFERRED|OPEN|IN_PROGRESS)\b", first)
+    print(m2.group(1).lower() if m2 else "unknown")
+' <<< "$cur_full")"
+        [[ "$cur" == "closed" || "$cur" == "deferred" ]] && continue
+
+        if [[ -z "${parent_status_cache[$parent]+x}" ]]; then
+          if ! par_full="$(cd "$PROJECT_DIR" && bd show "$parent" --json 2>/dev/null)"; then
+            if ! par_full="$(cd "$PROJECT_DIR" && bd show "$parent" 2>/dev/null)"; then
+              parent_status_cache["$parent"]="error"
+              check_errs+=("$parent:bd-show-failed")
+              continue
+            fi
+          fi
+          par_status="$(python3 -c '
+import json, re, sys
+raw = sys.stdin.read().strip()
+try:
+    d = json.loads(raw)
+    if isinstance(d, list) and d: d = d[0]
+    if isinstance(d, dict) and "status" in d:
+        print(str(d["status"]).lower()); sys.exit(0)
+except Exception:
+    pass
+first = raw.splitlines()[0] if raw else ""
+m = re.search(r"\[[^\]]*\b(CLOSED|DEFERRED|OPEN|IN_PROGRESS)\b[^\]]*\]", first)
+if m:
+    print(m.group(1).lower())
+else:
+    m2 = re.search(r"^\S+\s+(CLOSED|DEFERRED|OPEN|IN_PROGRESS)\b", first)
+    print(m2.group(1).lower() if m2 else "unknown")
+' <<< "$par_full")"
+          parent_status_cache["$parent"]="$par_status"
+        fi
+        if [[ "${parent_status_cache[$parent]}" == "closed" ]]; then
+          already_detected["$bid"]=1
+          detected_ids+=("$bid(parent=$parent)")
+          _try_close_zombie "$bid" "Zombie sweep: parent closed"
+        fi
+        ;;
+    esac
+  done <<< "$parsed_beads"
+
+  local -a z_all_items=()
+  [[ ${#detected_ids[@]} -gt 0 ]] && z_all_items+=("${detected_ids[@]}")
+  [[ ${#check_errs[@]} -gt 0 ]] && z_all_items+=("${check_errs[@]}")
   local z_items=""
-  if [[ ${#detected_ids[@]} -gt 0 ]]; then
-    z_items="$(printf '%s\036' "${detected_ids[@]}")"
+  if [[ ${#z_all_items[@]} -gt 0 ]]; then
+    z_items="$(printf '%s\036' "${z_all_items[@]}")"
     z_items="${z_items%$'\036'}"
   fi
-  if [[ ${#detected_ids[@]} -eq 0 && ${#show_errs[@]} -eq 0 ]]; then
+  local err_suffix=""
+  [[ ${#check_errs[@]} -gt 0 ]] && err_suffix="; errors ${#check_errs[@]} ($(_join_capped 5 "${check_errs[@]}"))"
+
+  if [[ ${#detected_ids[@]} -eq 0 && ${#check_errs[@]} -eq 0 ]]; then
     record_check "3b" "zombie_beads" "PASS" "no zombie beads"
-  elif [[ ${#detected_ids[@]} -eq 0 && ${#show_errs[@]} -gt 0 ]]; then
-    local e_items
-    e_items="$(printf '%s\036' "${show_errs[@]}")"
-    record_check "3b" "zombie_beads" "WARN" "bd show failed for ${#show_errs[@]} bead(s): $(_join_capped 5 "${show_errs[@]}")" "Run bd show on listed beads" "${e_items%$'\036'}"
+  elif [[ ${#detected_ids[@]} -eq 0 && ${#check_errs[@]} -gt 0 ]]; then
+    record_check "3b" "zombie_beads" "WARN" "bead lookup failed for ${#check_errs[@]} item(s): $(_join_capped 5 "${check_errs[@]}")" "Inspect listed beads with bd show / bd state" "$z_items"
   elif $CHECK_ONLY; then
-    record_check "3b" "zombie_beads" "WARN" "${#detected_ids[@]} zombie bead(s) detected (skipped auto-close: --check-only): $(_join_capped 8 "${detected_ids[@]}")" "Re-run without --check-only or close via scripts/gates/bead-close.sh" "$z_items"
-  elif [[ ${#skipped_ids[@]} -gt 0 || ${#show_errs[@]} -gt 0 ]]; then
+    record_check "3b" "zombie_beads" "WARN" "${#detected_ids[@]} zombie bead(s) detected (skipped auto-close: --check-only): $(_join_capped 8 "${detected_ids[@]}")${err_suffix}" "Re-run without --check-only or close via scripts/gates/bead-close.sh" "$z_items"
+  elif [[ ${#skipped_ids[@]} -gt 0 || ${#check_errs[@]} -gt 0 ]]; then
     local gate_note=""
     [[ -z "$close_gate" || ! -x "$close_gate" ]] && gate_note=" (canonical close gate missing)"
-    record_check "3b" "zombie_beads" "WARN" "auto-closed ${#closed_ids[@]} ($(_join_capped 5 "${closed_ids[@]}")); skipped ${#skipped_ids[@]} ($(_join_capped 5 "${skipped_ids[@]}"))${gate_note}" "Inspect skipped beads with bd show <id>" "$z_items"
+    record_check "3b" "zombie_beads" "WARN" "auto-closed ${#closed_ids_out[@]} ($(_join_capped 5 "${closed_ids_out[@]}")); skipped ${#skipped_ids[@]} ($(_join_capped 5 "${skipped_ids[@]}"))${err_suffix}${gate_note}" "Inspect skipped/errored beads with bd show <id>" "$z_items"
   else
-    record_check "3b" "zombie_beads" "PASS" "FIXED: auto-closed ${#closed_ids[@]} zombie bead(s) via scripts/gates/bead-close.sh: $(_join_capped 8 "${closed_ids[@]}")" "" "$z_items"
+    record_check "3b" "zombie_beads" "PASS" "FIXED: auto-closed ${#closed_ids_out[@]} zombie bead(s) via scripts/gates/bead-close.sh: $(_join_capped 8 "${closed_ids_out[@]}")" "" "$z_items"
   fi
 
-  # 3c. Orphan bead detection (strictly read-only; never auto-closes)
+  # 3c. Orphan bead detection (strictly read-only; exact token boundary; zero SIGPIPE)
+  if ! git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    record_check "3c" "orphan_beads" "SKIP" "not a git repository"
+    return 0
+  fi
   local -a orphan_items=()
-  local hits="" pattern="" bid commit_line
-  if [[ -n "$open_ids" ]] && git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    pattern="$(printf '%s\n' "$open_ids" | sed 's/[.[\*^$()+?{|]/\\&/g' | tr '\n' '|' | sed 's/|$//')"
-    hits="$(git -C "$PROJECT_DIR" log --since="90 days ago" --oneline --all 2>/dev/null | grep -oE "$pattern" | sort -u)" || hits=""
-    for bid in $hits; do
-      printf '%s\n' "$open_ids" | grep -qx "$bid" || continue
-      commit_line="$(git -C "$PROJECT_DIR" log --since="90 days ago" --oneline --all --fixed-strings --grep="$bid" -n 1 2>/dev/null || true)"
-      orphan_items+=("${bid}${commit_line:+: $commit_line}")
-    done
+  if [[ ${#all_open_ids[@]} -gt 0 ]]; then
+    local git_log_out
+    git_log_out="$(git -C "$PROJECT_DIR" log --since="90 days ago" --oneline --all 2>/dev/null || true)"
+    if [[ -n "$git_log_out" ]]; then
+      local orphan_raw
+      orphan_raw="$(python3 -c '
+import re, sys
+raw = sys.stdin.read()
+ids_part, log_part = raw.split("\n\x1e\n", 1)
+open_set = {line.strip() for line in ids_part.splitlines() if line.strip()}
+if not open_set or not log_part.strip():
+    sys.exit(0)
+token_re = re.compile(r"(?<![A-Za-z0-9._-])([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
+matched = {}
+for line in log_part.splitlines():
+    for tok in token_re.findall(line):
+        if tok in open_set and tok not in matched:
+            matched[tok] = line
+for bid in sorted(matched):
+    print(f"{bid}: {matched[bid]}")
+' <<< "$(printf '%s\n' "${all_open_ids[@]}" && printf '\x1e\n%s\n' "$git_log_out")")"
+      local oline
+      while IFS= read -r oline; do
+        [[ -n "$oline" ]] && orphan_items+=("$oline")
+      done <<< "$orphan_raw"
+    fi
   fi
   if [[ ${#orphan_items[@]} -eq 0 ]]; then
     record_check "3c" "orphan_beads" "PASS" "no open beads referenced in recent commits"
@@ -681,10 +839,10 @@ check_beads_suite() {
 }
 
 check_runtime_evidence_audit() {
-  local _runtime_audit="${CLAVAIN_DOCTOR_RUNTIME_AUDIT:-}" c
+  local _runtime_audit="${CLAVAIN_DOCTOR_RUNTIME_AUDIT:-}"
   if [[ -z "$_runtime_audit" ]]; then
     _runtime_audit="$(_resolve_trusted_plugin_file "scripts/runtime-evidence-audit.sh" || true)"
-    if [[ -z "$_runtime_audit" && -f "$PROJECT_DIR/os/Clavain/scripts/runtime-evidence-audit.sh" ]]; then
+    if [[ -z "$_runtime_audit" ]] && _is_clavain_checkout "$PROJECT_DIR/os/Clavain" && [[ -f "$PROJECT_DIR/os/Clavain/scripts/runtime-evidence-audit.sh" ]]; then
       _runtime_audit="$PROJECT_DIR/os/Clavain/scripts/runtime-evidence-audit.sh"
     fi
   fi
@@ -878,13 +1036,16 @@ check_skill_budget_and_help() {
       if ! bash -c 'source "$1" && declare -F skill_check_budget >/dev/null' _ "$lib" 2>/dev/null; then
         record_check "5" "skill_budget" "SKIP" "skill_check_budget function not defined in $lib"
       else
-        out="$(bash -c 'source "$1" && skill_check_budget "$2" 16000 32000' _ "$lib" "$skills_dir" 2>/dev/null || true)"
+        local budget_rc=0
+        out="$(bash -c 'source "$1" && skill_check_budget "$2" 16000 32000' _ "$lib" "$skills_dir" 2>/dev/null)" || budget_rc=$?
         errs="$(printf '%s\n' "$out" | grep -c '^ERROR' || true)"
         warns="$(printf '%s\n' "$out" | grep -c '^WARN' || true)"
         if [[ "$errs" -gt 0 ]]; then
           record_check "5" "skill_budget" "FAIL" "$errs skill(s) over 32K budget" "Trim SKILL.md or extract to references/"
         elif [[ "$warns" -gt 0 ]]; then
           record_check "5" "skill_budget" "WARN" "$warns skill(s) over 16K budget" "Trim SKILL.md or extract to references/"
+        elif [[ "$budget_rc" -ne 0 ]]; then
+          record_check "5" "skill_budget" "WARN" "skill_check_budget exited rc=$budget_rc" "Inspect hooks/lib.sh skill_check_budget"
         else
           record_check "5" "skill_budget" "PASS" "all skills within budget"
         fi
