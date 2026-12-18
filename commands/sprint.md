@@ -5,7 +5,7 @@ argument-hint: "[desc|--from-step <step>]"
 ---
 
 # Sprint
-10-step OODARC (`brainstorm`, `strategy`, `write-plan`, `flux-drive`, `work`, `quality-gates`, resolve, reflect, ship). `--from-step` jumps; guide: `docs/reference/sprint-guide.md`. `SG="${CLAUDE_PLUGIN_ROOT}/scripts/sprint-gate.sh"`.
+10-step OODARC (`brainstorm`, `strategy`, `write-plan`, `flux-drive`, `work`, `quality-gates`, resolve, reflect, ship). `--from-step` jumps; guide: `docs/reference/sprint-guide.md`.
 
 ## Before Starting
 Empty `$ARGUMENTS`: `DISCOVERY_PROJECT_DIR="." source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-discovery.sh" && discovery_scan_beads`. On `DISCOVERY_UNAVAILABLE`/`DISCOVERY_ERROR`/`[]` → Step 1; else AskUserQuestion.
@@ -26,17 +26,17 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/clavain_selector/route_shadow.py" --site 
 `plan_path=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "plan")`; `clavain-cli enforce-gate "$CLAVAIN_BEAD_ID" "executing" "$plan_path"`; `/clavain:work $plan_path`.
 
 ## Step 6: Test & Verify
-Run tests + linter; stop on failure. Persist vetting (`TESTS_PASSED=1|skip`): `"$SG" step6-vetting`.
+Run tests + linter; stop on failure. Persist vetting (`TESTS_PASSED=1|skip`): `"${CLAUDE_PLUGIN_ROOT}/scripts/sprint-gate.sh" step6-vetting --bead-id "$CLAVAIN_BEAD_ID" --tests-passed "${TESTS_PASSED:-0}"`.
 
 ## Step 7: Quality Gates
-`source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh"; verdict_begin_invocation >/dev/null`; `/clavain:quality-gates`; `"$SG" step7-gate`.
+`source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh"; verdict_begin_invocation >/dev/null`; `/clavain:quality-gates`; `"${CLAUDE_PLUGIN_ROOT}/scripts/sprint-gate.sh" step7-gate --bead-id "$CLAVAIN_BEAD_ID"`.
 
 ## Steps 8–9: Resolve & Reflect
 - **8:** On findings/TODOs, `/clavain:resolve` → re-run Step 7.
 - **9:** Actuals (guide), `clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "shipping"`, then `/clavain:reflect`.
 
 ## Step 10: Ship
-1. `"$SG" step10-reflect-gate`
-2. `clavain:land` (stop unless push succeeded).
-3. `"$SG" step10-ship-close` (runtime evidence, `reflect` advance, `scripts/gates/bead-close.sh`).
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/sprint-gate.sh" step10-reflect-gate --bead-id "$CLAVAIN_BEAD_ID"`
+2. `clavain:land` (stop and leave bead open if push failed, landing opened a PR, kept the branch, or committed locally).
+3. `"${CLAUDE_PLUGIN_ROOT}/scripts/sprint-gate.sh" step10-ship-close --bead-id "$CLAVAIN_BEAD_ID"` (runtime evidence, `reflect` advance, `scripts/gates/bead-close.sh`).
 Child sweep & cost summary (guide); failures: `commands/degraded-modes.yaml`.

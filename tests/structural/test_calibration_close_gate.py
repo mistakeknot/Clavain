@@ -47,10 +47,11 @@ def test_sprint_terminal_step_orders_land_collect_advance_and_close(project_root
 
     gate = (project_root / "scripts" / "sprint-gate.sh").read_text()
     fn = gate[gate.index("cmd_step10_ship_close()") :]
+    close_ref = fn.index("scripts/gates/bead-close.sh")
     required = fn.index('runtime-evidence required "$bead_id"')
     collect = fn.index('runtime-evidence collect "$bead_id"')
     advance = fn.index('sprint-advance "$bead_id" "reflect"')
-    close_ref = fn.index("scripts/gates/bead-close.sh")
     close_call = fn.index('"$close_gate" "$bead_id"')
 
-    assert required < collect < advance < close_ref < close_call
+    assert close_ref < advance
+    assert required < collect < advance < close_call

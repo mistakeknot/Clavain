@@ -4,7 +4,8 @@
 # Subcommands:
 #   analyze          Phase 1 diff metrics, ship-class decision (fail-closed), fd-quality routing
 #   phase2-guard     Phase 2 synthesis freshness + FLUX_DRIVE_STATUS + ship-class fd-safety guard
-#   plan-conformance Phase 2b plan-conformance.json verdict writer (fail-closed UNKNOWN on missing identity)
+#   verify-seal      Phase 2b acceptance-criteria seal verification (writes FAILED verdict on mismatch)
+#   plan-conformance Phase 2b plan-conformance.json verdict writer (fail-closed UNKNOWN on missing identity/verdict)
 #   ground           Phase 3a0 corroborating-signal check (writes/clears grounding.json)
 #   finalize         Phase 3a0b fail-closed verdict_finalize_invocation at HEAD
 #   enforce          Phase 3b quality-verdict artifact, enforce-gate, advance-phase, detached shadow callback
@@ -20,11 +21,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Honor explicit env overrides (including intentionally empty/broken overrides in
-# fail-closed tests); fall back to the script's own plugin root only when none of
-# CLAVAIN_SOURCE_DIR, CLAVAIN_DIR, or CLAUDE_PLUGIN_ROOT is set in the environment.
+# fail-closed tests) for Phase 1/2 libraries; default to this script's plugin root
+# when none of CLAVAIN_SOURCE_DIR, CLAVAIN_DIR, or CLAUDE_PLUGIN_ROOT is set.
 _resolve_plugin_root() {
   if [[ -n "${CLAVAIN_SOURCE_DIR+x}" || -n "${CLAVAIN_DIR+x}" || -n "${CLAUDE_PLUGIN_ROOT+x}" ]]; then
     printf '%s' "${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-}}}"
+  else
+    printf '%s' "$DEFAULT_PLUGIN_ROOT"
+  fi
+}
+
+# Trusted root for security-critical verdict library: ignore ambient
+# CLAVAIN_SOURCE_DIR / CLAVAIN_DIR and use only CLAUDE_PLUGIN_ROOT (when set)
+# or this script's own plugin root.
+_resolve_trusted_plugin_root() {
+  if [[ -n "${CLAUDE_PLUGIN_ROOT+x}" ]]; then
+    printf '%s' "$CLAUDE_PLUGIN_ROOT"
   else
     printf '%s' "$DEFAULT_PLUGIN_ROOT"
   fi
@@ -37,6 +49,7 @@ Usage: quality-gates-gate.sh <subcommand> [options]
 Subcommands:
   analyze           Phase 1 diff metrics, ship-class path decision, and fd-quality model routing
   phase2-guard      Phase 2 synthesis freshness, FLUX_DRIVE_STATUS, and ship-class fd-safety guard
+  verify-seal       Phase 2b verify acceptance-criteria seal; write FAILED verdict on mismatch
   plan-conformance  Phase 2b plan-conformance.json verdict writer
   ground            Phase 3a0 grounding verification (test-pass-sha@HEAD or fresh criteria-results)
   finalize          Phase 3a0b fail-closed verdict_finalize_invocation at HEAD
@@ -170,7 +183,9 @@ cmd_phase2_guard() {
 
   local diff_paths
   diff_paths="$(grep -E '^\+\+\+ b/' "$diff_path" 2>/dev/null | sed 's|^+++ b/||' || true)"
-  if [[ -n "$diff_paths" ]] && printf '%s\n' "$diff_paths" | grep -Eq "$CLAVAIN_SHIP_CLASS_RE"; then
+  # Use a here-string (not a pipe) so an early grep -q exit on large diffs never
+  # causes SIGPIPE (141) under pipefail and bypasses the ship-class guard.
+  if [[ -n "$diff_paths" ]] && grep -Eq "$CLAVAIN_SHIP_CLASS_RE" <<<"$diff_paths"; then
     if [[ -n "${CLAVAIN_SKIP_SECURITY:-}" ]]; then
       echo "quality-gates: [WARNING] fd-safety bypassed via CLAVAIN_SKIP_SECURITY." >&2
       local verdict_dir="${CLAVAIN_VERDICT_DIR:-${project_root}/.clavain/verdicts}"
@@ -196,14 +211,62 @@ cmd_phase2_guard() {
   return 0
 }
 
+cmd_verify_seal() {
+  local crit_path="${criteria_path:-${CRITERIA_PATH:-}}"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --criteria-path) [[ $# -ge 2 ]] || { echo "quality-gates-gate: --criteria-path requires a value" >&2; return 2; }; crit_path="$2"; shift 2 ;;
+      -h|--help) _usage; return 0 ;;
+      *) echo "quality-gates-gate: unknown verify-seal option: $1" >&2; return 2 ;;
+    esac
+  done
+
+  if [[ -z "$crit_path" ]]; then
+    echo "quality-gates: criteria_path is required for verify-seal." >&2
+    return 1
+  fi
+
+  if command -v clavain-cli >/dev/null 2>&1 && clavain-cli verify-seal "$crit_path"; then
+    return 0
+  fi
+
+  # Seal mismatch or verifier unavailable: fail closed and write a blocking FAILED verdict.
+  local verdict_dir="${CLAVAIN_VERDICT_DIR:-.clavain/verdicts}"
+  mkdir -p "$verdict_dir"
+  local head_sha tmp_out
+  head_sha="$(git rev-parse HEAD 2>/dev/null || echo "")"
+  tmp_out="${verdict_dir}/.plan-conformance.json.tmp.$$"
+  if jq -n \
+    --arg d "$crit_path" \
+    --arg h "$head_sha" \
+    '{type:"plan-conformance", status:"FAILED", model:"none", policy_hash:"",
+      tokens_spent:null, files_changed:0, findings_count:1,
+      summary:"GATE FAIL: acceptance criteria seal mismatch (tampered or missing seal)",
+      detail_path:$d, timestamp:(now|todate),
+      session_id:(env.CLAUDE_SESSION_ID // "unknown")}
+    + (if ($h | length) > 0 then {git_sha:$h} else {} end)' \
+    > "$tmp_out"; then
+    mv "$tmp_out" "${verdict_dir}/plan-conformance.json"
+  else
+    rm -f "$tmp_out"
+  fi
+  echo "quality-gates: GATE FAIL — acceptance criteria seal mismatch for ${crit_path}." >&2
+  return 1
+}
+
 cmd_plan_conformance() {
   local crit_path="${criteria_path:-${CRITERIA_PATH:-}}"
   local bead_id="${CLAVAIN_BEAD_ID:-}"
+  local val_model="${VALIDATOR_MODEL:-}"
+  local val_policy_hash="${VALIDATOR_POLICY_HASH:-}"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --criteria-path) [[ $# -ge 2 ]] || { echo "quality-gates-gate: --criteria-path requires a value" >&2; return 2; }; crit_path="$2"; shift 2 ;;
       --bead-id) [[ $# -ge 2 ]] || { echo "quality-gates-gate: --bead-id requires a value" >&2; return 2; }; bead_id="$2"; shift 2 ;;
+      --validator-model) [[ $# -ge 2 ]] || { echo "quality-gates-gate: --validator-model requires a value" >&2; return 2; }; val_model="$2"; shift 2 ;;
+      --validator-policy-hash) [[ $# -ge 2 ]] || { echo "quality-gates-gate: --validator-policy-hash requires a value" >&2; return 2; }; val_policy_hash="$2"; shift 2 ;;
       -h|--help) _usage; return 0 ;;
       *) echo "quality-gates-gate: unknown plan-conformance option: $1" >&2; return 2 ;;
     esac
@@ -223,11 +286,16 @@ cmd_plan_conformance() {
     clavain-cli set-artifact "$bead_id" "criteria-results" "$results_path" 2>/dev/null || true
   fi
 
-  local conf_status="CLEAN" conf_findings=0
+  # Fail-closed conformance parsing: require explicit CONFORMANCE: PASS to mark CLEAN;
+  # CONFORMANCE: FAIL -> NEEDS_ATTENTION; empty/malformed/ambiguous -> UNKNOWN.
+  local conf_status="UNKNOWN" conf_findings=1
   if grep -q 'CONFORMANCE: FAIL' "$results_path"; then
     conf_status="NEEDS_ATTENTION"
     conf_findings="$(grep -c '| *fail' "$results_path" || true)"
     [[ "${conf_findings:-0}" -ge 1 ]] || conf_findings=1
+  elif grep -q 'CONFORMANCE: PASS' "$results_path"; then
+    conf_status="CLEAN"
+    conf_findings=0
   fi
 
   local verdict_dir="${CLAVAIN_VERDICT_DIR:-.clavain/verdicts}"
@@ -239,8 +307,8 @@ cmd_plan_conformance() {
     --arg s "$conf_status" \
     --argjson f "$conf_findings" \
     --arg d "$results_path" \
-    --arg vm "${VALIDATOR_MODEL:-}" \
-    --arg ph "${VALIDATOR_POLICY_HASH:-}" \
+    --arg vm "$val_model" \
+    --arg ph "$val_policy_hash" \
     --arg h "$conf_head_sha" \
     '(($vm|test("\\S")) and ($ph|test("\\S"))) as $identified
       | (if $identified then $s else "UNKNOWN" end) as $status
@@ -325,7 +393,7 @@ cmd_finalize() {
     echo "quality-gates: no HEAD. Gate FAILS CLOSED." >&2
     return 1
   }
-  root="$(_resolve_plugin_root)"
+  root="$(_resolve_trusted_plugin_root)"
   verdict_lib="${root}/hooks/lib-verdict.sh"
   if [[ -z "$root" || ! -r "$verdict_lib" ]]; then
     echo "quality-gates: missing lib-verdict.sh. Gate FAILS CLOSED." >&2
@@ -384,10 +452,12 @@ cmd_enforce() {
     if [[ -n "$root" && -f "$shadow_script" ]]; then
       local -a verdict_args=()
       local vf
-      for vf in "${verdict_files[@]}"; do
-        verdict_args+=(--verdict-file "$vf")
-      done
-      ( python3 "$shadow_script" --project "$PWD" --loop "$effective_loop" --native "$review_exit_native" "${verdict_args[@]}" </dev/null >/dev/null 2>&1 & ) || true
+      if [[ ${#verdict_files[@]} -gt 0 ]]; then
+        for vf in "${verdict_files[@]}"; do
+          verdict_args+=(--verdict-file "$vf")
+        done
+      fi
+      ( python3 "$shadow_script" --project "$PWD" --loop "$effective_loop" --native "$review_exit_native" ${verdict_args[@]+"${verdict_args[@]}"} </dev/null >/dev/null 2>&1 & ) || true
     fi
   fi
 
@@ -406,6 +476,7 @@ main() {
     -h|--help) _usage; return 0 ;;
     analyze) cmd_analyze "$@" ;;
     phase2-guard) cmd_phase2_guard "$@" ;;
+    verify-seal) cmd_verify_seal "$@" ;;
     plan-conformance) cmd_plan_conformance "$@" ;;
     ground) cmd_ground "$@" ;;
     finalize) cmd_finalize "$@" ;;

@@ -18,9 +18,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-_resolve_plugin_root() {
-  if [[ -n "${CLAVAIN_SOURCE_DIR+x}" || -n "${CLAVAIN_DIR+x}" || -n "${CLAUDE_PLUGIN_ROOT+x}" ]]; then
-    printf '%s' "${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-}}}"
+# Trusted root for security-critical hooks/lib-verdict.sh and scripts/gates/bead-close.sh:
+# ignore ambient CLAVAIN_SOURCE_DIR / CLAVAIN_DIR; honor CLAUDE_PLUGIN_ROOT when set,
+# otherwise use this script's own plugin root.
+_resolve_trusted_plugin_root() {
+  if [[ -n "${CLAUDE_PLUGIN_ROOT+x}" ]]; then
+    printf '%s' "$CLAUDE_PLUGIN_ROOT"
   else
     printf '%s' "$DEFAULT_PLUGIN_ROOT"
   fi
@@ -84,16 +87,6 @@ cmd_step7_gate() {
     esac
   done
 
-  local root verdict_lib
-  root="$(_resolve_plugin_root)"
-  verdict_lib="${root}/hooks/lib-verdict.sh"
-  if [[ -z "$root" || ! -r "$verdict_lib" ]]; then
-    echo "ERROR: missing lib-verdict.sh at ${verdict_lib}" >&2
-    return 1
-  fi
-  # shellcheck disable=SC1090
-  source "$verdict_lib"
-
   _clear_vetting_stamp() {
     local reason="$1" rc=0
     [[ -n "$bead_id" ]] || return 0
@@ -102,6 +95,19 @@ cmd_step7_gate() {
     [[ "$rc" -eq 0 ]] || echo "ERROR: failed to clear vetting stamp on ${bead_id}" >&2
     return "$rc"
   }
+
+  local root verdict_lib
+  root="$(_resolve_trusted_plugin_root)"
+  verdict_lib="${root}/hooks/lib-verdict.sh"
+  if [[ -z "$root" || ! -r "$verdict_lib" ]]; then
+    echo "ERROR: missing lib-verdict.sh at ${verdict_lib}" >&2
+    local missing_clear_rc=0
+    _clear_vetting_stamp "sprint step 7 missing lib-verdict.sh" || missing_clear_rc=$?
+    [[ "$missing_clear_rc" -eq 0 ]] || return 1
+    return 3
+  fi
+  # shellcheck disable=SC1090
+  source "$verdict_lib"
 
   local head_sha="" head_rc=0 gate_rc=0 verdict_rc=3 verdict_summary="UNVERIFIABLE: missing HEAD SHA"
   head_sha="$(git rev-parse HEAD 2>/dev/null)" || head_rc=$?
@@ -188,6 +194,16 @@ cmd_step10_ship_close() {
     return 1
   fi
 
+  # Verify the canonical close gate exists BEFORE advancing phase to reflect
+  # so a missing/non-executable close gate never leaves a half-finished state.
+  local root close_gate
+  root="$(_resolve_trusted_plugin_root)"
+  close_gate="${root}/scripts/gates/bead-close.sh"
+  if [[ -z "$root" || ! -x "$close_gate" ]]; then
+    echo "ERROR: canonical close gate missing or not executable: ${close_gate}" >&2
+    return 1
+  fi
+
   local runtime_required="" runtime_config=""
   runtime_required="$(clavain-cli runtime-evidence required "$bead_id")" || {
     echo "ERROR: runtime-evidence lookup failed" >&2
@@ -210,13 +226,6 @@ cmd_step10_ship_close() {
   # Terminal reflect advance is fail-closed (never best-effort).
   clavain-cli sprint-advance "$bead_id" "reflect" || exit 1
 
-  local root close_gate
-  root="$(_resolve_plugin_root)"
-  close_gate="${root}/scripts/gates/bead-close.sh"
-  if [[ -z "$root" || ! -x "$close_gate" ]]; then
-    echo "ERROR: canonical close gate missing or not executable: ${close_gate}" >&2
-    return 1
-  fi
   "$close_gate" "$bead_id" "Shipped and runtime-verified" || return 1
 
   local head_sha
