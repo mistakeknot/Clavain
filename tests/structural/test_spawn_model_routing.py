@@ -76,8 +76,8 @@ def test_detector_catches_literal_models():
 
 def test_spawner_guidance_points_at_route_spawn():
     for rel in [
-        "skills/dispatching-parallel-agents/SKILL.md",
-        "skills/dispatching-parallel-agents/SKILL-compact.md",
+        "skills/executing-plans/SKILL.md",
+        "skills/executing-plans/SKILL-compact.md",
         "docs/canon/reasoning-routing-operations.md",
     ]:
         text = (ROOT / rel).read_text(encoding="utf-8")

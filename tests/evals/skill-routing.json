@@ -201,8 +201,8 @@
   },
   {
     "prompt": "I have 3 independent test failures in different files, fix them in parallel",
-    "expected": "dispatching-parallel-agents",
-    "why": "independent parallel tasks"
+    "expected": "executing-plans",
+    "why": "independent parallel tasks (executing-plans Parallel Agents mode)"
   },
   {
     "prompt": "Verify the work is actually done before I claim it",
@@ -221,8 +221,8 @@
   },
   {
     "prompt": "Delegate this well-scoped test generation to Codex",
-    "expected": "codex-delegate",
-    "why": "codex delegation"
+    "expected": "delegate-work",
+    "why": "governed work delegation"
   },
   {
     "prompt": "What does the function parse_header in src/http.py return?",

@@ -8,7 +8,7 @@
 
 setup() {
     REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-    SDD="$REPO_ROOT/skills/subagent-driven-development/scripts"
+    SDD="$REPO_ROOT/skills/executing-plans/scripts"
     EP="$REPO_ROOT/skills/executing-plans/scripts"
     export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
     export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
@@ -258,10 +258,9 @@ commit_file() {
 }
 
 @test "task-start and task-done work with stripped exec bits" {
-    mkdir -p "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts" "$BATS_TEST_TMPDIR/pkg/subagent-driven-development/scripts"
-    cp "$EP/task-start" "$EP/task-done" "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/"
-    cp "$SDD/sdd-workspace" "$SDD/task-brief" "$BATS_TEST_TMPDIR/pkg/subagent-driven-development/scripts/"
-    chmod -x "$BATS_TEST_TMPDIR"/pkg/*/scripts/*
+    mkdir -p "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts"
+    cp "$EP/task-start" "$EP/task-done" "$SDD/sdd-workspace" "$SDD/task-brief" "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/"
+    chmod -x "$BATS_TEST_TMPDIR"/pkg/executing-plans/scripts/*
     base="$(git rev-parse HEAD)"
     run bash "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/task-start" plan-b.md 1
     [ "$status" -eq 0 ]

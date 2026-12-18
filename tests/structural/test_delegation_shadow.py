@@ -435,8 +435,8 @@ def test_shipped_policy_is_heuristic_shadow_and_hosted_registry_disabled():
 
 SITES = {
     'quality-gates': ROOT / 'commands/quality-gates.md',
-    'codex-delegate': ROOT / 'skills/codex-delegate/SKILL.md',
-    'interserve-engine': ROOT / 'skills/interserve-engine/SKILL.md',
+    'codex-delegate': ROOT / 'skills/delegate-work/SKILL.md',
+    'interserve-engine': ROOT / 'skills/delegate-work/SKILL.md',
 }
 
 
@@ -478,8 +478,11 @@ def test_quality_gates_call_site_follows_the_fixed_delegation():
 
 
 def test_codex_delegate_call_site_follows_dispatch():
-    text = SITES['codex-delegate'].read_text()
-    link = '../interserve-engine/SKILL.md#executor-role-observation'
+    full_text = SITES['codex-delegate'].read_text()
+    start = full_text.index('## Single-Task Governed Delegation')
+    end = full_text.index('## Multi-Task & Campaign Orchestration', start)
+    text = full_text[start:end]
+    link = '#executor-role-observation'
     assert text.index('**3. Dispatch**') < text.index(link) < text.index('**5. Reflect')
     assert 'delegation_shadow.py' not in text
     assert '### Executor-role observation' in SITES['interserve-engine'].read_text()

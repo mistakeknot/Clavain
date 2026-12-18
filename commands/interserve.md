@@ -1,9 +1,9 @@
 ---
 name: interserve
-description: Run Codex-first execution flow for larger scope work
-argument-hint: "[task for Codex-orchestrated execution]"
-allowed-tools: Skill(interserve-engine)
+description: Transition shim for Codex-first and multi-task delegated execution (routes to delegate-work)
+argument-hint: "[task for delegated execution]"
+allowed-tools: Skill(delegate-work)
 ---
 
-Invoke the `interserve-engine` skill for: $ARGUMENTS
+Invoke the `delegate-work` skill for: $ARGUMENTS
 

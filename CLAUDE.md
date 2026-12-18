@@ -4,7 +4,7 @@
 
 ## Overview
 
-Autonomous software agency — orchestrates the full development lifecycle from problem discovery through shipped code. Layer 2 (OS) in the Sylveste stack: sits between Intercore (L1 kernel) and Autarch (L3 apps). 21 skills, 4 agents, 63 commands, 22 hooks, 0 MCP servers. Key companions: `interflux` (multi-agent review + research), `interphase` (phase tracking, gates, discovery), `interspect` (profiler, evidence, routing), `interline` (statusline renderer).
+Autonomous software agency — orchestrates the full development lifecycle from problem discovery through shipped code. Layer 2 (OS) in the Sylveste stack: sits between Intercore (L1 kernel) and Autarch (L3 apps). 18 skills, 4 agents, 63 commands, 22 hooks, 0 MCP servers. Key companions: `interflux` (multi-agent review + research), `interphase` (phase tracking, gates, discovery), `interspect` (profiler, evidence, routing), `interline` (statusline renderer).
 
 ## Quick Commands
 
@@ -13,7 +13,7 @@ Autonomous software agency — orchestrates the full development lifecycle from 
 claude --plugin-dir /path/to/Clavain
 
 # Validate structure
-ls skills/*/SKILL.md | wc -l          # Should be 21
+ls skills/*/SKILL.md | wc -l          # Should be 18
 ls agents/{review,workflow}/*.md | wc -l  # Should be 4
 ls commands/*.md | wc -l              # Should be 63 (all 63 registered in plugin.json)
 for f in hooks/*.sh; do bash -n "$f" && echo "$(basename $f) OK"; done  # Syntax check all hooks

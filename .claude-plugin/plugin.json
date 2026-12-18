@@ -1,7 +1,7 @@
 {
   "name": "clavain",
   "version": "0.6.343",
-  "description": "Self-improving agent rig: codifies product and engineering discipline into composable workflows from brainstorm to ship. Compounds knowledge, generates domain agents, monitors its own docs, and surfaces conservative update drift. Orchestrates Claude, Codex, and Oracle through 4 agents, 63 commands, 21 skills, 0 MCP servers. Factory substrate: CXDB turn DAG, scenario bank with satisfaction scoring, evidence pipeline, agent capability policies. Companions: interspect, interphase, interline, interflux, interpath, interwatch, interslack, interform, intercraft, interdev, interpeer, intertest.",
+  "description": "Self-improving agent rig: codifies product and engineering discipline into composable workflows from brainstorm to ship. Compounds knowledge, generates domain agents, monitors its own docs, and surfaces conservative update drift. Orchestrates Claude, Codex, and Oracle through 4 agents, 63 commands, 18 skills, 0 MCP servers. Factory substrate: CXDB turn DAG, scenario bank with satisfaction scoring, evidence pipeline, agent capability policies. Companions: interspect, interphase, interline, interflux, interpath, interwatch, interslack, interform, intercraft, interdev, interpeer, intertest.",
   "author": {
     "name": "mistakeknot"
   },
@@ -22,23 +22,20 @@
   "skills": [
     "./skills/code-review-discipline",
     "./skills/comms-polish",
-    "./skills/dispatching-parallel-agents",
+    "./skills/delegate-work",
     "./skills/engineering-docs",
     "./skills/executing-plans",
     "./skills/galiana",
     "./skills/gardener",
-    "./skills/interserve-engine",
     "./skills/land",
     "./skills/lane",
     "./skills/project-onboard",
     "./skills/refactor-safely",
     "./skills/remontoire",
-    "./skills/subagent-driven-development",
     "./skills/using-clavain",
     "./skills/using-tmux-for-interactive-commands",
     "./skills/writing-plans",
     "./skills/data-migration-expert",
-    "./skills/codex-delegate",
     "./skills/pr-comment-resolver",
     "./skills/ui-polish"
   ],

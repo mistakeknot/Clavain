@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-18T18:05:01Z",
+  "generated": "2026-12-18T18:48:18Z",
   "counts": {
-    "skills": 21,
+    "skills": 18,
     "agents": 4,
     "commands": 63,
     "hooks": 22,
@@ -15,10 +15,6 @@
       "description": "Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates."
     },
     {
-      "name": "codex-delegate",
-      "description": "Delegate well-scoped implementation, exploration, search, test-generation, or code-review tasks to Codex CLI. Not for architecture or interactive work."
-    },
-    {
       "name": "comms-polish",
       "description": "Explicitly opt-in (user/operator-requested only; never self-invoke) bounded max-2-round zero-context blind-read and compression workflow for high-stakes or external communications (client emails, negotiations, public announcements, major RFCs). Never use for internal fleet handoffs or operator reports."
     },
@@ -27,8 +23,8 @@
       "description": "Validate one migration, backfill, ID mapping, column rename, enum conversion, or schema change against production reality, as a single focused reviewer. For a full multi-agent pre-deploy assessment, use /migration-safety."
     },
     {
-      "name": "dispatching-parallel-agents",
-      "description": "Use for 2+ independent tasks with no shared state or sequential dependency."
+      "name": "delegate-work",
+      "description": "Harness-neutral governed delegation for well-scoped single tasks (role-routed via dispatch.sh) and multi-task parallel or campaign orchestration (megaprompt, parallel/ordered delegation, debate, Kimi second opinions, Zaka steerable sessions). Consolidates codex-delegate and interserve-engine; /clavain:interserve delegates here."
     },
     {
       "name": "engineering-docs",
@@ -36,7 +32,7 @@
     },
     {
       "name": "executing-plans",
-      "description": "Execute a written implementation plan task by task, continuously, with a final independent review; native mode keeps a progress ledger. This is the execution engine; /execute-plan is the gated entry that wraps it."
+      "description": "Execute written implementation plans or parallel independent tasks across three modes \u2014 Native (default, in-session with ledger and final independent review), Subagent-Driven (fresh implementer + per-task review + 5-round fix loop + final review), and Parallel Agents (2+ independent domains with no shared state, plus coordinator burn discipline). This is the execution engine; /execute-plan is the gated entry that wraps it."
     },
     {
       "name": "galiana",
@@ -45,10 +41,6 @@
     {
       "name": "gardener",
       "description": "Use for repository upkeep \u2014 turning a recurring bad pattern into a lint rule before cleaning it up, shrink-only baselines, one-dependency-family commits, and a docs-pins check for versions quoted in AGENTS.md and READMEs."
-    },
-    {
-      "name": "interserve-engine",
-      "description": "Internal engine for /clavain:interserve: dispatch bounded coding tasks with debate and review gates."
     },
     {
       "name": "land",
@@ -73,10 +65,6 @@
     {
       "name": "remontoire",
       "description": "Operate the Remontoire portfolio agency \u2014 status, shadow/proposal cycles, approval decisions, resuming approved work, verifying receipts."
-    },
-    {
-      "name": "subagent-driven-development",
-      "description": "Use when executing implementation plans with independent tasks in the current session"
     },
     {
       "name": "ui-polish",
@@ -232,7 +220,7 @@
     },
     {
       "name": "interserve",
-      "description": "Run Codex-first execution flow for larger scope work"
+      "description": "Transition shim for Codex-first and multi-task delegated execution (routes to delegate-work)"
     },
     {
       "name": "migration-safety",

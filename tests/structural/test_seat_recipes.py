@@ -22,8 +22,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDES = [
-    "skills/dispatching-parallel-agents/SKILL.md",
-    "skills/dispatching-parallel-agents/SKILL-compact.md",
+    "skills/executing-plans/SKILL.md",
+    "skills/executing-plans/SKILL-compact.md",
     "docs/canon/reasoning-routing-operations.md",
 ]
 SEAT = {

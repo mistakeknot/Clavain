@@ -12,7 +12,7 @@ requirements:
 ---
 # [Feature Name] Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use clavain:subagent-driven-development or clavain:executing-plans to implement this plan task-by-task.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `clavain:executing-plans` (Subagent-Driven or Native mode) to implement this plan task-by-task.
 
 **Bead:** <bead_id>
 **Goal:** [One sentence]
@@ -222,10 +222,10 @@ findings inline; add a task for any uncovered requirement.
 Recommend one method, with a reason drawn from the plan (how tightly tasks share
 interfaces, how many there are, what a shipped mistake would cost):
 
-- **Subagent-driven** (`clavain:subagent-driven-development`): a fresh
+- **Subagent-Driven** (`clavain:executing-plans`, Mode B): a fresh
   implementer per task and a review gate per task, then a whole-branch review.
   Most thorough; costs a fresh context per task and review.
-- **Native** (`clavain:executing-plans`): this session implements every task,
+- **Native** (`clavain:executing-plans`, Mode A): this session implements every task,
   then one independent whole-branch review. Cheapest; runs well on a mid-tier
   session model because the plan carries the design.
 
