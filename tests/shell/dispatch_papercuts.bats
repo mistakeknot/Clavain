@@ -28,6 +28,10 @@ setup() {
         /^_detect_codex_error\(\)[[:space:]]*\{/ { emit=1 }
         /^_write_error_verdict\(\)[[:space:]]*\{/ { emit=1 }
         /^_extract_verdict\(\)[[:space:]]*\{/ { emit=1 }
+        /^_dispatch_phys_dir\(\)[[:space:]]*\{/ { emit=1 }
+        /^_token_leak_has_value\(\)[[:space:]]*\{/ { emit=1 }
+        /^_token_leak_dir_has_value\(\)[[:space:]]*\{/ { emit=1 }
+        /^_dispatch_phys_tmpdir\(\)[[:space:]]*\{/ { emit=1 }
         /^_dispatch_role_profile\(\)[[:space:]]*\{/ { emit=1 }
         emit {
             print
