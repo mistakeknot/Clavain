@@ -175,6 +175,8 @@ case "$1" in
   list)
     if [[ "$*" == *"--status=open"* ]]; then
       echo '[{"id":"z-1"},{"id":"my-proj-1a.1"},{"id":"o-1"}]'
+    elif [[ "$*" == *"--status=closed"* ]]; then
+      exit 1
     else
       echo '[]'
     fi
@@ -212,18 +214,20 @@ EOF
   echo "$output" | jq -e '.checks[] | select(.name == "orphan_beads") | .status == "WARN" and (.detail | contains("o-1")) and (.items | length == 1)'
 
   # 2. Default mode auto-closes BOTH z-1 and my-proj-1a.1 via bead-close.sh and NEVER closes o-1
-  run env PATH="$FAKE_BIN:$PATH" \
+  local t10_out="$SANDBOX/t10.json"
+  local t10_err="$SANDBOX/t10.err"
+  PATH="$FAKE_BIN:$PATH" \
     CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
     CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
-    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json
-  [ "$status" -eq 0 ]
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json >"$t10_out" 2>"$t10_err"
   [ -f "$close_log" ]
-  local json_out="$output"
   grep -qx 'z-1|Zombie sweep: phase=done' "$close_log"
   grep -qx 'my-proj-1a.1|Zombie sweep: parent closed' "$close_log"
+  grep -q 'auto-closing zombie z-1' "$t10_err"
+  grep -q 'auto-closing zombie my-proj-1a.1' "$t10_err"
   run grep -q 'o-1' "$close_log"
   [ "$status" -ne 0 ]
-  echo "$json_out" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "PASS" and (.detail | contains("z-1")) and (.detail | contains("my-proj-1a.1")) and (.items | length == 2)'
+  jq -e '.checks[] | select(.name == "zombie_beads") | .status == "PASS" and (.detail | contains("z-1")) and (.detail | contains("my-proj-1a.1")) and (.items | length == 2)' "$t10_out"
 }
 
 @test "clavain-doctor warns (never false PASS) when bd list fails or canonical close gate refuses" {
@@ -260,12 +264,14 @@ EOF
 exit 1
 EOF
   chmod +x "$FAKE_PLUGIN/scripts/gates/bead-close.sh"
-  run env PATH="$FAKE_BIN:$PATH" \
+  local t11_out="$SANDBOX/t11.json"
+  local t11_err="$SANDBOX/t11.err"
+  PATH="$FAKE_BIN:$PATH" \
     CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
     CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
-    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json
-  [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("z-refuse"))'
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json >"$t11_out" 2>"$t11_err"
+  grep -q 'auto-closing zombie z-refuse' "$t11_err"
+  jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("z-refuse"))' "$t11_out"
 }
 
 @test "clavain-doctor --check-only never runs mutating modpack-associate.sh and ignores untrusted foreign project scripts" {
@@ -336,4 +342,203 @@ EOF
   run _run_doctor --check-only
   [ "$status" -eq 0 ]
   [[ "$output" == *'alpha \| beta'* ]]
+}
+
+@test "clavain-doctor handles 4,000+ active beads without SIGPIPE orphan loss and uses exact token boundaries (N1, m4)" {
+  mkdir -p "$FAKE_PROJ/.beads"
+  local open_json="$SANDBOX/open4k.json"
+  python3 - "$open_json" <<'PY'
+import json, sys
+items = [
+    {"id": f"mk-{i}", "status": "open", "created_at": "2026-01-01T00:00:00Z"}
+    if i % 2 == 0 else
+    {"id": f"mk-{i}", "status": "open", "labels": []}
+    for i in range(1, 4001)
+]
+items.extend([
+    {"id": "p-2", "status": "open", "created_at": "2026-01-01T00:00:00Z"},
+    {"id": "p-2.1", "status": "open", "created_at": "2026-01-01T00:00:00Z"},
+])
+open(sys.argv[1], "w").write(json.dumps(items))
+PY
+  cat > "$FAKE_BIN/bd" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  stats) echo "open: 4002" ;;
+  list)
+    if [[ "\$*" == *"--status=open"* ]]; then cat "$open_json"
+    elif [[ "\$*" == *"--status=closed"* ]]; then echo '[]'
+    else echo '[]'
+    fi
+    ;;
+  state|show) echo "UNEXPECTED_SUBPROCESS" >&2; exit 99 ;;
+esac
+EOF
+  chmod +x "$FAKE_BIN/bd"
+
+  git -C "$FAKE_PROJ" init -q
+  git -C "$FAKE_PROJ" config user.name "Test"
+  git -C "$FAKE_PROJ" config user.email "test@example.com"
+  git -C "$FAKE_PROJ" add config/routing.yaml
+  # Mentions mk-12 (NOT mk-1) and p-2.1. at sentence end (NOT p-2)
+  git -C "$FAKE_PROJ" commit -qm "land mk-12 and p-2.1."
+
+  run env PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --check-only --json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '
+    (.checks[] | select(.name == "zombie_beads") | .status == "PASS")
+    and (.checks[] | select(.name == "orphan_beads") |
+         .status == "WARN"
+         and (.items | length == 2)
+         and (.items | any(startswith("mk-12:")))
+         and (.items | any(startswith("p-2.1:")))
+         and (.items | all(startswith("mk-1:") | not))
+         and (.items | all(startswith("p-2:") | not)))
+  '
+}
+
+@test "clavain-doctor detects zombies from bd list JSON in O(1), streams closes to stderr, ignores CLOSED in open parent title, and warns on bd state failure (N2, N3, m4)" {
+  mkdir -p "$FAKE_PROJ/.beads"
+  local close_log="$SANDBOX/close-fast.log"
+  cat > "$FAKE_PLUGIN/scripts/gates/bead-close.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s|%s\n' "\$1" "\$2" >> "$close_log"
+exit 0
+EOF
+  chmod +x "$FAKE_PLUGIN/scripts/gates/bead-close.sh"
+
+  # 1. Fast JSON path: zero bd state / bd show calls; detects phase:done and closed parent;
+  #    ignores dot-child whose parent is open even if parent title contains "CLOSED".
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats) echo "open: 3" ;;
+  list)
+    if [[ "$*" == *"--status=open"* ]]; then
+      echo '[{"id":"z-done","status":"open","labels":["phase:done"]},{"id":"c-par.1","status":"open","labels":[]},{"id":"open-par","status":"open","title":"Handle CLOSED beads","labels":[]},{"id":"open-par.1","status":"open","labels":[]}]'
+    elif [[ "$*" == *"--status=closed"* ]]; then
+      echo '[{"id":"c-par","status":"closed","labels":[]}]'
+    else
+      echo '[]'
+    fi
+    ;;
+  state|show) echo "SHOULD_NOT_CALL" >&2; exit 99 ;;
+esac
+EOF
+  chmod +x "$FAKE_BIN/bd"
+
+  local err_file="$SANDBOX/stderr.log"
+  local out_json="$SANDBOX/out.json"
+  PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --json >"$out_json" 2>"$err_file"
+  grep -qx 'z-done|Zombie sweep: phase=done' "$close_log"
+  grep -qx 'c-par.1|Zombie sweep: parent closed' "$close_log"
+  run grep -q 'open-par.1' "$close_log"
+  [ "$status" -ne 0 ]
+  grep -q 'auto-closing zombie z-done' "$err_file"
+  jq -e '.checks[] | select(.name == "zombie_beads") | .status == "PASS" and (.items | length == 2)' "$out_json"
+  jq -e '.checks[] | select(.name == "orphan_beads") | .status == "SKIP"' "$out_json"
+
+  # 2. Legacy bd without labels/phase in list JSON where bd state fails -> WARN (never false PASS)
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats) echo "open: 1" ;;
+  list)
+    if [[ "$*" == *"--status=open"* ]]; then echo '[{"id":"legacy-1"}]'
+    elif [[ "$*" == *"--status=closed"* ]]; then echo '[]'
+    else echo '[]'
+    fi
+    ;;
+  state) exit 1 ;;
+esac
+EOF
+  run env PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --check-only --json
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("legacy-1:bd-state-failed"))'
+}
+
+@test "clavain-doctor warns on non-array bd list JSON, includes interlock in default scope, and ignores untrusted os/Clavain fallback (m2, m3, m5)" {
+  mkdir -p "$FAKE_PROJ/.beads" "$FAKE_PROJ/os/Clavain/scripts"
+  local bad_marker="$SANDBOX/os-clavain-ran"
+  cat > "$FAKE_PROJ/os/Clavain/scripts/nested-repo-freshness.sh" <<EOF
+#!/usr/bin/env bash
+touch "$bad_marker"
+EOF
+  chmod +x "$FAKE_PROJ/os/Clavain/scripts/nested-repo-freshness.sh"
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats) echo "open: 0" ;;
+  list) echo '{"error":"db down"}' ;;
+esac
+EOF
+  chmod +x "$FAKE_BIN/bd"
+
+  run env PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --check-only --json
+  [ "$status" -eq 0 ]
+  [ ! -f "$bad_marker" ]
+  echo "$output" | jq -e '
+    (.checks[] | select(.name == "zombie_beads") | .status == "WARN")
+    and (.checks[] | select(.name == "orphan_beads") | .status == "WARN")
+    and (.checks[] | select(.name == "interlock") | .id == "3g")
+  '
+}
+
+@test "clavain-doctor surfaces bd show errors alongside zombies and rejects non-clavain plugin.json in project dir (m1, m5)" {
+  mkdir -p "$FAKE_PROJ/.beads" "$FAKE_PROJ/.claude-plugin" "$FAKE_PROJ/scripts"
+  local fake_marker="$SANDBOX/non-clavain-ran"
+  cat > "$FAKE_PROJ/.claude-plugin/plugin.json" <<'EOF'
+{"name":"other-plugin"}
+EOF
+  cat > "$FAKE_PROJ/scripts/modpack-associate.sh" <<EOF
+#!/usr/bin/env bash
+touch "$fake_marker"
+echo '{"would_associate":[]}'
+EOF
+  chmod +x "$FAKE_PROJ/scripts/modpack-associate.sh"
+
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats) echo "open: 2" ;;
+  list)
+    if [[ "$*" == *"--status=open"* ]]; then
+      echo '[{"id":"z-done","status":"open","labels":["phase:done"]},{"id":"broken-par.1","status":"open","labels":[]}]'
+    elif [[ "$*" == *"--status=closed"* ]]; then
+      exit 1
+    else
+      echo '[]'
+    fi
+    ;;
+  show) exit 1 ;;
+esac
+EOF
+  chmod +x "$FAKE_BIN/bd"
+
+  run env PATH="$FAKE_BIN:$PATH" \
+    CLAVAIN_DOCTOR_HOME="$FAKE_HOME" CLAVAIN_DOCTOR_PLUGIN_ROOT="$FAKE_PLUGIN" \
+    CLAVAIN_DOCTOR_RUNTIME_AUDIT="$FAKE_AUDIT" CLAVAIN_DOCTOR_REMONTOIRE_ADAPTER="$FAKE_REM" \
+    bash "$DOCTOR" --project-dir "$FAKE_PROJ" --check-only --json
+  [ "$status" -eq 0 ]
+  [ ! -f "$fake_marker" ]
+  echo "$output" | jq -e '
+    .checks[] | select(.name == "zombie_beads")
+    | .status == "WARN"
+    and (.detail | contains("z-done"))
+    and (.detail | contains("broken-par.1:bd-show-failed"))
+    and (.items | any(contains("z-done")))
+    and (.items | any(contains("broken-par.1:bd-show-failed")))
+  '
 }
