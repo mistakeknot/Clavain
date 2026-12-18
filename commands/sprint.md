@@ -361,7 +361,7 @@ fi
 
 At START of execution: set `phase=executing`; `clavain-cli record-cost-estimate "$CLAVAIN_BEAD_ID" "executing" 2>/dev/null || true`
 
-Parallel execution: use `dispatching-parallel-agents` skill for independent modules. Interserve mode auto-dispatches Codex agents.
+Parallel execution: use `clavain:executing-plans` (Parallel Agents mode) for independent modules. Interserve mode auto-dispatches via `clavain:delegate-work`.
 
 ## Step 6: Test & Verify (OODARC: Observe — execution signals)
 

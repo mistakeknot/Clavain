@@ -50,8 +50,8 @@ no implicit model choice.
 
 Self-review the plan against the source: spec coverage, step scan, type
 consistency, review focus and proportion. Fix findings inline. Then hand off:
-recommend Subagent-driven (`clavain:subagent-driven-development`) or Native
-(`clavain:executing-plans`) with one reason drawn from the plan. If
+recommend Subagent-Driven or Native mode in `clavain:executing-plans`
+with one reason drawn from the plan. If
 implementation is already authorized, continue with the chosen or recommended
 method. Otherwise link the saved plan for review; approving an idea or a scope
 is not approval of a plan the user has not seen. Ask only for missing

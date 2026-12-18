@@ -114,7 +114,7 @@ CLAVAIN_EXECUTOR_ROUTING_MODE=shadow bash scripts/dispatch.sh --dry-run --to aut
 after_lines=0; [[ -f "$default_log" ]] && after_lines="$(wc -l < "$default_log" | tr -d ' ')"
 [[ "$before_lines" == "$after_lines" ]] || fail "dry-run must not write the default corpus log (enforce or shadow)"
 
-grep -q -- '--to auto --class interserve-deep' skills/interserve-engine/SKILL.md || fail "interserve-engine does not pass --class"
+grep -q -- '--to auto --class interserve-deep' skills/delegate-work/SKILL.md || fail "delegate-work does not pass --class"
 rm -f "$shadow_log"
 
 echo "PASS: executor routing suite"

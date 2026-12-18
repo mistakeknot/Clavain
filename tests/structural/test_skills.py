@@ -307,8 +307,8 @@ def test_cross_reference_check_catches_planted_stale_name():
     """Positive control: the stale name that once sat in subagent-driven-development
     (the real skill is intertest:test-driven-development) is flagged, real ones are not."""
     known = _known_clavain_names(REPO_ROOT)
-    assert "interserve-engine" in known
-    text = "use clavain:test-driven-development and clavain:interserve-engine"
+    assert "delegate-work" in known
+    text = "use clavain:test-driven-development and clavain:delegate-work"
     assert _unresolved_clavain_refs(text, known) == ["test-driven-development"]
 
 
@@ -337,11 +337,11 @@ _FULL_PLANTED = (
 
 
 def test_compact_parity_check_is_not_vacuous():
-    """The parity set covers interserve-engine, whose compact variant has parsable roles."""
+    """The parity set covers delegate-work, whose compact variant has parsable roles."""
     names = {d.name for d in COMPACT_DIRS}
-    assert "interserve-engine" in names
+    assert "delegate-work" in names
     assert "deep-execution" in _fenced_roles(
-        (REPO_ROOT / "skills" / "interserve-engine" / "SKILL-compact.md").read_text(encoding="utf-8")
+        (REPO_ROOT / "skills" / "delegate-work" / "SKILL-compact.md").read_text(encoding="utf-8")
     )
 
 
@@ -375,7 +375,7 @@ def test_undefined_role_rejected_in_dispatch_variable_form():
     for cmd in ('bash "$DISPATCH" \\\n  --role {scout|bogus-role} -s x', "dispatch.sh --role bogus-role"):
         text = f"```bash\n{cmd}\n```"
         assert _undefined_roles(text, defined) == ["bogus-role"], cmd
-    real = (REPO_ROOT / "skills" / "codex-delegate" / "SKILL.md").read_text(encoding="utf-8")
+    real = (REPO_ROOT / "skills" / "delegate-work" / "SKILL.md").read_text(encoding="utf-8")
     assert _fenced_roles(real) >= {"scout", "deep-execution"}, "real delegate roles not parsed"
     mutated = real.replace("deep-execution|validation}", "deep-execution|bogus-role}")
     assert mutated != real
@@ -393,29 +393,42 @@ def test_fenced_dispatch_roles_exist_in_routing_policy(path):
     )
 
 
-CODEX_DELEGATE_FILES = [
-    REPO_ROOT / "skills" / "codex-delegate" / "SKILL.md",
-    REPO_ROOT / "agents" / "workflow" / "codex-delegate.md",
+def _single_task_delegate_section(text: str) -> str:
+    start = text.index("## Single-Task Governed Delegation")
+    end = text.index("## Multi-Task & Campaign Orchestration", start)
+    return text[start:end]
+
+
+def _enrolled_section(text: str) -> str:
+    start = text.index("## Enrolled measured work")
+    end = text.index("## Single-Task Governed Delegation", start)
+    return text[start:end]
+
+
+CODEX_DELEGATE_TARGETS = [
+    ("skills/delegate-work/SKILL.md#single-task", REPO_ROOT / "skills" / "delegate-work" / "SKILL.md", _single_task_delegate_section),
+    ("agents/workflow/codex-delegate.md", REPO_ROOT / "agents" / "workflow" / "codex-delegate.md", lambda t: t),
 ]
 
 
 @pytest.mark.parametrize(
-    "path", CODEX_DELEGATE_FILES, ids=lambda p: str(p.relative_to(REPO_ROOT))
+    "label,path,extractor", CODEX_DELEGATE_TARGETS, ids=[t[0] for t in CODEX_DELEGATE_TARGETS]
 )
-def test_codex_delegate_default_path_uses_role_not_tier(path):
-    """Canon: --tier cannot satisfy role resolution, so codex-delegate's dispatch
-    example must use --role (docs/canon/reasoning-routing.md)."""
-    bad = _delegate_canon_violations(path.read_text(encoding="utf-8"))
-    assert not bad, f"{path.name} dispatch example {bad}"
+def test_codex_delegate_default_path_uses_role_not_tier(label, path, extractor):
+    """Canon: --tier cannot satisfy role resolution, so single-task governed delegation
+    must use --role plus a decision context (docs/canon/reasoning-routing.md)."""
+    text = extractor(path.read_text(encoding="utf-8"))
+    bad = _delegate_canon_violations(text)
+    assert not bad, f"{label} dispatch example {bad}"
 
 
 @pytest.mark.parametrize(
-    "path", CODEX_DELEGATE_FILES, ids=lambda p: str(p.relative_to(REPO_ROOT))
+    "label,path,extractor", CODEX_DELEGATE_TARGETS, ids=[t[0] for t in CODEX_DELEGATE_TARGETS]
 )
-def test_codex_delegate_canon_check_rejects_mutations(path):
+def test_codex_delegate_canon_check_rejects_mutations(label, path, extractor):
     """Rejection controls on the real delegate docs: dropping the decision context,
     adding --tier, or dropping --role each fails the canon check."""
-    text = path.read_text(encoding="utf-8")
+    text = extractor(path.read_text(encoding="utf-8"))
     assert _delegate_canon_violations(text) == []
     no_ctx = text.replace('CLAVAIN_DECISION_CONTEXT="$DECISION_FILE" ', "")
     assert no_ctx != text
@@ -427,22 +440,44 @@ def test_codex_delegate_canon_check_rejects_mutations(path):
 
 
 def test_codex_delegate_does_not_duplicate_interserve_enrolled_block():
-    """The enrolled-dispatch protocol lives in interserve-engine only."""
-    delegate = (REPO_ROOT / "skills" / "codex-delegate" / "SKILL.md").read_text(encoding="utf-8")
-    engine = (REPO_ROOT / "skills" / "interserve-engine" / "SKILL.md").read_text(encoding="utf-8")
-    shared = _shared_shingles(delegate, engine)
+    """The enrolled-dispatch protocol lives in delegate-work only, not duplicated in the workflow agent."""
+    delegate_agent = (REPO_ROOT / "agents" / "workflow" / "codex-delegate.md").read_text(encoding="utf-8")
+    enrolled = _enrolled_section((REPO_ROOT / "skills" / "delegate-work" / "SKILL.md").read_text(encoding="utf-8"))
+    shared = _shared_shingles(delegate_agent, enrolled)
     assert shared <= _MAX_SHARED_SHINGLES, (
-        f"codex-delegate shares {shared} {_SHINGLE}-word runs with interserve-engine "
-        f"(max {_MAX_SHARED_SHINGLES}); point to the engine instead of copying"
+        f"codex-delegate agent shares {shared} {_SHINGLE}-word runs with delegate-work enrolled block "
+        f"(max {_MAX_SHARED_SHINGLES}); point to delegate-work instead of copying"
     )
-    assert "task-delivery.py" not in delegate
+    assert "task-delivery.py" not in delegate_agent
 
 
 def test_duplication_cap_rejects_copied_engine_text():
-    """Rejection control: pasting the engine's text into the delegate blows the cap."""
-    delegate = (REPO_ROOT / "skills" / "codex-delegate" / "SKILL.md").read_text(encoding="utf-8")
-    engine = (REPO_ROOT / "skills" / "interserve-engine" / "SKILL.md").read_text(encoding="utf-8")
-    assert _shared_shingles(delegate + "\n" + engine, engine) > _MAX_SHARED_SHINGLES
+    """Rejection control: pasting the enrolled block into the workflow agent blows the cap."""
+    delegate_agent = (REPO_ROOT / "agents" / "workflow" / "codex-delegate.md").read_text(encoding="utf-8")
+    enrolled = _enrolled_section((REPO_ROOT / "skills" / "delegate-work" / "SKILL.md").read_text(encoding="utf-8"))
+    assert _shared_shingles(delegate_agent + "\n" + enrolled, enrolled) > _MAX_SHARED_SHINGLES
+
+
+def test_executing_plans_compact_preserves_binding_rules():
+    """Executing-plans compact variant must retain all binding acceptance, escalation, and SDD gates."""
+    required_clauses = (
+        "preserve unrelated changes",
+        "project tracker",
+        "missing authentication is an operational blocker",
+        "source presence is not invoked behavior",
+        "consumer connections",
+        "two demonstrated capability failures require policy escalation",
+        "disproven premise requires immediate escalation",
+        "publication retains its own authority",
+        "close only tasks whose required implementation and acceptance evidence exists",
+        "never fix code yourself",
+        "never tell a reviewer what not to flag",
+        "never advance with an open critical or important finding that is neither fixed nor parked",
+    )
+    for rel in ("skills/executing-plans/SKILL.md", "skills/executing-plans/SKILL-compact.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").lower()
+        missing = [clause for clause in required_clauses if clause not in text]
+        assert not missing, f"{rel} missing binding rules: {missing}"
 
 
 _GPT62_RE = re.compile(r"gpt-6\.2(?:-[a-z0-9.*-]+)?", re.IGNORECASE)

@@ -2,7 +2,7 @@
 
 ## What's included
 
-### Skills (21)
+### Skills (18)
 
 Skills are workflow disciplines: they guide **how** you work, not what tools to call. Each one is a markdown playbook that Claude follows step by step.
 
@@ -10,16 +10,14 @@ Skills are workflow disciplines: they guide **how** you work, not what tools to 
 |-------|-------------|
 | **Core Lifecycle** | |
 | `writing-plans` | Create implementation plans with bite-sized tasks |
-| `executing-plans` | Execute plans continuously with a ledger and final review |
+| `executing-plans` | Execute plans (Native, Subagent-Driven, or Parallel Agents) with a ledger, burn discipline, and final review |
 | `land` | Unified finish/handoff workflow (`trunk-land`, `quick-ship`, `pr-full-stop`) |
 | **Code Discipline** | |
 | `refactor-safely` | Disciplined refactoring with duplication detection |
 | `gardener` | Repository upkeep: lint rule before cleanup, shrink-only baselines, docs-pins drift check |
 | **Multi-Agent** | |
-| `subagent-driven-development` | Parallel subagent execution |
-| `dispatching-parallel-agents` | When and how to parallelize |
 | `code-review-discipline` | Request reviews and handle feedback with technical rigor |
-| `interserve` | Codex dispatch: megaprompt, parallel delegation, debate, Oracle escalation |
+| `delegate-work` | Harness-neutral governed delegation (single-task role dispatch + multi-task/interserve orchestration) |
 | **Knowledge & Docs** | |
 | `engineering-docs` | Capture solved problems as searchable docs |
 | **Setup** | |
@@ -227,27 +225,24 @@ This routes to the right skill, agent, or command for each task. You don't need 
 
 The following tables enumerate the source tree for this revision.
 
-### All skills (21)
+### All skills (18)
 
 | Component | Description |
 |---|---|
 | [code-review-discipline](../skills/code-review-discipline/SKILL.md) | Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates. |
-| [codex-delegate](../skills/codex-delegate/SKILL.md) | Delegate well-scoped implementation, exploration, search, test-generation, or code-review tasks to Codex CLI. Not for architecture or interactive work. |
 | [comms-polish](../skills/comms-polish/SKILL.md) | Explicitly opt-in (user/operator-requested only; never self-invoke) bounded max-2-round zero-context blind-read and compression workflow for high-stakes or external communications. |
 | [data-migration-expert](../skills/data-migration-expert/SKILL.md) | Validate one migration, backfill, ID mapping, column rename, enum conversion, or schema change against production reality, as a single focused reviewer. For a full multi-agent pre-deploy assessment, use /migration-safety. |
-| [dispatching-parallel-agents](../skills/dispatching-parallel-agents/SKILL.md) | Use for 2+ independent tasks with no shared state or sequential dependency. |
+| [delegate-work](../skills/delegate-work/SKILL.md) | Harness-neutral governed delegation for well-scoped single tasks (role-routed via dispatch.sh) and multi-task parallel or campaign orchestration (megaprompt, parallel/ordered delegation, debate, Kimi second opinions, Zaka steerable sessions). Consolidates codex-delegate and interserve-engine; /clavain:interserve delegates here. |
 | [engineering-docs](../skills/engineering-docs/SKILL.md) | Document a solved problem as a searchable solution with YAML frontmatter. |
-| [executing-plans](../skills/executing-plans/SKILL.md) | Execute a written implementation plan task by task, continuously, with a final independent review; native mode keeps a progress ledger. This is the execution engine; /execute-plan is the gated entry that wraps it. |
+| [executing-plans](../skills/executing-plans/SKILL.md) | Execute written implementation plans or parallel independent tasks across three modes — Native (default, in-session with ledger and final independent review), Subagent-Driven (fresh implementer + per-task review + 5-round fix loop + final review), and Parallel Agents (2+ independent domains with no shared state, plus coordinator burn discipline). This is the execution engine; /execute-plan is the gated entry that wraps it. |
 | [galiana](../skills/galiana/SKILL.md) | Inspect engineering discipline metrics, defect escapes, overrides, cost, and agent scorecards. |
 | [gardener](../skills/gardener/SKILL.md) | Use for repository upkeep — turning a recurring bad pattern into a lint rule before cleaning it up, shrink-only baselines, one-dependency-family commits, and a docs-pins check for versions quoted in AGENTS.md and READMEs. |
-| [interserve-engine](../skills/interserve-engine/SKILL.md) | Internal engine for /clavain:interserve: dispatch bounded coding tasks with debate and review gates. |
 | [land](../skills/land/SKILL.md) | Finish verified work across three modes — trunk-land (verify, evidence checklist, commit/push or finish branch/worktree), quick-ship (one-shot commit, push, close beads, sync when already verified), and pr-full-stop ("full stop" — own a change end to end to a merge-ready pull request, then stop; never merges). |
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |
 | [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed via interpath. |
 | [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for significant refactoring — duplication detection, characterization tests, staged execution, simplicity review. |
 | [remontoire](../skills/remontoire/SKILL.md) | Operate the Remontoire portfolio agency — status, shadow/proposal cycles, approval decisions, resuming approved work, verifying receipts. |
-| [subagent-driven-development](../skills/subagent-driven-development/SKILL.md) | Use when executing implementation plans with independent tasks in the current session |
 | [ui-polish](../skills/ui-polish/SKILL.md) | Targeted frontend polish — tooltips, labels, layout, spacing, mobile, chart styling — from a screenshot or URL plus a natural-language instruction. |
 | [using-clavain](../skills/using-clavain/SKILL.md) | Route substantive coding, research, planning, documentation, and review through Sylveste OODARCS. Skip trivial requests. |
 | [using-tmux-for-interactive-commands](../skills/using-tmux-for-interactive-commands/SKILL.md) | Drive interactive CLI tools needing a real terminal (vim, git rebase -i, REPLs) via detached tmux send-keys/capture-pane. |

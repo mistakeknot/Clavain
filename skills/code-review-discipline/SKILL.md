@@ -41,7 +41,7 @@ A review round after fixes is scoped, not a fresh review, for every reviewer, cr
 - the fix range only: `git diff REVIEWED_SHA HEAD`, not the whole branch diff (this also shows anything merged in from main);
 - the plan or requirements the findings cite.
 
-Ask the reviewer to verdict each finding (ADDRESSED / NOT ADDRESSED, with file:line) and flag breakage the fix range introduced. The reviewer may read callers and dependencies of the changed code. A Critical or Important defect found anywhere still blocks or needs an accountable ruling, wherever it sits; only lesser issues outside the range are non-blocking observations. Use the Inputs, Scope and Output sections of `subagent-driven-development/re-review-prompt.md` as the brief. The scoped round's verdict is the review of record for the new head; earlier rounds cover the rest of the branch.
+Ask the reviewer to verdict each finding (ADDRESSED / NOT ADDRESSED, with file:line) and flag breakage the fix range introduced. The reviewer may read callers and dependencies of the changed code. A Critical or Important defect found anywhere still blocks or needs an accountable ruling, wherever it sits; only lesser issues outside the range are non-blocking observations. Use the Inputs, Scope and Output sections of `executing-plans/re-review-prompt.md` as the brief. The scoped round's verdict is the review of record for the new head; earlier rounds cover the rest of the branch.
 
 Scoping narrows what is re-read, not what is required. A `validation` dispatch still runs every acceptance check and evidence gate its contract mandates against the resulting checkout (for example Pattern F's frozen acceptance replay), even where the re-review template says not to re-run the suite.
 

@@ -233,7 +233,7 @@ def heading_counts(lines: list[str]) -> dict[str, int | str] | None:
 
 def clean_verdict(lines: list[str]) -> bool:
     joined = "\n".join(lines)
-    # This repo's own reviewer vocabulary (skills/interserve-engine/templates/
+    # This repo's own reviewer vocabulary (skills/delegate-work/templates/
     # review-agent.md, commands/clavain-review.md) uses "needs-changes" and
     # "risky" as verdict values, and both hyphen/underscore/space separators
     # show up across templates ("PASS WITH CHANGES", "CHANGES_REQUESTED").

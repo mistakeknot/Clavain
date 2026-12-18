@@ -5,16 +5,16 @@ no implementer or reviewer per task, one independent review of the whole branch
 at the end. The brief is the spec, the ledger is your memory, test-first work is
 the per-task gate and the final reviewer is the second pair of eyes. A fully
 specified plan runs well on a mid-tier session model. Prefer
-`clavain:subagent-driven-development` when a review gate per task is wanted or
+Subagent-Driven mode in `clavain:executing-plans` when a review gate per task is wanted or
 the plan is long enough that later tasks would run on a compacted context.
 
 ## Setup
 
-- Run `bash ../subagent-driven-development/scripts/sdd-workspace PLAN_FILE`
+- Run `bash scripts/sdd-workspace PLAN_FILE`
   (paths relative to this skill). It prints this plan's git-ignored directory,
   `<repo-root>/.clavain/sdd/<plan-basename>/`, which holds the ledger, briefs,
   test logs and review packages. Another plan's directory is never yours. The
-  workspace and ledger format are shared with subagent-driven-development, so a
+  workspace and ledger format are shared across Native and Subagent-Driven modes, so a
   plan can change executors mid-flight.
 - The ledger is `<workspace>/progress.md`; its first line is
   `# SDD ledger — plan: <plan file path>`. If that line names your plan, every
@@ -54,7 +54,7 @@ the same call as the work they record.
 
 ## Final review
 
-Run `bash ../subagent-driven-development/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
+Run `bash scripts/review-package PLAN_FILE MERGE_BASE HEAD`
 (MERGE_BASE is Task 1's recorded BASE, else the merge base with the default
 branch). Resolve
 the review role through routing with `--producer-identity` and dispatch it with
@@ -71,7 +71,7 @@ a ruling you ledger. Then:
   fails first, then passes, then a green suite; ledger
   `Final: fixed <finding> — <test> RED→GREEN, suite <N>/<N>`. You may not
   leave one with a ruling. Then dispatch one scoped re-review of the fix
-  range with `../subagent-driven-development/re-review-prompt.md` on the same
+  range with `re-review-prompt.md` on the same
   seat, passing the plan as the brief, the ledger's `Final:` lines as the
   report and the final Critical/Important findings; it may not be you. No
   further rounds: a Critical or Important finding still open stops the run.
