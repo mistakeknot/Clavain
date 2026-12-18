@@ -261,10 +261,12 @@ clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "criteria-results" "$results_path" 2
 conf_status="CLEAN"; conf_findings=0
 grep -q 'CONFORMANCE: FAIL' "$results_path" && { conf_status="NEEDS_ATTENTION"; conf_findings=$(grep -c '| *fail' "$results_path" || echo 1); }
 mkdir -p .clavain/verdicts
-jq -n --arg s "$conf_status" --argjson f "$conf_findings" --arg d "$results_path" --arg vm "${VALIDATOR_MODEL:-}" --arg ph "${VALIDATOR_POLICY_HASH:-}" \
+conf_head_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
+jq -n --arg s "$conf_status" --argjson f "$conf_findings" --arg d "$results_path" --arg vm "${VALIDATOR_MODEL:-}" --arg ph "${VALIDATOR_POLICY_HASH:-}" --arg h "$conf_head_sha" \
   '(($vm|test("\\S")) and ($ph|test("\\S"))) as $identified |
    (if $identified then $s else "UNKNOWN" end) as $status |
-   {type:"plan-conformance", status:$status, model:$vm, policy_hash:$ph, tokens_spent:null, files_changed:0, findings_count:$f, summary:("plan conformance: " + $status), detail_path:$d, timestamp:(now|todate), session_id:(env.CLAUDE_SESSION_ID // "unknown")}' \
+   {type:"plan-conformance", status:$status, model:$vm, policy_hash:$ph, tokens_spent:null, files_changed:0, findings_count:$f, summary:("plan conformance: " + $status), detail_path:$d, timestamp:(now|todate), session_id:(env.CLAUDE_SESSION_ID // "unknown")}
+   + (if ($h | length) > 0 then {git_sha:$h} else {} end)' \
   > .clavain/verdicts/plan-conformance.json
 ```
 
@@ -321,6 +323,26 @@ if [[ -z "$GROUNDED" ]]; then
     jq -n --arg h "${HEAD_SHA:-unknown}" \
       '{type:"grounding", status:"NEEDS_VERIFICATION", verification_state:"UNVERIFIABLE", model:"none", findings_count:0, summary:"review verdict has no corroborating signal: no test-pass-sha at HEAD, no fresh criteria-results", head_sha:$h, timestamp:(now|todate)}' \
       > .clavain/verdicts/grounding.json
+else
+    rm -f .clavain/verdicts/grounding.json
+fi
+```
+
+### 3a0b: Finalize & Bind Verdicts (fail-closed, before recording)
+
+```bash
+# Bind all verdicts produced by this quality-gates invocation (including verdicts
+# emitted by external plugins such as intersynth and grounding.json from 3a0) to
+# live HEAD and the active single-use invocation ID so Step 7 can verify commit,
+# invocation, and exact verdict-set completeness fail-closed.
+HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || {
+    echo "quality-gates: unable to resolve git HEAD for verdict finalization. Gate FAILS CLOSED." >&2
+    exit 1
+}
+source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh"
+if ! verdict_finalize_invocation "$HEAD_SHA" >/dev/null; then
+    echo "quality-gates: failed to finalize review verdicts (active unconsumed invocation from verdict_begin_invocation required). Gate FAILS CLOSED." >&2
+    exit 1
 fi
 ```
 

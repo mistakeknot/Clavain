@@ -305,7 +305,7 @@ const helpText = `Usage: clavain-cli <command> [args...]
 
 Gate / Phase:
   advance-phase       <bead_id> <phase> <reason> <artifact_path>
-  enforce-gate        <bead_id> <target_phase> <artifact_path>
+  enforce-gate        [--strict] <bead_id> <target_phase> [artifact_path]
   infer-bead          <artifact_path>
   infer-action        <bead_id> [status]                   Print "<action>|<artifact_path>"
   sprint-should-pause <bead_id> <target_phase>

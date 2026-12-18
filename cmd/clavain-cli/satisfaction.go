@@ -29,13 +29,13 @@ type SatisfactionScore struct {
 
 // SatisfactionResult aggregates scores across scenarios in a run.
 type SatisfactionResult struct {
-	RunID              string              `json:"run_id"`
-	Scores             []SatisfactionScore `json:"scores"`
-	AggregateScore     float64             `json:"aggregate_score"`
-	PassCount          int                 `json:"pass_count"`
-	FailCount          int                 `json:"fail_count"`
-	Threshold          float64             `json:"threshold"`
-	ThresholdSource    string              `json:"threshold_source"` // "calibrated", "budget.yml", "default"
+	RunID           string              `json:"run_id"`
+	Scores          []SatisfactionScore `json:"scores"`
+	AggregateScore  float64             `json:"aggregate_score"`
+	PassCount       int                 `json:"pass_count"`
+	FailCount       int                 `json:"fail_count"`
+	Threshold       float64             `json:"threshold"`
+	ThresholdSource string              `json:"threshold_source"` // "calibrated", "budget.yml", "default"
 }
 
 // SatisfactionCalibration stores the calibrated threshold.
@@ -315,14 +315,28 @@ func recordSatisfactionToCXDB(beadID string, scores []SatisfactionScore) {
 // satisfactionGateCheck checks if the sprint meets the satisfaction threshold.
 // Returns nil if passed, error if failed.
 func satisfactionGateCheck(beadID string) error {
+	return satisfactionGateCheckWithMode(beadID, false)
+}
+
+// satisfactionGateCheckStrict checks satisfaction thresholds and fails closed
+// (returning a gateExitError with code 3) if the satisfaction directory is
+// unreadable or any satisfaction-*.json result file cannot be read or parsed.
+func satisfactionGateCheckStrict(beadID string) error {
+	return satisfactionGateCheckWithMode(beadID, true)
+}
+
+func satisfactionGateCheckWithMode(beadID string, strict bool) error {
 	threshold, source := loadSatisfactionThreshold()
 
 	// Find latest satisfaction result for this bead
 	resultsDir := filepath.Join(scenarioDir(), "satisfaction")
 	entries, err := os.ReadDir(resultsDir)
 	if err != nil {
-		// No results directory — gate passes (no scenarios configured)
-		return nil
+		if os.IsNotExist(err) || !strict {
+			// No results directory — gate passes (no scenarios configured)
+			return nil
+		}
+		return strictGateFail(3, "enforce-gate: UNVERIFIABLE — cannot read satisfaction results dir: %v", err)
 	}
 
 	var latestResult *SatisfactionResult
@@ -332,10 +346,16 @@ func satisfactionGateCheck(beadID string) error {
 		}
 		data, err := os.ReadFile(filepath.Join(resultsDir, entry.Name()))
 		if err != nil {
+			if strict {
+				return strictGateFail(3, "enforce-gate: UNVERIFIABLE — cannot read %s: %v", entry.Name(), err)
+			}
 			continue
 		}
 		var result SatisfactionResult
-		if json.Unmarshal(data, &result) != nil {
+		if err := json.Unmarshal(data, &result); err != nil {
+			if strict {
+				return strictGateFail(3, "enforce-gate: UNVERIFIABLE — malformed satisfaction result %s: %v", entry.Name(), err)
+			}
 			continue
 		}
 		// Check if any scores belong to this bead
@@ -356,8 +376,12 @@ func satisfactionGateCheck(beadID string) error {
 	// (would need integration with policy violation tracking)
 
 	if latestResult.AggregateScore < threshold {
-		return fmt.Errorf("satisfaction gate failed: %.2f < %.2f (source: %s)",
+		err := fmt.Errorf("satisfaction gate failed: %.2f < %.2f (source: %s)",
 			latestResult.AggregateScore, threshold, source)
+		if strict {
+			return strictGateFail(1, "enforce-gate: BLOCKED — %v", err)
+		}
+		return err
 	}
 
 	return nil

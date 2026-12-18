@@ -397,6 +397,12 @@ remaining=$(clavain-cli sprint-budget-remaining "$CLAVAIN_BEAD_ID")
 
 Cost preview: `clavain-cli sprint-budget-stage "$CLAVAIN_BEAD_ID" quality-gates 2>/dev/null` — display token budget for this stage and which agents will be launched (skip silently on error).
 
+Before invoking `/clavain:quality-gates`, start a fresh single-use verdict invocation so verdicts from any prior invocation on the same commit cannot be replayed:
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh"
+verdict_begin_invocation >/dev/null
+```
+
 `/clavain:quality-gates`
 
 Quality-gates is a gate orchestrator: it prepares the diff, delegates agent selection/dispatch to flux-drive (which handles triage, project agents, routing overrides, content slicing), and enforces the pass/fail gate. It handles verdict recording, gate enforcement, and phase advancement internally.
@@ -412,35 +418,82 @@ verdict_count_by_status # e.g., "3 CLEAN, 1 NEEDS_ATTENTION"
 - All CLEAN → proceed (one-line summary)
 - Any NEEDS_ATTENTION → read detail via `verdict_get_attention`; report per-agent STATUS in sprint summary
 
-Sprint-level gate check (verify quality-gates advanced phase). Capture the gate
-result into `GATE_PASSED` so the vetting refresh below can derive its stamp from
-it rather than asserting clean unconditionally:
+Sprint-level gate check and vetting signal refresh (run in ONE shell so `GATE_PASSED`
+and `verdict_rc` stay in scope together). Capture the gate result via `--strict`
+so skipped/missing runs, specs, or contracts return exit 3 (`UNVERIFIABLE`), and
+derive `vetted` via the tri-state `verdict_evaluate_gate --expected-sha="$head_sha"`
+(`0`=PASS with ≥1 CLEAN/COMPLETE verdict matching HEAD and 0 blocking/parse errors;
+`1`=BLOCKED; `3`=UNVERIFIABLE on empty/missing verdict dir or missing SHA provenance).
+Never default a missing or failed verdict parse to 0; on any non-zero gate, verdict,
+HEAD, advance, or state-write error, explicitly clear both `vetted_at` and
+`vetted_sha` (checking clear exit codes rather than masking failures) and exit
+non-zero so an earlier Step-6 test-only stamp cannot masquerade as reviewed:
 ```bash
-if clavain-cli enforce-gate "$CLAVAIN_BEAD_ID" "shipping" ""; then
-    GATE_PASSED=1
-    clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "shipping"   # advance ONLY on pass
-else
-    GATE_PASSED=0
-    echo "Gate blocked: re-run /clavain:quality-gates or set CLAVAIN_SKIP_GATE='reason'." >&2
-    # Stop — do NOT advance the phase, do NOT stamp vetting signals below.
-fi
-```
-Do NOT set phase if gates FAIL.
+source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh"
 
-**Refresh vetting signals** after all quality gates pass (HEAD may have advanced since Step 6 if review produced fixup commits). Derive `vetted` from **review artifact content, not orchestrator assertion**: refresh ONLY when the gate above passed AND no agent verdict is NEEDS_ATTENTION. Reuse the parsed verdict from `verdict_count_by_status` — a non-zero NEEDS_ATTENTION count must NOT be stamped clean.
-```bash
-# GATE_PASSED=1 only if the Step-7 enforce-gate above returned 0 (did not Stop).
-# needs_attention is DERIVED from the lib-verdict parse, never asserted.
-needs_attention=$(verdict_count_by_status 2>/dev/null | grep -oE '[0-9]+ NEEDS_ATTENTION' | grep -oE '^[0-9]+' || echo 0)
-if [[ -n "${CLAVAIN_BEAD_ID:-}" && "${GATE_PASSED:-0}" == "1" && "${needs_attention:-0}" -eq 0 ]]; then
-  bd set-state "$CLAVAIN_BEAD_ID" vetted_at="$(date +%s)"            --reason "sprint step 7 gates clean (verdict-derived)" 2>/dev/null || true
-  bd set-state "$CLAVAIN_BEAD_ID" vetted_sha="$(git rev-parse HEAD)" --reason "sprint step 7 gates clean (verdict-derived)" 2>/dev/null || true
-  bd set-state "$CLAVAIN_BEAD_ID" tests_passed="true"                --reason "sprint step 7 gates clean (verdict-derived)" 2>/dev/null || true
-  bd set-state "$CLAVAIN_BEAD_ID" sprint_or_work_flow="true"         --reason "sprint step 7 gates clean (verdict-derived)" 2>/dev/null || true
+clear_vetting_stamp() {
+  local reason="$1"
+  [[ -n "${CLAVAIN_BEAD_ID:-}" ]] || return 0
+  local rc=0
+  bd set-state "$CLAVAIN_BEAD_ID" vetted_at=""  --reason "$reason" || rc=1
+  bd set-state "$CLAVAIN_BEAD_ID" vetted_sha="" --reason "$reason" || rc=1
+  if [[ "$rc" -ne 0 ]]; then
+    echo "ERROR: failed to clear vetting stamp on ${CLAVAIN_BEAD_ID}; do not proceed with close or publish" >&2
+  fi
+  return "$rc"
+}
+
+head_sha=""
+head_rc=0
+head_sha="$(git rev-parse HEAD)" || head_rc=$?
+
+gate_rc=0
+clavain-cli enforce-gate --strict "$CLAVAIN_BEAD_ID" "shipping" "" || gate_rc=$?
+
+verdict_rc=3
+verdict_summary="UNVERIFIABLE: missing HEAD SHA"
+if [[ "$head_rc" -eq 0 && -n "$head_sha" ]]; then
+  verdict_rc=0
+  verdict_summary="$(verdict_evaluate_gate --expected-sha="$head_sha" --consume-invocation)" || verdict_rc=$?
+fi
+
+if [[ "$head_rc" -eq 0 && -n "$head_sha" && "$gate_rc" -eq 0 && "$verdict_rc" -eq 0 ]]; then
+  adv_rc=0
+  clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "shipping" || adv_rc=$?
+  if [[ "$adv_rc" -ne 0 ]]; then
+    GATE_PASSED=0
+    echo "sprint-advance failed (rc=${adv_rc}): clearing vetting stamp." >&2
+    clear_vetting_stamp "sprint step 7 sprint-advance failed (rc=${adv_rc}) — vetting cleared" || true
+    exit "$adv_rc"
+  fi
+  GATE_PASSED=1
+  if [[ -n "${CLAVAIN_BEAD_ID:-}" ]]; then
+    # Invalidate any prior Step-6 pair before publishing the new reviewed pair.
+    if ! clear_vetting_stamp "sprint step 7 refreshing reviewed vetting stamp"; then
+      exit 1
+    fi
+    stamp_reason="sprint step 7 gates clean (${verdict_summary})"
+    if ! bd set-state "$CLAVAIN_BEAD_ID" vetted_sha="$head_sha"     --reason "$stamp_reason" \
+      || ! bd set-state "$CLAVAIN_BEAD_ID" tests_passed="true"      --reason "$stamp_reason" \
+      || ! bd set-state "$CLAVAIN_BEAD_ID" sprint_or_work_flow="true" --reason "$stamp_reason" \
+      || ! bd set-state "$CLAVAIN_BEAD_ID" vetted_at="$(date +%s)"  --reason "$stamp_reason"; then
+      echo "ERROR: failed to record reviewed vetting stamp on ${CLAVAIN_BEAD_ID}; clearing partial state" >&2
+      clear_vetting_stamp "sprint step 7 partial vetting write failed — vetting cleared" || true
+      exit 1
+    fi
+  fi
 else
-  [[ -n "${CLAVAIN_BEAD_ID:-}" ]] && bd set-state "$CLAVAIN_BEAD_ID" vetted_at="" --reason "sprint step 7 gate failed or findings open (${needs_attention:-?} NEEDS_ATTENTION) — vetting NOT stamped" 2>/dev/null || true
+  GATE_PASSED=0
+  echo "Gate/verdict blocked or unverifiable (head_rc=${head_rc}, gate_rc=${gate_rc}, verdict_rc=${verdict_rc}: ${verdict_summary}): re-run /clavain:quality-gates before shipping." >&2
+  clear_rc=0
+  clear_vetting_stamp "sprint step 7 gate/verdict not clean (head_rc=${head_rc}, gate_rc=${gate_rc}, verdict_rc=${verdict_rc}: ${verdict_summary}) — vetting cleared" || clear_rc=$?
+  if [[ "$clear_rc" -ne 0 || "$gate_rc" -eq 1 || "$verdict_rc" -eq 1 ]]; then
+    exit 1
+  fi
+  exit 3
 fi
 ```
+Do NOT set phase if gates or verdicts FAIL or are UNVERIFIABLE.
 
 ## Step 8: Resolve Issues (OODARC: Act — corrective)
 
