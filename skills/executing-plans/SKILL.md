@@ -118,7 +118,7 @@ Report every ledger `Ruling:` line with its cost if wrong under "Rulings I made"
 
 ### When to Use / Not Use
 
-- **Use:** 2+ (especially 3+) failures or tasks with different root causes, no shared state, each problem self-contained.
+- **Use:** 3+ (or 2+) failures or tasks with different root causes, no shared state, each problem self-contained.
 - **Skip:** Failures are related (fix one might fix others), agents would edit same files, or you don't know what's broken yet.
 
 ### The Pattern
@@ -134,7 +134,30 @@ Report every ledger `Ruling:` line with its cost if wrong under "Rulings I made"
    ```
 4. **Review and Integrate:** Read each summary → verify fixes don't conflict → run full test suite → spot check for systematic errors.
 
-**Prompt Mistakes to Avoid:** Too broad ("Fix all the tests"), no context (missing error messages), no constraints (missing what NOT to change), vague output ("Fix it").
+### Agent Prompt Structure
+
+```markdown
+Fix the 3 failing tests in src/agents/agent-tool-abort.test.ts:
+
+1. "should abort tool with partial output capture" - expects 'interrupted at' in message
+2. "should handle mixed completed and aborted tools" - fast tool aborted instead of completed
+3. "should properly track pendingToolCount" - expects 3 results but gets 0
+
+These are timing/race condition issues. Your task:
+1. Read the test file and understand what each test verifies
+2. Identify root cause - timing issues or actual bugs?
+3. Fix (replace arbitrary timeouts with event-based waiting, fix bugs, adjust expectations)
+
+Do NOT just increase timeouts.
+Return: Summary of what you found and what you fixed.
+```
+
+### Prompt Mistakes
+
+- **Too broad:** "Fix all the tests" → agent gets lost. Use: "Fix agent-tool-abort.test.ts"
+- **No context:** "Fix the race condition" → agent doesn't know where. Paste error messages.
+- **No constraints:** Agent might refactor everything. Add: "Do NOT change production code"
+- **Vague output:** "Fix it" → you don't know what changed. Use: "Return summary of root cause and changes"
 
 ### Orchestration Patterns
 

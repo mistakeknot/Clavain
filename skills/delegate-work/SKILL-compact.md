@@ -21,7 +21,8 @@ Choose `scout`, `routine-execution`, `deep-execution`, or `validation` explicitl
 The role decides the backend (`config/routing.yaml`). Never choose a backend/model/tier manually or launch forbidden `gpt-6.2-*` seats.
 - Roles: `scout` (read-only exploration/docs), `routine-execution` / `deep-execution` (workspace-write implementation/tests), `validation` (read-only review + `--producer-identity`).
 - Dispatch with `CLAVAIN_DECISION_CONTEXT="$DECISION_FILE" bash "$DISPATCH" --role {scout|routine-execution|deep-execution|validation} --prompt-file "$TASK_FILE" -C "{project_dir}" -o "/tmp/codex-result-$(date +%s).md" -s {read-only|workspace-write}` (`timeout: 600000`, never `--tier`).
-- Check `.verdict` sidecar (retry once max with tighter scope), run the `#executor-role-observation` shadow block, and log `delegation_outcome` to Interspect if present.
+- Check `.verdict` sidecar (retry once max with tighter scope), run the `#delegation-shadow-protocol` / `#executor-role-observation` shadow block, and log `delegation_outcome` to Interspect if present.
+- Rules: (1) never call `codex` directly — always use `dispatch.sh`; (2) one task per dispatch; (3) retry once max and escalate failures to the caller; (4) always record outcomes (calibration data); (5) don't block on tracking failures; (6) report honestly if a task is too complex for delegated execution.
 
 ## Multi-Task & Campaign Orchestration (Interserve Mode)
 
@@ -38,8 +39,8 @@ DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 
 - `deep`: policy-compliant deep seat (e.g., `gpt-6.3-astra`; never forbidden `gpt-6.2-*`) — implementation, complex reasoning.
 `--tier` and `-m` are mutually exclusive. For elevated effort: `CLAVAIN_DISPATCH_PROFILE=interserve bash "$DISPATCH" ...`.
 
-- `--to codex` (default) builds `codex exec`; `--to kimi` builds `kimi [-m alias] -p` (tiers: fast→`kimi-code/kimi-for-coding`, deep→`kimi-code/k3`; never bare interactive `kimi`, never `--auto`/`--yolo`).
-- `--via zaka` spawns a steerable tmux session (`zaka spawn` + `zaka steer`, default adapter `claude-code`; requires zaka + tmux).
+- `--to codex` (default) builds `codex exec`; `--to kimi` builds `kimi [-m alias] -p` (tiers: fast→`kimi-code/kimi-for-coding`, deep→`kimi-code/k3`; never bare interactive `kimi`, never `--auto`/`--yolo`; codex-only options `-s`, `-i`, passthrough flags are dropped with a warning).
+- `--via zaka` spawns a steerable tmux session (`zaka spawn` + `zaka steer`, prints session name and returns immediately with no verdict/output file; default adapter `claude-code`, `-s`/`-i`/`-o`/`--name` dropped with a warning; requires zaka + tmux).
 
 ### Routing & Modes
 Single task → Megaprompt | 2+ independent → Parallel delegation | Sequential → Ordered delegation | Complex decision → Debate (`references/debate-mode.md`).

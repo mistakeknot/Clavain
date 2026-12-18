@@ -458,6 +458,28 @@ def test_duplication_cap_rejects_copied_engine_text():
     assert _shared_shingles(delegate_agent + "\n" + enrolled, enrolled) > _MAX_SHARED_SHINGLES
 
 
+def test_executing_plans_compact_preserves_binding_rules():
+    """Executing-plans compact variant must retain all binding acceptance, escalation, and SDD gates."""
+    required_clauses = (
+        "preserve unrelated changes",
+        "project tracker",
+        "missing authentication is an operational blocker",
+        "source presence is not invoked behavior",
+        "consumer connections",
+        "two demonstrated capability failures require policy escalation",
+        "disproven premise requires immediate escalation",
+        "publication retains its own authority",
+        "close only tasks whose required implementation and acceptance evidence exists",
+        "never fix code yourself",
+        "never tell a reviewer what not to flag",
+        "never advance with an open critical or important finding that is neither fixed nor parked",
+    )
+    for rel in ("skills/executing-plans/SKILL.md", "skills/executing-plans/SKILL-compact.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").lower()
+        missing = [clause for clause in required_clauses if clause not in text]
+        assert not missing, f"{rel} missing binding rules: {missing}"
+
+
 _GPT62_RE = re.compile(r"gpt-6\.2(?:-[a-z0-9.*-]+)?", re.IGNORECASE)
 _GPT62_PROHIBITION_RE = re.compile(
     r"\b(forbid|forbids|forbidden|never|do not|don't|refuse|ban|banned|deny|prohibit)\b",

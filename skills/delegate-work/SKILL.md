@@ -104,6 +104,10 @@ Skip silently if DB missing. This writes to the existing interspect `evidence` t
 
 **6. Return** role used, verdict, key output, and whether retry was needed.
 
+### Memory
+
+Track per-project: which patterns succeed/fail, scope issues, preferred role/sandbox, build/test commands.
+
 ### Single-Task Rules
 
 1. NEVER call `codex` directly — always use `dispatch.sh`
