@@ -1,12 +1,12 @@
 ---
 name: land
-description: Run the landing workflow for trunk-based handoff
-argument-hint: "[change set, PR, or branch to land]"
-allowed-tools: Skill(landing-a-change)
+description: Run the unified land workflow (trunk-land, quick-ship, or pr-full-stop)
+argument-hint: "[change set, PR, branch, or mode: trunk-land | quick-ship | pr-full-stop]"
+allowed-tools: Skill(land)
 disable-model-invocation: true
 ---
 
-Invoke the landing-a-change skill for: $ARGUMENTS
+Invoke the `land` skill for: $ARGUMENTS
 
 **After the skill pushes to the base branch**, register the landed artifact (skip it for a PR, kept branch, local commit or discard):
 ```bash

@@ -47,7 +47,7 @@ After each batch verify: tests pass, code is objectively simpler (fewer lines, c
 1. Run full test suite
 2. Run `fd-quality` on the complete change
 3. Compare before/after: lines of code, file count, cyclomatic complexity
-4. Use `landing-a-change` to ship
+4. Use `clavain:land` to ship
 
 ## Key Agents
 

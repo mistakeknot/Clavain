@@ -55,6 +55,6 @@ Fix bugs and blockers introduced by this work within scope. Two demonstrated
 capability failures require policy escalation; a disproven premise requires
 immediate escalation. While a stop awaits an answer, continue unaffected work.
 
-Use `clavain:landing-a-change` after verification and required independent review.
+Use `clavain:land` after verification and required independent review.
 Commit and push when already authorized; publication retains its own authority.
 Close only tasks whose required implementation and acceptance evidence exists.

@@ -47,7 +47,7 @@ Final review package from the merge base; dispatch
 re-review. A Critical/Important still open after it escalates to a human as a
 blocker (findings verbatim, trigger and consequence), never a ruling; adjudicate
 residual Minors. Report every `Ruling:` line, delete this plan's
-workspace, then use `clavain:landing-a-change`.
+workspace, then use `clavain:land`.
 
 ---
 

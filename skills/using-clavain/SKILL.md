@@ -9,7 +9,7 @@ Load this router once at the first substantive task and reuse it on resume unles
 
 Read the selected `docs/canon/reasoning-routing.md` before substantive planning or execution and record its accountable decision context. It contains the binding classification, role, frontier, reviewer, failure, evidence and authority rules. Code behavior changes and execution of plans count even when small. Select installed skills by actual task, read each selected body before applying it, and retain all unique specialist and companion capabilities. Trivial requests stay lightweight. Load reference detail only as needed.
 
-## Quick Router — 23 skills, 4 agents, and 64 commands
+## Quick Router — 21 skills, 4 agents, and 64 commands
 
 In Codex, read the selected skill's full `SKILL.md` from its path in the current catalog. Claude slash commands are not shell commands or Codex APIs. In Claude Code, invoke the corresponding Skill tool or installed command. Names below are capability hints; resolve the installed path before use.
 
@@ -25,7 +25,7 @@ Routes compose across phases. Fixing a bug requires `intertest:systematic-debugg
 | Document a solution | Matching documentation skill | `clavain:engineering-docs` when useful |
 | Audit or consolidate docs | `interscribe:interscribe` | `interwatch:doc-watch` for drift |
 | Review code or plan | `clavain:code-review-discipline` | Interflux deeper-review engine (`interflux`) |
-| Prepare an authorized release | `intertest:verification-before-completion` | `clavain:landing-a-change` and release procedure |
+| Prepare an authorized release | `intertest:verification-before-completion` | `clavain:land` (`trunk-land` / `quick-ship` / `pr-full-stop`) and release procedure |
 | Repository upkeep (lint-first cleanup, baselines, docs-pins drift) | `clavain:gardener` | Manual `upstreams.json` cherry-pick with owner sign-off |
 | Choose next work | `internext:next-work` | `interphase:beads-workflow` |
 | Operate portfolio agency | `clavain:remontoire` | Only for portfolio operations |

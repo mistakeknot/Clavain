@@ -248,7 +248,7 @@ CLAVAIN_DISPATCH_PROFILE=interserve bash "$DISPATCH" \
 
 ### Step 5: Verify and Land
 
-For each agent: read output → build → run scoped tests → review diff → proportionality check. Use `clavain:landing-a-change` to commit.
+For each agent: read output → build → run scoped tests → review diff → proportionality check. Use `clavain:land` to commit.
 
 ---
 

@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-18T15:10:12Z",
+  "generated": "2026-12-18T16:28:34Z",
   "counts": {
-    "skills": 23,
+    "skills": 21,
     "agents": 4,
     "commands": 64,
     "hooks": 22,
@@ -39,10 +39,6 @@
       "description": "Execute a written implementation plan task by task, continuously, with a final independent review; native mode keeps a progress ledger. This is the execution engine; /execute-plan is the gated entry that wraps it."
     },
     {
-      "name": "full-stop",
-      "description": "Use when told \"full stop\", or when asked to own a change end to end up to a merge-ready pull request. Verify, cross-lab review, open the PR ready, register the watcher, fix CI, escalate, then stop. Never merges."
-    },
-    {
       "name": "galiana",
       "description": "Inspect engineering discipline metrics, defect escapes, overrides, cost, and agent scorecards."
     },
@@ -55,8 +51,8 @@
       "description": "Internal engine for /clavain:interserve: dispatch bounded coding tasks with debate and review gates."
     },
     {
-      "name": "landing-a-change",
-      "description": "Land verified work on trunk, or finish a feature branch or worktree, after tests and required review; preserve release authority."
+      "name": "land",
+      "description": "Finish verified work across three modes \u2014 trunk-land (verify, evidence checklist, commit/push or finish branch/worktree), quick-ship (one-shot commit, push, close beads, sync when already verified), and pr-full-stop (\"full stop\" \u2014 own a change end to end to a merge-ready pull request, then stop; never merges)."
     },
     {
       "name": "lane",
@@ -77,10 +73,6 @@
     {
       "name": "remontoire",
       "description": "Operate the Remontoire portfolio agency \u2014 status, shadow/proposal cycles, approval decisions, resuming approved work, verifying receipts."
-    },
-    {
-      "name": "ship",
-      "description": "Use when work is done and you need to commit, push, close beads, and sync in one shot. The quick session-close ceremony."
     },
     {
       "name": "subagent-driven-development",
@@ -244,7 +236,7 @@
     },
     {
       "name": "land",
-      "description": "Run the landing workflow for trunk-based handoff"
+      "description": "Run the unified land workflow (trunk-land, quick-ship, or pr-full-stop)"
     },
     {
       "name": "migration-safety",

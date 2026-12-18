@@ -34,7 +34,7 @@ bash tests/smoke/test-day1-workflow.sh
 
 ### Phase 2: Skill Presence (file checks)
 
-8. **Required skills exist** — brainstorm, writing-plans, work, quality-gates, landing-a-change
+8. **Required skills exist** — brainstorm, writing-plans, work, quality-gates, land
 9. **Required commands exist** — sprint, brainstorm, write-plan, work, quality-gates
 10. **Sprint command references all phases** — grep for each phase name in sprint.md
 
@@ -45,7 +45,7 @@ bash tests/smoke/test-day1-workflow.sh
 13. **Gate enforcement** — plan review gate blocks execution until review passes
 14. **Execution** — `/work` executes the plan with incremental commits
 15. **Quality gates** — reviewer agents dispatch and produce findings
-16. **Ship** — landing-a-change presents commit options
+16. **Ship** — land presents commit options
 
 ## Pass Criteria
 

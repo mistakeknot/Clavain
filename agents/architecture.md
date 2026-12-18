@@ -5,7 +5,7 @@
 ```
 Clavain/
 ├── .claude-plugin/plugin.json     # Plugin manifest (name, version, MCP servers)
-├── skills/                        # 23 discipline skills (ls skills/*/SKILL.md)
+├── skills/                        # 21 discipline skills (ls skills/*/SKILL.md)
 ├── agents/
 │   ├── review/                    # 1: data-migration-expert
 │   └── workflow/                  # 3: codex-delegate, pr-comment-resolver, ui-polish

@@ -1,4 +1,4 @@
-"""Structural invariants for the full-stop skill and the describe-pr review footer."""
+"""Structural invariants for the full-stop mode in the land skill and the describe-pr review footer."""
 
 import json
 from pathlib import Path
@@ -10,15 +10,18 @@ def _read(project_root: Path, relative: str) -> str:
 
 def test_full_stop_skill_is_registered(project_root):
     plugin = json.loads(_read(project_root, ".claude-plugin/plugin.json"))
-    assert "./skills/full-stop" in plugin["skills"]
-    assert (project_root / "skills/full-stop/SKILL.md").is_file()
-    assert (project_root / "skills/full-stop/SKILL-compact.md").is_file()
+    assert "./skills/land" in plugin["skills"]
+    assert (project_root / "skills/land/SKILL.md").is_file()
+    assert (project_root / "skills/land/SKILL-compact.md").is_file()
 
 
 def test_full_stop_states_hard_limits_and_loop(project_root):
-    for relative in ("skills/full-stop/SKILL.md", "skills/full-stop/SKILL-compact.md"):
+    for relative in ("skills/land/SKILL.md", "skills/land/SKILL-compact.md"):
         text = _read(project_root, relative).lower()
         for needle in (
+            "trunk-land",
+            "quick-ship",
+            "pr-full-stop",
             "never merge",
             "auto-merge",
             "force-push",

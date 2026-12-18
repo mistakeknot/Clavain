@@ -372,7 +372,7 @@ Run project test suite + linter. If tests fail: stop and fix — do NOT proceed 
 clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "test-pass-sha" "$(git rev-parse HEAD)" 2>/dev/null || true
 ```
 
-This SHA lets landing-a-change (Step 10) skip re-running tests when HEAD hasn't moved since the last pass.
+This SHA lets `land` (Step 10) skip re-running tests when HEAD hasn't moved since the last pass.
 
 **Persist vetting signals** (consumed by the auto-proceed authz gate at ship time; see `docs/canon/policy-merge.md`). These signals must be **derived from the observed test outcome, not asserted unconditionally**: stamp them ONLY when the suite above actually passed. Set `TESTS_PASSED=1` when the test command exited 0 (or `TESTS_PASSED=skip` when there is genuinely no test command); leave it unset/0 on any failure. Do NOT default it to 1.
 ```bash
@@ -544,7 +544,7 @@ if [[ "$body_lines" -lt 3 ]]; then
 fi
 ```
 
-Use `clavain:landing-a-change` skill to verify, document, commit, and push. Do
+Use `clavain:land` skill to verify, document, commit, and push. Do
 not continue until the push succeeds and the landed source is the exact source
 the installed-runtime collector will verify.
 If landing opened a PR, kept the branch, or committed locally instead of pushing

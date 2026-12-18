@@ -2,7 +2,7 @@
 
 ## What's included
 
-### Skills (23)
+### Skills (21)
 
 Skills are workflow disciplines: they guide **how** you work, not what tools to call. Each one is a markdown playbook that Claude follows step by step.
 
@@ -11,7 +11,7 @@ Skills are workflow disciplines: they guide **how** you work, not what tools to 
 | **Core Lifecycle** | |
 | `writing-plans` | Create implementation plans with bite-sized tasks |
 | `executing-plans` | Execute plans continuously with a ledger and final review |
-| `landing-a-change` | Trunk-based finish checklist |
+| `land` | Unified finish/handoff workflow (`trunk-land`, `quick-ship`, `pr-full-stop`) |
 | **Code Discipline** | |
 | `refactor-safely` | Disciplined refactoring with duplication detection |
 | `gardener` | Repository upkeep: lint rule before cleanup, shrink-only baselines, docs-pins drift check |
@@ -182,7 +182,7 @@ Clavain replaces these plugins with its own opinionated equivalents. Keeping bot
 | code-review | `/clavain:clavain-review` + `/flux-drive` + 2 review agents |
 | pr-review-toolkit | Same agent types exist in Clavain's review roster |
 | code-simplifier | `interflux:review:fd-quality` agent |
-| commit-commands | `landing-a-change` skill |
+| commit-commands | `land` skill |
 | feature-dev | `/work` + `/sprint` + `/brainstorm` |
 | claude-md-management | `engineering-docs` skill |
 | frontend-design | `interform:distinctive-design` skill |
@@ -227,7 +227,7 @@ This routes to the right skill, agent, or command for each task. You don't need 
 
 The following tables enumerate the source tree for this revision.
 
-### All skills (23)
+### All skills (21)
 
 | Component | Description |
 |---|---|
@@ -238,17 +238,15 @@ The following tables enumerate the source tree for this revision.
 | [dispatching-parallel-agents](../skills/dispatching-parallel-agents/SKILL.md) | Use for 2+ independent tasks with no shared state or sequential dependency. |
 | [engineering-docs](../skills/engineering-docs/SKILL.md) | Document a solved problem as a searchable solution with YAML frontmatter. |
 | [executing-plans](../skills/executing-plans/SKILL.md) | Execute a written implementation plan task by task, continuously, with a final independent review; native mode keeps a progress ledger. This is the execution engine; /execute-plan is the gated entry that wraps it. |
-| [full-stop](../skills/full-stop/SKILL.md) | Use when told "full stop", or when asked to own a change end to end up to a merge-ready pull request. Verify, cross-lab review, open the PR ready, register the watcher, fix CI, escalate, then stop. Never merges. |
 | [galiana](../skills/galiana/SKILL.md) | Inspect engineering discipline metrics, defect escapes, overrides, cost, and agent scorecards. |
 | [gardener](../skills/gardener/SKILL.md) | Use for repository upkeep — turning a recurring bad pattern into a lint rule before cleaning it up, shrink-only baselines, one-dependency-family commits, and a docs-pins check for versions quoted in AGENTS.md and READMEs. |
 | [interserve-engine](../skills/interserve-engine/SKILL.md) | Internal engine for /clavain:interserve: dispatch bounded coding tasks with debate and review gates. |
-| [landing-a-change](../skills/landing-a-change/SKILL.md) | Land verified work on trunk, or finish a feature branch or worktree, after tests and required review; preserve release authority. |
+| [land](../skills/land/SKILL.md) | Finish verified work across three modes — trunk-land (verify, evidence checklist, commit/push or finish branch/worktree), quick-ship (one-shot commit, push, close beads, sync when already verified), and pr-full-stop ("full stop" — own a change end to end to a merge-ready pull request, then stop; never merges). |
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |
 | [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed via interpath. |
 | [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for significant refactoring — duplication detection, characterization tests, staged execution, simplicity review. |
 | [remontoire](../skills/remontoire/SKILL.md) | Operate the Remontoire portfolio agency — status, shadow/proposal cycles, approval decisions, resuming approved work, verifying receipts. |
-| [ship](../skills/ship/SKILL.md) | Use when work is done and you need to commit, push, close beads, and sync in one shot. The quick session-close ceremony. |
 | [subagent-driven-development](../skills/subagent-driven-development/SKILL.md) | Use when executing implementation plans with independent tasks in the current session |
 | [ui-polish](../skills/ui-polish/SKILL.md) | Targeted frontend polish — tooltips, labels, layout, spacing, mobile, chart styling — from a screenshot or URL plus a natural-language instruction. |
 | [using-clavain](../skills/using-clavain/SKILL.md) | Route substantive coding, research, planning, documentation, and review through Sylveste OODARCS. Skip trivial requests. |

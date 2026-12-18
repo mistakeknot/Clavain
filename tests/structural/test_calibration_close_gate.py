@@ -40,7 +40,7 @@ def test_sprint_terminal_step_orders_land_collect_advance_and_close(project_root
     sprint = (project_root / "commands" / "sprint.md").read_text()
     step_ten = sprint[sprint.index("## Step 10: Ship") :]
 
-    land = step_ten.index("clavain:landing-a-change")
+    land = step_ten.index("clavain:land")
     required = step_ten.index('runtime-evidence required "$CLAVAIN_BEAD_ID"')
     collect = step_ten.index('runtime-evidence collect "$CLAVAIN_BEAD_ID"')
     advance = step_ten.index('sprint-advance "$CLAVAIN_BEAD_ID" "reflect"')

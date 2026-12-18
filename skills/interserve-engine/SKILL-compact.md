@@ -84,7 +84,7 @@ DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 
 2. Check file overlap — combine or serialize conflicting tasks
 3. Write one prompt file per task
 4. Launch all Bash calls in a single message. `timeout: 600000` each.
-5. Verify each: read output, build, test, review diff. Use `clavain:landing-a-change` to commit.
+5. Verify each: read output, build, test, review diff. Use `clavain:land` to commit.
 
 ## Scope test commands
 

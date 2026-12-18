@@ -18,9 +18,8 @@ def test_managed_close_surfaces_route_through_canonical_wrapper(project_root):
         "commands/bead-sweep.md",
         "commands/campaign.md",
         "commands/clavain-doctor.md",
-        "skills/landing-a-change/SKILL.md",
-        "skills/landing-a-change/SKILL-compact.md",
-        "skills/ship/SKILL.md",
+        "skills/land/SKILL.md",
+        "skills/land/SKILL-compact.md",
     ]
 
     for relative in routed:
@@ -29,9 +28,8 @@ def test_managed_close_surfaces_route_through_canonical_wrapper(project_root):
 
 def test_landing_and_ship_push_before_gated_close(project_root):
     for relative in [
-        "skills/landing-a-change/SKILL.md",
-        "skills/landing-a-change/SKILL-compact.md",
-        "skills/ship/SKILL.md",
+        "skills/land/SKILL.md",
+        "skills/land/SKILL-compact.md",
     ]:
         text = _read(project_root, relative)
         assert text.index("git push") < text.index(CANONICAL_CLOSE), relative
