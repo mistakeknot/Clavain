@@ -86,7 +86,7 @@ fi
 
 ## Phase 2b: Plan Conformance
 
-`criteria_path=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "acceptance-criteria")`. If set/exists: `clavain-cli verify-seal "$criteria_path"` (mismatch ⇒ **GATE FAIL**, write FAILED verdict, skip validator); else run ONE `validation` role (`dispatch.sh --role validation --producer-identity "$EXECUTOR_MODEL"` → `CONFORMANCE: PASS|FAIL`), write verdict, log `plan_execution_outcome` (guide §2b):
+`criteria_path=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "acceptance-criteria")`. Unset/missing ⇒ skip 2b. Else `clavain-cli verify-seal "$criteria_path"` (mismatch ⇒ **GATE FAIL**, write FAILED verdict, skip validator); intact ⇒ run ONE `validation` role (`dispatch.sh --role validation --producer-identity "$EXECUTOR_MODEL"` → `CONFORMANCE: PASS|FAIL`), write verdict, log `plan_execution_outcome` (guide §2b):
 ```bash
 results_path="${criteria_path%.criteria.md}.criteria-results.md"
 clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "criteria-results" "$results_path" 2>/dev/null || true

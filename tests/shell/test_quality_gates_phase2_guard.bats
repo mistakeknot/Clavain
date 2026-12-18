@@ -113,8 +113,22 @@ m = re.search(r"## Phase 2b:.*?(?=## Phase 3:)", text, re.S)
 assert m, "Phase 2b section not found"
 sec = m.group(0)
 assert 'criteria_path=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "acceptance-criteria")' in sec
+assert "skip 2b" in sec
 assert 'clavain-cli verify-seal "$criteria_path"' in sec
 assert "GATE FAIL" in sec and "skip validator" in sec
+assert "intact ⇒ run ONE" in sec
+assert "); else run ONE" not in sec
+PY
+  [ "$status" -eq 0 ]
+}
+
+@test "sprint.md Step 10 terminal reflect advance fails closed with || exit 1" {
+  run python3 - "$SPRINT_DOC" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"## Step 10:.*", text, re.S)
+assert m, "Step 10 section not found"
+assert 'clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "reflect" || exit 1' in m.group(0)
 PY
   [ "$status" -eq 0 ]
 }
