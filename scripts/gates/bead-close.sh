@@ -21,17 +21,50 @@ gate_require_signer
 # cannot consume a one-shot token. Label lookup is read-only and unlabeled
 # beads retain the existing close path.
 bead_has_label() {
-  local bead="$1" label="$2" raw
-  raw="$(env -u CLAVAIN_AUTHZ_TOKEN bd show "$bead" --json 2>/dev/null)" || return 1
-  if command -v jq >/dev/null 2>&1; then
-    jq -e --arg label "$label" '.[0].labels // [] | index($label) != null' <<<"$raw" >/dev/null 2>&1
-  else
-    printf '%s' "$raw" | grep -Fq "\"${label}\""
+  local bead="$1" label="$2" raw matched
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "calibration-streak: jq is required to inspect labels for $bead" >&2
+    exit 1
   fi
+  if ! raw="$(env -u CLAVAIN_AUTHZ_TOKEN bd show "$bead" --json 2>/dev/null)"; then
+    echo "calibration-streak: failed to inspect labels for $bead (bd show error)" >&2
+    exit 1
+  fi
+  if [[ -z "${raw//[[:space:]]/}" ]]; then
+    echo "calibration-streak: empty bd show output for $bead" >&2
+    exit 1
+  fi
+  if ! matched="$(jq -er --arg bead "$bead" --arg label "$label" '
+    if (type == "array" and length == 1 and (.[0] | type == "object") and (.[0].id | type == "string") and (.[0].id == $bead)) then
+      if ((.[0] | has("labels") | not) or (.[0].labels == null)) then
+        "false"
+      elif ((.[0].labels | type == "array") and (.[0].labels | all(type == "string"))) then
+        if (.[0].labels | index($label) != null) then "true" else "false" end
+      else
+        error("malformed labels field")
+      end
+    else
+      error("malformed bd show output or bead id mismatch")
+    end
+  ' <<<"$raw" 2>/dev/null)"; then
+    echo "calibration-streak: malformed bd show JSON, bead identity mismatch, or invalid labels for $bead" >&2
+    exit 1
+  fi
+  case "$matched" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *)
+      echo "calibration-streak: unexpected label inspection result for $bead" >&2
+      exit 1
+      ;;
+  esac
 }
 
 if bead_has_label "$BEAD_ID" "close-gate:calibration-streak"; then
-  env -u CLAVAIN_AUTHZ_TOKEN clavain-cli calibration-streak verify --target=10
+  expected_sprints="${CLAVAIN_EXPECTED_SPRINTS_FILE:-${CLAVAIN_AUTHZ_PROJECT_ROOT}/.clavain/expected-sprints.json}"
+  env -u CLAVAIN_AUTHZ_TOKEN clavain-cli calibration-streak verify --target=10 \
+    --root="${CLAVAIN_AUTHZ_PROJECT_ROOT}" \
+    --expected-sprints="$expected_sprints" --require-active-consumption
 fi
 
 # Runtime evidence is durable once bound. Requirement discovery therefore goes

@@ -231,6 +231,14 @@ func cmdCalibrationStreak(args []string) error {
 		if flagErr != nil {
 			return flagErr
 		}
+		expectedPath, remaining, flagErr := extractCalibrationStringFlag(remaining, "expected-sprints")
+		if flagErr != nil {
+			return flagErr
+		}
+		requireActive, remaining, flagErr := extractCalibrationBoolFlag(remaining, "require-active-consumption")
+		if flagErr != nil {
+			return flagErr
+		}
 		if len(remaining) != 0 {
 			return fmt.Errorf("calibration-streak verify: unexpected arguments: %s", strings.Join(remaining, " "))
 		}
@@ -241,10 +249,21 @@ func cmdCalibrationStreak(args []string) error {
 				return fmt.Errorf("calibration-streak verify: invalid target %q", targetText)
 			}
 		}
-		if verifyErr := verifyCalibrationStreakAt(root, target); verifyErr != nil {
+		var expected []ExpectedSprintRecord
+		if expectedPath != "" {
+			expected, flagErr = readExpectedSprintRecords(expectedPath)
+			if flagErr != nil {
+				return flagErr
+			}
+		}
+		if verifyErr := verifyCalibrationStreakCompleteAt(root, target, expected, requireActive); verifyErr != nil {
 			return verifyErr
 		}
-		fmt.Printf("A:L3 calibration proof verified: %d/%d\n", target, target)
+		if expectedPath != "" && requireActive {
+			fmt.Printf("A:L3 calibration proof verified (complete + active): %d/%d\n", target, target)
+		} else {
+			fmt.Printf("A:L3 receipt-only streak verified (%d/%d; pass --expected-sprints and --require-active-consumption for complete close-gate proof)\n", target, target)
+		}
 		return nil
 	case "help", "--help", "-h":
 		printCalibrationStreakHelp()
@@ -255,7 +274,7 @@ func cmdCalibrationStreak(args []string) error {
 }
 
 func printCalibrationStreakHelp() {
-	fmt.Println("usage: clavain-cli calibration-streak <record-receipt [--file=PATH]|record-manual LOOP [REASON]|status [--json]|verify [--target=10]> [--root=DIR]")
+	fmt.Println("usage: clavain-cli calibration-streak <record-receipt [--file=PATH]|record-manual LOOP [REASON]|status [--json]|verify [--target=10] [--expected-sprints=PATH] [--require-active-consumption]> [--root=DIR]")
 	fmt.Println("record-receipt reads one schema-v2 receipt from --file or stdin")
 	fmt.Println("outcomes: updated, valid_noop, failed, timeout")
 	fmt.Println("loops: routing, gate_threshold, phase_cost")
@@ -553,8 +572,12 @@ func validateCalibrationReceipt(receipt CalibrationReceipt) error {
 	if strings.TrimSpace(receipt.Host) == "" {
 		return errors.New("calibration-streak: receipt requires host")
 	}
-	if _, err := time.Parse(time.RFC3339Nano, receipt.Timestamp); err != nil {
+	ts, err := time.Parse(time.RFC3339Nano, receipt.Timestamp)
+	if err != nil {
 		return fmt.Errorf("calibration-streak: receipt timestamp must be RFC3339: %w", err)
+	}
+	if ts.UTC().After(time.Now().UTC().Add(maxFutureReceiptClockSkew)) {
+		return fmt.Errorf("calibration-streak: receipt timestamp %s is in the future", receipt.Timestamp)
 	}
 	if len(receipt.Loops) != len(calibrationLoopNames) {
 		return fmt.Errorf("calibration-streak: receipt requires exactly %d loop outcomes", len(calibrationLoopNames))

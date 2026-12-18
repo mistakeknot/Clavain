@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-  unset CLAVAIN_AUTHZ_PROJECT_ROOT GATE_AUTHZ_TOKEN
+  unset CLAVAIN_AUTHZ_PROJECT_ROOT GATE_AUTHZ_TOKEN BD_SHOW_RAW BD_SHOW_RC BD_LABEL_JSON
   export TEST_ROOT="$BATS_TEST_TMPDIR/root"
   export BIN_DIR="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$TEST_ROOT/scripts/gates" "$BIN_DIR"
@@ -12,6 +12,13 @@ setup() {
   cat >"$BIN_DIR/bd" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == "show" ]]; then
+  if [[ "${BD_SHOW_RC:-0}" != "0" ]]; then
+    exit "$BD_SHOW_RC"
+  fi
+  if [[ "${BD_SHOW_RAW+set}" == "set" ]]; then
+    printf '%s' "$BD_SHOW_RAW"
+    exit 0
+  fi
   printf '[{"id":"%s","labels":[%s]}]\n' "$2" "${BD_LABEL_JSON:-}"
   exit 0
 fi
@@ -141,12 +148,50 @@ EOF
   export CALIBRATION_VERIFY_RC=1
   export CLAVAIN_AUTHZ_TOKEN=secret-placeholder
 
+  # Run from a subdirectory to prove both --root and --expected-sprints resolve from CLAVAIN_AUTHZ_PROJECT_ROOT (M3/M4).
+  mkdir -p "$TEST_ROOT/sub/nested"
+  run bash -c 'cd "$1" && bash "$2" proof-bead shipped' _ "$TEST_ROOT/sub/nested" "$TEST_ROOT/scripts/gates/bead-close.sh"
+
+  [ "$status" -ne 0 ]
+  grep -Fqx "clavain-cli:calibration-streak verify --target=10 --root=${AUTHZ_REPO_ROOT} --expected-sprints=${AUTHZ_REPO_ROOT}/.clavain/expected-sprints.json --require-active-consumption" "$CALL_LOG"
+  ! grep -q 'policy token consume' "$CALL_LOG"
+  ! grep -q '^bd:close ' "$CALL_LOG"
+}
+
+@test "bd show lookup failure aborts fail-closed instead of skipping calibration gate" {
+  export BD_SHOW_RC=1
+  export CLAVAIN_AUTHZ_TOKEN=secret-placeholder
+
   run bash "$TEST_ROOT/scripts/gates/bead-close.sh" proof-bead shipped
 
   [ "$status" -ne 0 ]
-  grep -q '^clavain-cli:calibration-streak verify --target=10$' "$CALL_LOG"
   ! grep -q 'policy token consume' "$CALL_LOG"
   ! grep -q '^bd:close ' "$CALL_LOG"
+}
+
+@test "malformed bd show shapes, mismatched bead ids, and non-string labels abort fail-closed without consuming token" {
+  export CALIBRATION_VERIFY_RC=1
+  export CLAVAIN_AUTHZ_TOKEN=secret-placeholder
+
+  for payload in \
+    '{"id":"proof-bead","labels":["close-gate:calibration-streak"]}' \
+    '[]' \
+    '' \
+    'not-json' \
+    '[{}]' \
+    '[{"id":"other","labels":[]}]' \
+    '[{"id":"proof-bead","labels":[]},{"id":"other","labels":[]}]' \
+    '[{"id":"proof-bead","labels":123}]' \
+    '[{"id":"proof-bead","labels":[{"name":"close-gate:calibration-streak"}]}]' \
+    '[{"id":"proof-bead","labels":["ordinary",42]}]'
+  do
+    : >"$CALL_LOG"
+    export BD_SHOW_RAW="$payload"
+    run bash "$TEST_ROOT/scripts/gates/bead-close.sh" proof-bead shipped
+    [ "$status" -ne 0 ]
+    ! grep -q 'policy token consume' "$CALL_LOG"
+    ! grep -q '^bd:close ' "$CALL_LOG"
+  done
 }
 
 @test "unlabeled bead follows existing authorization path without proof verification" {
