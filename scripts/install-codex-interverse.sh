@@ -77,7 +77,6 @@ interdoc
 intermem
 interpath
 interscribe
-intertree
 interwatch
 EOF
       ;;
@@ -96,17 +95,14 @@ interhelm
 interlab
 interline
 intermux
-interslack
 EOF
       ;;
     observability)
       cat <<'EOF'
-interchart
 intermap
 interpulse
 interspect
 interstat
-intertrack
 EOF
       ;;
     plugin-dev)
@@ -120,13 +116,11 @@ EOF
       ;;
     design)
       cat <<'EOF'
-interform
 intersight
 EOF
       ;;
     mcp)
       cat <<'EOF'
-intercache
 interject
 intermap
 intermux
@@ -147,19 +141,15 @@ interlock
 intercheck
 tldr-swinton
 tool-time
-interslack
-interform
 intercraft
 interdev
 interdeep
 interknow
 intermonk
-intername
 interplug
 interpulse
 interrank
 interscribe
-intership
 intersight
 interskill
 intertest
@@ -170,8 +160,6 @@ internext
 intermem
 interspect
 intertrace
-intertrack
-intertree
 intertrust
 EOF
       ;;
@@ -236,8 +224,6 @@ interlock|skills/conflict-recovery|conflict-recovery
 intercheck|skills/quality|quality
 tldr-swinton|.codex/skills/tldrs-agent-workflow|tldrs-agent-workflow
 tool-time|skills/tool-time-codex|tool-time
-interslack|skills/slack-messaging|slack-messaging
-interform|skills/distinctive-design|distinctive-design
 intercraft|skills/agent-native-architecture|agent-native-architecture
 interdev|skills/mcp-cli|mcp-cli
 interdev|skills/working-with-claude-code|working-with-claude-code

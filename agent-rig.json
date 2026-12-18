@@ -5,7 +5,7 @@
       "source": "config/CLAUDE.md"
     }
   },
-  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 61 commands, 18 skills, 0 MCP servers. Companions: interphase, interline, interslack, interform, intercraft, interdev.",
+  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 61 commands, 18 skills, 0 MCP servers. Companions: interphase, interline, intercraft, interdev.",
   "environment": {
     "DISPLAY": ":99",
     "CHROME_PATH": "/usr/local/bin/google-chrome-wrapper"
@@ -121,20 +121,12 @@
     ],
     "optional": [
       {
-        "source": "interfluence@interagency-marketplace",
-        "description": "Voice profile and style adaptation"
-      },
-      {
         "source": "interject@interagency-marketplace",
         "description": "Ambient discovery and research engine (MCP)"
       },
       {
         "source": "interstat@interagency-marketplace",
         "description": "Token efficiency benchmarking"
-      },
-      {
-        "source": "interkasten@interagency-marketplace",
-        "description": "Notion sync and documentation"
       },
       {
         "source": "intersearch@interagency-marketplace",
@@ -159,14 +151,6 @@
       {
         "source": "interlearn@interagency-marketplace",
         "description": "Cross-repo institutional knowledge index"
-      },
-      {
-        "source": "intercache@interagency-marketplace",
-        "description": "Cross-session semantic cache (MCP)"
-      },
-      {
-        "source": "interchart@interagency-marketplace",
-        "description": "Interactive ecosystem diagram generator"
       }
     ],
     "peers": [
@@ -210,8 +194,7 @@
         "interpath@interagency-marketplace",
         "interwatch@interagency-marketplace",
         "interscribe@interagency-marketplace",
-        "intermem@interagency-marketplace",
-        "intertree@interagency-marketplace"
+        "intermem@interagency-marketplace"
       ],
       "research": [
         "interdeep@interagency-marketplace",
@@ -222,18 +205,15 @@
       ],
       "ops": [
         "interline@interagency-marketplace",
-        "interslack@interagency-marketplace",
         "interhelm@interagency-marketplace",
         "interlab@interagency-marketplace",
         "intermux@interagency-marketplace"
       ],
       "observability": [
         "interpulse@interagency-marketplace",
-        "intertrack@interagency-marketplace",
         "interspect@interagency-marketplace",
         "intermap@interagency-marketplace",
-        "interstat@interagency-marketplace",
-        "interchart@interagency-marketplace"
+        "interstat@interagency-marketplace"
       ],
       "plugin-dev": [
         "interplug@interagency-marketplace",
@@ -243,11 +223,9 @@
         "interpub@interagency-marketplace"
       ],
       "design": [
-        "interform@interagency-marketplace",
         "intersight@interagency-marketplace"
       ],
       "mcp": [
-        "intercache@interagency-marketplace",
         "interject@interagency-marketplace",
         "intermux@interagency-marketplace",
         "intersearch@interagency-marketplace",
@@ -318,14 +296,6 @@
         "description": "Tool usage analytics"
       },
       {
-        "source": "interslack@interagency-marketplace",
-        "description": "Slack integration"
-      },
-      {
-        "source": "interform@interagency-marketplace",
-        "description": "Design patterns and visual quality"
-      },
-      {
         "source": "intercraft@interagency-marketplace",
         "description": "Agent-native architecture patterns"
       },
@@ -378,14 +348,6 @@
         "description": "Session context pressure monitoring and threshold warnings"
       },
       {
-        "source": "intership@interagency-marketplace",
-        "description": "Culture ship names as Claude Code spinner verbs"
-      },
-      {
-        "source": "intername@interagency-marketplace",
-        "description": "Agent and agency naming for legible orchestration"
-      },
-      {
         "source": "intertrust@interagency-marketplace",
         "description": "Agent trust scoring and reputation tracking"
       },
@@ -426,14 +388,6 @@
         "description": "Model and benchmark ranking MCP server"
       },
       {
-        "source": "intertrack@interagency-marketplace",
-        "description": "Feature-level success metric tracking"
-      },
-      {
-        "source": "intertree@interagency-marketplace",
-        "description": "Project hierarchy management and filesystem discovery"
-      },
-      {
         "source": "interhelm@interagency-marketplace",
         "description": "Agent-as-operator runtime diagnostics for native apps"
       },
@@ -448,10 +402,6 @@
       {
         "source": "cujgel@interagency-marketplace",
         "description": "CUJ design system: discover → teardown → provoke → capture → derive → consume; evidence-first schema; agent-consumable specs."
-      },
-      {
-        "source": "interfer@interagency-marketplace",
-        "description": "Local MLX-LM inference server for Apple Silicon. Custom serving layer with priority queuing, thermal-aware scheduling, and experiment hooks for Sylveste/Clavain."
       },
       {
         "source": "interlore@interagency-marketplace",

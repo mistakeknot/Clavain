@@ -74,18 +74,14 @@ Present via AskUserQuestion (multi-select). Install selected: `claude plugin ins
 
 Fallback list if script unavailable:
 <!-- agent-rig:begin:install-optional -->
-- `interfluence@interagency-marketplace` — Voice profile and style adaptation
 - `interject@interagency-marketplace` — Ambient discovery and research engine (MCP)
 - `interstat@interagency-marketplace` — Token efficiency benchmarking
-- `interkasten@interagency-marketplace` — Notion sync and documentation
 - `intersearch@interagency-marketplace` — Shared embedding and Exa search library
 - `interpub@interagency-marketplace` — Plugin publishing automation
 - `tuivision@interagency-marketplace` — TUI automation and visual testing (MCP)
 - `intermux@interagency-marketplace` — Agent activity visibility and tmux monitoring (MCP)
 - `interleave@interagency-marketplace` — Deterministic skeleton + LLM islands pattern
 - `interlearn@interagency-marketplace` — Cross-repo institutional knowledge index
-- `intercache@interagency-marketplace` — Cross-session semantic cache (MCP)
-- `interchart@interagency-marketplace` — Interactive ecosystem diagram generator
 <!-- agent-rig:end:install-optional -->
 
 ## Step 3: Disable Conflicting Plugins
