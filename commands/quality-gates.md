@@ -7,11 +7,11 @@ argument-hint: "[optional: specific files or 'all' for full diff]"
 # Quality Gates
 
 Composes `flux-drive`; owns pass/fail (`docs/reference/quality-gates-guide.md`).
-- **Policy (`config/fleet-policy.yaml`):** `policy-v1.3` Wave B pin; `policy-v1.4` native T3 `delegate_task`; `gpt-6.2-astra`/`gpt-6.2-sol` forbidden.
-- **Tiering:** `scripts/clavain_verify_tier.py --repo <repo> --base <base> --head <head> --policy config/fleet-policy.yaml` (no self-classification).
-- **Admission/merge gate:** `scripts/clavain_review_gate.py {admit|consume|record-receipt|check-merge}` needs `--state-dir`, `--repo-id`, `--head-sha` on all subcommands; `--work-key`, `--policy`, `--base-sha`, `--repo-dir` on `admit`/`check-merge` (`scripts/clavain_review_gate.py --help` for `--admission-id`, `--producer-family`, `--verdict`, etc.).
+- **Policy (`config/fleet-policy.yaml`):** `policy-v1.3` pin; `policy-v1.4` T3 `delegate_task`; `gpt-6.2-astra`/`gpt-6.2-sol` forbidden.
+- **Tiering:** `scripts/clavain_verify_tier.py --repo <r> --base <b> --head <h> --policy config/fleet-policy.yaml` (no self-classification).
+- **Gate CLI:** `scripts/clavain_review_gate.py {admit|consume|record-receipt|check-merge}`: `--state-dir`, `--repo-id`, `--head-sha`; `admit`/`check-merge` add `--work-key`, `--policy`, `--base-sha`, `--repo-dir` (`scripts/clavain_review_gate.py --help`).
 
-Phases 1–4; findings → `{OUTPUT_DIR}/`; FAIL blocks shipping. Target: `<review_target> #$ARGUMENTS </review_target>` (empty → working diff).
+Phases 1–4; findings → `{OUTPUT_DIR}/`; FAIL blocks ship. Target: `<review_target> #$ARGUMENTS </review_target>` (empty → diff).
 
 ## Phase 1: Analyze Changes
 
@@ -44,18 +44,18 @@ if [[ -f "$ROUTING_LIB" ]]; then
 else FD_QUALITY_MODEL="sonnet"; fi
 ```
 
-Otherwise write `DIFF_PATH="/tmp/qg-diff-$(date +%s).txt"` (`git diff HEAD` + `--cached`).
+Otherwise `DIFF_PATH="/tmp/qg-diff-$(date +%s).txt"` (`git diff HEAD` + `--cached`).
 
 ## Phase 2: Dispatch Review
 
 `/interflux:flux-drive $DIFF_PATH --phase=quality-gates`
 
-Set `FLUX_DRIVE_STATUS` (`0` only on success):
+`FLUX_DRIVE_STATUS` (`0` only on success):
 ```bash
 export FLUX_DRIVE_STATUS="${FLUX_DRIVE_STATUS:-1}"
 ```
 
-Delegation shadow (`docs/reference/delegation-shadow.md`):
+Shadow (`docs/reference/delegation-shadow.md`):
 ```bash
 SHADOW_CHOICE=delegate_flux_drive; SHADOW_OUTCOME=""
 case "${FLUX_DRIVE_STATUS:-}" in 0) SHADOW_OUTCOME=success;; [1-9]*) SHADOW_OUTCOME=failure;; esac
@@ -63,12 +63,12 @@ SHADOW_ROOT="${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-}}}"
 [ -n "$SHADOW_ROOT" ] && python3 "$SHADOW_ROOT/scripts/clavain_selector/delegation_shadow.py" --site quality-gates --native "$SHADOW_CHOICE" --candidate "delegate_flux_drive=Delegate agent triage, dispatch and synthesis to flux-drive" --candidate "main_thread_review=Main thread selects and runs review agents itself" --state "diff_lines=${DIFF_LINES:-}" --state "changed_files=${CHANGED_FILES:-}" --main-thread-tokens "${SHADOW_DECISION_TOKENS:-}" --native-outcome "$SHADOW_OUTCOME" >/dev/null 2>&1 || true
 ```
 
-Copy synthesis + fail-closed synthesis & ship-class `fd-safety` guard (guide §Phase 2):
+Synthesis + ship-class `fd-safety` guard (guide §2):
 ```bash
 DIFF_STEM=$(basename "$DIFF_PATH" .txt); OUTPUT_DIR="${PROJECT_ROOT}/.clavain/quality-gates"; mkdir -p "$OUTPUT_DIR"
 for _f in synthesis.md synthesis.json; do cp -p "${PROJECT_ROOT}/docs/research/flux-drive/${DIFF_STEM}/$_f" "$OUTPUT_DIR/$_f" 2>/dev/null || true; done
 SYNTH_MD="$OUTPUT_DIR/synthesis.md"; SYNTH_JSON="$OUTPUT_DIR/synthesis.json"
-[[ "${FLUX_DRIVE_STATUS:-1}" -eq 0 && -f "$SYNTH_MD" && -f "$SYNTH_JSON" && ! "$SYNTH_MD" -ot "$DIFF_PATH" && ! "$SYNTH_JSON" -ot "$DIFF_PATH" ]] || { echo "quality-gates: flux-drive failed or synthesis missing/stale." >&2; exit 1; }
+[[ "${FLUX_DRIVE_STATUS:-1}" == "0" && -f "$SYNTH_MD" && -f "$SYNTH_JSON" && ! "$SYNTH_MD" -ot "$DIFF_PATH" && ! "$SYNTH_JSON" -ot "$DIFF_PATH" ]] || { echo "quality-gates: flux-drive failed or synthesis missing/stale." >&2; exit 1; }
 SHIP_CLASS_LIB="${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-}}}/scripts/lib-ship-class.sh"
 [[ -r "$SHIP_CLASS_LIB" ]] || { echo "quality-gates: missing lib-ship-class.sh." >&2; exit 1; }
 source "$SHIP_CLASS_LIB"
@@ -86,7 +86,7 @@ fi
 
 ## Phase 2b: Plan Conformance
 
-If `acceptance-criteria` exists: `clavain-cli verify-seal`, run ONE `validation` role (`dispatch.sh --role validation --producer-identity "$EXECUTOR_MODEL"` → `CONFORMANCE: PASS|FAIL`), write verdict, log `plan_execution_outcome` (guide §2b):
+`criteria_path=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "acceptance-criteria")`. If set/exists: `clavain-cli verify-seal "$criteria_path"` (mismatch ⇒ **GATE FAIL**, write FAILED verdict, skip validator); else run ONE `validation` role (`dispatch.sh --role validation --producer-identity "$EXECUTOR_MODEL"` → `CONFORMANCE: PASS|FAIL`), write verdict, log `plan_execution_outcome` (guide §2b):
 ```bash
 results_path="${criteria_path%.criteria.md}.criteria-results.md"
 clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "criteria-results" "$results_path" 2>/dev/null || true
@@ -124,10 +124,10 @@ verdict_finalize_invocation "$HEAD_SHA" >/dev/null || { echo "quality-gates: fin
 ```
 
 ### 3a: Interspect Verdicts
-Record `.clavain/verdicts/*.json` fail-open (guide §3a).
+Record `.clavain/verdicts/*.json` (guide §3a).
 
 ### 3b: Ground, Enforce Gate & Advance
-Present `{OUTPUT_DIR}/synthesis.md`. CLEAN requires `$GROUNDED`; else `NEEDS_VERIFICATION`.
+Show `{OUTPUT_DIR}/synthesis.md`. CLEAN needs `$GROUNDED`; else `NEEDS_VERIFICATION`.
 ```bash
 REVIEW_EXIT_NATIVE=continue
 [[ -n "$GROUNDED" ]] || echo "quality-gates: NEEDS_VERIFICATION — no signal at HEAD." >&2
@@ -151,4 +151,4 @@ fi
 ```
 
 ## Phase 4: File Findings
-If `.beads/` exists, offer `bd create --title="[quality-gates] <finding>" --type=bug --priority=3`. P1 blocks shipping.
+If `.beads/`, offer `bd create --title="[quality-gates] <finding>" --type=bug --priority=3`. P1 blocks shipping.

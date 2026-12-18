@@ -87,6 +87,38 @@ _seed_fresh_synthesis() {
   [ "$status" -eq 1 ]
 }
 
+@test "quality-gates Phase 2 guard fails closed on non-numeric FLUX_DRIVE_STATUS even without set -u" {
+  _seed_fresh_synthesis docs-diff
+  local no_u="$SANDBOX/phase2-no-u.sh"
+  sed '1s/^set -u$/# no set -u/' "$PHASE2_GUARD" > "$no_u"
+  run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
+    CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=failed \
+    bash "$no_u"
+  [ "$status" -eq 1 ]
+}
+
+@test "quality-gates Phase 2 guard fails closed when lib-ship-class.sh is missing" {
+  _seed_fresh_synthesis docs-diff
+  run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
+    CLAVAIN_SOURCE_DIR=/nonexistent CLAVAIN_DIR= CLAUDE_PLUGIN_ROOT= FLUX_DRIVE_STATUS=0 \
+    bash "$PHASE2_GUARD"
+  [ "$status" -eq 1 ]
+}
+
+@test "quality-gates Phase 2b binds criteria_path and fails closed on seal mismatch" {
+  run python3 - "$QG_DOC" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"## Phase 2b:.*?(?=## Phase 3:)", text, re.S)
+assert m, "Phase 2b section not found"
+sec = m.group(0)
+assert 'criteria_path=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "acceptance-criteria")' in sec
+assert 'clavain-cli verify-seal "$criteria_path"' in sec
+assert "GATE FAIL" in sec and "skip validator" in sec
+PY
+  [ "$status" -eq 0 ]
+}
+
 @test "quality-gates Phase 2 guard fails closed when synthesis is missing" {
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \

@@ -114,7 +114,7 @@ body_lines=$(awk 'BEGIN{fm=0; count=0} /^---$/{fm++; next} fm>=2 && /[^ \t]/{cou
 [[ "$body_lines" -ge 3 ]] || { echo "ERROR: Reflect artifact has $body_lines substantive lines (minimum: 3)." >&2; exit 1; }
 ```
 
-Use `clavain:land` to verify, document, commit, and push (stop and leave bead open if landing opened a PR, kept the branch, or committed locally). Then collect required installed-runtime evidence, advance `reflect`, and close via the canonical gate:
+Use `clavain:land` to verify, document, commit, and push (do not continue until push succeeds; stop and leave bead open if landing opened a PR, kept the branch, or committed locally). Then collect required installed-runtime evidence, advance `reflect`, and close via the canonical gate (neither step is best-effort; failure leaves bead open):
 ```bash
 runtime_required=$(clavain-cli runtime-evidence required "$CLAVAIN_BEAD_ID") || { echo "ERROR: runtime-evidence lookup failed" >&2; exit 1; }
 if [[ "$runtime_required" == "true" ]]; then
@@ -126,7 +126,7 @@ if [[ "$runtime_required" == "true" ]]; then
 elif [[ "$runtime_required" != "false" ]]; then
   echo "ERROR: unexpected runtime-evidence result: $runtime_required" >&2; exit 1
 fi
-clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "reflect"
+clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "reflect" || exit 1
 "${CLAUDE_PLUGIN_ROOT}/scripts/gates/bead-close.sh" "$CLAVAIN_BEAD_ID" "Shipped and runtime-verified"
 clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "closed" "$(git rev-parse HEAD)" 2>/dev/null || true
 ```
