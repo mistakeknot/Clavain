@@ -55,6 +55,7 @@ SEAT_KEEP_CLAUDE_BEDROCK=(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TO
 SEAT_KEEP_CLAUDE_VERTEX=(GOOGLE_APPLICATION_CREDENTIALS)
 SEAT_KEEP_CLAUDE_FOUNDRY=(ANTHROPIC_FOUNDRY_API_KEY AZURE_CLIENT_SECRET)
 SEAT_KEEP_KIMI=(KIMI_API_KEY MOONSHOT_API_KEY)
+SEAT_KEEP_SKAFFEN_LOCAL=(SKAFFEN_LOCAL_API_KEY)
 # mk-7bzyr: variables a host (a bb claude-code thread, the Agent SDK) injects
 # into the parent's own session. Inherited by a child `claude -p` they make it
 # believe it runs under the same host: CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST in
@@ -87,6 +88,17 @@ _seat_env_collect() {
       ! _seat_flag_on CLAUDE_CODE_USE_VERTEX || keeps+=("${SEAT_KEEP_CLAUDE_VERTEX[@]}")
       ! _seat_flag_on CLAUDE_CODE_USE_FOUNDRY || keeps+=("${SEAT_KEEP_CLAUDE_FOUNDRY[@]}") ;;
     kimi) keeps=("${SEAT_KEEP_KIMI[@]}") ;;
+    skaffen)
+      keeps=("${SEAT_KEEP_SKAFFEN_LOCAL[@]}")
+      if [[ "${SKAFFEN_PROVIDER:-local-openai}" == "local-cascade" ]]; then
+        if [[ -n "${SKAFFEN_FRONTIER_BASE_URL:-}" ]]; then
+          keeps+=(SKAFFEN_FRONTIER_API_KEY)
+        elif [[ "${SKAFFEN_FRONTIER_PROVIDER:-anthropic}" == "openai" ]]; then
+          keeps+=(OPENAI_API_KEY)
+        else
+          keeps+=(ANTHROPIC_API_KEY)
+        fi
+      fi ;;
   esac
   shopt -q nocasematch && nc=1
   shopt -s nocasematch
@@ -301,7 +313,7 @@ _hold_entry() {
   [[ "$REVIEW_SCRATCH" != true ]] || _hold_refuse 'review-scratch selects a disposable clone after the hold point'
   [[ -z "$HOLD_PROMPT" || -z "$SUBMIT_HELD" ]] || _hold_refuse 'hold and submit are exclusive'
   [[ -n "$ROLE" ]] || _hold_refuse 'a governed role is required'
-  [[ -z "$VIA" && "$ENGINE" != auto && "$ENGINE" != flere && "$REVIEW_PACKET_MODE" != true && -z "$REVIEW_INPUT$REVIEW_PACKET" && "$DRY_RUN" != true ]] || _hold_refuse 'unsupported transport or mode'
+  [[ -z "$VIA" && "$ENGINE" != auto && "$ENGINE" != flere && "$ENGINE" != skaffen && "$REVIEW_PACKET_MODE" != true && -z "$REVIEW_INPUT$REVIEW_PACKET" && "$DRY_RUN" != true ]] || _hold_refuse 'unsupported transport or mode'
   (( ${#EXTRA_ARGS[@]} == 0 )) || _hold_refuse 'passthrough is not allowed'
   [[ "$CLAUDE_UNSAFE" != true && "$KIMI_UNSAFE" != true ]] || _hold_refuse 'unsafe passthrough is not allowed'
   [[ "$HELD_MAX_AGE" =~ ^[0-9]+$ ]] || _hold_refuse 'max age must be seconds'
@@ -1247,7 +1259,7 @@ Usage:
   dispatch.sh [OPTIONS] --prompt-file <file>
 
 Options:
-  --to, --engine <codex|kimi|claude|flere|auto>   Dispatch backend (default: codex)
+  --to, --engine <codex|kimi|claude|flere|skaffen|auto>   Dispatch backend (default: codex)
                                   codex — codex exec (full sandbox/JSONL/statusline support)
                                   claude — claude -p one-shot (review seat: reads + runs
                                           commands, file mutation disallowed unless
@@ -1263,6 +1275,14 @@ Options:
                                   flere — explicit admitted read-only worker; requires
                                           CLAVAIN_FLERE_BIN, CLAVAIN_FLERE_PROFILE,
                                           provider/model and Intercore attempt identity
+                                  skaffen — opt-in local-SLM / 1-strike cascade adapter
+                                          (skaffen --mode print); defaults to local-openai
+                                          (zero cloud spend) and never selected by --to auto.
+                                          Configured via -m / SKAFFEN_LOCAL_MODEL,
+                                          SKAFFEN_PROVIDER (local-openai|local-cascade),
+                                          SKAFFEN_LOCAL_BASE_URL, SKAFFEN_FRONTIER_*,
+                                          SKAFFEN_TEMPERATURE, SKAFFEN_MAX_TURNS,
+                                          SKAFFEN_EXPORT_AUTOFA, SKAFFEN_BIN.
   --timeout <SECONDS>            Positive Flere or BB worker deadline (default: 120)
   --via bb                      Governed role seat in an enrolled BB
                                   host; requires a clean source checkout and -o.
@@ -2515,9 +2535,9 @@ while [[ $# -gt 0 ]]; do
       ENGINE="$2"
       ENGINE_SET=true
       case "$ENGINE" in
-        codex|kimi|claude|claude-code|flere|auto) ;;
+        codex|kimi|claude|claude-code|flere|skaffen|auto) ;;
         *)
-          echo "Error: $1 must be codex, kimi, claude, flere, claude-code or auto (got '$ENGINE')" >&2
+          echo "Error: $1 must be codex, kimi, claude, flere, skaffen, claude-code or auto (got '$ENGINE')" >&2
           exit 1
           ;;
       esac
@@ -2952,6 +2972,217 @@ if [[ "$ENGINE" == "flere" ]]; then
   fi
   SANDBOX="read-only"
   [[ -n "$MODEL" && "$MODEL" == */* && -n "$OUTPUT" && -n "${CLAVAIN_FLERE_BIN:-}" && -n "${CLAVAIN_FLERE_PROFILE:-}" ]] || { echo "Error: Flere requires explicit provider/model, output, CLAVAIN_FLERE_BIN and CLAVAIN_FLERE_PROFILE" >&2; exit 1; }
+fi
+
+if [[ "$ENGINE" == "skaffen" ]]; then
+  if [[ "${CLAVAIN_AUTO_DISPATCH:-}" == 1 ]]; then
+    echo "Error: --to auto cannot dispatch opt-in backend 'skaffen'" >&2
+    exit 1
+  fi
+  if [[ -n "$VIA" || -n "$TIER" || -n "$ROLE" || -n "$REASONING_EFFORT" || -n "$SERVICE_TIER" || ${#IMAGES[@]} -gt 0 || ${#EXTRA_ARGS[@]} -gt 0 || "$KIMI_UNSAFE" == true || "$CLAUDE_UNSAFE" == true || "$NO_TOOLS" == true ]]; then
+    echo "Error: Skaffen opt-in adapter rejects governed roles, routing inference, alternate transports, --no-tools, images and passthrough flags" >&2
+    exit 1
+  fi
+  if [[ "$SANDBOX_SET" == true && "$SANDBOX" != "read-only" && "$SANDBOX" != "workspace-write" ]]; then
+    echo "Error: Skaffen adapter supports only -s read-only or -s workspace-write (got '$SANDBOX')" >&2
+    exit 1
+  fi
+  SKAFFEN_CFG_FILE="${CLAVAIN_SKAFFEN_CONFIG:-$DISPATCH_SCRIPT_DIR/../config/skaffen-adapter.json}"
+  SKAFFEN_CFG_MODE="shadow"
+  SKAFFEN_CFG_PROVIDER="local-openai"
+  SKAFFEN_CFG_LOCAL_BASE_URL="http://127.0.0.1:8421"
+  SKAFFEN_CFG_FRONTIER_PROVIDER="anthropic"
+  SKAFFEN_CFG_TEMPERATURE=""
+  SKAFFEN_CFG_MAX_TURNS=""
+  if [[ -f "$SKAFFEN_CFG_FILE" ]]; then
+    if ! SKAFFEN_CFG_LINES="$(python3 - "$SKAFFEN_CFG_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    sys.stderr.write("invalid JSON\n")
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.stderr.write("config must be a JSON object\n")
+    sys.exit(1)
+ALLOWED_KEYS = {
+    "mode",
+    "note",
+    "provider",
+    "local_base_url",
+    "recommended_local_model",
+    "frontier_provider",
+    "temperature",
+    "max_turns",
+}
+if any(k not in ALLOWED_KEYS for k in data):
+    sys.stderr.write("unsupported config key\n")
+    sys.exit(1)
+def get_str(key, default):
+    if key not in data:
+        return default
+    val = data[key]
+    if not isinstance(val, str) or any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in val):
+        sys.stderr.write(f"{key} must be a control-free string\n")
+        sys.exit(1)
+    return val
+_ = get_str("note", "")
+_ = get_str("recommended_local_model", "")
+mode = get_str("mode", "shadow")
+provider = get_str("provider", "local-openai")
+base_url = get_str("local_base_url", "http://127.0.0.1:8421")
+frontier = get_str("frontier_provider", "anthropic")
+temp = ""
+if "temperature" in data:
+    v = data["temperature"]
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        sys.stderr.write("temperature must be a number\n")
+        sys.exit(1)
+    temp = str(v)
+max_turns = ""
+if "max_turns" in data:
+    v = data["max_turns"]
+    if isinstance(v, bool) or not isinstance(v, int):
+        sys.stderr.write("max_turns must be an integer\n")
+        sys.exit(1)
+    max_turns = str(v)
+for item in (mode, provider, base_url, frontier, temp, max_turns):
+    print(item)
+PY
+    )"; then
+      echo "Error: invalid Skaffen adapter config: $SKAFFEN_CFG_FILE" >&2
+      exit 1
+    fi
+    mapfile -t SKAFFEN_CFG_FIELDS <<< "$SKAFFEN_CFG_LINES"
+    SKAFFEN_CFG_MODE="${SKAFFEN_CFG_FIELDS[0]:-}"
+    SKAFFEN_CFG_PROVIDER="${SKAFFEN_CFG_FIELDS[1]:-}"
+    SKAFFEN_CFG_LOCAL_BASE_URL="${SKAFFEN_CFG_FIELDS[2]:-}"
+    SKAFFEN_CFG_FRONTIER_PROVIDER="${SKAFFEN_CFG_FIELDS[3]:-}"
+    SKAFFEN_CFG_TEMPERATURE="${SKAFFEN_CFG_FIELDS[4]:-}"
+    SKAFFEN_CFG_MAX_TURNS="${SKAFFEN_CFG_FIELDS[5]:-}"
+  elif [[ -n "${CLAVAIN_SKAFFEN_CONFIG:-}" ]]; then
+    echo "Error: CLAVAIN_SKAFFEN_CONFIG not found: $SKAFFEN_CFG_FILE" >&2
+    exit 1
+  fi
+  case "$SKAFFEN_CFG_MODE" in
+    shadow|opt-in) ;;
+    off)
+      echo "Error: Skaffen opt-in adapter is disabled (mode=off in $SKAFFEN_CFG_FILE)" >&2
+      exit 1
+      ;;
+    *)
+      echo "Error: Skaffen adapter mode must be shadow, opt-in, or off (got '$SKAFFEN_CFG_MODE')" >&2
+      exit 1
+      ;;
+  esac
+  SKAFFEN_BIN="${SKAFFEN_BIN:-skaffen}"
+  if [[ "$SKAFFEN_BIN" == */* && "$SKAFFEN_BIN" != /* ]]; then
+    SKAFFEN_BIN="$PWD/$SKAFFEN_BIN"
+  fi
+  if [[ -n "${SKAFFEN_EXPORT_AUTOFA:-}" && "$SKAFFEN_EXPORT_AUTOFA" != /* ]]; then
+    SKAFFEN_EXPORT_AUTOFA="$PWD/$SKAFFEN_EXPORT_AUTOFA"
+  fi
+  if [[ -n "$WORKDIR" && ! -d "$WORKDIR" ]]; then
+    echo "Error: working directory does not exist: $WORKDIR" >&2
+    exit 1
+  fi
+  SKAFFEN_PROVIDER="${SKAFFEN_PROVIDER:-$SKAFFEN_CFG_PROVIDER}"
+  case "$SKAFFEN_PROVIDER" in
+    local-openai|local-cascade) ;;
+    *)
+      echo "Error: SKAFFEN_PROVIDER must be local-openai or local-cascade (got '$SKAFFEN_PROVIDER')" >&2
+      exit 1
+      ;;
+  esac
+  _skaffen_validate_url() {
+    local label="$1" raw="$2"
+    if ! python3 - "$raw" 2>/dev/null <<'PY'
+import sys
+from urllib.parse import urlsplit
+raw = sys.argv[1]
+if not raw:
+    sys.exit(1)
+for ch in raw:
+    code = ord(ch)
+    if code <= 0x20 or 0x7F <= code <= 0x9F or ch.isspace() or ch in ("?", "#", "@"):
+        sys.exit(1)
+try:
+    u = urlsplit(raw)
+    host = u.hostname
+    _ = u.port
+except ValueError:
+    sys.exit(1)
+if u.scheme not in ("http", "https") or not host:
+    sys.exit(1)
+if u.username is not None or u.password is not None or u.query or u.fragment:
+    sys.exit(1)
+netloc = u.netloc
+if netloc.startswith("["):
+    end = netloc.find("]")
+    if end < 0:
+        sys.exit(1)
+    rest = netloc[end + 1:]
+    if rest:
+        if not rest.startswith(":") or len(rest) == 1 or not (rest[1:].isascii() and rest[1:].isdigit()):
+            sys.exit(1)
+elif ":" in netloc:
+    _h, _sep, port_part = netloc.rpartition(":")
+    if not port_part or not (port_part.isascii() and port_part.isdigit()):
+        sys.exit(1)
+PY
+    then
+      echo "Error: $label must be an http(s) URL without userinfo, query, or fragment" >&2
+      exit 1
+    fi
+  }
+  SKAFFEN_LOCAL_BASE_URL="${SKAFFEN_LOCAL_BASE_URL:-$SKAFFEN_CFG_LOCAL_BASE_URL}"
+  _skaffen_validate_url "SKAFFEN_LOCAL_BASE_URL" "$SKAFFEN_LOCAL_BASE_URL"
+  SKAFFEN_LOCAL_MODEL_EFFECTIVE="${MODEL:-${SKAFFEN_LOCAL_MODEL:-}}"
+  if [[ -z "$SKAFFEN_LOCAL_MODEL_EFFECTIVE" ]]; then
+    echo "Error: --to skaffen requires -m/--model or SKAFFEN_LOCAL_MODEL" >&2
+    exit 1
+  fi
+  if [[ -n "${SKAFFEN_FRONTIER_PROVIDER+x}" ]]; then
+    case "$SKAFFEN_FRONTIER_PROVIDER" in
+      anthropic|openai) ;;
+      *)
+        echo "Error: SKAFFEN_FRONTIER_PROVIDER must be anthropic or openai (got '$SKAFFEN_FRONTIER_PROVIDER')" >&2
+        exit 1
+        ;;
+    esac
+  fi
+  if [[ -n "${SKAFFEN_FRONTIER_BASE_URL:-}" ]]; then
+    _skaffen_validate_url "SKAFFEN_FRONTIER_BASE_URL" "$SKAFFEN_FRONTIER_BASE_URL"
+  fi
+  if [[ "$SKAFFEN_PROVIDER" == "local-cascade" ]]; then
+    SKAFFEN_FRONTIER_PROVIDER="${SKAFFEN_FRONTIER_PROVIDER:-$SKAFFEN_CFG_FRONTIER_PROVIDER}"
+    case "$SKAFFEN_FRONTIER_PROVIDER" in
+      anthropic|openai) ;;
+      *)
+        echo "Error: SKAFFEN_FRONTIER_PROVIDER must be anthropic or openai for local-cascade (got '$SKAFFEN_FRONTIER_PROVIDER')" >&2
+        exit 1
+        ;;
+    esac
+    if [[ "$SKAFFEN_FRONTIER_PROVIDER" != "openai" && -n "${SKAFFEN_FRONTIER_BASE_URL:-}" ]]; then
+      echo "Error: SKAFFEN_FRONTIER_BASE_URL requires SKAFFEN_FRONTIER_PROVIDER=openai" >&2
+      exit 1
+    fi
+    if [[ "$SKAFFEN_FRONTIER_PROVIDER" == "openai" && -z "${SKAFFEN_FRONTIER_MODEL:-}" ]]; then
+      echo "Error: SKAFFEN_FRONTIER_PROVIDER=openai requires SKAFFEN_FRONTIER_MODEL" >&2
+      exit 1
+    fi
+  fi
+  SKAFFEN_MAX_TURNS="${SKAFFEN_MAX_TURNS:-$SKAFFEN_CFG_MAX_TURNS}"
+  SKAFFEN_TEMPERATURE="${SKAFFEN_TEMPERATURE:-$SKAFFEN_CFG_TEMPERATURE}"
+  if [[ -n "${SKAFFEN_MAX_TURNS:-}" && ! "$SKAFFEN_MAX_TURNS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: SKAFFEN_MAX_TURNS must be a positive integer (got '$SKAFFEN_MAX_TURNS')" >&2
+    exit 1
+  fi
+  if [[ -n "${SKAFFEN_TEMPERATURE:-}" && ! "$SKAFFEN_TEMPERATURE" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "Error: SKAFFEN_TEMPERATURE must be a non-negative number (got '$SKAFFEN_TEMPERATURE')" >&2
+    exit 1
+  fi
 fi
 
 # claude-code is only a valid engine in zaka mode (it has no one-shot exec form here)
@@ -3835,10 +4066,23 @@ if [[ "$ENGINE" == "auto" ]]; then
   fi
   [[ -z "$would_route" ]] && would_route="codex"
   [[ -z "$order" ]] && order="codex"   # safe default: paid/stronger
+  # Skaffen is strictly opt-in (--to skaffen) and never auto-selected until parity evals clear promotion.
+  filtered_order=()
+  for backend in $order; do
+    if [[ "$backend" == "skaffen" ]]; then
+      echo "dispatch: skipping opt-in backend 'skaffen' during --to auto" >&2
+      continue
+    fi
+    filtered_order+=("$backend")
+  done
+  if (( ${#filtered_order[@]} == 0 )); then
+    echo "Error: --to auto cannot dispatch opt-in backend 'skaffen'; no eligible backend remains" >&2
+    exit 1
+  fi
   rc=1
   chosen=""
-  for backend in $order; do
-    if _run_candidate_with_policy bash "${BASH_SOURCE[0]}" --to "$backend" "${PASSTHROUGH[@]}"; then
+  for backend in "${filtered_order[@]}"; do
+    if CLAVAIN_AUTO_DISPATCH=1 _run_candidate_with_policy bash "${BASH_SOURCE[0]}" --to "$backend" "${PASSTHROUGH[@]}"; then
       rc=0
       chosen="$backend"
       break
@@ -3897,6 +4141,328 @@ if [[ "$ENGINE" == "flere" ]]; then
   FLERE_RC=0
   python3 "${DISPATCH_SCRIPT_DIR}/flere-worker.py" "${FLERE_ARGS[@]}" <<< "$PROMPT" || FLERE_RC=$?
   exit "$FLERE_RC"
+fi
+
+# Opt-in Skaffen local-SLM / 1-strike cascade adapter (shadow/opt-in only; never
+# selected automatically by --to auto or governed roles).
+if [[ "$ENGINE" == "skaffen" ]]; then
+  _token_leak_capture
+  unset ANTHROPIC_AUTH_TOKEN  # mk-ouz83: never pass pooled token to Skaffen
+  _seat_env_collect skaffen
+
+  SKAFFEN_CMD=(
+    "$SKAFFEN_BIN" --mode print
+    --provider "$SKAFFEN_PROVIDER"
+    --local-base-url "$SKAFFEN_LOCAL_BASE_URL"
+    --local-model "$SKAFFEN_LOCAL_MODEL_EFFECTIVE"
+  )
+  if [[ "$SANDBOX" == "read-only" ]]; then
+    SKAFFEN_CMD+=(--plan-mode)
+  fi
+  if [[ "$SKAFFEN_PROVIDER" == "local-cascade" ]]; then
+    SKAFFEN_CMD+=(--frontier-provider "$SKAFFEN_FRONTIER_PROVIDER")
+    [[ -z "${SKAFFEN_FRONTIER_BASE_URL:-}" ]] || SKAFFEN_CMD+=(--frontier-base-url "$SKAFFEN_FRONTIER_BASE_URL")
+    [[ -z "${SKAFFEN_FRONTIER_MODEL:-}" ]] || SKAFFEN_CMD+=(--frontier-model "$SKAFFEN_FRONTIER_MODEL")
+  fi
+  [[ -z "${SKAFFEN_MAX_TURNS:-}" ]] || SKAFFEN_CMD+=(--max-turns "$SKAFFEN_MAX_TURNS")
+  [[ -z "${SKAFFEN_TEMPERATURE:-}" ]] || SKAFFEN_CMD+=(--temperature "$SKAFFEN_TEMPERATURE")
+  [[ -z "${SKAFFEN_EXPORT_AUTOFA:-}" ]] || SKAFFEN_CMD+=(--export-autofa "$SKAFFEN_EXPORT_AUTOFA")
+  [[ -z "${SKAFFEN_SESSION:-}" ]] || SKAFFEN_CMD+=(--session "$SKAFFEN_SESSION")
+
+  if [[ "$DRY_RUN" == true ]]; then
+    printf 'skaffen-adapter dry-run (cwd=%s):' "${WORKDIR:-$PWD}"
+    printf ' %q' "${SKAFFEN_CMD[@]}"
+    printf '\n'
+    exit 0
+  fi
+
+  # Exec a Python supervisor in the SAME PID so SIGINT/SIGTERM handlers install
+  # reliably even when dispatch.sh was launched in the background by a
+  # non-interactive shell (where POSIX Bash cannot untrap inherited SIG_IGN).
+  # The supervisor spawns Skaffen in an isolated session/process group with
+  # default signal dispositions, strips ambient credentials from the child env,
+  # cancels the entire child process group with bounded escalation on signal,
+  # and runs the post-run token-leak scanner after reaping.
+  _skaffen_unset_csv=""
+  for _sk_arg in ${SEAT_ENV_UNSET[@]+"${SEAT_ENV_UNSET[@]}"}; do
+    [[ "$_sk_arg" == "-u" ]] && continue
+    _skaffen_unset_csv="${_skaffen_unset_csv:+${_skaffen_unset_csv},}${_sk_arg}"
+  done
+  _sk_i=0
+  for _sk_val in ${TOKEN_LEAK_TOKENS[@]+"${TOKEN_LEAK_TOKENS[@]}"}; do
+    export "CLAVAIN_LEAK_TOKEN_${_sk_i}=${_sk_val}"
+    _sk_i=$((_sk_i + 1))
+  done
+  _sk_val=""
+  export SKAFFEN_SUP_TOKEN_COUNT="$_sk_i"
+  export SKAFFEN_SUP_UNSET="$_skaffen_unset_csv"
+  export SKAFFEN_SUP_WORKDIR="${WORKDIR:-$PWD}"
+  export SKAFFEN_SUP_OUTPUT="${OUTPUT:-}"
+  export SKAFFEN_SUP_AUTOFA="${SKAFFEN_EXPORT_AUTOFA:-}"
+  export SKAFFEN_SUP_SCANNER="$DISPATCH_SCRIPT_DIR/token-leak-scan.py"
+  export SKAFFEN_SUP_REVIEW_SCRATCH="${REVIEW_SCRATCH_DIR:-}"
+  export SKAFFEN_SUP_RUN_ID="${DISPATCH_ID:-$(_dispatch_audit_id)}"
+  export SKAFFEN_SUP_BEAD="${CLAVAIN_BEAD_ID:-}"
+  export SKAFFEN_SUP_HOOK="${CLAVAIN_TOKEN_LEAK_HOOK:-}"
+  export SKAFFEN_SUP_FAILURE_FILE="${CLAVAIN_DISPATCH_FAILURE_FILE:-}"
+  export SKAFFEN_SUP_RECEIPT_PATH="${REVIEW_RECEIPT_PATH:-}"
+  exec python3 -I - "${SKAFFEN_CMD[@]}" 3<<< "$PROMPT" <<'PY'
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+cmd = sys.argv[1:]
+token_count = int(os.environ.get("SKAFFEN_SUP_TOKEN_COUNT", "0"))
+token_envs = [f"CLAVAIN_LEAK_TOKEN_{i}" for i in range(token_count)]
+token_values = [os.environ.get(name, "") for name in token_envs if os.environ.get(name, "")]
+unset_names = [n for n in os.environ.get("SKAFFEN_SUP_UNSET", "").split(",") if n]
+workdir = os.environ.get("SKAFFEN_SUP_WORKDIR") or os.getcwd()
+output_path = os.environ.get("SKAFFEN_SUP_OUTPUT", "")
+autofa_path = os.environ.get("SKAFFEN_SUP_AUTOFA", "")
+scanner_path = os.environ.get("SKAFFEN_SUP_SCANNER", "")
+scratch_dir = os.environ.get("SKAFFEN_SUP_REVIEW_SCRATCH", "")
+run_id = os.environ.get("SKAFFEN_SUP_RUN_ID", "")
+bead_id = os.environ.get("SKAFFEN_SUP_BEAD", "")
+leak_hook = os.environ.get("SKAFFEN_SUP_HOOK", "")
+failure_file = os.environ.get("SKAFFEN_SUP_FAILURE_FILE", "")
+receipt_path = os.environ.get("SKAFFEN_SUP_RECEIPT_PATH", "")
+
+scan_env = dict(os.environ)
+child_env = dict(os.environ)
+for k in list(child_env.keys()):
+    if k.startswith("SKAFFEN_SUP_") or k.startswith("CLAVAIN_LEAK_TOKEN_"):
+        child_env.pop(k, None)
+for k in unset_names:
+    child_env.pop(k, None)
+for k in ("ANTHROPIC_AUTH_TOKEN", "CODEX_POOL_AUTH_TOKEN", "BB_ACCOUNT_POOL_PARENT_TOKEN", "CLAUDE_CODE_MESSAGING_TOKEN"):
+    child_env.pop(k, None)
+
+received_sig = None
+proc = None
+
+
+def _kill_group(pid, sig):
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _group_alive(p):
+    if p.poll() is None:
+        return True
+    try:
+        os.killpg(p.pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _on_signal(signum, _frame):
+    global received_sig
+    if received_sig is None:
+        received_sig = signum
+    if proc is not None:
+        _kill_group(proc.pid, signum)
+
+
+signal.signal(signal.SIGINT, _on_signal)
+signal.signal(signal.SIGTERM, _on_signal)
+
+
+def _stop_group(p, sig):
+    _kill_group(p.pid, sig)
+    deadline = time.monotonic() + 0.30
+    while _group_alive(p) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if _group_alive(p) and sig != signal.SIGTERM:
+        _kill_group(p.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 0.20
+        while _group_alive(p) and time.monotonic() < deadline:
+            time.sleep(0.02)
+    if _group_alive(p):
+        _kill_group(p.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 0.20
+        while _group_alive(p) and time.monotonic() < deadline:
+            time.sleep(0.02)
+    try:
+        p.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        _kill_group(p.pid, signal.SIGKILL)
+        p.wait()
+
+
+def _child_setup():
+    os.setsid()
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+def _safe_text(text):
+    for v in token_values:
+        text = text.replace(v, "[REDACTED]")
+    return text
+
+
+def _scan_and_conclude(rc):
+    if not token_values or not scanner_path:
+        return rc
+    files = []
+    if output_path:
+        files.extend([
+            output_path,
+            output_path + ".summary",
+            output_path + ".verdict",
+            output_path + ".verdict.pre-error",
+            output_path + ".recheck.md",
+            output_path + ".receipt.json",
+        ])
+    for extra in (autofa_path, failure_file, receipt_path):
+        if extra:
+            files.append(extra)
+    if not files:
+        return rc
+
+    tmp_dir = os.environ.get("TMPDIR") or "/tmp"
+    hits_fd, hits_path = tempfile.mkstemp(prefix="clavain-token-leak-hits.", dir=tmp_dir)
+    os.close(hits_fd)
+    try:
+        scan_cmd = [sys.executable, "-I", scanner_path, "scan", "--hits", hits_path]
+        for name in token_envs:
+            scan_cmd.extend(["--token-env", name])
+        roots = []
+        for p in (output_path, autofa_path, receipt_path):
+            if p:
+                d = os.path.dirname(os.path.abspath(p))
+                if d and d not in roots:
+                    roots.append(d)
+        for r in roots:
+            scan_cmd.extend(["--root", r])
+        scan_cmd.append("--")
+        scan_cmd.extend(files)
+        scan_res = subprocess.run(scan_cmd, env=scan_env, check=False)
+        found = scan_res.returncode in (3, 5)
+        err = scan_res.returncode not in (0, 3)
+        if not found and not err:
+            return rc
+
+        report_path = ""
+        if os.path.exists(hits_path) and os.path.getsize(hits_path) > 0:
+            if output_path:
+                cand = output_path + ".token-leak.json"
+                if _safe_text(cand) != cand:
+                    cand = os.path.join(tmp_dir, f"clavain-token-leak-{os.getpid()}.json")
+            else:
+                cand = os.path.join(tmp_dir, f"clavain-token-leak-{os.getpid()}.json")
+            if _safe_text(cand) != cand:
+                sys.stderr.write("Error: dispatch: no value-free path for the token leak report; report not written\n")
+            else:
+                rep_cmd = [sys.executable, "-I", scanner_path, "report", "--hits", hits_path, "--report", cand, "--bead", bead_id, "--role", "", "--run-id", run_id]
+                for name in token_envs:
+                    rep_cmd.extend(["--token-env", name])
+                rep_res = subprocess.run(rep_cmd, env=scan_env, check=False)
+                if rep_res.returncode == 0:
+                    report_path = cand
+                else:
+                    sys.stderr.write("Error: dispatch: could not write the token leak report\n")
+
+        if output_path:
+            if found:
+                detail = "bearer token found in run artifacts; redacted" + ("; see leak report" if report_path else "")
+            else:
+                detail = "token leak scan could not complete"
+            try:
+                with open(output_path + ".verdict", "w", encoding="utf-8") as vf:
+                    vf.write(f"--- VERDICT ---\nSTATUS: error\nFILES: 0 changed\nFINDINGS: unknown\nSUMMARY: {detail}\n---\n")
+            except OSError:
+                pass
+
+        if found and leak_hook and os.path.isfile(leak_hook) and os.access(leak_hook, os.X_OK) and report_path and os.path.isfile(report_path):
+            hook_env = dict(child_env)
+            hook_res = subprocess.run([leak_hook, report_path], env=hook_env, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, check=False)
+            if hook_res.returncode != 0:
+                sys.stderr.write("Warning: dispatch: CLAVAIN_TOKEN_LEAK_HOOK exited non-zero\n")
+
+        if found:
+            suffix = f"; leak report: {report_path}" if report_path else ""
+            sys.stderr.write(f"Error: dispatch: bearer token found in run artifacts; files redacted in place, run failed{suffix}\n")
+        else:
+            sys.stderr.write("Error: dispatch: token leak scan could not complete; treating the run as failed\n")
+        return 1 if rc == 0 else rc
+    finally:
+        try:
+            os.unlink(hits_path)
+        except OSError:
+            pass
+
+
+rc = 1
+out_fh = None
+try:
+    if received_sig is not None:
+        rc = 128 + received_sig
+    else:
+        if output_path:
+            parent = os.path.dirname(output_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            out_fh = open(output_path, "wb")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=workdir,
+            env=child_env,
+            stdin=3,
+            stdout=out_fh,
+            preexec_fn=_child_setup,
+        )
+        try:
+            os.close(3)
+        except OSError:
+            pass
+        while True:
+            if received_sig is not None:
+                _stop_group(proc, received_sig)
+                rc = 128 + received_sig
+                break
+            try:
+                ret = proc.wait(timeout=0.05)
+                if received_sig is not None:
+                    _stop_group(proc, received_sig)
+                    rc = 128 + received_sig
+                else:
+                    rc = (128 + (-ret)) if ret < 0 else ret
+                break
+            except subprocess.TimeoutExpired:
+                continue
+finally:
+    if out_fh is not None:
+        try:
+            out_fh.close()
+        except OSError:
+            pass
+    try:
+        os.close(3)
+    except OSError:
+        pass
+    if proc is not None and _group_alive(proc):
+        _stop_group(proc, signal.SIGTERM)
+    rc = _scan_and_conclude(rc)
+    if scratch_dir and os.path.isdir(scratch_dir):
+        shutil.rmtree(scratch_dir, ignore_errors=True)
+
+sys.exit(rc)
+PY
 fi
 
 # Build backend command
