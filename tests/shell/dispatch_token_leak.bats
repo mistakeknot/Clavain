@@ -253,6 +253,82 @@ codex_run() { bash "$DISPATCH" --to codex -C "$T/repo" --prompt-file "$T/prompt.
     ! grep -rqF "$DUMMY" "$T" --exclude=env.log --exclude=hook.log --exclude-dir=bin
 }
 
+_install_nongnu_awk_shim() {
+    local real_awk
+    real_awk="$(command -v awk)"
+    cat > "$T/bin/awk" <<SHIM
+#!/usr/bin/env bash
+if [[ "\${1:-}" == --version ]]; then
+  echo "awk version 20200816"
+  exit 0
+fi
+exec "$real_awk" "\$@"
+SHIM
+    chmod +x "$T/bin/awk"
+}
+
+@test "codex (direct, non-GNU awk fallback): a leak in events never reaches stdout and is redacted" {
+    _install_nongnu_awk_shim
+    export LEAKVAL="$DUMMY"
+    LEAK=err,event run codex_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"gawk not found"* ]]
+    [[ "$output" != *"$DUMMY"* ]]
+    [[ "$output" != *'"turn.completed"'* ]]
+    [ -f "$T/out.md.token-leak.json" ]
+    ! grep -rqF "$DUMMY" "$T" --exclude=env.log --exclude=hook.log --exclude-dir=bin
+}
+
+@test "codex (non-GNU awk fallback with review events): preserves usage-0 ledger isolation and usage-1 ledger capture without stdout mirroring" {
+    _install_nongnu_awk_shim
+    # With usage=0, an optional review ledger must not receive unscanned events or leaked tokens.
+    printf '{"existing":1}\n' > "$T/review-events.jsonl"
+    export LEAKVAL="$DUMMY"
+    CLAVAIN_REQUIRE_USAGE=0 CLAVAIN_REVIEW_EVENTS="$T/review-events.jsonl" LEAK=event run codex_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"gawk not found"* ]]
+    [[ "$output" != *"$DUMMY"* ]]
+    [[ "$output" != *'"turn.completed"'* ]]
+    [ "$(cat "$T/review-events.jsonl")" = '{"existing":1}' ]
+    ! grep -qF "$DUMMY" "$T/review-events.jsonl"
+    [ -f "$T/out.md.token-leak.json" ]
+    local ev_count=0
+    for ev in "$T"/out.md.provider-events.*.jsonl; do
+        [ -f "$ev" ]
+        ev_count=$((ev_count + 1))
+        ! grep -qF "$DUMMY" "$ev"
+        grep -qF '[REDACTED:anthropic-token]' "$ev"
+    done
+    [ "$ev_count" -ge 1 ]
+
+    # With usage=1, clean runs still append events to the ledger without printing JSONL to stdout.
+    rm -f "$T/out.md" "$T/out.md.token-leak.json" "$T/review-events.jsonl" "$T"/out.md.provider-events.*.jsonl
+    unset LEAKVAL
+    CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$T/review-events.jsonl" run codex_run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gawk not found"* ]]
+    [[ "$output" != *'"turn.completed"'* ]]
+    grep -qF '"turn.completed"' "$T/review-events.jsonl"
+
+    # With usage=1 and a leaked event, nothing reaches stdout/stderr and the provider sidecar is redacted.
+    rm -f "$T/out.md" "$T/out.md.token-leak.json" "$T/review-events.jsonl" "$T"/out.md.provider-events.*.jsonl
+    export LEAKVAL="$DUMMY"
+    CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$T/review-events.jsonl" LEAK=event run codex_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"gawk not found"* ]]
+    [[ "$output" != *"$DUMMY"* ]]
+    [[ "$output" != *'"turn.completed"'* ]]
+    [ -f "$T/out.md.token-leak.json" ]
+    ev_count=0
+    for ev in "$T"/out.md.provider-events.*.jsonl; do
+        [ -f "$ev" ]
+        ev_count=$((ev_count + 1))
+        ! grep -qF "$DUMMY" "$ev"
+        grep -qF '[REDACTED:anthropic-token]' "$ev"
+    done
+    [ "$ev_count" -ge 1 ]
+}
+
 @test "codex (pooled alias): the pool token value is scanned when only it is set" {
     unset ANTHROPIC_AUTH_TOKEN
     export CODEX_POOL_AUTH_TOKEN="$DUMMY" LEAKVAL="$DUMMY"
