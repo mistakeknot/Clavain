@@ -1,11 +1,12 @@
-schema_version: "1.2"
+schema_version: "1.3"
 status: ratified
-updated_utc: "2026-12-18T04:32:22Z"
-operator_ratification_utc: "2026-12-18T04:32:22Z"
-supersedes: Q15907
+updated_utc: "2026-12-18T05:54:00Z"
+operator_ratification_utc: "2026-12-18T05:54:00Z"
+supersedes: policy-v1.2
 
-# Ratified by mk on 2026-12-18 04:32:22 UTC (Wave A of Vizier/BB-Infra Sunset).
-# Git-versioned policy is now the single standing source of truth; legacy Ruler thread frozen read-only.
+# Ratified by mk on 2026-12-18 UTC (consolidating holds-b7375d9d, no-call-6792, and 05:22Z Ruler dependency removal).
+# Public-hygiene clean: single canonical ratified byte digest shared identically across interop, Clavain, and ops pins.
+# Hard Invariant #7: future changes require independent cross-lab review and mk human merge.
 
 authority_sources:
   gpt63_over_62_everywhere: [Q15460, Q15685, Q15494]
@@ -23,6 +24,10 @@ authority_sources:
   disk_reclaim_hygiene: Q15903
   dual_lab_neon_review: [Q15905, Q15906]
   prior_policy_v1_1_record: Q15907
+  prior_policy_v1_2_ratification: "2026-12-18T04:32:22Z"
+  fleet_hold_management: holds-b7375d9d
+  zero_call_capacity_simplification: no-call-6792
+  ruler_dependency_removal: "mk-1umxi.7.151-wave-a-bridge (2026-12-18T05:22:00Z)"
   t3_standing_grants:
     - native-neon-01
     - neon-fleet-01
@@ -63,17 +68,23 @@ hard_invariants:
   - id: human_owned_enforcers
     rule: Agents cannot edit hard invariants, escalation boundaries, or their mechanical enforcement code; proposed changes require human-merged PRs.
 
-# Governance custody transition (amends Q14825(1) / Q15763 / Q15905 upon mk ratification).
+# Governance custody transition (amends Q14825(1) / Q15763 / Q15896(1a) / Q15905 upon mk ratification).
 governance_custody:
   policy_source_of_truth: git_ratified_fleet_policy_yaml
   ruler_thread_frozen: true
+  ruler_history_count_required: false
+  ruler_unarchive_forbidden: true
+  attempt_history_source: gate_receipts_and_beads
   merge_gate_enforcer: clavain_verify_tier_and_zklw_ci
   review_admission_enforcer: clavain_review_gate_after_wave_c
   legacy_vizier_custody_until_wave_c: true
-  max_proven_no_call_retries: 1
+  prelaunch_no_call_hold_spends_admission: false
+  prelaunch_capacity_hold_spends_admission: false
+  prelaunch_capacity_hold_requires_reprompt: false
   forbid_retry_on:
     - safety_refusal
     - scanner_stop
+    - explicit_guard_denial
     - permission_denial
     - uncertain_start
   review_scratch_isolation: review_md_only_with_snapshot_check
@@ -135,7 +146,7 @@ review_reserves:
         review_allowance_points: 10
       require_scanned_executor_for_private_repos: true
 
-# Standing routing & delegation defaults (consolidates T3 standing approvals).
+# Standing routing, resource isolation & delegation defaults (consolidates T3 standing approvals + no-call-6792).
 execution_routing:
   native_t3_antigravity_neon_default_for_non_sensitive: true
   bb_seat_limits_apply_only_to_bb_jobs: true
@@ -144,10 +155,52 @@ execution_routing:
   delegate_execution_by_default: true
   new_restrictions_require_failure_mode_and_expiry: true
   fyi_delivery_ends_at_inbox_recorded: true
+  local_cpu_protection_scope: local_compute_only
+  local_cpu_pressure_blocks_remote_only_inference: false
+  remote_only_inference_classification: trusted_launcher_no_tool_only
+  preserve_local_cpu_protection_for_unknown_or_mixed: true
   forbidden_models_primary_and_fallback:
     - gpt-6.2-astra
     - gpt-6.2-sol
   forbidden_models_source: [Q15460, Q15685, Q15494]
+
+# Fleet-wide hold management across BB, T3, and Citadel (holds-b7375d9d).
+hold_management:
+  registry_owner: Alephcore
+  task_tracker_owner: Beads
+  hold_wire_schema: alephcore.hold.v1
+  exception_wire_schema: alephcom.hold_exception.v1
+  require_narrow_operation_and_resource_scope: true
+  outside_scope_work_remains_eligible: true
+  age_grants_permission: false
+  temporary_hold_recheck_hours: 4
+  unresolved_blocker_escalation_hours: 24
+  escalate_once_per_revision: true
+  non_auto_clearable_kinds:
+    - security
+    - human_stop
+    - approval_gate
+    - safety_refusal
+  reject_offline_replay_fixtures_in_live_mode: true
+  require_dotfiles_incident_pilot_before_automation: true
+  unknown_operation_fails_closed: true
+  allowed_operations:
+    - install_live
+    - deploy
+    - merge
+    - push
+    - publish
+    - edit_paths
+    - review_admit
+    - all_writes
+    - private_prep
+    - test
+    - research
+  actionable_exception_categories:
+    - RELEASED_HOLD_STILL_BLOCKING
+    - INCOMPLETE_HOLD_RECORD
+    - MISSCOPED_OVERBLOCK
+    - DUPLICATE_PERMISSION_WAIT
 
 # Progress-based continuation & read-only verification.
 review_continuation:
@@ -198,7 +251,7 @@ bb_platform:
     - thread_storage
   broken_optional_plugin_policy: disable_and_archive_state_at_cutover
 
-# Alephverse modular component lifecycle boundary (ratified upon v1.2 merge).
+# Alephverse modular component lifecycle boundary (ratified upon v1.2; extended by holds-b7375d9d).
 alephverse_lifecycle:
   active_graduated_tier: Alephverse
   frozen_legacy_tier: Interverse
@@ -212,8 +265,8 @@ temporary_stopgaps:
     rule: Pair usage evidence when legacy BB native usage truncates.
     expiry_condition: Retire once Stock BB 0.52.0 attribution and clavain_review_gate receipts are live.
   - id: Q15896
-    rule: Temporary review streamlining prior to CLAV-397/mk-j5qbh landing.
-    expiry_condition: Retire immediately upon CLAV-397 (mk-9azi5.4.2) and mk-j5qbh activation.
+    rule: Legacy Q15896(1a) Ruler history-count dependency is retired (attempt history lives in gate receipts and Beads; no Ruler unarchive). Temporary pre-CLAV-397 review streamlining retires immediately upon CLAV-397 (mk-9azi5.4.2) and mk-j5qbh activation.
+    expiry_condition: Retire temporary streamlining immediately upon CLAV-397 (mk-9azi5.4.2) and mk-j5qbh activation.
 
 # Autonomous execution vs. human escalation boundary.
 escalation_boundary:

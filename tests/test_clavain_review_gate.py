@@ -53,7 +53,7 @@ class ReserveTests(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 gate.load_policy(path)
             text = POLICY.read_text()
-            for bad in (text.replace("ratified", "draft"), text.replace('"1.2"', '"1.0"'),
+            for bad in (text.replace("ratified", "draft"), text.replace('"1.3"', '"1.0"'),
                         text + "\nstatus: ratified", text.replace("pool_floor_points: 30", ""),
                         text.replace("extra_credit_counted: false", "extra_credit_counted: true"),
                         "status: ratified\nschema_version: '1.1'", "bad: ["):
@@ -140,7 +140,7 @@ class ReserveTests(unittest.TestCase):
     def test_ascii_version_and_utc(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "policy"
-            path.write_text(POLICY.read_text().replace('"1.2"', '"１.１"'))
+            path.write_text(POLICY.read_text().replace('"1.3"', '"１.１"'))
             with self.assertRaises(ValueError):
                 gate.load_policy(path)
         with self.assertRaises(ValueError):
@@ -173,7 +173,7 @@ class GateTests(unittest.TestCase):
 
     def classify(self, tier="TIER_1", **changes):
         docs = tier == "TIER_2"
-        data = dict(schema_version="1.0", policy_version="1.2", tier=tier,
+        data = dict(schema_version="1.0", policy_version="1.3", tier=tier,
                     policy_sha256=hashlib.sha256(POLICY.read_bytes()).hexdigest(),
                     base_sha=BASE, head_sha=HEAD, human_enforcer_change=False,
                     prod_hashes_unchanged=docs, files_inspected=1, tier_2_eligible_files=int(docs),

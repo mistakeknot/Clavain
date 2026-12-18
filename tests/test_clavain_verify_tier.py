@@ -34,7 +34,7 @@ class PolicyTests(unittest.TestCase):
             path.write_bytes(raw)
             policy, digest = verify.load_ratified_policy(path)
             self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
-            self.assertEqual(policy["schema_version"], "1.2")
+            self.assertEqual(policy["schema_version"], "1.3")
             self.assertEqual(len(policy["hard_invariants"]), 7)
             self.assertEqual(policy["review_reserves"]["providers"]["claude"]["pool_floor_points"], 30)
             self.assertFalse(policy["verification_tiers"]["self_classification_by_author_allowed"])
@@ -42,7 +42,7 @@ class PolicyTests(unittest.TestCase):
     def test_versions_are_numeric_components(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "policy.yaml"
-            path.write_text(POLICY.read_text().replace('"1.2"', '"1.10"'))
+            path.write_text(POLICY.read_text().replace('"1.3"', '"1.10"'))
             self.assertEqual(verify.load_ratified_policy(path)[0]["schema_version"], "1.10")
 
     def test_policy_bounds_and_strict_types(self):
@@ -50,7 +50,7 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "policy.yaml"
             for field, invalid in (
-                ('schema_version: "1.2"', ['"2.0"', '"1.0"']),
+                ('schema_version: "1.3"', ['"2.0"', '"1.0"']),
                 ("governor_max_level: 0", ["-1", "1", "false"]),
                 ("per_inflight_points: 5", ["-1", "true"]),
                 ("commitments_and_lag_points: 10", ["-1", "1.5"]),
@@ -112,8 +112,8 @@ class PolicyTests(unittest.TestCase):
             path = Path(tmp) / "policy.yaml"
             for bad in (
                 None, "", "[]", "status: [", "schema_version: '1.1'\nstatus: ratified",
-                raw.replace('schema_version: "1.2"', ""),
-                raw.replace('"1.2"', '"1.0"'), raw.replace('"1.2"', '"1.2-draft"'),
+                raw.replace('schema_version: "1.3"', ""),
+                raw.replace('"1.3"', '"1.0"'), raw.replace('"1.3"', '"1.3-draft"'),
                 raw.replace("status: ratified", "status: draft"),
                 "status: draft\n" + raw,
                 raw.replace("review_reserves:", "other:"),
@@ -211,7 +211,7 @@ class DiffTests(unittest.TestCase):
         data = self.cli(head)
         self.assertEqual(data, self.classify(head))
         self.assertEqual(data["schema_version"], "1.0")
-        self.assertEqual(data["policy_version"], "1.2")
+        self.assertEqual(data["policy_version"], "1.3")
         self.assertEqual(data["policy_sha256"], hashlib.sha256(POLICY.read_bytes()).hexdigest())
         self.assertEqual((data["base_sha"], data["head_sha"]), (self.base, head))
         self.assert_low(data)
