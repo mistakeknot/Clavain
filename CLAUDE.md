@@ -13,9 +13,9 @@ Autonomous software agency — orchestrates the full development lifecycle from 
 claude --plugin-dir /path/to/Clavain
 
 # Validate structure
-ls skills/*/SKILL.md | wc -l          # Should be 20
-ls agents/{review,workflow}/*.md | wc -l  # Should be 6
-ls commands/*.md | wc -l              # Should be 64 (all 66 registered in plugin.json)
+ls skills/*/SKILL.md | wc -l          # Should be 22
+ls agents/{review,workflow}/*.md | wc -l  # Should be 4
+ls commands/*.md | wc -l              # Should be 64 (all 64 registered in plugin.json)
 for f in hooks/*.sh; do bash -n "$f" && echo "$(basename $f) OK"; done  # Syntax check all hooks
 python3 -c "import json; json.load(open('.claude-plugin/plugin.json'))"  # Manifest check
 python3 -c "import json; json.load(open('hooks/hooks.json'))"           # Hooks JSON check

@@ -19,7 +19,7 @@ DETAIL_PATH: .clavain/verdicts/<agent-name>.md
 
 ## Implementation Schema
 
-Used by workflow agents (codex-delegate, pr-comment-resolver, ui-polish):
+Used by workflow agents (pr-comment-resolver):
 
 ```
 TYPE: implementation

@@ -79,14 +79,14 @@ DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 
 
 ## Model Tiers
 
-`--tier fast|deep` resolves dynamically from `config/routing.yaml` (dispatch section) subject to `config/fleet-policy.yaml` deny-lists (never use forbidden `gpt-6.2-astra` / `gpt-6.2-sol` or legacy `gpt-5.*` seats):
+`--tier fast|deep` reads the `dispatch` section of `config/routing.yaml`. **Important:** `scripts/dispatch.sh` does not yet filter `config/routing.yaml` against `config/fleet-policy.yaml`'s forbidden-model list (`gpt-6.2-astra`, `gpt-6.2-sol`), and `config/routing.yaml` still contains legacy forbidden `gpt-6.2-*` tier entries until routing migration completes. Always verify the resolved model before dispatch (or pass an explicit policy-compliant `-m` model such as `gpt-6.3-astra` or `gpt-6.1-sol`), and refuse any forbidden `gpt-6.2-*` seat:
 
-| Tier | Policy resolution | Use for |
-|------|-------------------|---------|
-| fast | `config/routing.yaml` `fast` tier (e.g., `gpt-6.1-sol` / policy-resolved fast seat) | Read-only exploration, verification, quick reviews |
-| deep | `config/routing.yaml` `deep` tier (e.g., `gpt-6.3-astra` / policy-resolved deep seat) | Implementation, complex reasoning, debates |
+| Tier | Policy-compliant target (verify resolved model) | Use for |
+|------|------------------------------------------------|---------|
+| fast | Policy-compliant fast seat (e.g., `gpt-6.1-sol`; never forbidden `gpt-6.2-*`) | Read-only exploration, verification, quick reviews |
+| deep | Policy-compliant deep seat (e.g., `gpt-6.3-astra`; never forbidden `gpt-6.2-*`) | Implementation, complex reasoning, debates |
 
-For elevated effort: set `CLAVAIN_DISPATCH_PROFILE=interserve` when invoking so `dispatch.sh` resolves the profile's current xhigh tier from `config/routing.yaml`. `--tier` and `-m` are mutually exclusive. Missing `routing.yaml` degrades gracefully.
+For elevated effort: set `CLAVAIN_DISPATCH_PROFILE=interserve` when invoking (and verify the resolved model is policy-compliant). `--tier` and `-m` are mutually exclusive. Missing `routing.yaml` degrades gracefully.
 
 ## Backend Selection (`--to`)
 

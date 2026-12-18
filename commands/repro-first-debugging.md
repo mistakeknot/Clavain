@@ -19,7 +19,7 @@ Every spawn names a model — execution `model: sonnet`, validation `model: opus
 
 Run a focused reproduction pass following `intertest:systematic-debugging` Phase 1 (either in-session or via a scoped `sonnet` subagent):
 ```
-Task(model="sonnet"): "Reproduce this bug using systematic-debugging Phase 1: <bug_description>. Find minimal steps to trigger it reliably."
+Task(subagent_type="general-purpose", model="sonnet"): "Reproduce this bug using systematic-debugging Phase 1: <bug_description>. Find minimal steps to trigger it reliably."
 ```
 
 - **Success**: capture exact steps, proceed to Phase 2

@@ -36,8 +36,8 @@ description: Refactor significant existing code while preserving behavior with c
 - Agents are dispatched via `Task` tool — they run as subagents with their own context
 
 Categories:
-- **review/** — Review specialists (2): plan-reviewer and data-migration-expert. The 7 core fd-* agents live in the **interflux** companion plugin. The agent-native-reviewer lives in **intercraft**.
-- **workflow/** — Process automation (2): PR comments, bug reproduction
+- **review/** — Review specialists (1): data-migration-expert. The 7 core fd-* agents live in the **interflux** companion plugin. The agent-native-reviewer lives in **intercraft**.
+- **workflow/** — Process automation (3): codex-delegate, pr-comment-resolver, ui-polish
 
 ### Renaming/Deleting Agents
 

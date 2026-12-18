@@ -2,7 +2,7 @@
 
 ## What's included
 
-### Skills (28)
+### Skills (22)
 
 Skills are workflow disciplines: they guide **how** you work, not what tools to call. Each one is a markdown playbook that Claude follows step by step.
 
@@ -22,26 +22,24 @@ Skills are workflow disciplines: they guide **how** you work, not what tools to 
 | `interserve` | Codex dispatch: megaprompt, parallel delegation, debate, Oracle escalation |
 | **Knowledge & Docs** | |
 | `engineering-docs` | Capture solved problems as searchable docs |
-| `file-todos` | File-based todo tracking across sessions |
 | **Setup** | |
 | `project-onboard` | One-command project setup: introspect, scaffold, seed content |
 | `remontoire` | Operate the portfolio agency with explicit approval boundaries |
 | **Utilities** | |
 | `using-clavain` | Bootstrap routing: maps tasks to the right component |
 | `using-tmux-for-interactive-commands` | Interactive CLI tools in tmux |
-| `upstream-sync` | Track updates from upstream tool repos |
 
 Skills extracted to companion plugins: **interpeer** (cross-AI review: interpeer, prompterpeer, winterpeer, splinterpeer), **intertest** (quality disciplines: systematic-debugging, test-driven-development, verification-before-completion), **interdev** (meta-tooling: working-with-claude-code, developing-claude-code-plugins, create-agent-skills, writing-skills).
 
-### Agents (6)
+### Agents (4)
 
 Agents are specialized execution units dispatched by skills and commands. They run as subagents with their own context window.
 
-**Review:** specialized reviewers handle planning, migration, and code-quality tasks. Broader review and research swarms live in companion plugins such as **interflux** and **intercraft**.
+**Review:** specialized reviewers handle migration and domain tasks (`data-migration-expert`). Broader review and research swarms live in companion plugins such as **interflux** and **intercraft**.
 
-**Workflow:** PR comment resolution and bug reproduction validation.
+**Workflow:** Codex delegation, PR comment resolution, and targeted UI polish.
 
-### Commands (66)
+### Commands (64)
 
 Slash commands are the user-facing entry points. Most of them load a skill underneath.
 
@@ -83,7 +81,6 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/clodex-toggle` | Toggle Codex-first execution mode |
 | `/model-routing` | Toggle subagent model tier (economy vs quality) |
 | `/codex-bootstrap` | Refresh Codex discovery links and run health checks |
-| `/todos` | Manage file-based todo tracking |
 | `/land` | Run landing checklist for trunk-based handoff |
 | `/triage` | Categorize and prioritize findings |
 | `/resolve` | Resolve findings from any source (auto-detects TODOs, PR comments, or todo files) |
@@ -93,7 +90,6 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/heal-skill` | Fix broken skills |
 | `/pr-triage` | Triage open PR backlog with parallel review agents, or run one follow-up pass on your own PR (`/pr-triage owner/repo#N`) |
 | `/review-doc` | Quick single-pass document refinement (lighter than flux-drive) |
-| `/upstream-sync` | Check upstream repos for updates |
 | `/sprint-status` | Deep scan of sprint workflow state: sessions, pipeline, beads |
 | `/flux-gen` | Generate project-specific review agents from detected domain profiles |
 | `/clavain:clavain-help` | Show Clavain commands organized by daily drivers first |
@@ -196,7 +192,7 @@ Clavain replaces these plugins with its own opinionated equivalents. Keeping bot
 
 Clavain is opinionated but not rigid. A few things worth knowing:
 
-**Reviewers are auto-selected.** `flux-drive` picks from 7 core review agents based on the document profile. Each agent auto-detects language and project conventions. Additional specialists (plan-reviewer, data-migration-expert, and intercraft's agent-native-reviewer) are available for direct use via `/clavain:clavain-review` and `/quality-gates`.
+**Reviewers are auto-selected.** `flux-drive` picks from 7 core review agents based on the document profile. Each agent auto-detects language and project conventions. Additional specialists (`data-migration-expert` and intercraft's `agent-native-reviewer`) are available for direct use via `/clavain:clavain-review` and `/quality-gates`.
 
 **Skills can be overridden.** If you disagree with how `test-driven-development` works, you can create your own skill with the same name in a local plugin that loads after Clavain. Last-loaded wins.
 
@@ -231,27 +227,22 @@ This routes to the right skill, agent, or command for each task. You don't need 
 
 The following tables enumerate the source tree for this revision.
 
-### All skills (28)
+### All skills (22)
 
 | Component | Description |
 |---|---|
-| [bug-reproduction-validator](../skills/bug-reproduction-validator/SKILL.md) | Reproduce and validate a bug report to confirm whether the reported behavior is an actual bug. |
 | [code-review-discipline](../skills/code-review-discipline/SKILL.md) | Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates. |
 | [codex-delegate](../skills/codex-delegate/SKILL.md) | Delegate well-scoped implementation, exploration, search, test-generation, or code-review tasks to Codex CLI. Not for architecture or interactive work. |
 | [data-migration-expert](../skills/data-migration-expert/SKILL.md) | Validate one migration, backfill, ID mapping, column rename, enum conversion, or schema change against production reality, as a single focused reviewer. For a full multi-agent pre-deploy assessment, use /migration-safety. |
 | [dispatching-parallel-agents](../skills/dispatching-parallel-agents/SKILL.md) | Use for 2+ independent tasks with no shared state or sequential dependency. |
 | [engineering-docs](../skills/engineering-docs/SKILL.md) | Document a solved problem as a searchable solution with YAML frontmatter. |
 | [executing-plans](../skills/executing-plans/SKILL.md) | Execute a written implementation plan task by task, continuously, with a final independent review; native mode keeps a progress ledger. This is the execution engine; /execute-plan is the gated entry that wraps it. |
-| [file-todos](../skills/file-todos/SKILL.md) | Manage an existing todos/ file tracker with status, dependencies, and review triage. |
 | [full-stop](../skills/full-stop/SKILL.md) | Use when told "full stop", or when asked to own a change end to end up to a merge-ready pull request. Verify, cross-lab review, open the PR ready, register the watcher, fix CI, escalate, then stop. Never merges. |
 | [galiana](../skills/galiana/SKILL.md) | Inspect engineering discipline metrics, defect escapes, overrides, cost, and agent scorecards. |
 | [gardener](../skills/gardener/SKILL.md) | Use for repository upkeep — turning a recurring bad pattern into a lint rule before cleaning it up, shrink-only baselines, one-dependency-family commits, and a docs-pins check for versions quoted in AGENTS.md and READMEs. |
-| [interop-with-gsd](../skills/interop-with-gsd/SKILL.md) | Recognize /gsd:* requests and map the GSD framework to Clavain. Informational unless gsd-plugin is installed. |
-| [interop-with-superpowers](../skills/interop-with-superpowers/SKILL.md) | Recognize /superpowers:* requests and map the superpowers rig to Clavain. Informational unless installed. |
 | [interserve-engine](../skills/interserve-engine/SKILL.md) | Internal engine for /clavain:interserve: dispatch bounded coding tasks with debate and review gates. |
 | [landing-a-change](../skills/landing-a-change/SKILL.md) | Land verified work on trunk, or finish a feature branch or worktree, after tests and required review; preserve release authority. |
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
-| [plan-reviewer](../skills/plan-reviewer/SKILL.md) | Review a completed project step against its implementation plan and coding standards. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |
 | [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed via interpath. |
 | [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for significant refactoring — duplication detection, characterization tests, staged execution, simplicity review. |
@@ -259,23 +250,20 @@ The following tables enumerate the source tree for this revision.
 | [ship](../skills/ship/SKILL.md) | Use when work is done and you need to commit, push, close beads, and sync in one shot. The quick session-close ceremony. |
 | [subagent-driven-development](../skills/subagent-driven-development/SKILL.md) | Use when executing implementation plans with independent tasks in the current session |
 | [ui-polish](../skills/ui-polish/SKILL.md) | Targeted frontend polish — tooltips, labels, layout, spacing, mobile, chart styling — from a screenshot or URL plus a natural-language instruction. |
-| [upstream-sync-engine](../skills/upstream-sync-engine/SKILL.md) | Internal engine for /clavain:upstream-sync: inspect upstream changes and produce an upgrade checklist. |
 | [using-clavain](../skills/using-clavain/SKILL.md) | Route substantive coding, research, planning, documentation, and review through Sylveste OODARCS. Skip trivial requests. |
 | [using-tmux-for-interactive-commands](../skills/using-tmux-for-interactive-commands/SKILL.md) | Drive interactive CLI tools needing a real terminal (vim, git rebase -i, REPLs) via detached tmux send-keys/capture-pane. |
 | [writing-plans](../skills/writing-plans/SKILL.md) | Plan multi-step implementation from a spec or requirements before editing code. |
 
-### All agents (6)
+### All agents (4)
 
 | Component | Description |
 |---|---|
 | [data-migration-expert](../agents/review/data-migration-expert.md) | Validates data migrations, backfills, and production data transformations against reality. Use when PRs involve ID mappings, column renames, enum conversions, or schema changes. |
-| [plan-reviewer](../agents/review/plan-reviewer.md) | Use this agent when a major project step has been completed and needs to be reviewed against the original plan and coding standards. |
-| [bug-reproduction-validator](../agents/workflow/bug-reproduction-validator.md) | Systematically reproduces and validates bug reports to confirm whether reported behavior is an actual bug. Use when you receive a bug report or issue that needs verification. |
 | [codex-delegate](../agents/workflow/codex-delegate.md) | Delegates well-scoped tasks to Codex CLI for cost-efficient execution. Use proactively for implementation, exploration, search, test generation, and code review when the task has clear scope and success criteria. Keep architecture, brainstorming, and interactive work in Claude. |
 | [pr-comment-resolver](../agents/workflow/pr-comment-resolver.md) | Addresses PR review comments by implementing requested changes and reporting resolutions. Use when code review feedback needs to be resolved with code changes. |
 | [ui-polish](../agents/workflow/ui-polish.md) | Iterates on UI refinements — tooltips, labels, layouts, mobile fixes, spacing, chart styling. Takes a screenshot or URL + natural language instruction and makes targeted frontend edits. Use when the user provides visual feedback about a web or TUI interface. |
 
-### All commands (66)
+### All commands (64)
 
 | Component | Description |
 |---|---|
@@ -335,11 +323,9 @@ The following tables enumerate the source tree for this revision.
 | [sprint](../commands/sprint.md) | Phase sequencer — brainstorm, strategize, plan, execute, review, ship. Use /route for smart dispatch. |
 | [strategy](../commands/strategy.md) | Structure brainstorm output into a PRD with features, create beads for tracking, and validate before detailed planning |
 | [tdd](../commands/tdd.md) | Run disciplined test-driven development (RED-GREEN-REFACTOR) for a task |
-| [todos](../commands/todos.md) | Create and maintain file-based todo tracking |
 | [triage](../commands/triage.md) | Triage and categorize findings for the CLI todo system |
 | [unfreeze](../commands/unfreeze.md) | Lift the /freeze scope lock — restore full edit permissions |
 | [update-check](../commands/update-check.md) | Conservative update check — reports available Sylveste/Clavain/Codex updates without changing anything |
-| [upstream-sync](../commands/upstream-sync.md) | Check upstream repos (beads, oracle, superpowers, compound-engineering) for updates and generate upgrade checklist |
 | [verify](../commands/verify.md) | Run completion verification before claiming work is done |
 | [wayfind](../commands/wayfind.md) | Chart or work a decision map in beads for an effort whose destination is known but whose route spans many sessions |
 | [waymap](../commands/waymap.md) | Chart or work a project's Now / Next / Later roadmap in beads, as bets the coordinator commits, defers or drops |

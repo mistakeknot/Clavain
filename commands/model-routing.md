@@ -14,7 +14,7 @@ Single source of truth: `config/routing.yaml` (role/seat chains) and `config/fle
 ## Fleet Governance & Mechanical Policy Enforcers
 
 - **Policy source:** `config/fleet-policy.yaml` (keeps the immutable `policy-v1.3` Wave B enforcer pin intact for `clavain_verify_tier` / `clavain_review_gate` consumers; ratified `policy-v1.4` extends governance with native T3 independent cross-lab review via `delegate_task` for T3-owned work without BB Vizier round-trips).
-- **Forbidden models (primary and fallback):** Never use `gpt-6.2-astra` or `gpt-6.2-sol` (or legacy `gpt-5.*` seats) as primary or fallback models; use `gpt-6.3-astra`, `gpt-6.1-sol`, `claude-opus-5-5`, `claude-sonnet-5-5`, or `gemini-4-neon` per `config/fleet-policy.yaml`.
+- **Forbidden models (primary and fallback):** `config/fleet-policy.yaml` forbids `gpt-6.2-astra` and `gpt-6.2-sol` as primary or fallback models; legacy `gpt-5.*` seats are also retired by routing policy. Use current policy-eligible seats (such as `gpt-6.3-astra`, `gpt-6.1-sol`, `claude-opus-5-5`, `claude-sonnet-5-5`, or `gemini-4-neon`).
 - **Mechanical Option C verification tiers:** Run `scripts/clavain_verify_tier.py` to classify git diffs into Tier 1 (mandatory independent cross-lab review + single-use admission) vs. Tier 2 (automated isolated verification only). Authors never self-classify.
 - **Single-use review admission & receipts:** Run `scripts/clavain_review_gate.py` (`admit` / `consume` / `record-receipt` / `check-merge`) for Wave C gate custody; T3-owned work executes native T3 cross-lab `delegate_task` reviews directly under ratified `policy-v1.4`.
 
