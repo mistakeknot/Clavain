@@ -273,15 +273,27 @@ assert len(matches) == 1, f"expected 1 plan-conformance block, found {len(matche
 open(sys.argv[2], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + matches[0])
 PY
 
-  # Extract the actual Phase 3a0 grounding + finalization block from commands/quality-gates.md
+  # Extract the actual Phase 3a0 grounding block and Phase 3a0b finalization block
+  # from commands/quality-gates.md and assert exact document order: 3a0 < 3a0b < 3a < 3b.
   phase3a0_snippet="$T/phase3a0.sh"
-  python3 - "$ROOT/commands/quality-gates.md" "$phase3a0_snippet" <<'PY'
+  phase3a0b_snippet="$T/phase3a0b.sh"
+  python3 - "$ROOT/commands/quality-gates.md" "$phase3a0_snippet" "$phase3a0b_snippet" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
-blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
-matches = [b for b in blocks if "verdict_finalize_invocation" in b and "grounding.json" in b]
-assert len(matches) == 1, f"expected 1 Phase 3a0 block, found {len(matches)}"
-open(sys.argv[2], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + matches[0])
+matches = list(re.finditer(r"```bash\n(.*?)```", text, re.S))
+g_matches = [m for m in matches if "grounding.json" in m.group(1) and "NEEDS_VERIFICATION" in m.group(1)]
+f_matches = [m for m in matches if "verdict_finalize_invocation" in m.group(1)]
+assert len(g_matches) == 1, f"expected 1 Phase 3a0 grounding block, found {len(g_matches)}"
+assert len(f_matches) == 1, f"expected 1 Phase 3a0b finalize block, found {len(f_matches)}"
+h_3a0 = text.index("### 3a0:")
+h_3a0b = text.index("### 3a0b:")
+h_3a = text.index("### 3a:")
+h_3b = text.index("### 3b:")
+assert h_3a0 < g_matches[0].start() < h_3a0b < f_matches[0].start() < h_3a < h_3b, (
+    f"unexpected section order: 3a0={h_3a0} g={g_matches[0].start()} 3a0b={h_3a0b} f={f_matches[0].start()} 3a={h_3a} 3b={h_3b}"
+)
+open(sys.argv[2], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + g_matches[0].group(1))
+open(sys.argv[3], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + f_matches[0].group(1))
 PY
 
   # Set up a real disposable git repo + stateful fake bd and clavain-cli
@@ -352,9 +364,10 @@ JSON
       criteria_path="$2/test.criteria.md" \
         VALIDATOR_MODEL="opus-5.5" VALIDATOR_POLICY_HASH="deadbeef" CLAVAIN_BEAD_ID="bead-step7" \
         bash "$4"
-      # 3. Real Phase 3a0 grounding + finalizer extracted from commands/quality-gates.md
+      # 3. Real Phase 3a0 grounding + Phase 3a0b finalizer extracted from commands/quality-gates.md
       DIFF_PATH="$2/a.txt" results_path="$2/test.criteria-results.md" bash "$5"
-    ' _ "$ROOT" "$repo_dir" "$cur_sha" "$plan_conf_snippet" "$phase3a0_snippet"
+      bash "$6"
+    ' _ "$ROOT" "$repo_dir" "$cur_sha" "$plan_conf_snippet" "$phase3a0_snippet" "$phase3a0b_snippet"
   }
 
   # Case A: gate blocked -> MUST NOT advance, MUST clear Step-6 stamp, MUST exit 1
@@ -427,13 +440,19 @@ JSON
   run grep -q "sprint-advance" "$T/logE"
   [ "$status" -eq 1 ]
 
-  # Case E2 (C3a): Re-running standalone Phase 3a0 after a consumed invocation
-  # MUST fail closed without reissuing consumed evidence, and Step 7 still rejects!
+  # Case E2 (C3a): Re-running standalone Phase 3a0 + 3a0b after a consumed invocation
+  # MUST succeed at 3a0 grounding and fail closed specifically at 3a0b without reissuing
+  # consumed evidence, and Step 7 still rejects!
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" FAKE_LOG="$T/logE2" \
     FAKE_TEST_PASS_SHA="$sha" DIFF_PATH="$T/repo/a.txt" results_path="$T/repo/test.criteria-results.md" \
     bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$phase3a0_snippet"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
+  run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
+    CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" FAKE_LOG="$T/logE2" \
+    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$phase3a0b_snippet"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Gate FAILS CLOSED"* ]]
   mkdir -p "$T/stateE2"
   : > "$T/logE2s7"
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
@@ -520,6 +539,17 @@ JSON
   git -C "$T/repo" add a.txt
   git -C "$T/repo" commit -q -m "mid-review drift"
   sha_after="$(git -C "$T/repo" rev-parse HEAD)"
+  # Separate-shell Phase 3a0b with a stale inherited HEAD_SHA=$sha_before MUST ignore
+  # the inherited env var, resolve live HEAD ($sha_after), fail closed (exit 1), and
+  # leave .invocation unfinalized and fd-safety.json unbound.
+  run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" \
+    CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" HEAD_SHA="$sha_before" \
+    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$phase3a0b_snippet"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Gate FAILS CLOSED"* ]]
+  [ "$(jq -r '.finalized' "$T/repo/.clavain/verdicts/.invocation")" = "false" ]
+  [ "$(jq -r '.git_sha // ""' "$T/repo/.clavain/verdicts/fd-safety.json")" = "" ]
+  [ "$(jq -r '.invocation_id // ""' "$T/repo/.clavain/verdicts/fd-safety.json")" = "" ]
   run env CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     bash -c 'cd "$1" && source "$2/hooks/lib-verdict.sh" && verdict_finalize_invocation "$3"' _ "$T/repo" "$ROOT" "$sha_after"
   [ "$status" -eq 1 ]

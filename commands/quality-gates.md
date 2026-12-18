@@ -326,10 +326,19 @@ if [[ -z "$GROUNDED" ]]; then
 else
     rm -f .clavain/verdicts/grounding.json
 fi
+```
+
+### 3a0b: Finalize & Bind Verdicts (fail-closed, before recording)
+
+```bash
 # Bind all verdicts produced by this quality-gates invocation (including verdicts
-# emitted by external plugins such as intersynth) to HEAD_SHA and the active
-# single-use invocation ID so Step 7 can verify commit, invocation, and exact
-# verdict-set completeness fail-closed.
+# emitted by external plugins such as intersynth and grounding.json from 3a0) to
+# live HEAD and the active single-use invocation ID so Step 7 can verify commit,
+# invocation, and exact verdict-set completeness fail-closed.
+HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || {
+    echo "quality-gates: unable to resolve git HEAD for verdict finalization. Gate FAILS CLOSED." >&2
+    exit 1
+}
 source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh"
 if ! verdict_finalize_invocation "$HEAD_SHA" >/dev/null; then
     echo "quality-gates: failed to finalize review verdicts (active unconsumed invocation from verdict_begin_invocation required). Gate FAILS CLOSED." >&2
