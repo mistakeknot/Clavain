@@ -268,5 +268,15 @@
     "prompt": "Summarize this log file",
     "expected": "none",
     "why": "plain summarization"
+  },
+  {
+    "prompt": "Run comms-polish on this external client pricing negotiation email before I send it",
+    "expected": "comms-polish",
+    "why": "explicit opt-in high-stakes external communication polish"
+  },
+  {
+    "prompt": "Write an internal fleet handoff with active holds, blockers, and open unknowns for the coordinator",
+    "expected": "none",
+    "why": "internal fleet handoff must never route to comms-polish"
   }
 ]
