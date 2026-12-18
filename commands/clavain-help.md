@@ -61,7 +61,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:changelog` | Changelog from recent commits |
 |---|---|
 | `/clavain:verify` | Verification checks before done |
-| `/clavain:todos` | File-based follow-up tracking |
 | `/clavain:triage` | Prioritize open issues |
 | `/clavain:land` | Landing checklist |
 | `/clavain:compound` | Document solved problems |
@@ -87,7 +86,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:create-agent-skill` | Create agent skills |
 | `/clavain:generate-command` | Scaffold a new command |
 | `/clavain:heal-skill` | Fix broken skills |
-| `/clavain:upstream-sync` | Check upstream for updates |
 | `/clavain:clodex-toggle` | Toggle Codex delegation mode |
 | `/clavain:sprint-status` | Sprint workflow state + recommendations |
 | `/clavain:model-routing` | Configure model routing |

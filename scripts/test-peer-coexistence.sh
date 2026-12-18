@@ -20,8 +20,8 @@ pass "F1.3 legacy conflicts removed"
 jq -e '.plugins.peers[]? | select(.source == "superpowers@superpowers-marketplace")' "$RIG" >/dev/null || fail "F1.4 superpowers should be in peers"
 pass "F1.4 superpowers in peers"
 
-jq -e '.plugins.peers | all(.bridge_skill != null)' "$RIG" >/dev/null || fail "F1.5 peer missing bridge_skill"
-pass "F1.5 each peer has bridge_skill"
+jq -e '.plugins.peers | all(.reason != null)' "$RIG" >/dev/null || fail "F1.5 peer missing reason"
+pass "F1.5 each peer has coexistence reason"
 
 # F1.6: verify-config.sh updated to read new arrays (no false PASS via empty conflicts)
 grep -q "hard_conflicts" "$SCRIPT_DIR/verify-config.sh" || fail "F1.6 verify-config.sh still references legacy conflicts only"
@@ -50,12 +50,12 @@ if bash "$SCRIPT_DIR/modpack-install.sh" --dry-run --quiet --category=conflicts 
 fi
 pass "F2.6 legacy conflicts category rejected"
 
-# ---- F3: bridge skills exist ----
-[[ -f "$SCRIPT_DIR/../skills/interop-with-superpowers/SKILL.md" ]] || fail "F3.1 interop-with-superpowers/SKILL.md missing"
-pass "F3.1 interop-with-superpowers exists"
+# ---- F3: legacy interop bridge skills retired in Wave 1 (mk-imlrq) ----
+[[ ! -e "$SCRIPT_DIR/../skills/interop-with-superpowers" ]] || fail "F3.1 retired interop-with-superpowers still present"
+pass "F3.1 interop-with-superpowers retired"
 
-[[ -f "$SCRIPT_DIR/../skills/interop-with-gsd/SKILL.md" ]] || fail "F3.2 interop-with-gsd/SKILL.md missing"
-pass "F3.2 interop-with-gsd exists"
+[[ ! -e "$SCRIPT_DIR/../skills/interop-with-gsd" ]] || fail "F3.2 retired interop-with-gsd still present"
+pass "F3.2 interop-with-gsd retired"
 
 # ---- F4: /clavain:peers viewer ----
 [[ -f "$SCRIPT_DIR/../commands/peers.md" ]] || fail "F4.1 peers.md missing"

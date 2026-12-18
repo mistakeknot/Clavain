@@ -14,7 +14,9 @@ Two sides: requesting reviews and receiving feedback.
 
 ## Requesting Review
 
-Dispatch `clavain:plan-reviewer` subagent to catch issues before they cascade. Give it precisely crafted context, never your session history.
+Dispatch an independent reviewer (`interflux` review agents, or a cross-lab review seat resolved via `config/fleet-policy.yaml` + `scripts/clavain_review_gate.py`) to catch issues before they cascade. Give it precisely crafted context, never your session history.
+
+**Governance & mechanical tiering:** Check diff tier via `scripts/clavain_verify_tier.py` against `config/fleet-policy.yaml` (`policy-v1.3` Wave B enforcer pin preserved; ratified `policy-v1.4` authorizes native T3 `delegate_task` cross-lab review for T3-owned work without BB Vizier round-trips). Tier 1 changes require single-use independent cross-lab admission (`scripts/clavain_review_gate.py`) and never allow forbidden `gpt-6.2-*` models.
 
 **When mandatory:** After major feature; before merge to main. (Subagent-driven development runs its own per-task review loop; see Integration.)
 **When optional:** When stuck; before refactoring; after fixing complex bug.
@@ -27,7 +29,7 @@ BASE_SHA=$(git merge-base origin/main HEAD)  # or the commit before the work sta
 HEAD_SHA=$(git rev-parse HEAD)
 ```
 
-Use Task tool with `clavain:plan-reviewer` type. Fill template at `code-review-discipline/code-reviewer.md` with: `{WHAT_WAS_IMPLEMENTED}`, `{PLAN_OR_REQUIREMENTS}`, `{BASE_SHA}`, `{HEAD_SHA}`, `{DESCRIPTION}`.
+Dispatch an independent cross-lab reviewer (via native T3 `delegate_task` under ratified `policy-v1.4` for T3-owned work, `scripts/clavain_review_gate.py` + `dispatch.sh --role cross-lab-review`, or `interflux` review agents). Fill template at `code-review-discipline/code-reviewer.md` with: `{WHAT_WAS_IMPLEMENTED}`, `{PLAN_OR_REQUIREMENTS}`, `{BASE_SHA}`, `{HEAD_SHA}`, `{DESCRIPTION}`.
 
 **Act on feedback:** Fix Critical immediately; fix Important before proceeding; note Minor for later; push back with reasoning if reviewer is wrong.
 

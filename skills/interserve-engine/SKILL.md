@@ -79,14 +79,14 @@ DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 
 
 ## Model Tiers
 
-`--tier fast|deep` resolves from `config/routing.yaml` (dispatch section):
+`--tier fast|deep` resolves dynamically from `config/routing.yaml` (dispatch section) subject to `config/fleet-policy.yaml` deny-lists (never use forbidden `gpt-6.2-astra` / `gpt-6.2-sol` or legacy `gpt-5.*` seats):
 
-| Tier | Model | Use for |
-|------|-------|---------|
-| fast | `gpt-5.3-codex-spark` | Read-only exploration, verification, quick reviews |
-| deep | `gpt-5.3-codex` | Implementation, complex reasoning, debates |
+| Tier | Policy resolution | Use for |
+|------|-------------------|---------|
+| fast | `config/routing.yaml` `fast` tier (e.g., `gpt-6.1-sol` / policy-resolved fast seat) | Read-only exploration, verification, quick reviews |
+| deep | `config/routing.yaml` `deep` tier (e.g., `gpt-6.3-astra` / policy-resolved deep seat) | Implementation, complex reasoning, debates |
 
-For x-high: set `CLAVAIN_DISPATCH_PROFILE=interserve` when invoking — then fast→`gpt-5.3-codex-spark-xhigh`, deep→`gpt-5.3-codex-xhigh`. `--tier` and `-m` are mutually exclusive. Missing `routing.yaml` degrades gracefully.
+For elevated effort: set `CLAVAIN_DISPATCH_PROFILE=interserve` when invoking so `dispatch.sh` resolves the profile's current xhigh tier from `config/routing.yaml`. `--tier` and `-m` are mutually exclusive. Missing `routing.yaml` degrades gracefully.
 
 ## Backend Selection (`--to`)
 

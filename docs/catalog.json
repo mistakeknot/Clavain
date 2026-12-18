@@ -1,19 +1,15 @@
 {
-  "generated": "2026-11-12T08:08:58Z",
+  "generated": "2026-12-18T08:45:42Z",
   "counts": {
-    "skills": 28,
-    "agents": 6,
-    "commands": 66,
+    "skills": 22,
+    "agents": 4,
+    "commands": 64,
     "hooks": 22,
     "mcp_servers": 0,
-    "review": 2,
-    "workflow": 4
+    "review": 1,
+    "workflow": 3
   },
   "skills": [
-    {
-      "name": "bug-reproduction-validator",
-      "description": "Reproduce and validate a bug report to confirm whether the reported behavior is an actual bug."
-    },
     {
       "name": "code-review-discipline",
       "description": "Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates."
@@ -39,10 +35,6 @@
       "description": "Execute a written implementation plan task by task, continuously, with a final independent review; native mode keeps a progress ledger. This is the execution engine; /execute-plan is the gated entry that wraps it."
     },
     {
-      "name": "file-todos",
-      "description": "Manage an existing todos/ file tracker with status, dependencies, and review triage."
-    },
-    {
       "name": "full-stop",
       "description": "Use when told \"full stop\", or when asked to own a change end to end up to a merge-ready pull request. Verify, cross-lab review, open the PR ready, register the watcher, fix CI, escalate, then stop. Never merges."
     },
@@ -55,14 +47,6 @@
       "description": "Use for repository upkeep \u2014 turning a recurring bad pattern into a lint rule before cleaning it up, shrink-only baselines, one-dependency-family commits, and a docs-pins check for versions quoted in AGENTS.md and READMEs."
     },
     {
-      "name": "interop-with-gsd",
-      "description": "Recognize /gsd:* requests and map the GSD framework to Clavain. Informational unless gsd-plugin is installed."
-    },
-    {
-      "name": "interop-with-superpowers",
-      "description": "Recognize /superpowers:* requests and map the superpowers rig to Clavain. Informational unless installed."
-    },
-    {
       "name": "interserve-engine",
       "description": "Internal engine for /clavain:interserve: dispatch bounded coding tasks with debate and review gates."
     },
@@ -73,10 +57,6 @@
     {
       "name": "lane",
       "description": "Manage thematic Beads work lanes, tags, velocity, and starvation."
-    },
-    {
-      "name": "plan-reviewer",
-      "description": "Review a completed project step against its implementation plan and coding standards."
     },
     {
       "name": "pr-comment-resolver",
@@ -107,10 +87,6 @@
       "description": "Targeted frontend polish \u2014 tooltips, labels, layout, spacing, mobile, chart styling \u2014 from a screenshot or URL plus a natural-language instruction."
     },
     {
-      "name": "upstream-sync-engine",
-      "description": "Internal engine for /clavain:upstream-sync: inspect upstream changes and produce an upgrade checklist."
-    },
-    {
       "name": "using-clavain",
       "description": "Route substantive coding, research, planning, documentation, and review through Sylveste OODARCS. Skip trivial requests."
     },
@@ -128,16 +104,6 @@
       "name": "data-migration-expert",
       "description": "Validates data migrations, backfills, and production data transformations against reality. Use when PRs involve ID mappings, column renames, enum conversions, or schema changes.",
       "category": "review"
-    },
-    {
-      "name": "plan-reviewer",
-      "description": "Use this agent when a major project step has been completed and needs to be reviewed against the original plan and coding standards.",
-      "category": "review"
-    },
-    {
-      "name": "bug-reproduction-validator",
-      "description": "Systematically reproduces and validates bug reports to confirm whether reported behavior is an actual bug. Use when you receive a bug report or issue that needs verification.",
-      "category": "workflow"
     },
     {
       "name": "codex-delegate",
@@ -290,7 +256,7 @@
     },
     {
       "name": "peers",
-      "description": "Read-only viewer for detected peer agent rigs (superpowers, GSD, compound-engineering). Lists detection state and recommended bridge skills. Never makes changes."
+      "description": "Read-only viewer for detected peer agent rigs (superpowers, GSD, compound-engineering). Lists detection state and coexistence notes. Never makes changes."
     },
     {
       "name": "plan-review",
@@ -381,10 +347,6 @@
       "description": "Run disciplined test-driven development (RED-GREEN-REFACTOR) for a task"
     },
     {
-      "name": "todos",
-      "description": "Create and maintain file-based todo tracking"
-    },
-    {
       "name": "triage",
       "description": "Triage and categorize findings for the CLI todo system"
     },
@@ -395,10 +357,6 @@
     {
       "name": "update-check",
       "description": "Conservative update check \u2014 reports available Sylveste/Clavain/Codex updates without changing anything"
-    },
-    {
-      "name": "upstream-sync",
-      "description": "Check upstream repos (beads, oracle, superpowers, compound-engineering) for updates and generate upgrade checklist"
     },
     {
       "name": "verify",

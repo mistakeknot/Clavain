@@ -4,7 +4,7 @@ Every Clavain agent must include an Output Contract section in its .md file. The
 
 ## Verdict Schema
 
-Used by review agents (plan-reviewer, data-migration-expert, fd-* agents):
+Used by review agents (data-migration-expert, fd-* agents):
 
 ```
 TYPE: verdict
@@ -19,7 +19,7 @@ DETAIL_PATH: .clavain/verdicts/<agent-name>.md
 
 ## Implementation Schema
 
-Used by workflow agents (bug-reproduction-validator, pr-comment-resolver):
+Used by workflow agents (codex-delegate, pr-comment-resolver, ui-polish):
 
 ```
 TYPE: implementation

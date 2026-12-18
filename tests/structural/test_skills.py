@@ -445,11 +445,25 @@ def test_duplication_cap_rejects_copied_engine_text():
     assert _shared_shingles(delegate + "\n" + engine, engine) > _MAX_SHARED_SHINGLES
 
 
-def test_interop_with_gsd_uses_current_repo_names():
-    """GSD moved to open-gsd/gsd-core; the plugin repo is buildomator/buildomator.
-    The old locations may be named only as former names, never linked."""
-    text = (REPO_ROOT / "skills" / "interop-with-gsd" / "SKILL.md").read_text(encoding="utf-8")
-    assert "](https://github.com/gsd-build/get-shit-done" not in text
-    assert "](https://github.com/jnuyens/gsd-plugin" not in text
-    assert "https://github.com/open-gsd/gsd-core" in text
-    assert "https://github.com/buildomator/buildomator" in text
+def test_no_forbidden_gpt62_recommendations_in_skills_and_commands():
+    """Ratified fleet-policy.yaml forbids gpt-6.2 as primary or fallback model.
+
+    Skills and commands may name gpt-6.2 only inside an explicit prohibition
+    ('forbidden', 'never', 'do not use', 'refuse', 'ban'), never as a
+    recommended or fallback seat.
+    """
+    prohibition = re.compile(
+        r"\b(forbid|forbidden|never|do not|don't|refuse|ban|banned|deny|prohibit)\b",
+        re.IGNORECASE,
+    )
+    offenders = []
+    for subdir in ("skills", "commands"):
+        for path in sorted((REPO_ROOT / subdir).rglob("*.md")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if re.search(r"gpt-6\.2", line, re.IGNORECASE) and not prohibition.search(line):
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Forbidden gpt-6.2 recommendation found in skills/ or commands/:\n"
+        + "\n".join(offenders)
+    )

@@ -205,5 +205,5 @@ Next steps:
 - Try `/clavain:brainstorm improve error handling in this project` for a quick demo
 - Or run `/clavain:route [task]` for the adaptive workflow entry point
 - Run `/tool-time:tool-time` to see tool usage analytics
-- Run `/clavain:upstream-sync` to check for updates
+- Check `upstreams.json` for manual upstream cherry-picks when needed
 ```

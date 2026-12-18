@@ -84,7 +84,7 @@ fall back below the required frontier tier. The selected interflux review and
 gauge gates still apply. The routine trio supplies lens findings; it does not
 replace the required independent verdict:
 
-1. **plan-reviewer** — review implementation standards and completeness.
+1. **fd-correctness** (or `code-review-discipline` reviewer) — review implementation standards, edge cases, and completeness.
 2. **fd-architecture** — evaluate boundaries and design decisions.
 3. **fd-quality** — check unnecessary complexity and over-engineering.
 

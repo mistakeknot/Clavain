@@ -1,6 +1,6 @@
 ---
 name: peers
-description: Read-only viewer for detected peer agent rigs (superpowers, GSD, compound-engineering). Lists detection state and recommended bridge skills. Never makes changes.
+description: Read-only viewer for detected peer agent rigs (superpowers, GSD, compound-engineering). Lists detection state and coexistence notes. Never makes changes.
 argument-hint: "[no arguments]"
 disable-model-invocation: true
 ---
@@ -11,7 +11,7 @@ Read-only diagnostic. Never makes changes — does not modify `~/.claude/setting
 
 ## What This Does
 
-Reports which peer agent rigs (alternative Claude Code rigs that share vocabulary with Clavain) are present on this system, whether they are active, and which bridge skill documents the methodology mapping. Mirrors the inspection pattern of `/clavain:clavain-doctor`.
+Reports which peer agent rigs (alternative Claude Code rigs that share vocabulary with Clavain) are present on this system and whether they are active. Mirrors the inspection pattern of `/clavain:clavain-doctor`.
 
 Peer rigs are never auto-disabled by `/clavain:setup`. Users opt into Clavain alongside their existing rig; both coexist.
 
@@ -23,17 +23,15 @@ RESULT=$(bash "$CLAVAIN_DIR/scripts/modpack-install.sh" --dry-run --quiet --cate
 echo "$RESULT" | jq
 ```
 
-Parse the JSON output (`peers_detected`, `peers_active`) and present a row per peer declared in `agent-rig.json`. Cross-reference each peer source against `peers_detected` (installed?) and `peers_active` (enabled?), and surface the matching `bridge_skill`:
+Parse the JSON output (`peers_detected`, `peers_active`) and present a row per peer declared in `agent-rig.json`. Cross-reference each peer source against `peers_detected` (installed?) and `peers_active` (enabled?):
 
 ```
 Detected peer rigs:
-  - superpowers@superpowers-marketplace          [installed, active]      bridge: skills/interop-with-superpowers
-  - compound-engineering@every-marketplace       [installed, disabled]    bridge: skills/interop-with-superpowers
-  - gsd-plugin@jnuyens                           [not installed]          bridge: skills/interop-with-gsd
+  - superpowers@superpowers-marketplace          [installed, active]      coexistence supported
+  - compound-engineering@every-marketplace       [installed, disabled]    coexistence supported
+  - gsd-plugin@jnuyens                           [not installed]          coexistence supported
 
-No peer rigs are auto-disabled by /clavain:setup. To inspect interop guidance for a detected peer:
-  /clavain:clavain-help interop-with-superpowers
-  /clavain:clavain-help interop-with-gsd
+No peer rigs are auto-disabled by /clavain:setup.
 ```
 
 ## Codex CLI

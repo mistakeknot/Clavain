@@ -8,6 +8,12 @@ argument-hint: "[optional: specific files or 'all' for full diff]"
 
 Gate orchestrator that composes flux-drive for agent selection/dispatch and owns the pass/fail gate decision. Does NOT select or dispatch agents itself — flux-drive is the single owner of agent triage.
 
+## Fleet Policy & Mechanical Tier Enforcement
+
+- **Policy source:** `config/fleet-policy.yaml` (preserves the immutable `policy-v1.3` Wave B enforcer pin; ratified `policy-v1.4` governs native T3 cross-lab review via `delegate_task` for T3-owned work without BB Vizier round-trips).
+- **Mechanical Option C tiering:** Classify the diff via `python3 "${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-.}}}/scripts/clavain_verify_tier.py"` — never self-classify. Tier 1 (code, CI/deploy, auth/security, schemas, `AGENTS.md`/policy/skills/commands/prompts, live changes) requires mandatory independent cross-lab review + single-use admission; Tier 2 applies strictly to mechanically verified allowlisted pure docs/fixtures with unchanged production hashes.
+- **Review admission & merge gate:** Wire single-use cross-lab review admission and merge checks through `scripts/clavain_review_gate.py` (`admit`, `consume`, `record-receipt`, `check-merge`), honoring `config/fleet-policy.yaml` reserve floors and forbidden-model rules (`gpt-6.2-astra` and `gpt-6.2-sol` are forbidden).
+
 <BEHAVIORAL-RULES>
 1. **Execute phases in order.** No skipping or reordering.
 2. **Write findings to files.** Agent output goes to `{OUTPUT_DIR}/`, not conversation context.
