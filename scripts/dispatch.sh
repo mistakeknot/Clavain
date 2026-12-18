@@ -4342,7 +4342,7 @@ def _scan_and_conclude(rc):
         for name in token_envs:
             scan_cmd.extend(["--token-env", name])
         roots = []
-        for p in (output_path, autofa_path, receipt_path):
+        for p in (output_path, autofa_path, failure_file, receipt_path):
             if p:
                 d = os.path.dirname(os.path.abspath(p))
                 if d and d not in roots:

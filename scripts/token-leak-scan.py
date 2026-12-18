@@ -227,6 +227,7 @@ try:
     import json
     import os
     import re
+    import stat
     import tempfile
     from datetime import datetime, timezone
 
@@ -388,18 +389,42 @@ def redact_file(path, forms, roots=()):
     one of `roots`; any other symlink is never opened. Returns (count, status)
     where status is "ok", "absent" or "unscannable".
     """
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        # Nothing exists at path (lstat succeeds on a dangling symlink, so a
+        # broken link at path itself never reaches here). When roots are given,
+        # still fail closed if a symlinked ancestor escapes every root; an
+        # absent file beneath a symlinked ancestor inside a root (such as macOS
+        # /tmp -> /private/tmp) is absent, not unscannable.
+        target = os.path.realpath(path)
+        if target != os.path.normpath(os.path.abspath(path)):
+            real_roots = [os.path.realpath(r) for r in roots if r]
+            if real_roots and not _under(target, real_roots):
+                return 0, "unscannable"
+        return 0, "absent"
+    except OSError:
+        # PermissionError, ELOOP, etc. must fail closed rather than look absent.
+        return 0, "unscannable"
+
     # The full real path decides, not only the last component: a symlinked
     # parent directory is followed only when the resolved file lies under a
     # root. A path with no symlink anywhere in it is used as given.
+    is_link = stat.S_ISLNK(st.st_mode)
     target = os.path.realpath(path)
-    if target != os.path.normpath(os.path.abspath(path)) or os.path.islink(path):
+    if target != os.path.normpath(os.path.abspath(path)) or is_link:
         real_roots = [os.path.realpath(r) for r in roots if r]
-        if not _under(target, real_roots) or not os.path.isfile(target):
+        if not _under(target, real_roots):
             return 0, "unscannable"
+        if is_link:
+            if not os.path.isfile(target):
+                return 0, "unscannable"
+        elif not stat.S_ISREG(st.st_mode):
+            # A non-symlink directory, device or pipe inside a symlinked root
+            # (for example under macOS /tmp -> /private/tmp) is not artifact storage.
+            return 0, "absent"
         path = target
-    elif not os.path.lexists(path):
-        return 0, "absent"
-    elif not os.path.isfile(path):
+    elif not stat.S_ISREG(st.st_mode):
         # a directory, device or pipe is not artifact storage (/dev/null)
         return 0, "absent"
     with _Lock(path):
