@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { querySkills, summarize } from '../codex-skill-audit.mjs';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, existsSync, symlinkSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, existsSync, linkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,7 +42,7 @@ test('measures Unicode characters, and groups namespace totals without dropping 
 const fixture = String.raw`
 const fs = require('node:fs');
 fs.writeFileSync(process.env.AUDIT_PID_FILE, String(process.pid));
-process.on('SIGTERM', () => {});
+if (process.env.AUDIT_CASE !== 'inventory') process.on('SIGTERM', () => {});
 const send = obj => process.stdout.write(JSON.stringify(obj) + '\n');
 const mode = process.env.AUDIT_CASE;
 require('node:readline').createInterface({input:process.stdin}).on('line', line => {
@@ -61,6 +61,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
  } else if (m.id === 2) {
   if (mode === 'bad-data') { send({id:2,result:{data:{}}}); return; }
   const entry = {cwd:process.env.AUDIT_CWD,skills:[{name:'ok',path:'/skill',enabled:true,description:'fixture'}],errors:[]};
+  if (mode === 'inventory') Object.assign(entry, JSON.parse(process.env.AUDIT_INVENTORY));
   if (mode === 'bad-skill') entry.skills[0].description = null;
   if (mode === 'wrong-cwd') entry.cwd = '/wrong';
   if (mode === 'duplicate-cwd') { send({id:2,result:{data:[entry,entry]}}); return; }
@@ -92,6 +93,69 @@ for (const mode of ['ok', 'request', 'exit', 'timeout', 'json', 'huge', 'error',
 
 test('missing executable rejects promptly', async () => {
   await assert.rejects(querySkills('/work', {command:'/nonexistent/skill-audit-fixture'}), /ENOENT/);
+});
+
+test('CLI only accepts a unique enabled skill from the requested file', {skip: process.platform === 'win32'}, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'skill-source-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  // Limit PATH to our fixture so a missing test executable cannot start a live host.
+  symlinkSync(process.execPath, join(dir, 'node'));
+  writeFileSync(join(dir, 'codex'), '#!/usr/bin/env node\n' + fixture, {mode:0o700});
+  const script = fileURLToPath(new URL('../codex-skill-audit.mjs', import.meta.url));
+  const pidFile = join(dir, 'pid');
+  const invoke = (args, skills, errors = [], mode = 'inventory') => spawnSync(process.execPath, [script, '--cwd', dir, ...args], {
+    encoding:'utf8', timeout:5000,
+    env:{PATH:dir, AUDIT_CASE:mode, AUDIT_CWD:dir, AUDIT_PID_FILE:pidFile,
+      AUDIT_INVENTORY:JSON.stringify({skills, errors})},
+  });
+  const file = join(dir, 'SKILL.md');
+  const copy = join(dir, 'copy.md');
+  const alias = join(dir, 'alias');
+  const hardLink = join(dir, 'hard-link');
+  const broken = join(dir, 'broken');
+  writeFileSync(file, 'same contents');
+  writeFileSync(copy, 'same contents');
+  symlinkSync(file, alias);
+  linkSync(file, hardLink);
+  symlinkSync(join(dir, 'absent'), broken);
+  const name = 'example:router';
+  const required = ['--require-skill', name, file];
+  const plain = invoke([], []);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal('required_skill' in JSON.parse(plain.stdout), false);
+  const exited = invoke(required, [], [], 'exit');
+  assert.equal(exited.status, 1);
+  assert.match(exited.stderr, /fixture startup diagnostic/);
+  assert.equal(exited.stdout, '');
+  const ok = skill(name, file);
+  const disabled = skill(name, copy, false);
+  for (const [status, skills, expected = file, errors = []] of [
+    ['matched', [skill(name, alias), disabled]], ['matched', [ok], alias],
+    ['missing', []], ['missing', [skill(name, file, false)]], ['missing', [disabled, skill('router', file)]],
+    ['ambiguous', [ok, ok]], ['ambiguous', [ok, skill(name, copy)]],
+    ['mismatch', [skill(name, copy)]], ['mismatch', [skill(name, hardLink)]],
+    ['unknown', [skill(name, broken)], broken],
+    ['unknown', [ok], broken], ['unknown', [skill(name, 'SKILL.md')]],
+    ['unknown', [skill(name, dir)], dir], ['unknown', [ok], file, [{message:'loader error'}]],
+  ]) {
+    const result = invoke(['--require-skill', name, expected], skills, errors);
+    assert.equal(result.status, status === 'matched' ? 0 : 1, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).required_skill, {name, status});
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    assert.throws(() => process.kill(pid, 0), {code:'ESRCH'});
+  }
+  for (const args of [['--require-skill'], ['--require-skill', name], ['--require-skill', '', file],
+    ['--require-skill', name, 'relative'], [...required, ...required]]) {
+    assert.match(invoke(args, []).stderr, /Invalid argument: --require-skill/);
+  }
+  const output = join(dir, 'report.json');
+  const args = [...required, '--output', output];
+  const failed = invoke(args, []);
+  assert.equal(failed.status, 1);
+  const saved = readFileSync(output, 'utf8');
+  assert.deepEqual(JSON.parse(saved), JSON.parse(failed.stdout));
+  assert.equal(invoke(args, [ok]).status, 1);
+  assert.equal(readFileSync(output, 'utf8'), saved);
 });
 
 test('symlink entry point runs the CLI and a canonicalized cwd matches', async () => {

@@ -542,6 +542,11 @@ def command_doctor(args: argparse.Namespace) -> int:
             }
         except GatewayError as exc:
             schema_check = {"ok": False, "detail": str(exc)}
+            if str(exc) == "tldrs_exit_2":
+                schema_check["hint"] = (
+                    "Check that tldrs supports --machine packet. "
+                    "Set CLAVAIN_TLDRS_BIN to select a compatible executable for this process."
+                )
     checks = {
         "tldrs_executable": executable_check,
         "packet_schema": schema_check,
@@ -555,6 +560,8 @@ def command_doctor(args: argparse.Namespace) -> int:
         for name, check in checks.items():
             status = "OK" if check["ok"] else "FAIL"
             print(f"{status} {name}: {check['detail']}")
+            if "hint" in check:
+                print(check["hint"])
     return 0 if report["ok"] else 1
 
 

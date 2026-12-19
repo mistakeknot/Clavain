@@ -43,6 +43,17 @@ def render(source, host, portable_policy=False, policy_source=None, expected_pol
     return body, metadata
 
 
+def codex_override_entry(target):
+    """Inspect the named profile even if AGENTS.md links to shared content."""
+    try:
+        target.with_name('AGENTS.override.md').lstat()
+    except FileNotFoundError:
+        return 'absent'
+    except OSError:
+        return 'unknown'
+    return 'present'
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source', type=Path, required=True)
@@ -72,6 +83,8 @@ def main():
         old = args.file.read_bytes() if args.file.exists() else b''
         expected = module.replace_block(old, body.rstrip().encode(), args.host == 'kimi')
         metadata['current'] = old == expected
+        if args.host == 'codex' and args.file.name == 'AGENTS.md':
+            metadata['codex_override_entry'] = codex_override_entry(args.file)
         # Report potential overrides without copying local personality or secrets.
         outside = old.split(module.START)[0] + (old.split(module.END)[-1] if module.END in old else b'')
         metadata['local_routing_override_review_required'] = any(x in outside.lower() for x in (b'--model', b'model:', b'--role', b'routing policy'))
