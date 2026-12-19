@@ -27,7 +27,7 @@ Task tool (general-purpose):
     ## Your Job
 
     1. Implement exactly what the task specifies, test-first
-       (intertest:test-driven-development) for behavior changes
+       (clavain:aleph-tdd) for behavior changes
     2. Run the focused test while iterating; run the full suite once before
        committing
     3. Commit your work

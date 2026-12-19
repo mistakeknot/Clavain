@@ -223,10 +223,14 @@ This routes to the right skill, agent, or command for each task. You don't need 
 
 The following tables enumerate the source tree for this revision.
 
-### All skills (18)
+### All skills (22)
 
 | Component | Description |
 |---|---|
+| [aleph-beads](../skills/aleph-beads/SKILL.md) | Session lifecycle, Dolt/Beads issue tracking, structured cross-session holds, multi-agent file reservations, and conflict recovery; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery. |
+| [aleph-debug](../skills/aleph-debug/SKILL.md) | Systematic root-cause debugging before proposing any fix — use on bugs, test failures, build failures, or unexpected behavior; supersedes intertest:systematic-debugging. |
+| [aleph-tdd](../skills/aleph-tdd/SKILL.md) | Implement or fix behavior with a failing regression test first, then verify the minimal change against the full documented suite; supersedes intertest:test-driven-development. |
+| [aleph-verify](../skills/aleph-verify/SKILL.md) | Use before claiming work is complete, fixed, or passing, or before committing, opening PRs, or handing off — requires running fresh verification commands and confirming output before any success claims; supersedes intertest:verification-before-completion. |
 | [code-review-discipline](../skills/code-review-discipline/SKILL.md) | Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates. |
 | [comms-polish](../skills/comms-polish/SKILL.md) | Explicitly opt-in (user/operator-requested only; never self-invoke) bounded max-2-round zero-context blind-read and compression workflow for high-stakes or external communications. |
 | [data-migration-expert](../skills/data-migration-expert/SKILL.md) | Validate one migration, backfill, ID mapping, column rename, enum conversion, or schema change against production reality, as a single focused reviewer. For a full multi-agent pre-deploy assessment, use /migration-safety. |

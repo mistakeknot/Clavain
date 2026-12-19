@@ -34,16 +34,16 @@ the plan is long enough that later tasks would run on a compacted context.
 1. `bash scripts/task-start PLAN_FILE N` prints the brief path and BASE in one
    call. Read the brief every time; memory is a summary, the brief has the
    values. Mark the task in progress in the project tracker.
-2. Work the steps in order under `intertest:test-driven-development`. Run every
+2. Work the steps in order under `clavain:aleph-tdd`. Run every
    command and compare its output with the plan's `Expected:` line. Code wrong:
-   use `intertest:systematic-debugging`; never patch the symptom. Plan wrong:
+   use `clavain:aleph-debug`; never patch the symptom. Plan wrong:
    rule on the smallest change that satisfies the spec and ledger
    `Task <N>: Ruling: <finding> — <decision and why> — <cost if wrong>`. Commit as
    the plan says; the review range is BASE..HEAD, never `HEAD~1`.
 3. Completion contract, with evidence from this session: every named test exists
    and ran, the final run passed, every `Expected:` line and `<verify>` block was
    checked against real output, and every deviation has a ledgered ruling.
-   `intertest:verification-before-completion` governs the claim.
+   `clavain:aleph-verify` governs the claim.
 4. `bash scripts/task-done PLAN_FILE N BASE -- <test command>` runs the full
    suite (or the plan's declared gate), keeps the full log in the workspace and, only on success, appends
    `Task <N>: complete (commits <base7>..<head7>, tests: <command> → <result>)`.

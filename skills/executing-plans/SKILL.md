@@ -27,7 +27,7 @@ Native and Subagent-Driven share the exact same workspace and ledger (`.clavain/
 
 ## Shared Execution & Stop Rules
 
-For each logical task: mark progress, implement the specified behavior, run the meaningful checks, inspect their results and preserve review evidence. Use `intertest:test-driven-development` for behavior changes. Execute continuously within the existing authorization — do not pause between tasks for check-ins or progress summaries. Rule on conflicts, ambiguities and plan defects against the spec and ledger each ruling as `Ruling: <decision> — <why> — <cost if wrong>`.
+For each logical task: mark progress, implement the specified behavior, run the meaningful checks, inspect their results and preserve review evidence. Use `clavain:aleph-tdd` for behavior changes. Execute continuously within the existing authorization — do not pause between tasks for check-ins or progress summaries. Rule on conflicts, ambiguities and plan defects against the spec and ledger each ruling as `Ruling: <decision> — <why> — <cost if wrong>`.
 
 Stop and ask only for:
 - an irreversible or destructive operation,
@@ -191,6 +191,6 @@ Measure with `scripts/burn-report.py --since <ISO time>`: weighted burn by threa
 
 - **clavain:writing-plans** creates the plan this skill executes
 - **clavain:code-review-discipline** supplies the final review template
-- **intertest:test-driven-development** governs implementation work
+- **clavain:aleph-tdd** governs implementation work
 - **clavain:land** finishes the branch
 - **clavain:delegate-work** (and `/clavain:interserve`) routes external/delegated implementers while Claude orchestrates
