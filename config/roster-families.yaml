@@ -15,6 +15,14 @@
 # ("Sao10K: Llama 3 8B Lunaris") is deliberately absent.
 models:
   # Current seats; prior versions remain for receipt attribution.
+  # gpt-6.3-astra holds every Astra seat (config/fleet-policy.yaml forbids
+  # gpt-6.2-* as primary or fallback). The pinned AgMoDB snapshot (2026-09-23)
+  # predates GPT-6.3 Astra, so its roster-slugs.yaml entries cannot verify until
+  # a newer snapshot is pinned (same gap as Sonnet 5.5 and Fable 5.2).
+  gpt-6.3-astra:
+    lab: openai
+    family: astra
+    snapshot_name: GPT-6.3 Astra
   gpt-6.2-astra:
     lab: openai
     family: astra

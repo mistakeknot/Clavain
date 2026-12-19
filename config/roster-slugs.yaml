@@ -26,7 +26,23 @@
 # `ref` binds a non-tier reference (local model) whose routing.yaml entry
 # declares its mode; its declared effort/mode are still re-checked.
 rows:
-  # Proposed current-seat rows; missing snapshot rows still fail closed.
+  # UNVERIFIED slugs for gpt-6.3-astra (current Astra seats; forbidden
+  # gpt-6.2-* rows below remain only for historical receipt attribution). The
+  # pinned AgMoDB snapshot (2026-09-23) has no GPT-6.3 Astra rows; missing
+  # snapshot rows fail closed until a newer snapshot is pinned.
+  - model: gpt-6.3-astra
+    effort: medium
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-medium
+  - model: gpt-6.3-astra
+    effort: high
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-high
+  - model: gpt-6.3-astra
+    effort: xhigh
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-xhigh
+  # Historical 6.2 rows retained for receipt attribution only (forbidden for active seats).
   - model: gpt-6.2-sol
     effort: medium
     reasoning_mode: reasoning

@@ -108,8 +108,11 @@ subagents:
       model: sonnet
 
 reasoning:
-  # gpt-6.2-astra and claude-opus-5-5 are the two frontier authors. mk ruled on
-  # 2026-09-25 (mk-3b8z) that Opus 5.5 outperforms Fable 5.1 and replaces it,
+  # gpt-6.3-astra and claude-opus-5-5 are the two frontier authors (mk ruling
+  # 2026-12-18/19, Q15460/Q15685/Q15494, config/fleet-policy.yaml: forbidden
+  # gpt-6.2-* models are removed from all primary, fallback, and frontier seats).
+  # mk ruled on 2026-09-25 (mk-3b8z) that Opus 5.5 outperforms Fable 5.1 and
+  # replaces it,
   # and that every Opus seat runs Opus 5.5; claude-fable-5-1 and claude-opus-5
   # are no longer selectable. Listing a model here is the eligibility half of the
   # two-gate contract; the selection half is the ordered `fallbacks:` on each
@@ -124,7 +127,7 @@ reasoning:
   # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
   # every other seat stays as it was. Fable-authored work is reviewed by another
   # lab through cross_lab_first (see the note above `cross_lab_first`).
-  frontier_models: [gpt-6.2-astra, claude-opus-5-5, claude-fable-5-2]
+  frontier_models: [gpt-6.3-astra, claude-opus-5-5, claude-fable-5-2]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
   strikes: 2
@@ -262,14 +265,15 @@ dispatch:
     routine-execution: routine-exec-sol
     deep-execution: deep-exec-sol
     # mk ruling 2026-09-08: Opus validates, Sonnet 5.5 is the fallback (mk ruling 2026-09-28). The
-    # producer is normally gpt-6.2-sol, so any Claude model keeps independence.
+    # producer is normally gpt-6.1-sol, so any Claude model keeps independence.
     validation: validation-opus
     release-preparation: release-sol
     release-authority: release-authority-main
     # mk ruling 2026-09-26: cross-lab review runs on GPT-6 Sol at medium, and
     # GPT-6 Sol at medium replaces GPT-5.6 Sol in every seat that used it,
-    # Sol seats use gpt-6.2-sol at the
-    # same effort; see the note above `tiers`.
+    # Sol seats use gpt-6.1-sol at the
+    # same effort (no gpt-6.3-sol exists; gpt-6.2-* is forbidden by
+    # config/fleet-policy.yaml); see the note above `tiers`.
     # except the authority seats (main-sol, release-authority-sol), the
     # planning seat (planning-sol) and the deep-execution seats (deep,
     # deep-clavain, deep-sol), which all run at high (roster Rule 6 bars
@@ -322,10 +326,16 @@ dispatch:
   effort_floor_exemptions:
     cross-lab-review: [difficult-verification]
 
-  # Astra and Sol seats use GPT-6.2, keeping efforts and fallback order.
+  # Astra seats use GPT-6.3 Astra (gpt-6.3-astra, minimum Codex 0.177.1) with
+  # no GPT-6.2 fallback (config/fleet-policy.yaml forbids gpt-6.2-astra and
+  # gpt-6.2-sol as primary or fallback; Q15460, Q15685, Q15494). Because OpenAI
+  # / Codex has no gpt-6.3-sol model, Sol seats use policy-permitted gpt-6.1-sol,
+  # keeping efforts, non-frontier separation, and fallback order unchanged.
   # Cross-lab independence, frontier floors and authority boundaries are unchanged.
-  # Floored resolution requires the GPT-6.2 effort ladder from Intercore PR #72;
-  # older installations may exclude these seats as unsupported_adapter.
+  # Floored resolution on gpt-6.3-astra requires the GPT-6.3 effort ladder from
+  # Intercore PR #79 (and PR #78 for persistent effort; live host `ic` must be
+  # updated to intercore >= dd8324ad3a); older installations exclude floored
+  # 6.3 seats as unsupported_adapter.
   # Seats and effort (14): medium = fast, fast-clavain, scout-sol,
   # coordination-sol, routine-sol, validation-sol, release-sol, crosslab-sol;
   # high = deep, deep-clavain, deep-sol, main-sol, planning-sol,
@@ -349,17 +359,17 @@ dispatch:
     exp-mk-d0h1j.1-sol-medium:
       role: cross-lab-review
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       fallbacks: []
     planning-astra:
       role: frontier-planning
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: medium
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
       # xhigh -> medium, overriding "calibration cannot relax quality floors" by
       # mk's own authority — models, reviewer independence and role routing are
@@ -396,10 +406,10 @@ dispatch:
     review-astra:
       role: plan-review
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: medium
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       # The review lane's own Astra seat: same model and effort planning-astra
       # supplied here before mk-9yyt, without re-entering the authoring chain.
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
@@ -452,10 +462,10 @@ dispatch:
     one-shot-astra:
       role: one-shot-author
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: high
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       description: One-shot author fallback when the Claude lane is out of usage
     pilot-opus:
       role: main-integrator
@@ -494,7 +504,7 @@ dispatch:
     fast:
       role: routine-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       # mk ruling 2026-09-25: Codex exhaustion must never block development.
@@ -505,7 +515,7 @@ dispatch:
     fast-clavain:
       role: scout
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       # mk ruling 2026-09-25: same seat scout-sol already falls back to.
@@ -514,7 +524,7 @@ dispatch:
     deep:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: high
       # mk-42j9.26 verdict item 2: the deep-execution Sol seats stay at or above high.
       service_tier: standard
@@ -526,7 +536,7 @@ dispatch:
     deep-clavain:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: high
       # mk-42j9.26 verdict item 2: the deep-execution Sol seats stay at or above high.
       service_tier: standard
@@ -536,16 +546,16 @@ dispatch:
     main-astra:
       role: main-integrator
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: xhigh
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       fallbacks: [main-sol]
       description: Interactive orchestration and integration under the main session authority
     main-sol:
       role: main-integrator
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       # mk ruling 2026-09-26 (mk-rpnv.17): authority seat, high not medium —
       # roster Rule 6 bars Sol-medium from authority roles.
       reasoning_effort: high
@@ -560,7 +570,7 @@ dispatch:
     scout-sol:
       role: scout
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [scout-sonnet]
@@ -587,9 +597,10 @@ dispatch:
     main-session-astra:
       role: main-session
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: medium
       service_tier: standard
+      minimum_codex_version: 0.177.1
     lane-status-quo:
       # Records today's de facto lane spawn as the explicit control arm.
       # Deliberately fall back to the Sonnet treatment seat (main-sonnet):
@@ -631,7 +642,7 @@ dispatch:
     coordination-sol:
       role: coordination
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       # Codex coordinates through the bb CLI in its shell; it has no in-session
@@ -640,7 +651,7 @@ dispatch:
     routine-sol:
       role: routine-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [routine-sonnet]
@@ -648,7 +659,7 @@ dispatch:
     planning-sol:
       role: planning
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: high
       service_tier: standard
       # Same chain routine-sol gave planning before mk-42j9.27. An elevated context
@@ -658,7 +669,7 @@ dispatch:
     routine-exec-sol:
       role: routine-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: high
       service_tier: standard
       # Default routine-execution seat (bead mk-mhuo2.1). High, not routine-sol's
@@ -676,7 +687,7 @@ dispatch:
     deep-exec-sol:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: high
       service_tier: standard
       # Default deep-execution seat when the context is not elevated (bead
@@ -707,16 +718,16 @@ dispatch:
     deep-astra:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: high
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       fallbacks: [deep-sol]
       description: Complex implementation and long-running execution
     deep-sol:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: high
       # mk-42j9.26 verdict item 2: the deep-execution Sol seats stay at or above high.
       service_tier: standard
@@ -732,7 +743,7 @@ dispatch:
       service_tier: standard
       # Frontier-eligible, so it survives the frontier_required filter that removes
       # deep-sol from an elevated context. Before mk-9yyt an elevated deep-execution
-      # had gpt-6.2-astra as its ONLY eligible seat and an empty chain.
+      # had Astra as its ONLY eligible seat and an empty chain.
       description: Capacity fallback for deep execution when the Codex lane is out of usage
     validation-opus:
       role: validation
@@ -778,7 +789,7 @@ dispatch:
     validation-sol:
       role: validation
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [validation-opus, validation-sonnet]
@@ -786,7 +797,7 @@ dispatch:
     release-sol:
       role: release-preparation
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [release-sonnet]
@@ -803,16 +814,16 @@ dispatch:
     release-authority-main:
       role: release-authority
       backend: main
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: xhigh
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       fallbacks: [release-authority-sol]
       description: Commit, push, and deploy authority retained by the main integrator
     release-authority-sol:
       role: release-authority
       backend: main
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       # mk ruling 2026-09-26 (mk-rpnv.17): authority seat, high not medium.
       reasoning_effort: high
       service_tier: standard
@@ -820,7 +831,7 @@ dispatch:
     crosslab-sol:
       role: cross-lab-review
       backend: codex
-      model: gpt-6.2-sol
+      model: gpt-6.1-sol
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [crosslab-astra, crosslab-opus]
@@ -828,10 +839,10 @@ dispatch:
     crosslab-astra:
       role: cross-lab-review
       backend: codex
-      model: gpt-6.2-astra
+      model: gpt-6.3-astra
       reasoning_effort: xhigh
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      minimum_codex_version: 0.177.1
       # Astra seat between Sol and Opus (mk-xlio), mirroring review-astra's
       # model, reached when Sol is unavailable. It stays at xhigh; review-astra
       # now defaults to medium (raised to high by effort floors).
