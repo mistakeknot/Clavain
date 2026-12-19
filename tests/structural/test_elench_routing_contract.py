@@ -61,6 +61,7 @@ from elench.engine import (  # noqa: E402
     parse_utc,
     prior_to_beta,
     route_request,
+    route_request_with_policy_file,
     sha256_canonical,
     verify_shadow_record,
 )
@@ -1596,3 +1597,59 @@ def test_m4_bidirectional_heldout_transfer_case_id_contamination_rejected():
     )
     with pytest.raises(ValueError, match="shadow_case_already_used_as_transfer"):
         ingest_shadow_record(state, contaminated_shadow)
+
+
+def test_r2_minor_n1_n2_n3_candidate_metric_invalid_policy_helper_and_immutable_registry(tmp_path: Path):
+    """R2 N1/N2/N3: candidate_metric_invalid hold path, in-process policy file binding, immutable MODEL_REGISTRY."""
+    # N1: Non-finite prior/local metrics produce clean hold with candidate_metric_invalid (kills 19th mutant)
+    for mutate in (
+        lambda c: c.__setitem__("local_successes", float("nan")),
+        lambda c: c.__setitem__("local_failures", float("inf")),
+        lambda c: c["prior"].__setitem__("score", float("nan")),
+        lambda c: c["prior"].__setitem__("confidence", float("nan")),
+        lambda c: c["prior"].__setitem__("efficiency_norm", float("nan")),
+    ):
+        cand = make_candidate(
+            model_id="claude-opus-5-5",
+            effort="high",
+            lab="anthropic",
+            provider="claude",
+            execution_surface="balveda_pooled_claude",
+        )
+        mutate(cand)
+        dec = route_request(make_base_request(candidates=[cand], shadow_mode="off"))
+        assert dec["decision_status"] == "hold"
+        assert "candidate_metric_invalid" in dec["excluded_candidates"][0]["reasons"]
+
+    # N2: route_request_with_policy_file verifies live fleet-policy.yaml cryptographically in-process
+    # and refuses symlinked policy files fail-closed (O_NOFOLLOW).
+    policy_path = REPO_ROOT / "config" / "fleet-policy.yaml"
+    expected_sha = hashlib.sha256(policy_path.read_bytes()).hexdigest()
+    opus = make_candidate(
+        model_id="claude-opus-5-5",
+        effort="high",
+        lab="anthropic",
+        provider="claude",
+        execution_surface="balveda_pooled_claude",
+    )
+    req_mismatch = make_base_request(candidates=[opus], shadow_mode="off")
+    with pytest.raises(ValueError, match="policy_digest_mismatch"):
+        route_request_with_policy_file(req_mismatch, policy_path)
+
+    req_match = copy.deepcopy(req_mismatch)
+    req_match["policy_digest_sha256"] = expected_sha
+    dec_bound = route_request_with_policy_file(req_match, policy_path)
+    assert dec_bound["decision_status"] == "selected"
+    assert dec_bound["policy_digest_verified"] is True
+    assert dec_bound["policy_digest_sha256"] == expected_sha
+
+    sym_policy = tmp_path / "fleet-policy-link.yaml"
+    sym_policy.symlink_to(policy_path)
+    with pytest.raises(ValueError, match="cannot_open_policy_file"):
+        route_request_with_policy_file(req_match, sym_policy)
+
+    # N3: MODEL_REGISTRY and inner spec mappings are immutable MappingProxyType instances
+    with pytest.raises(TypeError):
+        MODEL_REGISTRY["rogue-model"] = {"lab": "openai", "provider": "codex", "allowed_surfaces": frozenset()}  # type: ignore[index]
+    with pytest.raises(TypeError):
+        MODEL_REGISTRY["gemini-4-neon"]["provider"] = "claude"  # type: ignore[index]

@@ -28,6 +28,7 @@ from .engine import (
     init_posterior_state,
     route_request,
     seal_prediction,
+    sha256_regular_policy_file,
     validate_def,
     verify_shadow_record,
 )
@@ -62,22 +63,7 @@ def _dump_json(obj: Any) -> str:
 
 def _sha256_regular_file(path_str: str) -> str:
     """Compute SHA-256 of a regular non-symlink policy file fail-closed without blocking on FIFOs."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path_str, flags)
-    except OSError as exc:
-        raise ValueError(f"cannot_open_policy_file:{path_str}:{exc}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"policy_file_not_regular:{path_str}")
-        h = hashlib.sha256()
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            for chunk in iter(lambda: fh.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    finally:
-        os.close(fd)
+    return sha256_regular_policy_file(path_str)
 
 
 def _cmd_route(args: argparse.Namespace) -> int:
@@ -390,6 +376,14 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
 
+    # elench funes (lazy delegation to interim Funes lesson registry & pre-reveal injector)
+    subparsers.add_parser(
+        "funes",
+        help="Interim Funes lesson intake registry & pre-reveal checklist injector (mk-f313 compatible).",
+        add_help=False,
+        allow_abbrev=False,
+    )
+
     return parser
 
 
@@ -397,7 +391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning POSIX exit code (0 success, 2 error)."""
     args_list = list(sys.argv[1:] if argv is None else argv)
 
-    # Seamless lazy delegation to Track A baseline subcommand before argparse consumes its flags.
+    # Seamless lazy delegation to Track A baseline and interim Funes subcommands.
     if args_list and args_list[0] == "baseline":
         try:
             from .baseline import run_baseline_cli
@@ -405,6 +399,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: baseline_module_unavailable: {exc}", file=sys.stderr)
             return 2
         return int(run_baseline_cli(args_list[1:]))
+
+    if args_list and args_list[0] == "funes":
+        try:
+            from .funes import run_funes_cli
+        except ImportError as exc:
+            print(f"error: funes_module_unavailable: {exc}", file=sys.stderr)
+            return 2
+        return int(run_funes_cli(args_list[1:]))
 
     parser = build_parser()
     try:
