@@ -4,9 +4,9 @@
 # host. A process that controls those can forge the answer, so this gate selects
 # a transport; it is not an authorization boundary. It never grants a bearer the
 # process does not already hold: the borrowed Codex token is the process's own
-# ANTHROPIC_AUTH_TOKEN. With a scrubbed Claude token, pool exec instead lets
-# the enrolled BB server inject credentials into its child, never this shell.
-# CLAVAIN_BB_DIRECT_POOL=0 disables both pooled transports.
+# ANTHROPIC_AUTH_TOKEN. Fork-only `bb pool exec` is retired on Stock BB 0.52.0;
+# pooled Claude threads without an inherited bearer fail closed unless the
+# caller explicitly disables pooled routing with CLAVAIN_BB_DIRECT_POOL=0.
 _clavain_in_bb() {
   local dir
   dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,17 +35,16 @@ _bb_pool_candidate() {
   esac
 }
 
-# The CLI enforces pool eligibility and injects credentials on the server host.
-# Probe support without reading credentials; an execution failure never falls
-# back to a local account. Respect the same enrollment and opt-out gates.
-_bb_claude_pool_exec_available() {
+# Fork-only `bb pool exec` is retired on Stock BB 0.52.0. When a shell carries
+# the exact BB pool route without a bearer while direct pooling is enabled and
+# a BB CLI is present, fail closed instead of invoking the removed subcommand
+# or silently falling back to a local login. Set CLAVAIN_BB_DIRECT_POOL=0 to
+# opt into the non-pooled login explicitly.
+_bb_claude_pool_exec_retired() {
   [[ "${CLAVAIN_BB_DIRECT_POOL:-1}" == 1 ]] || return 1
   _bb_pool_route_without_token claude || return 1
   command -v "${BB_CLI:-bb}" >/dev/null 2>&1 || return 1
-  "${BB_CLI:-bb}" pool exec --help >/dev/null 2>&1 || return 2
-  # The pool route is already configured: an unverifiable enrollment must stop
-  # the run (status 3), never fall through to a local login.
-  _clavain_in_bb || return 3
+  return 0
 }
 
 _bb_native_pooled() {

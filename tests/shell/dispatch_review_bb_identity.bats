@@ -62,11 +62,6 @@ SH
 record-fixture-env | cmp -s "$FIXTURE_DIR/caller-env" - || exit 2
 case "$*" in
   'status --json') printf '{"thread":{"id":"thr_fixture","environment":{"hostId":"%s"}}}\n' "$FIXTURE_HOST_ID" ;;
-  'pool exec --help') exit 0 ;;
-  'pool exec --prompt-file '*)
-    [ "$(dirname "$4")" = "$PWD" ] && [ -s "$4" ] && [ "$5" = -- ] && [ "$6" = claude ] || exit 2
-    touch "$FIXTURE_DIR/pool"
-    printf '%s\n' '{"type":"result","is_error":false,"result":"VERDICT: PASS"}' ;;
   *) exit 3 ;;
 esac
 SH
@@ -147,14 +142,14 @@ assert_isolated() {
     assert_isolated "$T/exec"
 }
 
-@test "Restricted pooled review keeps the caller identity through pool admission" {
+@test "Tokenless pooled Claude review fails closed without launching child or invoking retired bb pool exec" {
     export CLAVAIN_BB_DIRECT_POOL=1
     export ANTHROPIC_BASE_URL="$BB_SERVER_URL/api/v1/plugins/account-pool/http"
     run dispatch_review plan-review claude
-    [ "$status" -eq 0 ]
-    [ -f "$T/pool" ]
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/pool" ]
     [ ! -e "$T/child" ]
-    jq -es 'last.thread_id == "thr_fixture"' "$CLAVAIN_DISPATCH_RECEIPT_FILE"
+    [[ "$output" == *"bb pool exec is retired on Stock BB 0.52.0"* ]]
 }
 
 @test "Zaka inherits no caller identity when spawning a review App Server" {
