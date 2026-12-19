@@ -981,10 +981,10 @@ delegation:
 #   shadow  — Log what would route locally, but use cloud models.
 #   enforce — Route eligible tasks to local models via interfer.
 #
-# Env override: INTERFERE_ROUTING_MODE=enforce
-# Escape hatch: set mode=off or stop the interfer server
+# Env override: INTERFERE_ROUTING_MODE=shadow (or enforce)
+# Escape hatch: unset INTERFERE_ROUTING_MODE, set mode="off", or stop the interfer server
 local_models:
-  mode: shadow  # Promoted from off 2026-03-26 (Sylveste-09n). Shadow logs what would route locally.
+  mode: "off"  # Opt-in via INTERFERE_ROUTING_MODE=shadow on darwin/arm64 (mk-f313.17).
   endpoint: "http://localhost:8421"
 
   # Map local model identifiers to Clavain model tiers (1=haiku, 2=sonnet, 3=opus)

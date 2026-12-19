@@ -40,9 +40,10 @@ sk = json.loads(open("config/skaffen-adapter.json").read())
 assert sk["mode"] == "shadow"
 assert sk["provider"] == "local-openai"
 assert sk["frontier_provider"] in ("anthropic", "openai")
-# Existing routing policy must stay completely unchanged.
+# Existing routing policy: local_models defaults to off (opt-in shadow via
+# INTERFERE_ROUTING_MODE=shadow); executor_routing stays unchanged.
 cfg = yaml.safe_load(open("config/routing.yaml"))
-assert cfg["local_models"]["mode"] == "shadow"
+assert cfg["local_models"]["mode"] == "off"
 assert cfg["executor_routing"]["classes"]["tagging"] == ["kimi", "codex"]
 assert cfg["executor_routing"]["classes"]["reasoning"] == ["codex"]
 assert cfg["executor_routing"]["default"] == ["codex"]

@@ -77,15 +77,55 @@ echo "  Unavailable:       $UNAVAILABLE (interfer down)"
 echo ""
 
 echo "--- Would-Route-Locally Breakdown ---"
-echo "$SHADOW_LINES" | grep 'would route locally' | grep -oP '→ \K[^ ]+' | sort | uniq -c | sort -rn || echo "  (none)"
+WOULD_ROUTE_BREAKDOWN=$(printf '%s\n' "$SHADOW_LINES" | awk '
+  /would route locally/ {
+    n = split($0, parts, "→ ")
+    for (i = 2; i <= n; i++) {
+      val = parts[i]
+      sub(/ .*/, "", val)
+      if (val != "") print val
+    }
+  }
+' | sort | uniq -c | sort -rn)
+if [[ -n "$WOULD_ROUTE_BREAKDOWN" ]]; then
+  printf '%s\n' "$WOULD_ROUTE_BREAKDOWN"
+else
+  echo "  (none)"
+fi
 echo ""
 
 echo "--- Per-Complexity Tier ---"
-echo "$SHADOW_LINES" | grep -oP 'complexity=\KC[0-9]' | sort | uniq -c | sort -rn || echo "  (no tier data)"
+TIER_BREAKDOWN=$(printf '%s\n' "$SHADOW_LINES" | awk '
+  {
+    rest = $0
+    while (match(rest, /complexity=C[0-9]/)) {
+      print substr(rest, RSTART + 11, RLENGTH - 11)
+      rest = substr(rest, RSTART + RLENGTH)
+    }
+  }
+' | sort | uniq -c | sort -rn)
+if [[ -n "$TIER_BREAKDOWN" ]]; then
+  printf '%s\n' "$TIER_BREAKDOWN"
+else
+  echo "  (no tier data)"
+fi
 echo ""
 
 echo "--- Ineligible Agents ---"
-echo "$SHADOW_LINES" | grep 'ineligible' | grep -oP 'ineligible: \K[^ ]+' | sort | uniq -c | sort -rn || echo "  (none)"
+INELIGIBLE_BREAKDOWN=$(printf '%s\n' "$SHADOW_LINES" | awk '
+  /ineligible/ {
+    rest = $0
+    while (match(rest, /ineligible: [^ ]+/)) {
+      print substr(rest, RSTART + 12, RLENGTH - 12)
+      rest = substr(rest, RSTART + RLENGTH)
+    }
+  }
+' | sort | uniq -c | sort -rn)
+if [[ -n "$INELIGIBLE_BREAKDOWN" ]]; then
+  printf '%s\n' "$INELIGIBLE_BREAKDOWN"
+else
+  echo "  (none)"
+fi
 echo ""
 
 # Readiness verdict
