@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Offline scoring for tests/evals/skill-routing.json.
 
-Asks ONE headless `claude -p` session per batch which skill it would load for
-each prompt, given only skill names and descriptions. Runs through the bb
-account pooler, which is meant to use subscription quota; this script reads no API key itself, but see the spend boundary below. A prompt with no parseable
-answer is counted "not run", never a pass.
+Asks ONE headless model session per batch which skill it would load for each
+prompt, given only skill names and descriptions. Supports native T3 dispatch
+(`--transport t3`, default) or direct headless `claude --print` (`--transport
+claude`). Fork-only `bb pool exec` is retired on Stock BB 0.52.0 and is never
+invoked here. This script reads no API key itself, and preflight refuses to run
+when `bb pool account list` shows any enabled non-oauth Claude account, any
+enabled Claude account with paid extra usage allowed, or no enabled ready
+subscription (oauth) Claude account with remaining quota. A prompt with no
+parseable answer is counted "not run", never a pass.
 
-Usage: eval-skill-routing.py [--limit N] [--batch-size N] [--model M] [--dry-run]
+Usage: eval-skill-routing.py [--limit N] [--batch-size N] [--model M]
+                             [--transport t3|claude] [--provider P] [--dry-run]
 Default --limit is 10 prompts; the cap is deliberate (quota).
-
-Spend boundary: `bb pool exec` has no subscription-only flag, and the pool's own
-fallback policy (extra usage, API-key accounts) cannot be enforced from this
-script. The only guard here is a preflight that refuses to run unless
-`bb pool account list` shows at least one enabled, ready subscription (oauth)
-account with headroom. It does not stop the pool from choosing another account.
 """
 import argparse, json, os, re, subprocess, sys
 from pathlib import Path
@@ -29,6 +29,14 @@ EXTERNAL = {
 
 # Only these aliases are normalized; everything else must match exactly.
 ALIASES = {"flux-drive": "interflux:flux-drive"}
+
+# Short alias map for native T3 `claudeAgent` model slugs.
+T3_CLAUDE_MODELS = {
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5",
+    "haiku": "claude-haiku-5-5",
+    "fable": "claude-fable-5-2",
+}
 
 
 def canon(name: str, own=None) -> str:
@@ -50,6 +58,50 @@ def score(got: str, exp: str, own) -> tuple:
     return canon(got) == canon(exp), canon(got, own) == canon(exp, own)
 
 
+def _window_has_headroom(value: str) -> bool:
+    """Return True if a quota window cell (e.g. '0%' or '7d=27% ...') has <100% usage."""
+    matches = re.findall(r"(\d+)\s*%", value)
+    if not matches:
+        return False
+    return all(int(pct) < 100 for pct in matches)
+
+
+def _parse_account_rows(text: str) -> list[dict]:
+    """Parse `bb pool account list` TSV for both Stock BB 0.52.0 (13 cols) and legacy (15 cols)."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    if len(lines) < 2:
+        return []
+    header = [h.strip().lower() for h in lines[0].split("\t")]
+    named = {"provider", "kind", "enabled", "status"}.issubset(header)
+    idx = {name: i for i, name in enumerate(header)} if named else {}
+    parsed = []
+    for raw in lines[1:]:
+        cols = [c.strip() for c in raw.split("\t")]
+        if named:
+            if len(cols) < len(header):
+                continue
+            window_col = cols[idx["windows"]] if "windows" in idx else (cols[idx["5h"]] if "5h" in idx else "")
+            extra_col = cols[idx["extra usage"]] if "extra usage" in idx else ""
+            parsed.append({
+                "provider": cols[idx["provider"]].lower(),
+                "kind": cols[idx["kind"]].lower(),
+                "enabled": cols[idx["enabled"]].lower(),
+                "window": window_col,
+                "extra_usage": extra_col.lower(),
+                "status": cols[idx["status"]].lower(),
+            })
+        elif len(cols) >= 15:
+            parsed.append({
+                "provider": cols[3].lower(),
+                "kind": cols[4].lower(),
+                "enabled": cols[5].lower(),
+                "window": cols[7],
+                "extra_usage": "",
+                "status": cols[14].lower(),
+            })
+    return parsed
+
+
 def preflight(text: str = None) -> tuple:
     """Return (ok, message) from `bb pool account list` output."""
     if text is None:
@@ -57,16 +109,17 @@ def preflight(text: str = None) -> tuple:
         if r.returncode != 0:
             return False, "bb pool account list failed: " + r.stderr[-200:]
         text = r.stdout
-    rows = [l.split("\t") for l in text.splitlines()[1:] if l.strip()]
-    for c in rows:
-        if len(c) >= 15 and c[3] == "claude" and c[5] == "true" and c[4] != "oauth":
+    rows = _parse_account_rows(text)
+    for row in rows:
+        if row["provider"] == "claude" and row["enabled"] == "true" and row["kind"] != "oauth":
             return False, "an enabled non-oauth claude account is in the pool; refusing to run"
-    for c in rows:
-        if len(c) >= 15 and c[3] == "claude" and c[4] == "oauth" and c[5] == "true" and c[14].strip() == "ready":
-            pct = c[7].strip().rstrip("%")
-            if pct.isdigit() and int(pct) < 100:
+        if row["provider"] == "claude" and row["enabled"] == "true" and row["extra_usage"] and row["extra_usage"] != "rejected":
+            return False, "an enabled claude account allows paid extra usage; refusing to run"
+    for row in rows:
+        if row["provider"] == "claude" and row["kind"] == "oauth" and row["enabled"] == "true" and row["status"] == "ready":
+            if _window_has_headroom(row["window"]):
                 return True, ""
-    return False, "no enabled, ready subscription (oauth) claude account with 5h headroom; refusing to run"
+    return False, "no enabled, ready subscription (oauth) claude account with headroom; refusing to run"
 
 
 def positive_int(v):
@@ -100,25 +153,69 @@ def build_prompt(cat, items):
     return "\n".join(lines)
 
 
-INPUT_DIR = Path.home() / ".local/state/bb-account-pool/exec-input"
+def resolve_model(model: str | None, transport: str, provider: str) -> str:
+    chosen = (model or "sonnet").strip()
+    if re.match(r"^gpt-0*6[._-]0*2", chosen, re.I):
+        raise ValueError(f"forbidden model: {chosen}")
+    if transport == "t3" and provider == "claudeAgent":
+        return T3_CLAUDE_MODELS.get(chosen.lower(), chosen)
+    return chosen
 
 
-def ask(prompt, model):
-    # The pool host allows only: --print --output-format text --max-turns 1 --model,
-    # and reads stdin files only from INPUT_DIR (direct children).
-    f = INPUT_DIR / f"skill-routing-{os.getpid()}.txt"
-    f.write_text(prompt)
+def build_command(model: str | None, transport: str = "t3", provider: str = "claudeAgent") -> list[str]:
+    resolved = resolve_model(model, transport, provider)
+    if transport == "t3":
+        return [
+            os.environ.get("T3_CLI", "t3"),
+            "thread", "start",
+            "--title", "Clavain skill routing eval",
+            "--provider", provider,
+            "--model", resolved,
+            "--wait", "--json",
+            str(ROOT), "-",
+        ]
+    if transport == "claude":
+        return [
+            os.environ.get("CLAUDE_CLI", "claude"),
+            "--print",
+            "--output-format", "text",
+            "--max-turns", "1",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--model", resolved,
+        ]
+    raise ValueError(f"unsupported transport: {transport}")
+
+
+def extract_reply_text(stdout: str, transport: str) -> str:
+    if transport != "t3":
+        return stdout
     try:
-        cmd = ["bb", "pool", "exec", "--stdin-file", str(f), "--", "claude", "--print",
-               "--output-format", "text", "--max-turns", "1", "--model", model or "sonnet"]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    finally:
-        f.unlink(missing_ok=True)
+        payload = json.loads(stdout)
+    except json.JSONDecodeError:
+        return stdout
+    if isinstance(payload, dict):
+        for key in ("output", "reply", "text", "message", "content"):
+            val = payload.get(key)
+            if isinstance(val, dict):
+                return json.dumps(val)
+            if isinstance(val, str) and val.strip():
+                return val
+    return stdout
+
+
+def ask(prompt, model, transport="t3", provider="claudeAgent"):
+    try:
+        cmd = build_command(model, transport=transport, provider=provider)
+    except ValueError as exc:
+        return None, None, str(exc)
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         return None, None, r.stderr[-300:]
     if os.environ.get("EVAL_RAW_OUT"):
         Path(os.environ["EVAL_RAW_OUT"]).write_text(r.stdout)
-    m = re.search(r"\{.*\}", r.stdout, re.S)
+    reply_text = extract_reply_text(r.stdout, transport)
+    m = re.search(r"\{.*\}", reply_text, re.S)
     try:
         return json.loads(m.group(0)), None, ""
     except (AttributeError, json.JSONDecodeError):
@@ -130,6 +227,10 @@ def main():
     ap.add_argument("--limit", type=positive_int, default=10)
     ap.add_argument("--batch-size", type=positive_int, default=10)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--transport", choices=("t3", "claude"), default="t3",
+                    help="dispatch transport: native t3 thread start (default) or direct claude --print")
+    ap.add_argument("--provider", default="claudeAgent",
+                    help="T3 provider instance id when --transport=t3 (default: claudeAgent)")
     ap.add_argument("--dry-run", action="store_true", help="print the first batch prompt and exit")
     a = ap.parse_args()
     if not a.dry_run:
@@ -147,7 +248,7 @@ def main():
     misses, usages = [], []
     for s in range(0, len(items), a.batch_size):
         batch = items[s : s + a.batch_size]
-        ans, usage, err = ask(build_prompt(cat, batch), a.model)
+        ans, usage, err = ask(build_prompt(cat, batch), a.model, transport=a.transport, provider=a.provider)
         usages.append(usage)
         if err:
             print(f"batch error: {err}", file=sys.stderr)

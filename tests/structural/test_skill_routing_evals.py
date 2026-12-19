@@ -66,7 +66,7 @@ def test_canon_namespace():
 
 def test_preflight():
     pf = _load_script().preflight
-    hdr = "\t".join(["ID", "Label", "Email", "Provider", "Kind", "Enabled", "Priority", "5h"] + ["x"] * 7) + "\n"
+    hdr = "\t".join(["ID", "Label", "Email", "Provider", "Kind", "Enabled", "Priority", "5h"] + ["x"] * 6 + ["Status"]) + "\n"
     def row(kind, en, st, pct):
         return "\t".join(["i", "l", "e", "claude", kind, en, "1", pct, "-", "-", "-", "-", "-", "-", st]) + "\n"
     assert pf(hdr + row("oauth", "true", "ready", "0%"))[0]
@@ -74,6 +74,26 @@ def test_preflight():
     assert not pf(hdr + row("oauth", "true", "ready", "100%"))[0]
     assert not pf(hdr + row("oauth", "false", "ready", "0%"))[0]
     assert not pf(hdr)[0]
+
+
+def test_preflight_stock_bb_052():
+    pf = _load_script().preflight
+    hdr = "\t".join([
+        "ID", "Label", "Email", "Provider", "Kind", "Plan", "Active",
+        "Enabled", "Priority", "Windows", "Extra usage", "Fable", "Status",
+    ]) + "\n"
+    def row(kind, en, win, extra, st, provider="claude"):
+        return "\t".join(["id", "lbl", "a@b", provider, kind, "Ultra", "yes", en, "1", win, extra, "-", st]) + "\n"
+    assert pf(hdr + row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "rejected", "ready"))[0]
+    assert not pf(hdr + row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "allowed", "ready"))[0]
+    assert not pf(hdr + row("oauth", "true", "7d=100% 2026-12-19T17:00:00Z", "rejected", "exhausted"))[0]
+    assert not pf(hdr + row("api_key", "true", "7d=0%", "rejected", "ready"))[0]
+    # Exhausted reserve alongside a ready account still passes when all enabled accounts reject extra usage.
+    mixed = (
+        row("oauth", "true", "7d=100% 2026-12-19T17:00:00Z", "rejected", "exhausted")
+        + row("oauth", "true", "7d=1% 2026-12-26T02:00:00Z", "rejected", "ready")
+    )
+    assert pf(hdr + mixed)[0]
 
 
 def test_preflight_rejects_any_enabled_non_oauth():
@@ -85,6 +105,34 @@ def test_preflight_rejects_any_enabled_non_oauth():
     assert m.preflight(hdr + good)[0]
     assert not m.preflight(hdr + good + row("api_key", "true"))[0]
     assert m.preflight(hdr + good + row("api_key", "false"))[0]
+
+
+def test_build_command_transports_and_no_pool_exec():
+    import pytest
+    m = _load_script()
+    t3_cmd = m.build_command("sonnet", transport="t3", provider="claudeAgent")
+    assert t3_cmd[1:3] == ["thread", "start"]
+    assert "--provider" in t3_cmd and t3_cmd[t3_cmd.index("--provider") + 1] == "claudeAgent"
+    assert "--model" in t3_cmd and t3_cmd[t3_cmd.index("--model") + 1] == "claude-sonnet-5-5"
+    assert "--wait" in t3_cmd and "--json" in t3_cmd and t3_cmd[-1] == "-"
+    assert "pool" not in t3_cmd and "exec" not in t3_cmd
+
+    claude_cmd = m.build_command("sonnet", transport="claude")
+    assert "--print" in claude_cmd and "--no-session-persistence" in claude_cmd
+    assert claude_cmd[claude_cmd.index("--model") + 1] == "sonnet"
+    assert "pool" not in claude_cmd
+
+    with pytest.raises(ValueError, match="forbidden model"):
+        m.build_command("gpt-6.2-astra", transport="t3", provider="codex")
+
+
+def test_extract_reply_text_t3_json():
+    m = _load_script()
+    raw = json.dumps({"threadId": "abc", "output": {"1": "route"}})
+    assert json.loads(m.extract_reply_text(raw, "t3")) == {"1": "route"}
+    raw_reply = json.dumps({"reply": '{"1": "none"}'})
+    assert m.extract_reply_text(raw_reply, "t3") == '{"1": "none"}'
+    assert m.extract_reply_text('{"1": "route"}', "claude") == '{"1": "route"}'
 
 
 def test_positive_int():

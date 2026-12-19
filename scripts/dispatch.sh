@@ -1398,10 +1398,6 @@ _dispatch_cleanup_state() {
   # mk-ouz83: scan before any receipt is written, so a leak fails the status
   # the receipts record. This also covers signals and early exits.
   _token_leak_scan_all
-  if [[ -n "${POOL_SEAT_DIR:-}" ]]; then
-    rm -rf -- "$POOL_SEAT_DIR"
-    [[ -z "${PROMPT_STDIN_FILE:-}" ]] || rm -f -- "$PROMPT_STDIN_FILE"
-  fi
   _token_leak_conclude || [[ "$_rc" != 0 ]] || _rc=1
   # Review receipt (mk-zek32): only the resolved child that ran the review
   # writes it. A requested receipt that cannot be written fails the run, so a
@@ -4889,18 +4885,12 @@ AGENT
   # WORKDIR is applied at execution time via cd (kimi has no -C flag);
   # OUTPUT is written by teeing kimi's stdout (kimi has no -o flag).
 elif [[ "$ENGINE" == "claude" ]]; then
-  pool_exec_status=0
-  _bb_claude_pool_exec_available || pool_exec_status=$?
-  if [[ "$pool_exec_status" == 2 || "$pool_exec_status" == 3 ]]; then
-    echo 'Error: restricted pooled Claude is unavailable (host lacks support or enrollment is unverified); no local login fallback' >&2
+  if _bb_claude_pool_exec_retired; then
+    echo 'Error: bb pool exec is retired on Stock BB 0.52.0; route pooled Claude seats via native T3 delegate_task or native Stock BB claude-code threads (or set CLAVAIN_BB_DIRECT_POOL=0 for explicit non-pooled login)' >&2
     _dispatch_write_failure_class terminal_configuration
     exit 1
   fi
-  if [[ "$pool_exec_status" == 0 ]]; then
-    _token_leak_capture
-    unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
-    DISPATCH_TRANSPORT=pool-exec
-  elif _bb_pool_available claude; then
+  if _bb_pool_available claude; then
     _bb_claude_pool_env
     DISPATCH_TRANSPORT=direct-pooled
   else
@@ -4986,58 +4976,10 @@ elif [[ "$ENGINE" == "claude" ]]; then
   # with "Argument list too long" / exit 126 before the model ever runs
   # (real-names migration run 39676448, 2026-08-30). `claude -p` with no
   # positional reads the prompt from stdin.
-  if [[ "${DISPATCH_TRANSPORT:-}" == pool-exec ]]; then
-    if [[ "$CLAUDE_UNSAFE" == true || "$NO_TOOLS" == true || "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 || -n "$SUBMIT_HELD" ]]; then
-      echo 'Error: restricted pooled Claude supports unbudgeted file-reading reviews only; use a non-pooled route for command execution' >&2
-      _dispatch_write_failure_class terminal_configuration
-      exit 1
-    fi
-    # The Account Pooler restricted profile requires every isolation control
-    # below; the host validates them and rebuilds its fixed security argv.
-    # Empty settings sources exclude user, project and local settings.
-    # The host accepts only a direct child of its validated caller cwd.
-    # Cover early exits (the full EXIT trap is installed later and also cleans).
-    trap '[[ -z "${POOL_SEAT_DIR:-}" ]] || rm -rf -- "$POOL_SEAT_DIR"; [[ -z "${PROMPT_STDIN_FILE:-}" ]] || rm -f -- "$PROMPT_STDIN_FILE"' EXIT
-    POOL_SEAT_DIR=$(mktemp -d "${WORKDIR:-.}/.dispatch-pool.XXXXXX")
-    POOL_SEAT_DIR=$(CDPATH='' cd -- "$POOL_SEAT_DIR" >/dev/null 2>&1 && pwd)
-    if [[ -n "$PLAN_FILE" ]]; then
-      cp -- "$PLAN_FILE" "$POOL_SEAT_DIR/plan.md"
-      PROMPT="${PROMPT//"$PLAN_FILE"/"$POOL_SEAT_DIR/plan.md"}"
-    fi
-    # Capture command evidence before launch; the restricted seat has no Bash.
-    if [[ -n "${RR_BASE:-}" && -n "${RR_HEAD:-}" ]]; then
-      # Receipt reviews cover a committed range, not the working tree.
-      git -C "${WORKDIR:-.}" diff --no-relative "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diff.txt"
-      git -C "${WORKDIR:-.}" diff --no-relative --stat "$RR_BASE...$RR_HEAD" > "$POOL_SEAT_DIR/diffstat.txt"
-    else
-      git -C "${WORKDIR:-.}" diff HEAD > "$POOL_SEAT_DIR/diff.txt"
-      git -C "${WORKDIR:-.}" diff HEAD --stat > "$POOL_SEAT_DIR/diffstat.txt"
-    fi
-    git -C "${WORKDIR:-.}" log -10 --oneline > "$POOL_SEAT_DIR/log.txt"
-    git -C "${WORKDIR:-.}" ls-files > "$POOL_SEAT_DIR/files.txt"
-    PROMPT+=$'\nRestricted review: Read, Glob and Grep only. Caller evidence is staged in '
-    PROMPT+="$POOL_SEAT_DIR. Use the staged plan, diff.txt, diffstat.txt, log.txt and files.txt; do not attempt command execution."
-    PROMPT_STDIN_FILE=$(mktemp "${WORKDIR:-.}/.dispatch-prompt.XXXXXX")
-    _prompt_parent="$(_token_leak_dirname "$PROMPT_STDIN_FILE")"
-    if _prompt_phys="$(_dispatch_phys_dir "$_prompt_parent")" && [[ -n "$_prompt_phys" ]] && ! _token_leak_dir_has_value "$_prompt_phys"; then
-      PROMPT_STDIN_FILE="${_prompt_phys}/${PROMPT_STDIN_FILE##*/}"
-    else
-      PROMPT_STDIN_FILE="$(CDPATH='' cd -- "$_prompt_parent" >/dev/null 2>&1 && pwd)/${PROMPT_STDIN_FILE##*/}"
-    fi
-    # --prompt-file is a pool option, never a Claude child option.
-    CMD=("${BB_CLI:-bb}" pool exec --prompt-file "$PROMPT_STDIN_FILE" -- claude -p
-      --restricted --safe-mode "--tools=Read,Glob,Grep" --permission-mode=dontAsk
-      --disallowedTools=Bash,PowerShell,Edit,Write,NotebookEdit,Agent,Task,Skill,WebFetch,WebSearch
-      --setting-sources= --strict-mcp-config '--mcp-config={"mcpServers":{}}'
-      --disable-slash-commands --no-chrome --no-session-persistence)
-    [[ -z "$MODEL" ]] || CMD+=(--model "$MODEL")
-    [[ -z "$REASONING_EFFORT" ]] || CMD+=(--effort "$REASONING_EFFORT")
-  else
-    _claude_td="$(_dispatch_phys_tmpdir)" || exit 1
-    [[ -n "$_claude_td" ]] || exit 1
-    PROMPT_STDIN_FILE=$(mktemp "${_claude_td}/dispatch-claude-prompt.XXXXXX") || exit 1
-    CMD+=(-p)
-  fi
+  _claude_td="$(_dispatch_phys_tmpdir)" || exit 1
+  [[ -n "$_claude_td" ]] || exit 1
+  PROMPT_STDIN_FILE=$(mktemp "${_claude_td}/dispatch-claude-prompt.XXXXXX") || exit 1
+  CMD+=(-p)
   printf '%s' "$PROMPT" > "$PROMPT_STDIN_FILE"
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]]; then
     CMD+=(--output-format stream-json --verbose)
@@ -7013,7 +6955,7 @@ _finalize_dispatch_result() {
   if [[ "$VIA" == bb && -f "${OUTPUT}.receipt.json" ]]; then
     failure_class="$(jq -r --arg attempt "$ATTEMPT_ID" 'select(.attempt_id == $attempt) | .failure_class // empty' "${OUTPUT}.receipt.json" 2>/dev/null || true)"
   fi
-  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "${DISPATCH_TRANSPORT:-}" =~ ^(direct-pooled|pool-exec)$ ]]; then
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "${DISPATCH_TRANSPORT:-}" == direct-pooled ]]; then
     # Both provider adapters must bind retained receipt bytes to this attempt.
     if ! POOL_RECEIPT_JSON=$(python3 "$DISPATCH_SCRIPT_DIR/pool_receipt.py" \
       --check-ledger "$CLAVAIN_REVIEW_EVENTS" --attempt "$ATTEMPT_ID" --provider "$ENGINE"); then
@@ -7093,10 +7035,6 @@ _finalize_dispatch_result() {
       terminal_error|terminal_configuration)
         if _claude_auth_failure "$STDERR_FILE"; then failure_class=account_access_absent; fi ;;
     esac
-  fi
-  if [[ "${POOL_PROFILE_REFUSED:-false}" == true ]]; then
-    failure_class=terminal_configuration
-    exit_code=1
   fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
@@ -7220,9 +7158,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   if [[ ${#SEAT_ENV_UNSET[@]} -gt 0 ]]; then
     RUN_CMD=(env "${SEAT_ENV_UNSET[@]}" "${RUN_CMD[@]}")
   fi
-  # The restricted pool CLI needs the caller identity for admission. The
-  # host launches its provider with a host-built environment.
-  if [[ "${DISPATCH_TRANSPORT:-}" != pool-exec && -n "${REVIEW_CHILD_ENV[0]:-}" ]]; then
+  if [[ -n "${REVIEW_CHILD_ENV[0]:-}" ]]; then
     RUN_CMD=("${REVIEW_CHILD_ENV[@]}" "${RUN_CMD[@]}")
   fi
   _experiment_start
@@ -7253,12 +7189,6 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   # it is mirrored or turned into a verdict.
   _token_leak_scan_all
   _emit_provider_stderr "$STDERR_FILE"
-  if [[ "${DISPATCH_TRANSPORT:-}" == pool-exec && "$KIMI_EXIT" != 0 ]]; then
-    if grep -Eqi 'restricted|not permitted|unsupported|protocol|unknown (option|argument)' "$STDERR_FILE"; then
-      echo 'Error: BB host refused restricted pooled Claude; updated host support is required (no local login fallback)' >&2
-      POOL_PROFILE_REFUSED=true
-    fi
-  fi
   set -e
   SEAT_MUTATED=""
   if { [[ "$ENGINE" == "claude" && "$CLAUDE_UNSAFE" != true ]] || [[ "$KIMI_SEAT_TOOLS" == true ]]; }; then
@@ -7269,7 +7199,6 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
     fi
   fi
   [[ -n "${PROMPT_STDIN_FILE:-}" ]] && rm -f "$PROMPT_STDIN_FILE"
-  [[ -z "${POOL_SEAT_DIR:-}" ]] || rm -rf -- "$POOL_SEAT_DIR"
   # The kimi seat ran in a copy: any change there or to the plan copy is an
   # error, and the real checkout must still be as it was (a signal, since the
   # seat should never have reached it).

@@ -47,55 +47,10 @@ PY
 
     cat > "$T/bin/bb" <<'SH'
 #!/bin/sh
-if [ "$1 $2" = "pool exec" ] && [ "${FAKE_POOL_EXEC:-}" = 1 ]; then
-  shift 2
-  [ "$1" != --help ] || exit 0
-  echo pooled > "$FAKE_POOL_LOG"
-  # Pool options belong before --; child options belong after it.
-  [ "$1" = --prompt-file ] && [ "$3" = -- ] && [ "$4" = claude ] || exit 2
-  input=$2
-  shift 3
-  [ -n "$input" ] || exit 2
-  [ "$(dirname "$input")" = "$PWD" ] || exit 2
-  python3 - "$@" <<'PYARGS' || exit 2
-import json, os, pathlib, sys
-args = sys.argv[1:]
-pathlib.Path(os.environ['FAKE_POOL_LOG'] + '.argv').write_text(json.dumps(args))
-required = {
-    '--restricted', '--safe-mode', '--tools=Read,Glob,Grep',
-    '--permission-mode=dontAsk',
-    '--disallowedTools=Bash,PowerShell,Edit,Write,NotebookEdit,Agent,Task,Skill,WebFetch,WebSearch',
-    '--setting-sources=', '--strict-mcp-config', '--mcp-config={"mcpServers":{}}',
-    '--disable-slash-commands', '--no-chrome', '--no-session-persistence',
-}
-assert args[0] == 'claude'
-# Accept the host's split or equals spelling for scalar options.
-normalized = []
-i = 1
-while i < len(args):
-    arg = args[i]
-    if arg in ('--permission-mode', '--model', '--effort', '--output-format'):
-        i += 1
-        arg += '=' + args[i]
-    normalized.append(arg)
-    i += 1
-names = [arg.split('=')[0] for arg in normalized]
-assert len(names) == len(set(names)), 'duplicate child option'
-assert required <= set(normalized), 'incomplete restricted profile'
-assert all(arg in required or arg in ('-p', '--verbose') or
-           arg.startswith(('--model=', '--effort=', '--output-format='))
-           for arg in normalized), 'unexpected child option or positional prompt'
-PYARGS
-  if [ -n "${FAKE_POOL_ERROR:-}" ]; then
-    echo "$FAKE_POOL_ERROR" >&2
-    exit 1
-  fi
-  "$@" < "$input"
-  rc=$?
-  echo 'bb-pool-exec: transport=pooled provider=claude' >&2
-  exit "$rc"
-elif [ "$1 $2 $3" = "pool exec --help" ]; then
-  exit 0
+if [ "$1 $2" = "pool exec" ]; then
+  echo "unexpected bb pool exec invocation" > "$FAKE_POOL_LOG"
+  echo "unknown command 'exec'" >&2
+  exit 1
 elif [ "$1 $2" = "status --json" ]; then
   [ -z "${FAKE_STATUS_FAIL:-}" ] || exit 1
   echo '{"thread":{"id":"thr_fixture","environment":{"hostId":"host_pda34naxgq"}}}'
@@ -311,106 +266,32 @@ run_codex() { ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH
     [ ! -s "$T/hits" ]
 }
 
-@test "claude: scrubbed token uses pool exec and excludes its trailer from response" {
-    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= FAKE_POOL_EXEC=1
-    run_claude
-    [ "$status" -eq 0 ]
-    [ "$(cat "$T/pool.log")" = pooled ]
-    [ "$(cat "$T/out.md")" = 'VERDICT: PASS' ]
-    ! grep -q 'bb-pool-exec:' "$T/out.md"
-    ! grep -qF "$DUMMY" "$T/err" "$T/out.md"
-    ! grep -qF 'no pool token is available' "$T/err"
-}
-
-@test "claude: pool exec failure is terminal configuration without local fallback" {
-    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= FAKE_POOL_EXEC=1
-    export FAKE_POOL_ERROR='restricted profile unsupported'
-    run_claude
+@test "claude: scrubbed token with BB CLI present fails closed without invoking retired bb pool exec" {
+    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN=
+    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'
     [ "$status" -ne 0 ]
     [ "$(cat "$T/failure")" = terminal_configuration ]
+    [ ! -e "$T/pool.log" ]
     [ ! -e "$T/seen.log" ]
-    ! grep -qF "$DUMMY" "$T/err" "$T/out.md"
+    grep -q 'bb pool exec is retired on Stock BB 0.52.0' "$T/err"
+    ! grep -qF "$DUMMY" "$T/err"
 }
 
-@test "claude: pool exec transient failure preserves failure classification" {
-    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= FAKE_POOL_EXEC=1
-    export FAKE_POOL_ERROR='HTTP 429 Too Many Requests'
-    run_claude
-    [ "$status" -ne 0 ]
-    [ "$(cat "$T/failure")" = rate_limited ]
-    [ ! -e "$T/seen.log" ]
+@test "claude: scrubbed token with BB CLI present honors explicit CLAVAIN_BB_DIRECT_POOL=0 opt-out" {
+    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= CLAVAIN_BB_DIRECT_POOL=0
+    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/pool.log" ]
+    grep -qx 'ANTHROPIC_BASE_URL=unset' "$T/seen.log"
+    grep -qxF "$NOTICE_CLAUDE" "$T/err"
 }
 
-@test "claude: a present token keeps direct pooled execution even with pool exec available" {
-    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN="$DUMMY" FAKE_POOL_EXEC=1
+@test "claude: a present token keeps direct pooled execution without invoking bb pool exec" {
+    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN="$DUMMY"
     touch "$T/hits.eligible"
-    run_claude
+    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'
     [ "$status" -eq 0 ]
     [ ! -e "$T/pool.log" ]
     grep -qx 'base_is_pool_route=yes' "$T/seen.log"
     ! grep -qF "$DUMMY" "$T/err" "$T/out.md"
-}
-
-@test "claude: pool exec receives the prompt through its stdin file" {
-    export ANTHROPIC_BASE_URL="$ROUTE" FAKE_POOL_EXEC=1
-    # Record only whether the prompt arrived, never inherited credentials.
-    python3 - "$T/bin/claude" <<'PYTEST'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-p.write_text(p.read_text().replace('cat > /dev/null', 'IFS= read -r prompt || :; [[ "$prompt" == hello* ]] || exit 2'))
-PYTEST
-    run_claude
-    [ "$status" -eq 0 ]
-    [ -e "$T/pool.log" ]
-}
-
-@test "claude: pooled argv carries every mandatory control and optional model and effort" {
-    export ANTHROPIC_BASE_URL="$ROUTE" FAKE_POOL_EXEC=1
-    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m --reasoning-effort high -C "$T/repo" -o "$T/out.md" 'hello'
-    [ "$status" -eq 0 ]
-    python3 - "$T/pool.log.argv" <<'PYARGS'
-import json, sys
-args = json.load(open(sys.argv[1]))
-assert args[args.index('--model') + 1] == 'm'
-assert args[args.index('--effort') + 1] == 'high'
-assert args[args.index('--output-format') + 1] == 'stream-json'
-assert '--verbose' in args
-assert '--prompt-file' not in args
-PYARGS
-}
-
-@test "claude: pooled unsupported profiles remain terminal before child launch" {
-    export ANTHROPIC_BASE_URL="$ROUTE" FAKE_POOL_EXEC=1
-    for profile in --claude-unsafe --no-tools; do
-        ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m "$profile" -C "$T/repo" -o "$T/out.md" 'hello'
-        [ "$status" -ne 0 ]
-        [ "$(cat "$T/failure")" = terminal_configuration ]
-        [ ! -e "$T/pool.log" ]
-        [ ! -e "$T/seen.log" ]
-    done
-}
-
-@test "claude: old host refusal stays terminal and never launches a local account" {
-    export ANTHROPIC_BASE_URL="$ROUTE" FAKE_POOL_EXEC=1
-    export FAKE_POOL_ERROR='unknown option --restricted'
-    run_claude
-    [ "$status" -ne 0 ]
-    [ "$(cat "$T/failure")" = terminal_configuration ]
-    [ ! -e "$T/seen.log" ]
-    grep -q 'updated host support is required' "$T/err"
-}
-
-@test "claude: unverifiable enrollment is terminal and never falls back to a local login" {
-    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= FAKE_POOL_EXEC=1 FAKE_STATUS_FAIL=1
-    run_claude
-    [ "$status" -ne 0 ]
-    [ "$(cat "$T/failure")" = terminal_configuration ]
-    [ ! -e "$T/seen.log" ]
-}
-
-@test "claude: pooled dry run leaves no staged review files" {
-    export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= FAKE_POOL_EXEC=1
-    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m --dry-run -C "$T/repo" -o "$T/out.md" 'hello'
-    [ "$status" -eq 0 ]
-    [ -z "$(find "$T/repo" -maxdepth 1 -name '.dispatch-*')" ]
 }
