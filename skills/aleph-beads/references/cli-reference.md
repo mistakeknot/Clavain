@@ -64,7 +64,7 @@ bd recompute-blocked                          # recompute is_blocked flags after
 
 ## Dolt Server, Export, Backup & Push
 
-`bd 1.1+` runs against a Dolt SQL server (legacy SQLite and daemon subcommands from v0.x were removed).
+`bd 1.1+` uses Dolt (embedded mode or Dolt SQL server mode; legacy SQLite and daemon subcommands from v0.x were removed). Note that `bd doctor` requires server mode.
 
 ```bash
 # Context & health
@@ -82,7 +82,7 @@ bd export --all -o .beads/full.jsonl          # Include infra, templates, gates,
 bd backup init <dest-path-or-dolthub-url>
 bd backup status
 bd backup sync
-bd backup restore <path>
+bd backup restore <path>                      # Add --force when overwriting an existing database
 
 # Dolt commit & push (or repository wrapper if present)
 bd dolt commit
@@ -95,13 +95,13 @@ bash .beads/push.sh
 ## Maintenance & Diagnostics
 
 ```bash
-bd doctor                                     # Check database & installation health
-bd doctor --fix                               # Auto-repair common issues
-bd gc                                         # Decay old issues, compact Dolt commits, run Dolt GC
-bd prune                                      # Delete old closed beads to shrink exports
+bd doctor                                     # Check database & installation health (server mode)
+bd doctor --fix                               # Auto-repair common issues (server mode)
+bd gc --dry-run                               # Preview decay/deletion of old closed issues & Dolt GC (requires --force to delete)
+bd prune --older-than 30d --dry-run           # Preview permanent deletion of old closed beads (requires --older-than or --pattern)
 bd compact                                    # Squash old Dolt commits
 bd orphans                                    # Find beads referenced in commits but still open
 bd preflight                                  # PR readiness checklist
 ```
 
-Note: Only run `bd doctor --fix --source=jsonl` after verifying `.beads/issues.jsonl` was freshly exported with `bd export`; rebuilding from stale JSONL discards newer Dolt writes.
+Note: Only rebuild a fresh tracker from JSONL (`bd init --from-jsonl`, or `bd init` then `bd import .beads/issues.jsonl`) after verifying `.beads/issues.jsonl` was freshly exported with `bd export`; rebuilding from stale JSONL discards newer Dolt writes.

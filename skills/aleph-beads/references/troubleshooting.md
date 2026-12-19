@@ -24,7 +24,7 @@ bd ping
 bd dolt status
 bd dolt show
 bd dolt start          # Start the Dolt server if stopped
-bd doctor              # Inspect installation & Dolt health
+bd doctor              # Inspect installation & Dolt health (requires server mode)
 ```
 
 If port conflicts occur across projects, inspect `bd dolt show` and configure the project's Dolt host/port via `bd dolt set port <N>`.
@@ -46,12 +46,13 @@ bd ready
 
 **Fix:**
 1. **Check JSONL freshness FIRST** (timestamp and latest issue IDs in `.beads/issues.jsonl`) before rebuilding from JSONL. Rebuilding from stale JSONL will lose newer Dolt commits.
-2. If a Dolt backup destination is configured (`bd backup status`), prefer `bd backup restore <path>` over stale JSONL.
-3. Only if `.beads/issues.jsonl` is verified current:
+2. If a Dolt backup destination is configured (`bd backup status`), prefer `bd backup restore <path> --force` (when replacing an existing database) over stale JSONL.
+3. Only if `.beads/issues.jsonl` is verified current, rebuild in a clean tracker directory via:
    ```bash
-   bd doctor --fix --source=jsonl
+   bd init --from-jsonl
+   # Or: bd init && bd import .beads/issues.jsonl
    ```
-4. For read-only inspection during a temporary schema mismatch, `--ignore-schema-skew` allows read queries while upgrading `bd` (`bd upgrade`).
+4. For read-only inspection during a temporary schema mismatch, `--ignore-schema-skew` allows read queries while checking version status (`bd upgrade` reports version status; install the new binary via your package manager).
 
 ## 5. Atomic Claim Collisions
 
@@ -64,11 +65,10 @@ bd ready
 ## 6. Database Bloat / Cloud-Synced Directories
 
 - Avoid storing live `.beads/dolt/` inside cloud-synced folders (for example `/path/to/cloud-synced-dir/...`) where concurrent file sync can corrupt Dolt storage.
-- Trim historical growth periodically:
+- Trim historical growth carefully — both `bd gc` (with `--force`) and `bd prune` permanently delete closed issues. Always preview with `--dry-run` first:
   ```bash
-  bd doctor --fix
-  bd gc
-  bd prune
+  bd gc --dry-run
+  bd prune --older-than 30d --dry-run
   ```
 
 ## 7. Session Close Verification Checklist

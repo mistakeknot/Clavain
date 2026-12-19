@@ -448,7 +448,7 @@ def test_false_positives_admitted(name, payload):
 def test_false_positives_skill_descriptions():
     skill_dirs = sorted(p for p in SKILLS_DIR.iterdir() if p.is_dir())
     plugin_manifest = json.loads((SKILLS_DIR.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    assert len(skill_dirs) == len(plugin_manifest["skills"]) == 18
+    assert len(skill_dirs) == len(plugin_manifest["skills"]) == 22
     descriptions = []
     for skill_dir in skill_dirs:
         skill_md = skill_dir / "SKILL.md"

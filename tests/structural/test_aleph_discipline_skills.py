@@ -113,6 +113,7 @@ FORBIDDEN_BEADS_COMMANDS = [
     re.compile(r"`bd resolve-conflicts\b"),
     re.compile(r"--no-daemon\b"),
     re.compile(r"`bd backup`"),
+    re.compile(r"--source=jsonl\b"),
 ]
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s#]+)(?:#[^)]*)?\)")
 

@@ -10,7 +10,7 @@ description: Beads (bd) issue tracking, structured holds, and multi-agent file r
 - Use distinct `--actor <agent>` and atomic `bd --actor <agent> update <id> --claim`.
 - Priorities: `0`–`4` or `P0`–`P4`. Wire dependencies with `bd dep add <downstream> <upstream>`.
 - After creating 5+ beads, consolidate duplicates and absorb tiny subtasks into parent criteria.
-- **Session close (NEVER skip; work is not done until pushed):** Verify under `clavain:aleph-verify`, export JSONL (`bd export -o .beads/issues.jsonl`, plus `bd backup sync` if configured), push tracker state (`bash .beads/push.sh` or `bd dolt commit && bd dolt push`), and push/land via `clavain:land`. Warn: never rebuild via `--source=jsonl` unless JSONL is verified fresh.
+- **Session close (NEVER skip; work is not done until pushed):** Verify under `clavain:aleph-verify`, run `bd export -o .beads/issues.jsonl` (+ `bd backup sync` if configured), push tracker (`bash .beads/push.sh` or `bd dolt commit && bd dolt push`), and land via `clavain:land`. Never rebuild via `bd init --from-jsonl` / `bd import` unless JSONL is verified fresh.
 
 ## Holds
 - Record holds on the bead with ID, revision, owner, reason, authority, scope, release condition, evidence, and next review.

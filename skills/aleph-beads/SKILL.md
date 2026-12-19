@@ -11,7 +11,7 @@ Use Beads (`bd`) for work that spans sessions, has dependencies, or involves mul
 
 - **Workspace tracker root:** Run `bd` from the repository or workspace hub directory whose `.beads/` binds the active Dolt tracker (never from an archived/read-only submodule `.beads/` or a fenced legacy workspace). From remote hosts, use the configured operator adapter if present.
 - **Distinct actor & atomic claim:** Always pass a distinct `--actor <role-or-agent>` and claim work atomically (`bd update <id> --claim`) so concurrent agents cannot double-claim the same item.
-- **Dolt & JSONL backup/recovery (`bd` 1.1+):** `.beads/dolt/` holds the live Dolt database (gitignored). Use `bd export -o .beads/issues.jsonl` to refresh portable JSONL, `bd backup sync` when a Dolt backup destination is configured (`bd backup init <dest>`), and `bd dolt commit && bd dolt push` (or `bash .beads/push.sh` when present) to push tracker state. Only run `bd doctor --fix --source=jsonl` when `.beads/issues.jsonl` is verified fresh — rebuilding from stale JSONL discards newer Dolt changes.
+- **Dolt & JSONL backup/recovery (`bd` 1.1+):** `.beads/dolt/` holds the live Dolt database (gitignored). Use `bd export -o .beads/issues.jsonl` to refresh portable JSONL, `bd backup sync` when a Dolt backup destination is configured (`bd backup init <dest>`), and `bd dolt commit && bd dolt push` (or `bash .beads/push.sh` when present) to push tracker state. Only rebuild from JSONL (`bd init --from-jsonl`, or `bd init` then `bd import .beads/issues.jsonl`) when `.beads/issues.jsonl` is verified fresh — rebuilding from stale JSONL discards newer Dolt changes.
 
 ## Essential Beads Commands
 
@@ -66,7 +66,7 @@ Read [references/file-coordination.md](references/file-coordination.md) for the 
 
 ## References (Load on Demand)
 
-- [references/cli-reference.md](references/cli-reference.md) — full `bd` flags, modes (`--stealth`, `--contributor`), and maintenance commands
+- [references/cli-reference.md](references/cli-reference.md) — full `bd` 1.1.2+ flags, Dolt export/backup/push, and maintenance commands
 - [references/file-coordination.md](references/file-coordination.md) — `interlock` MCP + `ic coordination` tool reference and conflict recovery ladder
 - [references/troubleshooting.md](references/troubleshooting.md) — Dolt recovery, sync conflicts, and cleanup fixes
 
