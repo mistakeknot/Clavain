@@ -47,6 +47,7 @@ Single task → Megaprompt | 2+ independent → Parallel delegation | Sequential
 - **Megaprompt:** write `/tmp/codex-task-$(date +%s).md` (goal, files, scoped build/test, `VERDICT: CLEAN | NEEDS_ATTENTION`), dispatch with `CLAVAIN_DISPATCH_PROFILE=interserve bash "$DISPATCH" --prompt-file "$TASK_FILE" -C "$PROJECT_DIR" -o "/tmp/codex-result-$(date +%s).md" -s workspace-write --to auto --class interserve-deep --tier deep` (`timeout: 600000`), check `.verdict`, retry once max, else Split mode (`references/split-mode.md`) or direct edit.
 - **Parallel delegation:** classify tasks, check file overlap, write one prompt per task, launch all Bash calls in one message (`timeout: 600000`), verify each (read output, build, scoped tests, diff), then use `clavain:land`.
 - **Scope test commands:** always use `-run TestPattern`, `-short`, `-timeout=60s`. NEVER broad `go test ./... -v`.
+- **Optional zero-spend routing preview (`calibrating` posture):** run `python3 "$CLAVAIN_ROOT/scripts/elench-route.py" route --preview --request "$ELENCH_REQUEST_JSON" --calibration-state "$CLAVAIN_ROOT/config/elench-calibration-state.json" --policy-file "$CLAVAIN_ROOT/config/fleet-policy.yaml" --markdown` to inspect dynamic ranking, `bound_identity_exhausted` holds, and execution budgets before launch (zero spend, forbids `gpt-6.2-*`, `eligible_for_specialist_promotion: false`, `relaxes_tier1_review: false`; see `references/elench-routing-preview.md`).
 
 ---
 

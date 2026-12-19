@@ -329,10 +329,26 @@ For each agent: read output → build → run scoped tests → review diff → p
 
 ---
 
+### Pre-Dispatch Dynamic Routing Preview (Elench, Optional — Zero Spend)
+
+Before dispatching, you may run a read-only, zero-spend Elench routing preview to inspect dynamic candidate ranking (`Alephrank` priors × live `Balveda` headroom × local `Elench` posteriors), active holds (`bound_identity_exhausted`, confinement, forbidden `gpt-6.2-*` deny-list), execution budgets, and opt-in cross-lab shadow VoI:
+
+```bash
+CLAVAIN_ROOT="${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-$HOME/projects/Clavain}}}"
+python3 "$CLAVAIN_ROOT/scripts/elench-route.py" route --preview \
+  --request "$ELENCH_REQUEST_JSON" \
+  --calibration-state "$CLAVAIN_ROOT/config/elench-calibration-state.json" \
+  --policy-file "$CLAVAIN_ROOT/config/fleet-policy.yaml" \
+  --markdown
+```
+
+The shipped state in `config/elench-calibration-state.json` runs in fail-closed `calibrating` posture (`eligible_for_specialist_promotion: false`, `relaxes_tier1_review: false`): preview never spends quota, never mutates `config/fleet-policy.yaml`, and never substitutes shadow or pre-review runs for counted Tier 1 cross-lab review. See [references/elench-routing-preview.md](references/elench-routing-preview.md) for `--balveda`/`--alephrank` overlays and `shadow seal`/`verify` usage.
+
 ## References
 
 | Topic | File |
 |-------|------|
+| Elench routing preview & shadow calibration | [references/elench-routing-preview.md](references/elench-routing-preview.md) |
 | Debate mode | [references/debate-mode.md](references/debate-mode.md) |
 | Oracle escalation | [references/oracle-escalation.md](references/oracle-escalation.md) |
 | CLI flags | [references/cli-reference.md](references/cli-reference.md) |

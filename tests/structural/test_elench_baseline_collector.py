@@ -1,0 +1,839 @@
+#!/usr/bin/env python3
+"""Deterministic offline tests for Elench Milestone 2 Track A Baseline Collector.
+
+Verifies:
+  - baseline_schema.json (Draft 2020-12, additionalProperties: false, structural guards)
+  - t0-clavain-cohort.json frozen T0 metadata & exact pre-T0 observational fixture stats
+  - Half-open [window_start_utc, window_end_utc) filtering & linear percentile interpolation
+  - Retrospective observational guard (baseline_ready_for_trial == False)
+  - Join 1 (mk-dtb2x.2.1): repeat-review undercount fix, post-block commits, r7_undercount_delta
+  - Join 2 (mk-dtb2x.2.1): post-merge escaped defects & pre-merge/unmatched rejection
+  - Token & weighted cost accounting: honest unverified Codex status & unknown denominators
+  - Pre-review A/B matched pairs (mk-dtb2x.4) & fail-closed pre_review_claimed_tier1 guard
+  - Real public clavain_public_merged_prs_sample.json replay
+  - run_baseline_cli (verify-t0, collect --json, collect --markdown, fail-closed errors)
+
+Zero network calls, zero live host mutations, zero Codex spend.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+import jsonschema
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from elench.baseline import (  # noqa: E402
+    BASELINE_SCHEMA_PATH,
+    collect_baseline,
+    format_markdown_report,
+    linear_percentile,
+    load_baseline_schema,
+    parse_utc,
+    run_baseline_cli,
+    validate_baseline_artifact,
+    verify_t0_cohort,
+)
+
+FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures" / "elench"
+T0_COHORT_PATH = FIXTURES_DIR / "t0-clavain-cohort.json"
+CLAVAIN_FIXTURE_PATH = FIXTURES_DIR / "clavain_public_merged_prs_sample.json"
+
+REPO_NAME = "mistakeknot/Clavain"
+REPO_ID = 1151593132
+WIN_START = "2026-12-18T22:17:00Z"
+WIN_END = "2026-12-25T22:17:00Z"
+
+
+def _sha(seed: str) -> str:
+    return (seed * 40)[:40]
+
+
+def _make_pr(
+    number: int,
+    created_at: str,
+    merged_at: str,
+    head_sha: str,
+    merge_sha: str | None = None,
+    *,
+    commit_shas: list[str] | None = None,
+    title: str = "synthetic PR title that must never leak",
+    pre_review_trial_arm: str | None = None,
+    prospective_match_id: str | None = None,
+) -> dict[str, Any]:
+    pr: dict[str, Any] = {
+        "baseRefName": "main",
+        "number": number,
+        "createdAt": created_at,
+        "mergedAt": merged_at,
+        "headRefOid": head_sha,
+        "mergeCommit": {"oid": merge_sha or head_sha},
+        "title": title,
+    }
+    if commit_shas is not None:
+        pr["commit_shas"] = commit_shas
+    if pre_review_trial_arm is not None:
+        pr["pre_review_trial_arm"] = pre_review_trial_arm
+    if prospective_match_id is not None:
+        pr["prospective_match_id"] = prospective_match_id
+    return pr
+
+
+def test_baseline_schema_is_valid_draft_2020_12_and_strict() -> None:
+    schema = load_baseline_schema(BASELINE_SCHEMA_PATH)
+    jsonschema.Draft202012Validator.check_schema(schema)
+    assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+
+    # Every object $def must enforce additionalProperties: false.
+    for def_name, def_schema in schema["$defs"].items():
+        if def_schema.get("type") == "object":
+            assert def_schema.get("additionalProperties") is False, (
+                f"$defs.{def_name} missing additionalProperties: false"
+            )
+
+    # Valid prospective report baseline.
+    pr1 = _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T01:00:00Z", _sha("a"))
+    valid_report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=[pr1],
+    )
+    validate_baseline_artifact(valid_report)
+    assert valid_report["baseline_ready_for_trial"] is True
+
+    # Unknown property rejected.
+    extra_key = copy.deepcopy(valid_report)
+    extra_key["unexpected_field"] = 123
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(extra_key)
+
+    # Structural guard: retrospective mode CANNOT claim baseline_ready_for_trial: true.
+    bad_retro = copy.deepcopy(valid_report)
+    bad_retro["cohort_mode"] = "retrospective_observational_only"
+    bad_retro["baseline_ready_for_trial"] = True
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(bad_retro)
+
+    # Structural guard: integrity_errors > 0 CANNOT claim baseline_ready_for_trial: true.
+    bad_err = copy.deepcopy(valid_report)
+    bad_err["integrity_errors"] = 1
+    bad_err["baseline_ready_for_trial"] = True
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(bad_err)
+
+    # Structural guard: merged_pr_count == 0 CANNOT claim baseline_ready_for_trial: true.
+    bad_empty = copy.deepcopy(valid_report)
+    bad_empty["merged_pr_count"] = 0
+    bad_empty["baseline_ready_for_trial"] = True
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(bad_empty)
+
+    # Structural guard: any_pre_review_counted_as_tier1 MUST be const false.
+    bad_pre = copy.deepcopy(valid_report)
+    bad_pre["pre_review_ab_summary"]["any_pre_review_counted_as_tier1"] = True
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(bad_pre)
+
+
+def test_t0_clavain_cohort_manifest_and_observational_stats_match_fixture() -> None:
+    cohort = json.loads(T0_COHORT_PATH.read_text(encoding="utf-8"))
+    summary = verify_t0_cohort(cohort)
+    assert summary["valid"] is True
+
+    assert cohort["schema_version"] == "elench.baseline_cohort_t0.v1"
+    assert cohort["repo_full_name"] == "mistakeknot/Clavain"
+    assert cohort["repo_id"] == 1151593132
+    assert cohort["repo_graphql_id"] == "R_kgDORKPqrA"
+    assert cohort["t0_utc"] == "2026-12-18T22:17:00Z"
+    assert cohort["window_start_utc"] == "2026-12-18T22:17:00Z"
+    assert cohort["window_end_utc"] == "2026-12-25T22:17:00Z"
+    assert cohort["main_head_sha"] == "f1f9a6c9c892d17c401cbf0976b479c6c8503b74"
+    assert cohort["comparator_repos_12"]["preserved_separately"] is True
+    assert cohort["comparator_repos_12"]["expected_repo_count"] == 12
+    assert cohort["pre_t0_observational_summary"]["prospective_eligible"] is False
+
+    # Schema must reject flipping prospective_eligible to true.
+    tampered = copy.deepcopy(cohort)
+    tampered["pre_t0_observational_summary"]["prospective_eligible"] = True
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(tampered)
+
+    # Recompute exact observational statistics from the real public fixture.
+    fixture_prs = json.loads(CLAVAIN_FIXTURE_PATH.read_text(encoding="utf-8"))
+    lead_times = sorted(
+        (parse_utc(p["mergedAt"]) - parse_utc(p["createdAt"])).total_seconds()
+        for p in fixture_prs
+    )
+    by_merged = sorted(fixture_prs, key=lambda p: parse_utc(p["mergedAt"]))
+
+    obs = cohort["pre_t0_observational_summary"]
+    assert obs["merged_pr_count"] == len(fixture_prs) == 25
+    assert obs["oldest_pr_number"] == by_merged[0]["number"] == 257
+    assert obs["oldest_merged_at_utc"] == by_merged[0]["mergedAt"]
+    assert obs["newest_pr_number"] == by_merged[-1]["number"] == 306
+    assert obs["newest_merged_at_utc"] == by_merged[-1]["mergedAt"]
+    assert obs["newest_merge_commit_sha"] == by_merged[-1]["mergeCommit"]["oid"]
+    assert obs["lead_time_seconds"]["p50"] == linear_percentile(lead_times, 50.0) == 25138.0
+    assert obs["lead_time_seconds"]["p95"] == linear_percentile(lead_times, 95.0) == 447340.6
+    assert obs["lead_time_seconds"]["total"] == round(sum(lead_times), 6) == 1992739.0
+
+
+def test_window_half_open_filtering_and_empty_cohort_blocks_trial() -> None:
+    prs = [
+        # Strictly before window_start -> excluded
+        _make_pr(399, "2026-12-18T21:00:00Z", "2026-12-18T22:16:59Z", _sha("0")),
+        # Exactly at window_start -> INCLUDED (half-open [start, end))
+        _make_pr(400, "2026-12-18T22:07:00Z", WIN_START, _sha("1")),
+        # Strictly inside -> INCLUDED (lead time = 1800s)
+        _make_pr(401, "2026-12-20T00:00:00Z", "2026-12-20T00:30:00Z", _sha("2")),
+        # Strictly inside -> INCLUDED (lead time = 3600s)
+        _make_pr(402, "2026-12-21T00:00:00Z", "2026-12-21T01:00:00Z", _sha("3")),
+        # Exactly at window_end -> EXCLUDED
+        _make_pr(403, "2026-12-25T20:00:00Z", WIN_END, _sha("4")),
+    ]
+    report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+    )
+    assert report["merged_pr_count"] == 3
+    # Lead times: [600.0, 1800.0, 3600.0] -> p50=1800.0, p95=1800 + 0.9*(3600-1800)=3420.0
+    assert report["lead_time_seconds"]["p50"] == 1800.0
+    assert report["lead_time_seconds"]["p95"] == 3420.0
+    assert report["lead_time_seconds"]["total"] == 6000.0
+    assert report["baseline_ready_for_trial"] is True
+
+    # Empty window cohort blocks trial readiness cleanly.
+    empty_report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=[prs[0], prs[-1]],
+    )
+    assert empty_report["merged_pr_count"] == 0
+    assert empty_report["lead_time_seconds"] == {"p50": None, "p95": None, "total": 0.0}
+    assert empty_report["escape_metrics"]["p0_p1_rate"] is None
+    assert empty_report["escape_metrics"]["p2_p3_rate"] is None
+    assert empty_report["token_metrics"]["coverage_ratio"] is None
+    assert empty_report["baseline_ready_for_trial"] is False
+    assert "empty_merged_pr_cohort" in empty_report["blocking_reasons"]
+
+
+def test_retrospective_mode_guard_blocks_trial_readiness() -> None:
+    pr1 = _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", _sha("a"))
+    report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=[pr1],
+        cohort_mode="retrospective_observational_only",
+    )
+    assert report["cohort_mode"] == "retrospective_observational_only"
+    assert report["merged_pr_count"] == 1
+    assert report["integrity_errors"] == 0
+    assert report["baseline_ready_for_trial"] is False
+    assert "retrospective_observational_only" in report["blocking_reasons"]
+
+
+def test_join1_repeat_reviews_post_block_commits_and_r7_undercount_delta() -> None:
+    sha_401 = _sha("a")
+    c1, c2, c3 = _sha("1"), _sha("2"), _sha("3")
+    prs = [
+        _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T04:00:00Z", sha_401),
+        _make_pr(
+            402,
+            "2026-12-20T00:00:00Z",
+            "2026-12-20T06:00:00Z",
+            c3,
+            commit_shas=[c1, c2, c3],
+        ),
+    ]
+    dispatches = [
+        # PR #401: 3 repeat reviews on the SAME head_sha (block, block, pass)
+        {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer"},
+        {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer"},
+        {"dispatch_id": "d3", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer"},
+        # PR #402: c1 block -> c2 block -> c2 pass (repeat on c2) -> c3 pass (post-block)
+        {"dispatch_id": "d4", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_review"},
+        {"dispatch_id": "d5", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review"},
+        {"dispatch_id": "d6", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review"},
+        {"dispatch_id": "d7", "repo_id": REPO_ID, "head_sha": c3, "role": "tier1_review"},
+        # Out-of-repo & out-of-cohort dispatches must be excluded by scope
+        {"dispatch_id": "d-other-repo", "repo_id": 999999, "head_sha": sha_401, "role": "tier1_reviewer"},
+        {"dispatch_id": "d-other-sha", "repo_id": REPO_ID, "head_sha": _sha("f"), "role": "tier1_reviewer"},
+    ]
+    receipts = [
+        {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": sha_401, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai", "reviewed_utc": "2026-12-19T01:00:00Z"},
+        {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": sha_401, "verdict": "fail", "producer_lab": "anthropic", "reviewer_lab": "openai", "reviewed_utc": "2026-12-19T02:00:00Z"},
+        {"dispatch_id": "d3", "repo_id": REPO_ID, "head_sha": sha_401, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai", "reviewed_utc": "2026-12-19T03:00:00Z"},
+        {"dispatch_id": "d4", "repo_id": REPO_ID, "head_sha": c1, "verdict": "changes_requested", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T01:00:00Z"},
+        {"dispatch_id": "d5", "repo_id": REPO_ID, "head_sha": c2, "verdict": "block", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T02:00:00Z"},
+        {"dispatch_id": "d6", "repo_id": REPO_ID, "head_sha": c2, "verdict": "pass", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T03:00:00Z"},
+        {"dispatch_id": "d7", "repo_id": REPO_ID, "head_sha": c3, "verdict": "approve", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T04:00:00Z"},
+        {"dispatch_id": "d-other-repo", "repo_id": 999999, "head_sha": sha_401, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "d-other-sha", "repo_id": REPO_ID, "head_sha": _sha("f"), "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+    ]
+
+    # Without r7_scorecard: r7_undercount_delta falls back to repeat_review_attempts_on_same_head.
+    report_no_r7 = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        dispatch_receipts=dispatches,
+        review_receipts=receipts,
+    )
+    rm = report_no_r7["review_metrics"]
+    assert rm["distinct_reviewed_heads"] == 4  # sha_401, c1, c2, c3
+    assert rm["total_review_attempts"] == 7
+    assert rm["repeat_review_attempts_on_same_head"] == 3  # 2 on sha_401 + 1 on c2
+    assert rm["post_block_reviewed_commits"] == 2  # c2 and c3 after blocks on c1/c2
+    assert rm["r7_undercount_delta"] == 3
+    assert rm["unmatched_dispatches"] == 0
+    assert rm["unmatched_receipts"] == 0
+    assert report_no_r7["integrity_errors"] == 0
+    assert report_no_r7["baseline_ready_for_trial"] is True
+
+    # With explicit R7 scorecard reporting only 3 distinct heads: delta = 7 - 3 = 4.
+    report_with_r7 = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        dispatch_receipts=dispatches,
+        review_receipts=receipts,
+        r7_scorecard={"distinct_reviewed_heads": 3},
+    )
+    assert report_with_r7["review_metrics"]["r7_undercount_delta"] == 4
+
+
+def test_join1_unmatched_dispatches_receipts_and_integrity_violations() -> None:
+    sha_a = _sha("a")
+    sha_b = _sha("b")
+    prs = [
+        _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", sha_a),
+        _make_pr(402, "2026-12-20T00:00:00Z", "2026-12-20T02:00:00Z", sha_b),
+    ]
+
+    # Unmatched dispatch + unmatched receipt tracked honestly.
+    report_unmatched = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        dispatch_receipts=[
+            {"dispatch_id": "d-matched", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer"},
+            {"dispatch_id": "d-orphan", "repo_id": REPO_ID, "head_sha": sha_b, "role": "tier1_reviewer"},
+        ],
+        review_receipts=[
+            {"dispatch_id": "d-matched", "repo_id": REPO_ID, "head_sha": sha_a, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "r-orphan", "repo_id": REPO_ID, "head_sha": sha_b, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        ],
+    )
+    assert report_unmatched["review_metrics"]["total_review_attempts"] == 1
+    assert report_unmatched["review_metrics"]["unmatched_dispatches"] == 1
+    assert report_unmatched["review_metrics"]["unmatched_receipts"] == 1
+    assert report_unmatched["integrity_errors"] == 0
+
+    # Key mismatch on same dispatch_id increments integrity_errors ONCE and blocks trial.
+    report_mismatch = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        dispatch_receipts=[
+            {"dispatch_id": "d-bad", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer"},
+        ],
+        review_receipts=[
+            {"dispatch_id": "d-bad", "repo_id": REPO_ID, "head_sha": sha_b, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        ],
+    )
+    assert report_mismatch["integrity_errors"] == 1
+    assert "dispatch_receipt_key_mismatch" in report_mismatch["blocking_reasons"]
+    assert report_mismatch["baseline_ready_for_trial"] is False
+
+    # Same-lab Tier 1 review receipt violates cross-lab independence (integrity error).
+    report_same_lab = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        dispatch_receipts=[
+            {"dispatch_id": "d-same", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer"},
+        ],
+        review_receipts=[
+            {"dispatch_id": "d-same", "repo_id": REPO_ID, "head_sha": sha_a, "verdict": "pass", "producer_lab": "openai", "reviewer_lab": "openai"},
+        ],
+    )
+    assert report_same_lab["integrity_errors"] == 1
+    assert "same_lab_tier1_review_receipt" in report_same_lab["blocking_reasons"]
+    assert report_same_lab["baseline_ready_for_trial"] is False
+
+
+def test_join2_escaped_defects_and_premerge_or_unmatched_rejection() -> None:
+    head_1, merge_1 = _sha("a"), _sha("b")
+    head_2, merge_2 = _sha("c"), _sha("d")
+    prs = [
+        _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T05:00:00Z", head_1, merge_1),
+        _make_pr(402, "2026-12-20T00:00:00Z", "2026-12-20T05:00:00Z", head_2, merge_2),
+    ]
+
+    valid_escapes = [
+        {"repo_id": REPO_ID, "merged_head_sha": head_1, "severity": "P0", "escape_kind": "revert", "discovered_utc": "2026-12-19T06:00:00Z"},
+        {"repo_id": REPO_ID, "merged_head_sha": merge_1, "severity": "P1", "escape_kind": "hotfix", "discovered_utc": "2026-12-19T07:00:00Z"},
+        # Exact boundary discovered_utc == merged_at -> valid post-merge escape
+        {"repo_id": REPO_ID, "merged_head_sha": head_2, "severity": "P2", "escape_kind": "post_merge_bug", "discovered_utc": "2026-12-20T05:00:00Z"},
+        {"repo_id": REPO_ID, "merged_head_sha": merge_2, "severity": "P3", "escape_kind": "incident", "discovered_utc": "2026-12-21T00:00:00Z"},
+    ]
+    clean_report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        escapes=valid_escapes,
+    )
+    em = clean_report["escape_metrics"]
+    assert em["p0_p1_count"] == 2
+    assert em["p0_p1_rate"] == 1.0
+    assert em["p2_p3_count"] == 2
+    assert em["p2_p3_rate"] == 1.0
+    assert em["unmatched_or_premerge_escapes"] == 0
+    assert clean_report["integrity_errors"] == 0
+    assert clean_report["baseline_ready_for_trial"] is True
+
+    # Pre-merge escape + out-of-cohort SHA + wrong repo_id all rejected & increment integrity_errors.
+    bad_escapes = [
+        # Pre-merge (1 second before mergedAt)
+        {"repo_id": REPO_ID, "merged_head_sha": head_1, "severity": "P1", "escape_kind": "hotfix", "discovered_utc": "2026-12-19T04:59:59Z"},
+        # Out-of-cohort SHA
+        {"repo_id": REPO_ID, "merged_head_sha": _sha("9"), "severity": "P0", "escape_kind": "revert", "discovered_utc": "2026-12-21T00:00:00Z"},
+        # Wrong repo_id
+        {"repo_id": 12345, "merged_head_sha": head_2, "severity": "P2", "escape_kind": "post_merge_bug", "discovered_utc": "2026-12-21T00:00:00Z"},
+    ]
+    bad_report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        escapes=bad_escapes,
+    )
+    assert bad_report["escape_metrics"]["p0_p1_count"] == 0
+    assert bad_report["escape_metrics"]["p2_p3_count"] == 0
+    assert bad_report["escape_metrics"]["unmatched_or_premerge_escapes"] == 3
+    assert bad_report["integrity_errors"] == 3
+    assert "unmatched_or_premerge_escape" in bad_report["blocking_reasons"]
+    assert bad_report["baseline_ready_for_trial"] is False
+
+
+def test_token_accounting_honest_unverified_codex_and_unknown_denominators() -> None:
+    prs = [
+        _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T01:00:00Z", _sha("a")),
+        _make_pr(402, "2026-12-20T00:00:00Z", "2026-12-20T01:00:00Z", _sha("b")),
+        _make_pr(403, "2026-12-21T00:00:00Z", "2026-12-21T01:00:00Z", _sha("c")),
+    ]
+
+    # Case 1: No token records -> unverified, all 3 unknown (never zero-filled).
+    r_empty = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        token_records=[],
+    )
+    assert r_empty["token_metrics"] == {
+        "attributed_weighted_tokens": 0.0,
+        "codex_weighting_status": "unverified",
+        "attributed_pr_count": 0,
+        "unknown_token_pr_count": 3,
+        "coverage_ratio": 0.0,
+    }
+
+    # Case 2: 2 attributed (one verified, one unverified Codex) + 1 explicit None -> unverified, 1 unknown.
+    r_mixed = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        token_records=[
+            {"pr_number": 401, "weighted_tokens": 1250.5, "codex_weighted_verified": True},
+            {"head_sha": _sha("b"), "provider": "codex", "weighted_tokens": 749.5, "codex_weighted_verified": False},
+            {"pr_number": 403, "weighted_tokens": None, "codex_weighted_verified": False},
+        ],
+    )
+    assert r_mixed["token_metrics"]["attributed_weighted_tokens"] == 2000.0
+    assert r_mixed["token_metrics"]["codex_weighting_status"] == "unverified"
+    assert r_mixed["token_metrics"]["attributed_pr_count"] == 2
+    assert r_mixed["token_metrics"]["unknown_token_pr_count"] == 1
+    assert r_mixed["token_metrics"]["coverage_ratio"] == round(2 / 3, 6)
+
+    # Case 3: All attributed records verified -> codex_weighting_status == "verified".
+    r_verified = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        token_records=[
+            {"pr_number": 401, "weighted_tokens": 1000, "codex_weighted_verified": True},
+            {"head_sha": _sha("b"), "weighted_tokens": 2500, "codex_weighted_verified": True},
+        ],
+    )
+    assert r_verified["token_metrics"]["attributed_weighted_tokens"] == 3500.0
+    assert r_verified["token_metrics"]["codex_weighting_status"] == "verified"
+    assert r_verified["token_metrics"]["attributed_pr_count"] == 2
+    assert r_verified["token_metrics"]["unknown_token_pr_count"] == 1
+
+
+def test_pre_review_ab_matched_pairs_and_fail_closed_tier1_claim() -> None:
+    s1, s2, s3, s4, s5 = _sha("1"), _sha("2"), _sha("3"), _sha("4"), _sha("5")
+    prs = [
+        _make_pr(501, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", s1, pre_review_trial_arm="control", prospective_match_id="pair-001"),
+        _make_pr(502, "2026-12-19T03:00:00Z", "2026-12-19T05:00:00Z", s2),  # arm supplied by dispatch
+        _make_pr(503, "2026-12-20T00:00:00Z", "2026-12-20T02:00:00Z", s3, pre_review_trial_arm="control", prospective_match_id="pair-002"),
+        _make_pr(504, "2026-12-20T03:00:00Z", "2026-12-20T05:00:00Z", s4, pre_review_trial_arm="treatment", prospective_match_id="pair-002"),
+        # Unpaired treatment PR (pair-003 has no control)
+        _make_pr(505, "2026-12-21T00:00:00Z", "2026-12-21T02:00:00Z", s5, pre_review_trial_arm="treatment", prospective_match_id="pair-003"),
+    ]
+    dispatches = [
+        # Control PR #501: 2 Tier 1 attempts
+        {"dispatch_id": "t1-1a", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
+        {"dispatch_id": "t1-1b", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
+        # Treatment PR #502: 2 uncounted pre-reviews + 1 Tier 1 attempt
+        {"dispatch_id": "pre-2a", "repo_id": REPO_ID, "head_sha": s2, "role": "pre_review", "pre_review_trial_arm": "treatment", "prospective_match_id": "pair-001", "counts_as_tier1_review": False},
+        {"dispatch_id": "pre-2b", "repo_id": REPO_ID, "head_sha": s2, "role": "pre_review", "pre_review_trial_arm": "treatment", "prospective_match_id": "pair-001", "counts_as_tier1_review": False},
+        {"dispatch_id": "t1-2", "repo_id": REPO_ID, "head_sha": s2, "role": "tier1_reviewer"},
+        # Control PR #503: 1 Tier 1 attempt
+        {"dispatch_id": "t1-3", "repo_id": REPO_ID, "head_sha": s3, "role": "tier1_reviewer"},
+        # Treatment PR #504: 1 pre-review + 1 Tier 1 attempt
+        {"dispatch_id": "pre-4", "repo_id": REPO_ID, "head_sha": s4, "role": "pre_review", "counts_as_tier1_review": False},
+        {"dispatch_id": "t1-4", "repo_id": REPO_ID, "head_sha": s4, "role": "tier1_reviewer"},
+        # Unpaired Treatment PR #505: 1 pre-review + 1 Tier 1 attempt
+        {"dispatch_id": "pre-5", "repo_id": REPO_ID, "head_sha": s5, "role": "pre_review", "counts_as_tier1_review": False},
+        {"dispatch_id": "t1-5", "repo_id": REPO_ID, "head_sha": s5, "role": "tier1_reviewer"},
+    ]
+    receipts = [
+        {"dispatch_id": "t1-1a", "repo_id": REPO_ID, "head_sha": s1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-1b", "repo_id": REPO_ID, "head_sha": s1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-2", "repo_id": REPO_ID, "head_sha": s2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-3", "repo_id": REPO_ID, "head_sha": s3, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-4", "repo_id": REPO_ID, "head_sha": s4, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-5", "repo_id": REPO_ID, "head_sha": s5, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+    ]
+    escapes = [
+        {"repo_id": REPO_ID, "merged_head_sha": s1, "severity": "P1", "escape_kind": "hotfix", "discovered_utc": "2026-12-19T04:00:00Z"},
+    ]
+
+    report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        dispatch_receipts=dispatches,
+        review_receipts=receipts,
+        escapes=escapes,
+    )
+    assert report["review_metrics"]["total_review_attempts"] == 6
+    assert report["review_metrics"]["unmatched_dispatches"] == 0
+    ab = report["pre_review_ab_summary"]
+    assert ab["matched_pairs"] == 2
+    assert ab["any_pre_review_counted_as_tier1"] is False
+    assert ab["control_arm"] == {
+        "prs": 2,
+        "counted_review_attempts": 3,
+        "p0_p1_escapes": 1,
+        "pre_review_runs": 0,
+    }
+    assert ab["treatment_arm"] == {
+        "prs": 3,
+        "counted_review_attempts": 3,
+        "p0_p1_escapes": 0,
+        "pre_review_runs": 4,
+    }
+
+    # Fail-closed: pre_review dispatch claiming counts_as_tier1_review == True raises ValueError.
+    with pytest.raises(ValueError, match="pre_review_claimed_tier1"):
+        collect_baseline(
+            repo_full_name=REPO_NAME,
+            repo_id=REPO_ID,
+            window_start_utc=WIN_START,
+            window_end_utc=WIN_END,
+            merged_prs=prs,
+            dispatch_receipts=[
+                {
+                    "dispatch_id": "pre-bad",
+                    "repo_id": REPO_ID,
+                    "head_sha": s2,
+                    "role": "pre_review",
+                    "counts_as_tier1_review": True,
+                }
+            ],
+        )
+
+    # Fail-closed: review receipt joined to a pre_review dispatch claiming Tier 1 raises ValueError.
+    with pytest.raises(ValueError, match="pre_review_claimed_tier1"):
+        collect_baseline(
+            repo_full_name=REPO_NAME,
+            repo_id=REPO_ID,
+            window_start_utc=WIN_START,
+            window_end_utc=WIN_END,
+            merged_prs=prs,
+            dispatch_receipts=[
+                {
+                    "dispatch_id": "pre-ok-d",
+                    "repo_id": REPO_ID,
+                    "head_sha": s2,
+                    "role": "pre_review",
+                    "counts_as_tier1_review": False,
+                }
+            ],
+            review_receipts=[
+                {
+                    "dispatch_id": "pre-ok-d",
+                    "repo_id": REPO_ID,
+                    "head_sha": s2,
+                    "verdict": "pass",
+                    "producer_lab": "anthropic",
+                    "reviewer_lab": "google",
+                    "counts_as_tier1_review": True,
+                }
+            ],
+        )
+
+
+def test_real_clavain_public_fixture_prospective_vs_observational_replay() -> None:
+    fixture_prs = json.loads(CLAVAIN_FIXTURE_PATH.read_text(encoding="utf-8"))
+
+    # Against frozen T0 prospective window: all 25 PRs precede T0 -> 0 merged PRs, NOT ready.
+    prosp = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=fixture_prs,
+        cohort_mode="prospective",
+    )
+    assert prosp["merged_pr_count"] == 0
+    assert prosp["baseline_ready_for_trial"] is False
+    assert "empty_merged_pr_cohort" in prosp["blocking_reasons"]
+
+    # Observational pre-T0 replay: computes exact 25-PR metrics but stays strictly blocked.
+    obs = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc="2026-12-05T00:00:00Z",
+        window_end_utc=WIN_START,
+        merged_prs=fixture_prs,
+        cohort_mode="retrospective_observational_only",
+    )
+    assert obs["merged_pr_count"] == 25
+    assert obs["lead_time_seconds"] == {
+        "p50": 25138.0,
+        "p95": 447340.6,
+        "total": 1992739.0,
+    }
+    assert obs["token_metrics"]["unknown_token_pr_count"] == 25
+    assert obs["token_metrics"]["codex_weighting_status"] == "unverified"
+    assert obs["baseline_ready_for_trial"] is False
+    assert "retrospective_observational_only" in obs["blocking_reasons"]
+
+
+def test_run_baseline_cli_verify_t0_and_collect_json_markdown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. verify-t0 succeeds on frozen t0-clavain-cohort.json.
+    rc = run_baseline_cli(["verify-t0", "--cohort", str(T0_COHORT_PATH)])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["valid"] is True
+    assert out["pre_t0_merged_pr_count"] == 25
+    assert out["pre_t0_prospective_eligible"] is False
+
+    # 2. verify-t0 fails closed on tampered cohort.
+    tampered = json.loads(T0_COHORT_PATH.read_text(encoding="utf-8"))
+    tampered["pre_t0_observational_summary"]["prospective_eligible"] = True
+    bad_cohort_path = tmp_path / "bad_cohort.json"
+    bad_cohort_path.write_text(json.dumps(tampered), encoding="utf-8")
+    rc_bad = run_baseline_cli(["verify-t0", "--cohort", str(bad_cohort_path)])
+    assert rc_bad != 0
+    capsys.readouterr()
+
+    # 3. collect --json & --markdown on a prospective fixture.
+    secret_title = "SECRET_TITLE_TOKEN_MUST_NOT_APPEAR_IN_MARKDOWN"
+    s1 = _sha("e")
+    prs_path = tmp_path / "prs.json"
+    prs_path.write_text(
+        json.dumps([_make_pr(601, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", s1, title=secret_title)]),
+        encoding="utf-8",
+    )
+    dispatches_path = tmp_path / "dispatches.json"
+    dispatches_path.write_text(
+        json.dumps([
+            {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
+            {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
+        ]),
+        encoding="utf-8",
+    )
+    receipts_path = tmp_path / "receipts.json"
+    receipts_path.write_text(
+        json.dumps([
+            {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": s1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": s1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        ]),
+        encoding="utf-8",
+    )
+    tokens_path = tmp_path / "tokens.json"
+    tokens_path.write_text(
+        json.dumps([{"pr_number": 601, "weighted_tokens": 4200, "codex_weighted_verified": True}]),
+        encoding="utf-8",
+    )
+    r7_path = tmp_path / "r7.json"
+    r7_path.write_text(json.dumps({"distinct_reviewed_heads": 1}), encoding="utf-8")
+
+    rc_json = run_baseline_cli([
+        "collect",
+        "--cohort", str(T0_COHORT_PATH),
+        "--merged-prs", str(prs_path),
+        "--dispatch-receipts", str(dispatches_path),
+        "--review-receipts", str(receipts_path),
+        "--token-records", str(tokens_path),
+        "--r7-scorecard", str(r7_path),
+        "--cohort-mode", "prospective",
+        "--json",
+    ])
+    assert rc_json == 0
+    report = json.loads(capsys.readouterr().out)
+    validate_baseline_artifact(report)
+    assert report["baseline_ready_for_trial"] is True
+    assert report["review_metrics"]["repeat_review_attempts_on_same_head"] == 1
+    assert report["review_metrics"]["r7_undercount_delta"] == 1
+    assert report["token_metrics"]["codex_weighting_status"] == "verified"
+
+    rc_md = run_baseline_cli([
+        "collect",
+        "--cohort", str(T0_COHORT_PATH),
+        "--merged-prs", str(prs_path),
+        "--dispatch-receipts", str(dispatches_path),
+        "--review-receipts", str(receipts_path),
+        "--token-records", str(tokens_path),
+        "--r7-scorecard", str(r7_path),
+        "--markdown",
+    ])
+    assert rc_md == 0
+    md_out = capsys.readouterr().out
+    assert "# Elench Baseline Report — `mistakeknot/Clavain`" in md_out
+    assert "**READY**" in md_out
+    assert "R7 Undercount Delta | `1`" in md_out
+    assert secret_title not in md_out
+    assert format_markdown_report(report).strip() == md_out.strip()
+
+    # 4. Fail-closed CLI rejection when prospective window precedes T0.
+    rc_pre_t0 = run_baseline_cli([
+        "collect",
+        "--cohort", str(T0_COHORT_PATH),
+        "--merged-prs", str(CLAVAIN_FIXTURE_PATH),
+        "--cohort-mode", "prospective",
+        "--window-start", "2026-12-05T00:00:00Z",
+        "--window-end", WIN_START,
+        "--json",
+    ])
+    assert rc_pre_t0 == 2
+    assert "prospective_window_precedes_t0" in capsys.readouterr().err
+
+    # 5. Fail-closed CLI rejection on pre_review claiming counts_as_tier1_review == True.
+    bad_disp_path = tmp_path / "bad_disp.json"
+    bad_disp_path.write_text(
+        json.dumps([
+            {"dispatch_id": "pre-evil", "repo_id": REPO_ID, "head_sha": s1, "role": "pre_review", "counts_as_tier1_review": True}
+        ]),
+        encoding="utf-8",
+    )
+    rc_evil = run_baseline_cli([
+        "collect",
+        "--cohort", str(T0_COHORT_PATH),
+        "--merged-prs", str(prs_path),
+        "--dispatch-receipts", str(bad_disp_path),
+        "--json",
+    ])
+    assert rc_evil == 2
+    assert "pre_review_claimed_tier1" in capsys.readouterr().err
+
+
+def test_gh_commits_shape_multi_token_records_and_conflicting_arm_integrity() -> None:
+    c1, c2 = _sha("1"), _sha("2")
+    pr_gh = {
+        "number": 701,
+        "createdAt": "2026-12-19T00:00:00Z",
+        "mergedAt": "2026-12-19T03:00:00Z",
+        "headRefOid": c2,
+        "mergeCommit": {"oid": _sha("3")},
+        "commits": [{"oid": c1}, {"oid": c2}],
+    }
+    report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=[pr_gh],
+        dispatch_receipts=[
+            {"dispatch_id": "sp-1", "repo_id": REPO_ID, "head_sha": c1, "role": "specialist", "pre_review_trial_arm": "control", "prospective_match_id": "m-701"},
+            {"dispatch_id": "r-1", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_reviewer"},
+            {"dispatch_id": "r-2", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_reviewer"},
+        ],
+        review_receipts=[
+            {"dispatch_id": "r-1", "repo_id": REPO_ID, "head_sha": c1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "r-2", "repo_id": REPO_ID, "head_sha": c2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        ],
+        token_records=[
+            {"pr_number": 701, "weighted_tokens": 1200, "codex_weighted_verified": True},
+            {"head_sha": c2, "weighted_tokens": 800, "codex_weighted_verified": True},
+        ],
+    )
+    assert report["review_metrics"]["post_block_reviewed_commits"] == 1
+    assert report["token_metrics"]["attributed_weighted_tokens"] == 2000.0
+    assert report["token_metrics"]["attributed_pr_count"] == 1
+    assert report["token_metrics"]["unknown_token_pr_count"] == 0
+    assert report["token_metrics"]["coverage_ratio"] == 1.0
+    assert report["pre_review_ab_summary"]["control_arm"]["prs"] == 1
+    assert report["pre_review_ab_summary"]["control_arm"]["counted_review_attempts"] == 2
+    assert report["baseline_ready_for_trial"] is True
+
+    # Conflicting arm tags on the same PR must trigger an integrity error.
+    conflict_report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=[pr_gh],
+        dispatch_receipts=[
+            {"dispatch_id": "sp-1", "repo_id": REPO_ID, "head_sha": c1, "role": "specialist", "pre_review_trial_arm": "control", "prospective_match_id": "m-701"},
+            {"dispatch_id": "pre-1", "repo_id": REPO_ID, "head_sha": c2, "role": "pre_review", "pre_review_trial_arm": "treatment", "prospective_match_id": "m-701", "counts_as_tier1_review": False},
+        ],
+    )
+    assert conflict_report["integrity_errors"] == 1
+    assert "conflicting_pre_review_arm_assignment" in conflict_report["blocking_reasons"]
+    assert conflict_report["baseline_ready_for_trial"] is False

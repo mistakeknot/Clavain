@@ -1,0 +1,983 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sylveste.local/schemas/elench/routing-contract-v1.schema.json",
+  "title": "Elench Dynamic Bayesian Routing & Shadow-Calibration Wire Schema Bundle (v1)",
+  "description": "Strict fail-closed wire schemas for Elench dynamic Alephrank/mypriors + Balveda headroom + policy-v1.5 confinement + Bayesian posterior + VoI shadow-calibration routing and Funes lesson handoff.",
+  "oneOf": [
+    { "$ref": "#/$defs/RoutingRequest" },
+    { "$ref": "#/$defs/RoutingDecision" },
+    { "$ref": "#/$defs/ShadowRecord" },
+    { "$ref": "#/$defs/PosteriorState" },
+    { "$ref": "#/$defs/LessonHandoff" },
+    { "$ref": "#/$defs/ReviewReformEval" }
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "UtcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "EffortTier": {
+      "type": "string",
+      "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "LabName": {
+      "type": "string",
+      "enum": ["anthropic", "openai", "google", "moonshot"]
+    },
+    "ProviderName": {
+      "type": "string",
+      "enum": ["claude", "codex", "google_neon", "kimi"]
+    },
+    "RoleName": {
+      "type": "string",
+      "enum": ["specialist", "tier1_reviewer", "shadow"]
+    },
+    "RiskTier": {
+      "type": "string",
+      "enum": ["routine", "standard", "high_stakes"]
+    },
+    "DataClassification": {
+      "type": "string",
+      "enum": [
+        "public_repo",
+        "sanitized_interop",
+        "private_repo_scanned",
+        "private_repo_unscanned",
+        "private_non_repo"
+      ]
+    },
+    "ExecutionSurface": {
+      "type": "string",
+      "enum": [
+        "native_t3_antigravity_neon",
+        "scanned_neon_executor",
+        "native_t3_claude",
+        "native_t3_codex",
+        "balveda_pooled_claude",
+        "balveda_pooled_codex",
+        "cli_kimi"
+      ]
+    },
+    "ClientKind": {
+      "type": "string",
+      "enum": ["t3", "bb", "skaffen", "clavain_cli"]
+    },
+    "HoldOperation": {
+      "type": "string",
+      "enum": [
+        "install_live",
+        "deploy",
+        "merge",
+        "push",
+        "publish",
+        "edit_paths",
+        "review_admit",
+        "all_writes",
+        "private_prep",
+        "test",
+        "research"
+      ]
+    },
+    "ApprovedNonForbiddenModelId": {
+      "type": "string",
+      "minLength": 2,
+      "not": {
+        "pattern": "^gpt-6\\.2($|[-._])"
+      }
+    },
+    "NeonInputScanReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scanner",
+        "scanner_version",
+        "prompt_sha256",
+        "files_sha256",
+        "outcome",
+        "partial",
+        "scanned_utc"
+      ],
+      "properties": {
+        "scanner": { "type": "string", "minLength": 1 },
+        "scanner_version": { "type": "string", "minLength": 1 },
+        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "files_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "outcome": { "type": "string", "enum": ["pass", "fail", "error"] },
+        "partial": { "type": "boolean" },
+        "scanned_utc": { "$ref": "#/$defs/UtcTimestamp" }
+      }
+    },
+    "CopyConfinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "isolated_scanned_copy",
+        "unrelated_files_allowed",
+        "credential_access_allowed",
+        "mode"
+      ],
+      "properties": {
+        "isolated_scanned_copy": { "type": "boolean" },
+        "unrelated_files_allowed": { "type": "boolean" },
+        "credential_access_allowed": { "type": "boolean" },
+        "mode": {
+          "type": "string",
+          "enum": ["read_only", "proposed_patch_only", "direct_workspace"]
+        }
+      }
+    },
+    "ConfinementContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "data_classification",
+        "prompt_sha256",
+        "files_sha256",
+        "copy_confinement"
+      ],
+      "properties": {
+        "data_classification": { "$ref": "#/$defs/DataClassification" },
+        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "files_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "input_scan_receipt": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/NeonInputScanReceipt" }
+          ]
+        },
+        "copy_confinement": { "$ref": "#/$defs/CopyConfinement" }
+      }
+    },
+    "AlephrankPrior": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packet_id",
+        "catalog_digest",
+        "prior_provenance",
+        "score",
+        "confidence",
+        "efficiency_norm",
+        "in_next_discriminating_eval"
+      ],
+      "properties": {
+        "packet_id": { "type": "string", "minLength": 1 },
+        "catalog_digest": { "type": "string", "minLength": 1 },
+        "route_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^agmodb:model:[a-z0-9][a-z0-9-]*$" }
+          ]
+        },
+        "prior_provenance": {
+          "type": "string",
+          "enum": [
+            "snapshot_v3_observed",
+            "snapshot_v3_predicted",
+            "snapshot_v2_stale",
+            "fallback_uninformative"
+          ]
+        },
+        "score": { "type": "number", "minimum": 0, "maximum": 100 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "efficiency_norm": { "type": "number", "minimum": 0, "maximum": 1 },
+        "in_next_discriminating_eval": { "type": "boolean" }
+      }
+    },
+    "BalvedaHeadroom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshot_at_utc",
+        "max_stale_seconds",
+        "frozen",
+        "governor_level",
+        "accounting_mode",
+        "scale_points",
+        "raw_free_points",
+        "deductions_points",
+        "policy_floor_points",
+        "shadow_floor_points",
+        "extra_usage_policy",
+        "extra_credit_counted",
+        "paid_overage_required",
+        "pooled_routing_active",
+        "bound_identity_ready",
+        "bounded_subscription_exposure"
+      ],
+      "properties": {
+        "snapshot_at_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "max_stale_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "frozen": { "type": "boolean" },
+        "governor_level": { "type": "integer", "minimum": 0 },
+        "accounting_mode": {
+          "type": "string",
+          "enum": [
+            "aggregate_pool_headroom_points",
+            "single_account_headroom_points",
+            "dual_window_headroom_points"
+          ]
+        },
+        "scale_points": { "type": "number", "exclusiveMinimum": 0 },
+        "raw_free_points": { "type": "number", "minimum": 0 },
+        "deductions_points": { "type": "number", "minimum": 0 },
+        "secondary_window_raw_free_points": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "secondary_window_deductions_points": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "policy_floor_points": { "type": "number", "minimum": 0 },
+        "shadow_floor_points": { "type": "number", "minimum": 0 },
+        "extra_usage_policy": {
+          "type": "string",
+          "enum": ["rejected", "allowed", "unknown"]
+        },
+        "extra_credit_counted": { "type": "boolean" },
+        "paid_overage_required": { "type": "boolean" },
+        "pooled_routing_active": { "type": "boolean" },
+        "bound_identity_ready": {
+          "type": "string",
+          "enum": ["ready", "exhausted", "held", "unknown"]
+        },
+        "bounded_subscription_exposure": { "type": "boolean" }
+      }
+    },
+    "CandidateProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model_id",
+        "effort",
+        "supported_efforts",
+        "lab",
+        "provider",
+        "execution_surface",
+        "prior",
+        "headroom",
+        "local_successes",
+        "local_failures"
+      ],
+      "properties": {
+        "model_id": { "type": "string", "minLength": 1 },
+        "effort": { "$ref": "#/$defs/EffortTier" },
+        "supported_efforts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/EffortTier" }
+        },
+        "lab": { "$ref": "#/$defs/LabName" },
+        "provider": { "$ref": "#/$defs/ProviderName" },
+        "execution_surface": { "$ref": "#/$defs/ExecutionSurface" },
+        "prior": { "$ref": "#/$defs/AlephrankPrior" },
+        "headroom": { "$ref": "#/$defs/BalvedaHeadroom" },
+        "local_successes": { "type": "number", "minimum": 0 },
+        "local_failures": { "type": "number", "minimum": 0 }
+      }
+    },
+    "ActiveHoldRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "hold_id",
+        "revision",
+        "status",
+        "offline_replay_only",
+        "work_keys",
+        "operations"
+      ],
+      "properties": {
+        "schema_version": { "const": "alephcore.hold.v1" },
+        "hold_id": { "type": "string", "minLength": 3 },
+        "revision": { "type": "integer", "minimum": 1 },
+        "status": { "type": "string", "enum": ["active", "released", "superseded"] },
+        "offline_replay_only": { "type": "boolean" },
+        "work_keys": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "operations": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "RoutingRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "request_id",
+        "work_key",
+        "task_class",
+        "role",
+        "operation",
+        "client",
+        "live_mode",
+        "now_utc",
+        "risk_tier",
+        "policy_digest_sha256",
+        "confinement",
+        "candidates",
+        "shadow_mode"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.routing_request.v1" },
+        "request_id": { "type": "string", "minLength": 1 },
+        "work_key": { "type": "string", "minLength": 1 },
+        "task_class": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/RoleName" },
+        "operation": { "type": "string", "minLength": 1 },
+        "client": { "$ref": "#/$defs/ClientKind" },
+        "live_mode": { "type": "boolean" },
+        "now_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "risk_tier": { "$ref": "#/$defs/RiskTier" },
+        "policy_digest_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "decision_reasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "effort_floor_exemptions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "explicit_required_effort": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/EffortTier" }
+          ]
+        },
+        "explicit_required_model_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "minLength": 1 }
+          ]
+        },
+        "explicit_required_lab": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/LabName" }
+          ]
+        },
+        "verified_producer_lab": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/LabName" }
+          ]
+        },
+        "confinement": { "$ref": "#/$defs/ConfinementContext" },
+        "shadow_confinement": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ConfinementContext" }
+          ]
+        },
+        "active_holds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ActiveHoldRef" }
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/CandidateProfile" }
+        },
+        "shadow_mode": {
+          "type": "string",
+          "enum": ["off", "auto", "force_if_eligible"]
+        },
+        "shadow_voi_threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pair_posteriors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PosteriorState" }
+        },
+        "elapsed_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "token_budget_max": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 262144
+        },
+        "pre_review_trial_arm": {
+          "type": "string",
+          "enum": ["off", "control", "treatment"]
+        },
+        "prospective_match_id": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }]
+        }
+      }
+    },
+    "ExcludedCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "effort", "role_evaluated", "reasons"],
+      "properties": {
+        "model_id": { "type": "string", "minLength": 1 },
+        "effort": { "$ref": "#/$defs/EffortTier" },
+        "role_evaluated": { "$ref": "#/$defs/RoleName" },
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "RankedCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rank",
+        "model_id",
+        "effort",
+        "lab",
+        "provider",
+        "execution_surface",
+        "utility",
+        "posterior_mean",
+        "posterior_std",
+        "surplus_headroom_ratio",
+        "headroom_multiplier",
+        "prior_provenance"
+      ],
+      "properties": {
+        "rank": { "type": "integer", "minimum": 1 },
+        "model_id": { "$ref": "#/$defs/ApprovedNonForbiddenModelId" },
+        "effort": { "$ref": "#/$defs/EffortTier" },
+        "lab": { "$ref": "#/$defs/LabName" },
+        "provider": { "$ref": "#/$defs/ProviderName" },
+        "execution_surface": { "$ref": "#/$defs/ExecutionSurface" },
+        "utility": { "type": "number", "minimum": 0 },
+        "posterior_mean": { "type": "number", "minimum": 0, "maximum": 1 },
+        "posterior_std": { "type": "number", "minimum": 0, "maximum": 1 },
+        "surplus_headroom_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "headroom_multiplier": { "type": "number", "minimum": 0, "maximum": 1 },
+        "prior_provenance": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ShadowBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_output_tokens",
+        "timeout_seconds",
+        "read_only_or_synthetic_only",
+        "substitutes_for_tier1_review"
+      ],
+      "properties": {
+        "max_output_tokens": { "type": "integer", "minimum": 256, "maximum": 8192 },
+        "timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 600 },
+        "read_only_or_synthetic_only": { "const": true },
+        "substitutes_for_tier1_review": { "const": false }
+      }
+    },
+    "ExecutionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "elapsed_seconds",
+        "time_budget_seconds",
+        "token_budget_max",
+        "provider_net_headroom_points",
+        "provider_scale_points",
+        "surplus_headroom_ratio",
+        "budget_snapshot_at_utc"
+      ],
+      "properties": {
+        "elapsed_seconds": { "type": "number", "minimum": 0 },
+        "time_budget_seconds": { "type": "integer", "minimum": 30, "maximum": 7200 },
+        "token_budget_max": { "type": "integer", "minimum": 256, "maximum": 262144 },
+        "provider_net_headroom_points": { "type": "number", "minimum": 0 },
+        "provider_scale_points": { "type": "number", "exclusiveMinimum": 0 },
+        "surplus_headroom_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "budget_snapshot_at_utc": { "$ref": "#/$defs/UtcTimestamp" }
+      }
+    },
+    "PreReviewDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trial_arm",
+        "prospective_match_id",
+        "action",
+        "model_id",
+        "effort",
+        "lab",
+        "skip_reason",
+        "counts_as_tier1_review",
+        "replaces_counted_review",
+        "can_close_gate"
+      ],
+      "properties": {
+        "trial_arm": { "type": "string", "enum": ["control", "treatment"] },
+        "prospective_match_id": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+        "action": { "type": "string", "enum": ["run_pre_review", "skip_pre_review"] },
+        "model_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ApprovedNonForbiddenModelId" }
+          ]
+        },
+        "effort": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/EffortTier" }] },
+        "lab": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/LabName" }] },
+        "skip_reason": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+        "counts_as_tier1_review": { "const": false },
+        "replaces_counted_review": { "const": false },
+        "can_close_gate": { "const": false }
+      }
+    },
+    "RoutingDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "request_id",
+        "work_key",
+        "task_class",
+        "role",
+        "decision_status",
+        "hold_reason",
+        "required_effort",
+        "selected_model_id",
+        "selected_effort",
+        "selected_lab",
+        "selected_execution_surface",
+        "execution_budget",
+        "ranked_candidates",
+        "excluded_candidates",
+        "shadow_decision",
+        "shadow_model_id",
+        "shadow_effort",
+        "shadow_lab",
+        "shadow_voi",
+        "shadow_skip_reason",
+        "shadow_budget",
+        "pre_review",
+        "policy_digest_sha256",
+        "decision_digest_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.routing_decision.v1" },
+        "request_id": { "type": "string", "minLength": 1 },
+        "work_key": { "type": "string", "minLength": 1 },
+        "task_class": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/RoleName" },
+        "decision_status": { "type": "string", "enum": ["selected", "hold"] },
+        "hold_reason": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+        "required_effort": { "$ref": "#/$defs/EffortTier" },
+        "selected_model_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ApprovedNonForbiddenModelId" }
+          ]
+        },
+        "selected_effort": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/EffortTier" }
+          ]
+        },
+        "selected_lab": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/LabName" }
+          ]
+        },
+        "selected_execution_surface": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ExecutionSurface" }
+          ]
+        },
+        "execution_budget": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ExecutionBudget" }
+          ]
+        },
+        "ranked_candidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RankedCandidate" }
+        },
+        "excluded_candidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ExcludedCandidate" }
+        },
+        "shadow_decision": {
+          "type": "string",
+          "enum": ["run_shadow", "skip_shadow", "not_applicable"]
+        },
+        "shadow_model_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ApprovedNonForbiddenModelId" }
+          ]
+        },
+        "shadow_effort": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/EffortTier" }
+          ]
+        },
+        "shadow_lab": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/LabName" }
+          ]
+        },
+        "shadow_voi": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "shadow_skip_reason": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "minLength": 1 }
+          ]
+        },
+        "shadow_budget": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ShadowBudget" }
+          ]
+        },
+        "pre_review": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/PreReviewDecision" }
+          ]
+        },
+        "policy_digest_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "decision_digest_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "PreRevealPrediction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "predicted_root_causes",
+        "proposed_change_summary",
+        "likely_failure_modes",
+        "discriminating_check"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "minLength": 1 },
+        "predicted_root_causes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "proposed_change_summary": { "type": "string", "minLength": 1 },
+        "likely_failure_modes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "discriminating_check": { "type": "string", "minLength": 1 },
+        "synthetic_exercise_output": {
+          "oneOf": [{ "type": "null" }, { "type": "string" }]
+        }
+      }
+    },
+    "ShadowRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_id",
+        "case_id",
+        "task_class",
+        "specialist_model_id",
+        "specialist_effort",
+        "specialist_lab",
+        "shadow_model_id",
+        "shadow_effort",
+        "shadow_lab",
+        "permitted_inputs_summary",
+        "pre_reveal_prediction",
+        "prediction_sha256",
+        "sealed_utc",
+        "specialist_revealed_utc",
+        "shipping_path_mutated",
+        "substitutes_for_tier1_review",
+        "agreement_score",
+        "shadow_critical_miss",
+        "shadow_errors",
+        "specialist_errors",
+        "shadow_unique_catches",
+        "unresolved_disagreement",
+        "reusable_lesson_id",
+        "reserved_transfer_case_id",
+        "decision_owner"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.shadow_record.v1" },
+        "record_id": { "type": "string", "minLength": 1 },
+        "case_id": { "type": "string", "minLength": 1 },
+        "task_class": { "type": "string", "minLength": 1 },
+        "specialist_model_id": { "$ref": "#/$defs/ApprovedNonForbiddenModelId" },
+        "specialist_effort": { "$ref": "#/$defs/EffortTier" },
+        "specialist_lab": { "$ref": "#/$defs/LabName" },
+        "shadow_model_id": { "$ref": "#/$defs/ApprovedNonForbiddenModelId" },
+        "shadow_effort": { "$ref": "#/$defs/EffortTier" },
+        "shadow_lab": { "$ref": "#/$defs/LabName" },
+        "permitted_inputs_summary": { "type": "string", "minLength": 1 },
+        "pre_reveal_prediction": { "$ref": "#/$defs/PreRevealPrediction" },
+        "prediction_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "sealed_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "specialist_revealed_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "shipping_path_mutated": { "const": false },
+        "substitutes_for_tier1_review": { "const": false },
+        "agreement_score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "shadow_critical_miss": { "type": "boolean" },
+        "shadow_errors": { "type": "array", "items": { "type": "string" } },
+        "specialist_errors": { "type": "array", "items": { "type": "string" } },
+        "shadow_unique_catches": { "type": "array", "items": { "type": "string" } },
+        "unresolved_disagreement": { "type": "boolean" },
+        "reusable_lesson_id": { "type": "string", "minLength": 1 },
+        "reserved_transfer_case_id": { "type": "string", "minLength": 1 },
+        "decision_owner": { "type": "string", "minLength": 1 }
+      }
+    },
+    "TransferTestResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transfer_case_id",
+        "source_case_id",
+        "lesson_id",
+        "heldout_unseen",
+        "passed",
+        "observed_utc"
+      ],
+      "properties": {
+        "transfer_case_id": { "type": "string", "minLength": 1 },
+        "source_case_id": { "type": "string", "minLength": 1 },
+        "lesson_id": { "type": "string", "minLength": 1 },
+        "heldout_unseen": { "const": true },
+        "passed": { "type": "boolean" },
+        "observed_utc": { "$ref": "#/$defs/UtcTimestamp" }
+      }
+    },
+    "GraduationReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "eligible_for_specialist_promotion",
+        "relaxes_tier1_review",
+        "blocking_reasons",
+        "agreement_lcb90",
+        "transfer_pass_rate"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["provisional", "calibrating", "graduated", "held_regression"]
+        },
+        "eligible_for_specialist_promotion": { "type": "boolean" },
+        "relaxes_tier1_review": { "const": false },
+        "blocking_reasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "agreement_lcb90": { "type": "number", "minimum": 0, "maximum": 1 },
+        "transfer_pass_rate": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0, "maximum": 1 }
+          ]
+        }
+      }
+    },
+    "PosteriorState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "specialist_model_id",
+        "specialist_effort",
+        "shadow_model_id",
+        "shadow_effort",
+        "task_class",
+        "risk_tier",
+        "pilot_records_verified",
+        "alpha_agree",
+        "beta_agree",
+        "alpha_transfer",
+        "beta_transfer",
+        "n_sealed_comparisons",
+        "seen_case_ids",
+        "recent_critical_misses",
+        "shadow_unique_catches_total",
+        "transfer_results",
+        "elench_metrics_escape_regression",
+        "graduation"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.posterior_state.v1" },
+        "specialist_model_id": { "$ref": "#/$defs/ApprovedNonForbiddenModelId" },
+        "specialist_effort": { "$ref": "#/$defs/EffortTier" },
+        "shadow_model_id": { "$ref": "#/$defs/ApprovedNonForbiddenModelId" },
+        "shadow_effort": { "$ref": "#/$defs/EffortTier" },
+        "task_class": { "type": "string", "minLength": 1 },
+        "risk_tier": { "$ref": "#/$defs/RiskTier" },
+        "pilot_records_verified": { "type": "integer", "minimum": 0 },
+        "alpha_agree": { "type": "number", "exclusiveMinimum": 0 },
+        "beta_agree": { "type": "number", "exclusiveMinimum": 0 },
+        "alpha_transfer": { "type": "number", "exclusiveMinimum": 0 },
+        "beta_transfer": { "type": "number", "exclusiveMinimum": 0 },
+        "n_sealed_comparisons": { "type": "integer", "minimum": 0 },
+        "seen_case_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "recent_critical_misses": {
+          "type": "array",
+          "items": { "type": "boolean" }
+        },
+        "shadow_unique_catches_total": { "type": "integer", "minimum": 0 },
+        "transfer_results": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TransferTestResult" }
+        },
+        "elench_metrics_escape_regression": { "type": "boolean" },
+        "graduation": { "$ref": "#/$defs/GraduationReport" }
+      }
+    },
+    "LessonHandoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "lesson_id",
+        "target_module",
+        "task_class",
+        "source_shadow_record_id",
+        "symptom_signature",
+        "root_cause",
+        "repeatable_check",
+        "heldout_transfer_case_id",
+        "heldout_transfer_prompt",
+        "confinement_class",
+        "sanitization_verified"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.lesson_handoff.v1" },
+        "lesson_id": { "type": "string", "minLength": 1 },
+        "target_module": { "const": "Funes" },
+        "task_class": { "type": "string", "minLength": 1 },
+        "source_shadow_record_id": { "type": "string", "minLength": 1 },
+        "symptom_signature": { "type": "string", "minLength": 1 },
+        "root_cause": { "type": "string", "minLength": 1 },
+        "repeatable_check": { "type": "string", "minLength": 1 },
+        "heldout_transfer_case_id": { "type": "string", "minLength": 1 },
+        "heldout_transfer_prompt": { "type": "string", "minLength": 1 },
+        "confinement_class": {
+          "type": "string",
+          "enum": ["public_repo", "sanitized_interop"]
+        },
+        "sanitization_verified": { "const": true }
+      }
+    },
+    "CompletionCriterionEval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["criterion_id", "critical", "outcome"],
+      "properties": {
+        "criterion_id": { "type": "string", "minLength": 1 },
+        "critical": { "type": "boolean" },
+        "outcome": { "type": "string", "enum": ["met", "met_with_limit", "not_met"] }
+      }
+    },
+    "ReviewRoundSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "round_index",
+        "p0_count",
+        "p1_count",
+        "p2_count",
+        "p3_count",
+        "weighted_severity",
+        "safety_refusal"
+      ],
+      "properties": {
+        "round_index": { "type": "integer", "minimum": 1 },
+        "p0_count": { "type": "integer", "minimum": 0 },
+        "p1_count": { "type": "integer", "minimum": 0 },
+        "p2_count": { "type": "integer", "minimum": 0 },
+        "p3_count": { "type": "integer", "minimum": 0 },
+        "weighted_severity": { "type": "integer", "minimum": 0 },
+        "safety_refusal": { "type": "boolean" }
+      }
+    },
+    "ReviewReformEval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "work_key",
+        "head_sha",
+        "criteria",
+        "round_history",
+        "recommendation",
+        "stop_rule_triggered",
+        "waives_human_merge_gate",
+        "r7_join_audit"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.review_reform_eval.v1" },
+        "work_key": { "type": "string", "minLength": 1 },
+        "head_sha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "criteria": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/CompletionCriterionEval" }
+        },
+        "round_history": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ReviewRoundSummary" }
+        },
+        "recommendation": {
+          "type": "string",
+          "enum": ["accept", "accept_limits", "send_back_fix", "halt_safety_refusal"]
+        },
+        "stop_rule_triggered": { "type": "boolean" },
+        "waives_human_merge_gate": { "const": false },
+        "r7_join_audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "distinct_heads_only_undercount_guarded",
+            "dispatch_receipt_join_present",
+            "escaped_defect_join_present"
+          ],
+          "properties": {
+            "distinct_heads_only_undercount_guarded": { "const": true },
+            "dispatch_receipt_join_present": { "type": "boolean" },
+            "escaped_defect_join_present": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "schema_version": "elench.balveda_bundle.v1",
+  "max_stale_seconds": 60,
+  "balveda_view": {
+    "version": 1,
+    "at": 1797629070000,
+    "limit": 1000,
+    "charged": 180,
+    "held": 40,
+    "unsettled": 20,
+    "remaining": 780,
+    "frozen": false
+  },
+  "providers": {
+    "claude": {
+      "snapshot_at_utc": "2026-12-18T21:24:45Z",
+      "frozen": false,
+      "governor_level": 0,
+      "pooled_routing_active": true,
+      "paid_overage_required": false,
+      "extra_credit_counted": false,
+      "accounts": [
+        {
+          "match": true,
+          "ready": "ready",
+          "in_flight": 1,
+          "extra_usage_policy": "rejected",
+          "weekly_used_fraction": 0.10
+        },
+        {
+          "match": false,
+          "ready": "ready",
+          "in_flight": 0,
+          "extra_usage_policy": "rejected",
+          "weekly_used_fraction": 0.08
+        },
+        {
+          "match": false,
+          "ready": "ready",
+          "in_flight": 0,
+          "extra_usage_policy": "rejected",
+          "weekly_used_fraction": 0.12
+        }
+      ]
+    },
+    "codex": {
+      "snapshot_at_utc": "2026-12-18T21:24:40Z",
+      "frozen": false,
+      "governor_level": 0,
+      "raw_free_points": 34.0,
+      "committed_points": 10.0,
+      "extra_usage_policy": "allowed",
+      "bounded_subscription_exposure": true,
+      "paid_overage_required": false,
+      "extra_credit_counted": false,
+      "bound_identity_ready": "ready"
+    },
+    "google_neon": {
+      "snapshot_at_utc": "2026-12-18T21:24:50Z",
+      "frozen": false,
+      "governor_level": 0,
+      "weekly": {
+        "raw_free_points": 96.0,
+        "committed_points": 0.0
+      },
+      "five_hour": {
+        "raw_free_points": 92.0,
+        "committed_points": 0.0
+      },
+      "extra_usage_policy": "rejected",
+      "paid_overage_required": false,
+      "extra_credit_counted": false,
+      "bound_identity_ready": "ready"
+    },
+    "kimi": {
+      "snapshot_at_utc": "2026-12-18T21:24:40Z",
+      "frozen": false,
+      "governor_level": 0,
+      "raw_free_points": 85.0,
+      "committed_points": 0.0,
+      "extra_usage_policy": "rejected",
+      "paid_overage_required": false,
+      "extra_credit_counted": false,
+      "bound_identity_ready": "ready"
+    }
+  }
+}

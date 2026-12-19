@@ -1,0 +1,111 @@
+{
+  "schemaVersion": "agmodb.decision-packet.v1",
+  "policyVersion": "agmodb.recommendation.v1",
+  "packetId": "dp_20261218_elench_sample_01",
+  "identityLevel": "model",
+  "harness": null,
+  "identityCaveat": "Model-level cold-start priors only; local Elench posteriors track harness and deployment parity.",
+  "catalog": {
+    "version": 3,
+    "digest": "f5d71d091e7343c25d6fc9f20ee7623262710032f99a4b5bc193ac56c239bce1",
+    "generatedAt": "2026-12-18T12:00:00Z"
+  },
+  "nextDiscriminatingEval": {
+    "candidateRouteIds": [
+      "agmodb:model:claude-opus-5-5",
+      "agmodb:model:gemini-4-neon"
+    ]
+  },
+  "recommended": {
+    "route": {
+      "id": "agmodb:model:claude-opus-5-5",
+      "runnableModel": "claude-opus-5-5"
+    },
+    "score": 91.5,
+    "uncertainty": {
+      "confidence": 0.88,
+      "predicted": false
+    },
+    "cost": {
+      "efficiencyNorm": 0.52
+    },
+    "freshness": {
+      "ageDays": 1,
+      "stale": false
+    }
+  },
+  "alternatives": [
+    {
+      "route": {
+        "id": "agmodb:model:gpt-6-3-astra",
+        "runnableModel": "gpt-6.3-astra"
+      },
+      "score": 92.0,
+      "uncertainty": {
+        "confidence": 0.86,
+        "predicted": false
+      },
+      "cost": {
+        "efficiencyNorm": 0.55
+      },
+      "freshness": {
+        "ageDays": 1,
+        "stale": false
+      }
+    },
+    {
+      "route": {
+        "id": "agmodb:model:claude-sonnet-5-5",
+        "runnableModel": "claude-sonnet-5-5"
+      },
+      "score": 87.0,
+      "uncertainty": {
+        "confidence": 0.85,
+        "predicted": false
+      },
+      "cost": {
+        "efficiencyNorm": 0.72
+      },
+      "freshness": {
+        "ageDays": 1,
+        "stale": false
+      }
+    },
+    {
+      "route": {
+        "id": "agmodb:model:gemini-4-neon",
+        "runnableModel": "gemini-4-neon"
+      },
+      "score": 86.5,
+      "uncertainty": {
+        "confidence": 0.82,
+        "predicted": false
+      },
+      "cost": {
+        "efficiencyNorm": 0.78
+      },
+      "freshness": {
+        "ageDays": 1,
+        "stale": false
+      }
+    },
+    {
+      "route": {
+        "id": "agmodb:model:kimi-code-k3",
+        "runnableModel": "kimi-code/k3"
+      },
+      "score": 79.0,
+      "uncertainty": {
+        "confidence": 0.65,
+        "predicted": true
+      },
+      "cost": {
+        "efficiencyNorm": 0.80
+      },
+      "freshness": {
+        "ageDays": 2,
+        "stale": false
+      }
+    }
+  ]
+}

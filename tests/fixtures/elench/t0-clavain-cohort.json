@@ -1,0 +1,59 @@
+{
+  "schema_version": "elench.baseline_cohort_t0.v1",
+  "repo_full_name": "mistakeknot/Clavain",
+  "repo_id": 1151593132,
+  "repo_graphql_id": "R_kgDORKPqrA",
+  "t0_utc": "2026-12-18T22:17:00Z",
+  "window_start_utc": "2026-12-18T22:17:00Z",
+  "window_end_utc": "2026-12-25T22:17:00Z",
+  "main_head_sha": "f1f9a6c9c892d17c401cbf0976b479c6c8503b74",
+  "primary_cohort": {
+    "repo_full_name": "mistakeknot/Clavain",
+    "repo_id": 1151593132,
+    "repo_graphql_id": "R_kgDORKPqrA",
+    "default_branch": "main",
+    "cohort_role": "primary_fixed",
+    "zklw_ci_task_id": "mk-ag2s.25",
+    "selection_rationale": "Fixed primary public cohort for the 7-day prospective baseline week required before activating mk-dtb2x.2 review reform stages (C1->C2->C4->C3) or mk-dtb2x.4 prospective pre-review A/B arms."
+  },
+  "comparator_repos_12": {
+    "preserved_separately": true,
+    "excluded_from_primary_cohort": true,
+    "expected_repo_count": 12,
+    "registry_source": "dotfiles common/.local/bin/factory-scorecard (PR #576, 3057fdbb)",
+    "inventory_status": "host_managed_separately_outside_neon"
+  },
+  "prospective_rules": {
+    "window_half_open_interval": "[window_start_utc, window_end_utc)",
+    "window_duration_days": 7,
+    "require_prospective_mode": true,
+    "allow_pre_t0_as_trial_baseline": false,
+    "require_dispatch_receipt_join": true,
+    "require_escaped_defect_join": true,
+    "allow_pre_review_counted_as_tier1": false,
+    "allow_zero_fill_unknown_tokens": false,
+    "staged_trial_sequence": [
+      "baseline_week",
+      "C1",
+      "C2",
+      "C4",
+      "C3"
+    ]
+  },
+  "pre_t0_observational_summary": {
+    "prospective_eligible": false,
+    "source_fixture": "m2/fixtures/clavain_public_merged_prs_sample.json",
+    "merged_pr_count": 25,
+    "oldest_pr_number": 257,
+    "oldest_merged_at_utc": "2026-12-05T15:55:54Z",
+    "newest_pr_number": 306,
+    "newest_merged_at_utc": "2026-12-18T21:39:13Z",
+    "newest_merge_commit_sha": "f1f9a6c9c892d17c401cbf0976b479c6c8503b74",
+    "lead_time_seconds": {
+      "p50": 25138.0,
+      "p95": 447340.6,
+      "total": 1992739.0
+    },
+    "notes": "Pre-T0 observational snapshot derived from 25 public mistakeknot/Clavain merged PRs (#257..#306, merged 2026-12-05T15:55:54Z through 2026-12-18T21:39:13Z, strictly before T0=2026-12-18T22:17:00Z). Strictly observational only; NOT eligible as a prospective trial baseline."
+  }
+}
