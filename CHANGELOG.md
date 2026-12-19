@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.6.345
+
+### Added
+
+- Add 4 canonical Aleph discipline skills (`aleph-verify`, `aleph-tdd`, `aleph-debug`, `aleph-beads`) with compact variants, reference docs, and `tests/structural/test_aleph_discipline_skills.py` (PR #320, PR #321).
+- Add public-only interim Funes lesson registry/injector and PR #311 hardening (PR #318).
+- Add portable workflow doctor, portable receipts, portable capacity observations, and portable dispatch outcome/reporting suites (PR #278, PR #279, PR #280, PR #281, PR #287).
+
+### Changed
+
 - Check declared work against the start of each dispatch and compare verdicts
   with the prompt's filesystem timestamp. This keeps clock skew from hiding
   new work or a blocking verdict.
@@ -10,6 +20,8 @@
   routing examples. Older roster identities remain available for attribution.
 - Live effort-floor resolution requires the GPT-6.2 effort ladder from Intercore
   PR #72; installations without that support may reject floored seats.
+- Retire `interject` consumer wiring and harden Track B5 guards (PR #313, PR #317).
+- Update `using-clavain`, `gen-catalog.py`, and selector egress skill count for the 22-skill Clavain catalog (PR #320, PR #321).
 
 ## 0.6.344
 
