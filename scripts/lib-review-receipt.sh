@@ -443,7 +443,10 @@ _review_receipt_write() {
       <<<"$tmp" > "$tmpf" || { rm -f "$tmpf"; echo "review receipt: not written ($file is unwritable)" >&2; return 1; }
     # Exclusive create. If another writer took the slot in the meantime, loop:
     # the free-slot search moves past it and the chain is rescanned.
-    ln -T "$tmpf" "$cand" 2>/dev/null && break
+    # BSD ln lacks -T. Call link directly so a concurrent directory can
+    # never redirect publication inside it, even after the checks above.
+    python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+      "$tmpf" "$cand" 2>/dev/null && break
     if [[ ! -e "$cand" && ! -L "$cand" ]]; then
       rm -f "$tmpf"; echo "review receipt: not written ($cand is unwritable)" >&2; return 1
     fi

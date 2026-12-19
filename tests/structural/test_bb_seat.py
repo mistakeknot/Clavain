@@ -623,6 +623,8 @@ sys.stdout.buffer.write((root/'replay.jsonl').read_bytes())
     # Explicit failed/cancelled work dominates quota fallback, regardless of
     # ordering, and cannot be laundered into success by a later result.
     assert (tmp_path/'failure').read_text().strip()=='terminal_error'
-    assert (tmp_path/'events').read_bytes()==stream
+    capture, = tmp_path.glob('out.provider-events.*.jsonl')
+    assert capture.read_bytes()==stream
+    assert not (tmp_path/'events').exists()
     assert (tmp_path/'invocations').read_text()=='spawn\n'
     assert 'Tokens: 17 in / 5 out\n' in (tmp_path/'out.summary').read_text()
