@@ -121,8 +121,13 @@ if [[ ${#AVAILABLE[@]} -eq 0 ]]; then
     [[ $down -eq 0 ]] && AVAILABLE+=("$model")
   done
   for seat in "${SEATS[@]}"; do
-    printf '%s\n' "${POLICY_MODELS[@]}" | grep -qx -- "$seat" \
-      || die "--seat $seat is not a model this policy can select; check the spelling"
+    # Use the same literal comparison as subtraction. An early grep exit can
+    # also fail a valid lookup under pipefail when the model list is long.
+    found=false
+    for model in "${POLICY_MODELS[@]}"; do
+      if [[ "$model" == "$seat" ]]; then found=true; break; fi
+    done
+    [[ "$found" == true ]] || die "--seat $seat is not a model this policy can select; check the spelling"
   done
 fi
 
@@ -145,10 +150,10 @@ EVIDENCE_ABS="$(cd "$(dirname "$EVIDENCE")" && pwd)/$(basename "$EVIDENCE")"
 # capacity failure is operational and reclassifies nothing.
 jq --argjson models "$(printf '%s\n' "${AVAILABLE[@]}" | jq -R . | jq -s .)" \
    --arg evidence "$EVIDENCE_ABS" \
-   --arg label "$([[ "$FORECAST" == true ]] && echo 'forecast from bb pool headroom' || echo 'Observed capacity failure')" \
+   --arg cause "$([[ "$FORECAST" == true ]] && echo 'forecast from bb pool headroom' || echo 'Observed capacity failure')" \
    '.available_models as $prior | . + {available_models:
            (if ($prior | type) == "array" then [$models[] | select(. as $m | $prior | index($m))] else $models end),
-         rationale: ((.rationale // "") + " " + $label + "; evidence: " + $evidence + ".")}' \
+         rationale: ((.rationale // "") + " " + $cause + "; evidence: " + $evidence + ".")}' \
    "$CONTEXT" > "$OUT"
 
 echo "capacity context: $OUT"

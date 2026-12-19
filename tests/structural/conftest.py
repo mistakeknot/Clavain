@@ -157,3 +157,4 @@ def hooks_json(project_root: Path) -> dict:
 def _isolated_pool_snapshot_cache(tmp_path, monkeypatch):
     """pool-headroom caches a live snapshot; keep tests off the real cache."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.delenv("CLAVAIN_CAPACITY_FILE", raising=False)
