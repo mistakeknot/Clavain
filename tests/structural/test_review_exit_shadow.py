@@ -142,31 +142,37 @@ def test_main_missing_panel_retains_observation(main_runner, tmp_path):
     ('tests', 'bead', 0, 1, 'continue'), ('tests', 'bead', 0, 0, 'exit'),
     ('tests', '', 0, 0, 'continue')])
 def test_gate_native_comes_from_completed_gate(tmp_path, grounded, bead, enforce_rc, advance_rc, expected):
-    """Execute the command's actual native gate fence, then its callback fence."""
+    """Execute scripts/quality-gates-gate.sh enforce and verify its shadow callback."""
     root = Path(__file__).resolve().parents[2]
-    text = (root / 'commands/quality-gates.md').read_text().split('### 3b:', 1)[1].split('## Phase 4:', 1)[0]
-    fences = [block.split('```', 1)[0] for block in text.split('```bash\n')[1:]]
-    native_index = next(i for i, block in enumerate(fences) if 'enforce-gate' in block)
-    callback_index = next(i for i, block in enumerate(fences) if 'review_exit_shadow.py' in block)
-    assert callback_index > native_index
-    native = fences[native_index]
-    callback = fences[callback_index]
-    script = '''
-clavain-cli() {
-  case "$1" in
-    enforce-gate) return "$TEST_ENFORCE_RC";;
-    advance-phase) return "$TEST_ADVANCE_RC";;
-    *) return 0;;
-  esac
-}
-python3() { printf '%s\\n' "$@" > "$CALLBACK_ARGS"; }
-'''
-    script += native + '\n' + callback + '\nwait\n'
-    env = dict(os.environ, GROUNDED=grounded, BEAD_ID=bead, OUTPUT_DIR=str(tmp_path),
+    section_3b = (root / 'commands/quality-gates.md').read_text().split('### 3b:', 1)[1].split('## Phase 4:', 1)[0]
+    assert 'enforce' in section_3b and 'review_exit_shadow.py' in section_3b
+    qg_gate = root / 'scripts/quality-gates-gate.sh'
+    assert qg_gate.is_file() and os.access(qg_gate, os.X_OK)
+
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    fake_cli = fake_bin / 'clavain-cli'
+    fake_cli.write_text('''#!/usr/bin/env bash
+case "$1" in
+  enforce-gate) exit "$TEST_ENFORCE_RC" ;;
+  advance-phase) exit "$TEST_ADVANCE_RC" ;;
+  *) exit 0 ;;
+esac
+''')
+    fake_cli.chmod(0o755)
+    fake_py = fake_bin / 'python3'
+    fake_py.write_text('''#!/usr/bin/env bash
+printf '%s\n' "$@" > "$CALLBACK_ARGS"
+''')
+    fake_py.chmod(0o755)
+
+    env = dict(os.environ, PATH=f"{fake_bin}:{os.environ.get('PATH', '')}",
+               GROUNDED=grounded, BEAD_ID=bead, OUTPUT_DIR=str(tmp_path),
                TEST_ENFORCE_RC=str(enforce_rc), TEST_ADVANCE_RC=str(advance_rc),
                CLAUDE_PLUGIN_ROOT=str(root), REVIEW_EXIT_LOOP_ID='change',
                REVIEW_EXIT_NATIVE='exit', CALLBACK_ARGS=str(tmp_path / 'args'))
-    proc = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, timeout=5)
+    proc = subprocess.run(['bash', str(qg_gate), 'enforce'], env=env, capture_output=True, text=True, timeout=5)
+    assert proc.returncode == 0, proc.stderr
     deadline = time.monotonic() + 2
     while not (tmp_path / 'args').exists() and time.monotonic() < deadline:
         time.sleep(.01)

@@ -1,6 +1,6 @@
 # Quality Gates — Detailed Fail-Closed Guards & Interspect Recording
 
-Full shell helpers and background rationale extracted from `commands/quality-gates.md` to keep the slash command under 10 KB.
+Full shell helpers and background rationale extracted from `commands/quality-gates.md`. Canonical executable fail-closed gate CLI: `scripts/quality-gates-gate.sh`.
 
 ## Policy & Admission CLI Reference
 

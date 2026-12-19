@@ -8,6 +8,10 @@ setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   QG_DOC="$ROOT/commands/quality-gates.md"
   SPRINT_DOC="$ROOT/commands/sprint.md"
+  QG_GATE="$ROOT/scripts/quality-gates-gate.sh"
+  SPRINT_GATE="$ROOT/scripts/sprint-gate.sh"
+  [ -x "$QG_GATE" ]
+  [ -x "$SPRINT_GATE" ]
   SANDBOX="$(mktemp -d)"
   mkdir -p "$SANDBOX/proj/docs/research/flux-drive/ship-diff"
   mkdir -p "$SANDBOX/proj/docs/research/flux-drive/docs-diff"
@@ -34,29 +38,12 @@ diff --git a/hooks/example.sh b/hooks/example.sh
 EOF
   touch -d "2026-01-01 00:00:00 UTC" "$SHIP_DIFF"
 
-  PHASE2_GUARD="$SANDBOX/phase2-guard.sh"
-  python3 - "$QG_DOC" "$PHASE2_GUARD" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"## Phase 2:.*?(?=## Phase 2b:)", text, re.S)
-assert m, "Phase 2 section not found"
-fences = re.findall(r"```bash\n(.*?)```", m.group(0), re.S)
-guard = [f for f in fences if "CLAVAIN_SHIP_CLASS_RE" in f and "FLUX_DRIVE_STATUS" in f]
-assert len(guard) == 1, f"Expected 1 Phase 2 fail-closed guard fence, found {len(guard)}"
-open(sys.argv[2], "w", encoding="utf-8").write("set -u\n" + guard[0])
-PY
-
-  REFLECT_GATE="$SANDBOX/reflect-gate.sh"
-  python3 - "$SPRINT_DOC" "$REFLECT_GATE" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"## Step 10:.*", text, re.S)
-assert m, "Step 10 section not found"
-fences = re.findall(r"```bash\n(.*?)```", m.group(0), re.S)
-gate = [f for f in fences if "reflect_artifact" in f and "body_lines" in f]
-assert len(gate) == 1, f"Expected 1 Step 10 reflect-gate fence, found {len(gate)}"
-open(sys.argv[2], "w", encoding="utf-8").write("set -u\n" + gate[0])
-PY
+  # Verify commands delegate to the deterministic gate scripts.
+  grep -q 'scripts/quality-gates-gate.sh' "$QG_DOC"
+  grep -q 'phase2-guard' "$QG_DOC"
+  grep -q 'scripts/sprint-gate.sh' "$SPRINT_DOC"
+  grep -q 'step10-reflect-gate' "$SPRINT_DOC"
+  grep -q 'step10-ship-close' "$SPRINT_DOC"
 }
 
 teardown() {
@@ -75,7 +62,7 @@ _seed_fresh_synthesis() {
   _seed_fresh_synthesis docs-diff
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 0 ]
 }
 
@@ -83,17 +70,15 @@ _seed_fresh_synthesis() {
   _seed_fresh_synthesis docs-diff
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=1 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
 @test "quality-gates Phase 2 guard fails closed on non-numeric FLUX_DRIVE_STATUS even without set -u" {
   _seed_fresh_synthesis docs-diff
-  local no_u="$SANDBOX/phase2-no-u.sh"
-  sed '1s/^set -u$/# no set -u/' "$PHASE2_GUARD" > "$no_u"
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=failed \
-    bash "$no_u"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
@@ -101,7 +86,7 @@ _seed_fresh_synthesis() {
   _seed_fresh_synthesis docs-diff
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR=/nonexistent CLAVAIN_DIR= CLAUDE_PLUGIN_ROOT= FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
@@ -122,13 +107,14 @@ PY
   [ "$status" -eq 0 ]
 }
 
-@test "sprint.md Step 10 terminal reflect advance fails closed with || exit 1" {
-  run python3 - "$SPRINT_DOC" <<'PY'
+@test "sprint-gate Step 10 terminal reflect advance fails closed with || exit 1" {
+  run python3 - "$SPRINT_DOC" "$SPRINT_GATE" <<'PY'
 import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"## Step 10:.*", text, re.S)
-assert m, "Step 10 section not found"
-assert 'clavain-cli sprint-advance "$CLAVAIN_BEAD_ID" "reflect" || exit 1' in m.group(0)
+doc = open(sys.argv[1], encoding="utf-8").read()
+gate = open(sys.argv[2], encoding="utf-8").read()
+m = re.search(r"## Step 10:.*", doc, re.S)
+assert m and "step10-ship-close" in m.group(0), "Step 10 must delegate to step10-ship-close"
+assert 'clavain-cli sprint-advance "$bead_id" "reflect" || exit 1' in gate
 PY
   [ "$status" -eq 0 ]
 }
@@ -136,7 +122,7 @@ PY
 @test "quality-gates Phase 2 guard fails closed when synthesis is missing" {
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
@@ -145,7 +131,7 @@ PY
   touch -d "2025-12-31 23:00:00 UTC" "$SANDBOX/proj/docs/research/flux-drive/docs-diff/synthesis.md"
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$DOCS_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
@@ -153,7 +139,7 @@ PY
   _seed_fresh_synthesis ship-diff
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$SHIP_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
@@ -164,14 +150,14 @@ PY
   touch -d "2025-12-31 23:00:00 UTC" "$SANDBOX/proj/.clavain/quality-gates/fd-safety.md"
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$SHIP_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 1 ]
 }
 
 @test "quality-gates Phase 2 guard records evidence when CLAVAIN_SKIP_SECURITY bypasses fd-safety" {
   _seed_fresh_synthesis ship-diff
-  run bash -c 'cd "$1" && PROJECT_ROOT="$1" DIFF_PATH="$2" CLAVAIN_SOURCE_DIR="$3" FLUX_DRIVE_STATUS=0 CLAVAIN_SKIP_SECURITY="emergency hotfix" bash "$4"' \
-    _ "$SANDBOX/proj" "$SHIP_DIFF" "$ROOT" "$PHASE2_GUARD"
+  run bash -c 'cd "$1" && PROJECT_ROOT="$1" DIFF_PATH="$2" CLAVAIN_SOURCE_DIR="$3" FLUX_DRIVE_STATUS=0 CLAVAIN_SKIP_SECURITY="emergency hotfix" bash "$4" phase2-guard' \
+    _ "$SANDBOX/proj" "$SHIP_DIFF" "$ROOT" "$QG_GATE"
   [ "$status" -eq 0 ]
   [ -f "$SANDBOX/proj/.clavain/verdicts/fd-safety.json" ]
   grep -q '"SKIPPED_SHIP_CLASS"' "$SANDBOX/proj/.clavain/verdicts/fd-safety.json"
@@ -184,7 +170,7 @@ PY
   touch -d "2026-01-01 00:05:00 UTC" "$SANDBOX/proj/.clavain/quality-gates/fd-safety.md"
   run env PROJECT_ROOT="$SANDBOX/proj" DIFF_PATH="$SHIP_DIFF" \
     CLAVAIN_SOURCE_DIR="$ROOT" FLUX_DRIVE_STATUS=0 \
-    bash "$PHASE2_GUARD"
+    bash "$QG_GATE" phase2-guard
   [ "$status" -eq 0 ]
 }
 
@@ -209,7 +195,7 @@ PY
 exit 1
 EOF
   chmod +x "$SANDBOX/bin/clavain-cli"
-  run env PATH="$SANDBOX/bin:$PATH" CLAVAIN_BEAD_ID="test-bead" bash "$REFLECT_GATE"
+  run env PATH="$SANDBOX/bin:$PATH" CLAVAIN_BEAD_ID="test-bead" bash "$SPRINT_GATE" step10-reflect-gate
   [ "$status" -eq 1 ]
 }
 
@@ -228,7 +214,7 @@ EOF
 echo "$art"
 EOF
   chmod +x "$SANDBOX/bin/clavain-cli"
-  run env PATH="$SANDBOX/bin:$PATH" CLAVAIN_BEAD_ID="test-bead" bash "$REFLECT_GATE"
+  run env PATH="$SANDBOX/bin:$PATH" CLAVAIN_BEAD_ID="test-bead" bash "$SPRINT_GATE" step10-reflect-gate
   [ "$status" -eq 1 ]
 }
 
@@ -248,6 +234,6 @@ EOF
 echo "$art"
 EOF
   chmod +x "$SANDBOX/bin/clavain-cli"
-  run env PATH="$SANDBOX/bin:$PATH" CLAVAIN_BEAD_ID="test-bead" bash "$REFLECT_GATE"
+  run env PATH="$SANDBOX/bin:$PATH" CLAVAIN_BEAD_ID="test-bead" bash "$SPRINT_GATE" step10-reflect-gate
   [ "$status" -eq 0 ]
 }

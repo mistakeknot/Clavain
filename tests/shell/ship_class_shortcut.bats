@@ -16,21 +16,10 @@ setup() {
 
     ROOT="$BATS_TEST_DIRNAME/../.."
     QG_DOC="$ROOT/commands/quality-gates.md"
+    QG_GATE="$ROOT/scripts/quality-gates-gate.sh"
     TMPDIR_T="$(mktemp -d)"
 
-    # Extract the fence that carries the eligibility decision — the one whose
-    # body mentions the library — rather than "the Nth fence", which silently
-    # follows any insertion above it.
-    ELIGIBILITY="$TMPDIR_T/eligibility.sh"
-    awk '
-        /^```bash$/ { collecting=1; buf=""; next }
-        collecting && /^```$/ {
-            if (buf ~ /lib-ship-class\.sh/ && buf ~ /review_path_decision/) { printf "%s", buf; exit }
-            collecting=0; next
-        }
-        collecting { buf = buf $0 "\n" }
-    ' "$QG_DOC" > "$ELIGIBILITY"
-    [ -s "$ELIGIBILITY" ] || { echo "Phase 1 eligibility block not found in quality-gates.md" >&2; return 1; }
+    [ -x "$QG_GATE" ] || { echo "scripts/quality-gates-gate.sh missing or not executable" >&2; return 1; }
 
     SANDBOX="$TMPDIR_T/repo"
     mkdir -p "$SANDBOX"
@@ -54,7 +43,7 @@ small_edit() {
     for i in 1 2 3 4 5 6 7 8; do echo "# line $i" >> "$SANDBOX/$target"; done
 }
 
-run_eligibility() { ( cd "$SANDBOX" && bash "$ELIGIBILITY" ); }
+run_eligibility() { ( cd "$SANDBOX" && bash "$QG_GATE" analyze ); }
 
 @test "an 8-line single-file hook edit is NOT shortcut-eligible" {
     small_edit hooks/auto-push.sh
@@ -86,7 +75,7 @@ run_eligibility() { ( cd "$SANDBOX" && bash "$ELIGIBILITY" ); }
     small_edit README.md
     CLAVAIN_SOURCE_DIR="$TMPDIR_T/nonexistent" \
       run env CLAVAIN_DIR="$TMPDIR_T/nonexistent" CLAUDE_PLUGIN_ROOT="$TMPDIR_T/nonexistent" \
-          bash -c "cd '$SANDBOX' && CLAVAIN_SOURCE_DIR='$TMPDIR_T/nonexistent' bash '$ELIGIBILITY'"
+          bash -c "cd '$SANDBOX' && CLAVAIN_SOURCE_DIR='$TMPDIR_T/nonexistent' bash '$QG_GATE' analyze"
     [[ "$output" == *"REVIEW_PATH=full"* ]]
     [[ "$output" == *"failing closed"* ]]
 }
@@ -106,8 +95,10 @@ run_eligibility() { ( cd "$SANDBOX" && bash "$ELIGIBILITY" ); }
     [ "$status" -ne 0 ]
 }
 
-@test "quality-gates.md still carries the eligibility fence and the override rule" {
-    grep -q 'review_path_decision' "$QG_DOC"
+@test "quality-gates.md delegates Phase 1 eligibility to quality-gates-gate.sh and keeps the override rule" {
+    grep -q 'scripts/quality-gates-gate.sh' "$QG_DOC"
+    grep -q 'analyze' "$QG_DOC"
+    grep -q 'review_path_decision' "$QG_GATE"
     grep -q 'REVIEW_PATH=shortcut-eligible' "$QG_DOC"
     grep -q 'overrides the size test' "$QG_DOC"
 }

@@ -1,6 +1,6 @@
 # Sprint — Detailed Phase Guide, Autonomy Tiers & Cost Reporting
 
-Detailed per-step commands, autonomy tiers, checkpointing, and interstat cost queries extracted from `commands/sprint.md` to keep the slash command under 10 KB.
+Detailed per-step commands, autonomy tiers, checkpointing, and interstat cost queries extracted from `commands/sprint.md`. Canonical executable fail-closed gate CLI: `scripts/sprint-gate.sh`.
 
 ## Environment Bootstrap + Status
 

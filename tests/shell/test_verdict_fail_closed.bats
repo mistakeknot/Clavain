@@ -247,54 +247,33 @@ EOF
 }
 
 @test "sprint.md Step 7 forbids || echo 0 fallback and executes fail-closed with stateful fakes" {
-  # Strictly assert absence of prohibited fallback (grep exit 1 = no match; 0 = match, 2 = error)
-  run grep -qE 'NEEDS_ATTENTION.*\|\|[[:space:]]*echo[[:space:]]+0' "$ROOT/commands/sprint.md"
+  # Strictly assert absence of prohibited fallback in both sprint.md and sprint-gate.sh
+  run grep -qE 'NEEDS_ATTENTION.*\|\|[[:space:]]*echo[[:space:]]+0' "$ROOT/commands/sprint.md" "$ROOT/scripts/sprint-gate.sh"
   [ "$status" -eq 1 ]
 
-  # Extract the actual Step 7 gate+vetting bash snippet from commands/sprint.md
-  snippet="$T/step7.sh"
-  python3 - "$ROOT/commands/sprint.md" "$snippet" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
-matches = [b for b in blocks if "verdict_evaluate_gate" in b and "enforce-gate --strict" in b]
-assert len(matches) == 1, f"expected 1 Step 7 strict gate block, found {len(matches)}"
-open(sys.argv[2], "w", encoding="utf-8").write("#!/usr/bin/env bash\n" + matches[0])
-PY
-
-  # Extract the actual plan-conformance producer snippet from commands/quality-gates.md
-  plan_conf_snippet="$T/plan_conf.sh"
-  python3 - "$ROOT/commands/quality-gates.md" "$plan_conf_snippet" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
-matches = [b for b in blocks if "plan-conformance.json" in b and "CONFORMANCE: FAIL" in b]
-assert len(matches) == 1, f"expected 1 plan-conformance block, found {len(matches)}"
-open(sys.argv[2], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + matches[0])
-PY
-
-  # Extract the actual Phase 3a0 grounding block and Phase 3a0b finalization block
-  # from commands/quality-gates.md and assert exact document order: 3a0 < 3a0b < 3a < 3b.
-  phase3a0_snippet="$T/phase3a0.sh"
-  phase3a0b_snippet="$T/phase3a0b.sh"
-  python3 - "$ROOT/commands/quality-gates.md" "$phase3a0_snippet" "$phase3a0b_snippet" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-matches = list(re.finditer(r"```bash\n(.*?)```", text, re.S))
-g_matches = [m for m in matches if "grounding.json" in m.group(1) and "NEEDS_VERIFICATION" in m.group(1)]
-f_matches = [m for m in matches if "verdict_finalize_invocation" in m.group(1)]
-assert len(g_matches) == 1, f"expected 1 Phase 3a0 grounding block, found {len(g_matches)}"
-assert len(f_matches) == 1, f"expected 1 Phase 3a0b finalize block, found {len(f_matches)}"
-h_3a0 = text.index("### 3a0:")
-h_3a0b = text.index("### 3a0b:")
-h_3a = text.index("### 3a:")
-h_3b = text.index("### 3b:")
-assert h_3a0 < g_matches[0].start() < h_3a0b < f_matches[0].start() < h_3a < h_3b, (
-    f"unexpected section order: 3a0={h_3a0} g={g_matches[0].start()} 3a0b={h_3a0b} f={f_matches[0].start()} 3a={h_3a} 3b={h_3b}"
+  # Verify commands delegate to the executable gate scripts in exact Phase 3 order: 3a0 < 3a0b < 3a < 3b.
+  python3 - "$ROOT/commands/sprint.md" "$ROOT/commands/quality-gates.md" <<'PY'
+import sys
+sprint_text = open(sys.argv[1], encoding="utf-8").read()
+qg_text = open(sys.argv[2], encoding="utf-8").read()
+assert "scripts/sprint-gate.sh" in sprint_text and "step7-gate" in sprint_text
+assert "scripts/quality-gates-gate.sh" in qg_text
+assert "plan-conformance" in qg_text and "ground" in qg_text and "finalize" in qg_text
+h_3a0 = qg_text.index("### 3a0:")
+h_3a0b = qg_text.index("### 3a0b:")
+h_3a = qg_text.index("### 3a:")
+h_3b = qg_text.index("### 3b:")
+g_pos = qg_text.index("ground", h_3a0)
+f_pos = qg_text.index("finalize", h_3a0b)
+assert h_3a0 < g_pos < h_3a0b < f_pos < h_3a < h_3b, (
+    f"unexpected section order: 3a0={h_3a0} g={g_pos} 3a0b={h_3a0b} f={f_pos} 3a={h_3a} 3b={h_3b}"
 )
-open(sys.argv[2], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + g_matches[0].group(1))
-open(sys.argv[3], "w", encoding="utf-8").write("#!/usr/bin/env bash\nset -euo pipefail\n" + f_matches[0].group(1))
 PY
+
+  local SPRINT_GATE="$ROOT/scripts/sprint-gate.sh"
+  local QG_GATE="$ROOT/scripts/quality-gates-gate.sh"
+  [ -x "$SPRINT_GATE" ]
+  [ -x "$QG_GATE" ]
 
   # Set up a real disposable git repo + stateful fake bd and clavain-cli
   mkdir -p "$T/repo" "$T/bin"
@@ -359,15 +338,15 @@ EOF
       cat > "$CLAVAIN_VERDICT_DIR/fd-safety.json" <<JSON
 {"type":"verdict","status":"CLEAN","model":"opus","tokens_spent":100,"files_changed":[],"findings_count":0,"summary":"ok","detail_path":".clavain/verdicts/fd-safety.md","timestamp":"2026-12-18T00:00:00Z","session_id":"s1"}
 JSON
-      # 2. Real plan-conformance producer extracted from commands/quality-gates.md
+      # 2. Real plan-conformance producer via scripts/quality-gates-gate.sh
       printf "| 1 | pass | verified |\nCONFORMANCE: PASS\n" > "$2/test.criteria-results.md"
       criteria_path="$2/test.criteria.md" \
         VALIDATOR_MODEL="opus-5.5" VALIDATOR_POLICY_HASH="deadbeef" CLAVAIN_BEAD_ID="bead-step7" \
-        bash "$4"
-      # 3. Real Phase 3a0 grounding + Phase 3a0b finalizer extracted from commands/quality-gates.md
-      DIFF_PATH="$2/a.txt" results_path="$2/test.criteria-results.md" bash "$5"
-      bash "$6"
-    ' _ "$ROOT" "$repo_dir" "$cur_sha" "$plan_conf_snippet" "$phase3a0_snippet" "$phase3a0b_snippet"
+        bash "$4" plan-conformance
+      # 3. Real Phase 3a0 grounding + Phase 3a0b finalizer via scripts/quality-gates-gate.sh
+      DIFF_PATH="$2/a.txt" results_path="$2/test.criteria-results.md" bash "$4" ground
+      bash "$4" finalize
+    ' _ "$ROOT" "$repo_dir" "$cur_sha" "$QG_GATE"
   }
 
   # Case A: gate blocked -> MUST NOT advance, MUST clear Step-6 stamp, MUST exit 1
@@ -379,7 +358,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logA" FAKE_STATE_DIR="$T/stateA" FAKE_GATE_RC=1 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 1 ]
   [ "$(cat "$T/stateA/vetted_at")" = "" ]
   [ "$(cat "$T/stateA/vetted_sha")" = "" ]
@@ -394,7 +373,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logB" FAKE_STATE_DIR="$T/stateB" FAKE_GATE_RC=1 FAKE_BD_FAIL_CLEAR=1 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 1 ]
   [[ "$output" == *"failed to clear vetting stamp"* ]]
 
@@ -407,7 +386,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logC" FAKE_STATE_DIR="$T/stateC" FAKE_GATE_RC=0 FAKE_ADV_RC=2 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 2 ]
   [ "$(cat "$T/stateC/vetted_at")" = "" ]
   [ "$(cat "$T/stateC/vetted_sha")" = "" ]
@@ -419,7 +398,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logD" FAKE_STATE_DIR="$T/stateD" FAKE_GATE_RC=0 FAKE_ADV_RC=0 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 0 ]
   [ "$(cat "$T/stateD/vetted_sha")" = "$sha" ]
   [[ "$(cat "$T/stateD/vetted_at")" =~ ^[1-9][0-9]+$ ]]
@@ -432,7 +411,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logE" FAKE_STATE_DIR="$T/stateE" FAKE_GATE_RC=0 FAKE_ADV_RC=0 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 3 ]
   [[ "$output" == *"already consumed"* ]]
   [ "$(cat "$T/stateE/vetted_at")" = "" ]
@@ -446,11 +425,11 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" FAKE_LOG="$T/logE2" \
     FAKE_TEST_PASS_SHA="$sha" DIFF_PATH="$T/repo/a.txt" results_path="$T/repo/test.criteria-results.md" \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$phase3a0_snippet"
+    bash -c 'cd "$1" && bash "$2" ground' _ "$T/repo" "$QG_GATE"
   [ "$status" -eq 0 ]
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" FAKE_LOG="$T/logE2" \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$phase3a0b_snippet"
+    bash -c 'cd "$1" && bash "$2" finalize' _ "$T/repo" "$QG_GATE"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Gate FAILS CLOSED"* ]]
   mkdir -p "$T/stateE2"
@@ -458,7 +437,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logE2s7" FAKE_STATE_DIR="$T/stateE2" FAKE_GATE_RC=0 FAKE_ADV_RC=0 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 3 ]
   run grep -q "sprint-advance" "$T/logE2s7"
   [ "$status" -eq 1 ]
@@ -500,7 +479,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logE4" FAKE_STATE_DIR="$T/stateE4" FAKE_GATE_RC=0 FAKE_ADV_RC=0 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 3 ]
   [[ "$output" == *"differs from finalized invocation manifest"* ]]
   [ "$(cat "$T/stateE4/vetted_at")" = "" ]
@@ -520,7 +499,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logF" FAKE_STATE_DIR="$T/stateF" FAKE_GATE_RC=0 FAKE_ADV_RC=0 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 1 ]
   [ "$(cat "$T/stateF/vetted_at")" = "" ]
   [ "$(cat "$T/stateF/vetted_sha")" = "" ]
@@ -544,7 +523,7 @@ JSON
   # leave .invocation unfinalized and fd-safety.json unbound.
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" HEAD_SHA="$sha_before" \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$phase3a0b_snippet"
+    bash -c 'cd "$1" && bash "$2" finalize' _ "$T/repo" "$QG_GATE"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Gate FAILS CLOSED"* ]]
   [ "$(jq -r '.finalized' "$T/repo/.clavain/verdicts/.invocation")" = "false" ]
@@ -558,7 +537,7 @@ JSON
   run env PATH="$T/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" CLAVAIN_BEAD_ID="bead-step7" \
     CLAVAIN_VERDICT_DIR="$T/repo/.clavain/verdicts" \
     FAKE_LOG="$T/logG" FAKE_STATE_DIR="$T/stateG" FAKE_GATE_RC=0 FAKE_ADV_RC=0 \
-    bash -c 'cd "$1" && bash "$2"' _ "$T/repo" "$snippet"
+    bash -c 'cd "$1" && bash "$2" step7-gate' _ "$T/repo" "$SPRINT_GATE"
   [ "$status" -eq 3 ]
   run grep -q "sprint-advance" "$T/logG"
   [ "$status" -eq 1 ]

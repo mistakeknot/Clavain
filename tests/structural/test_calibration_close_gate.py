@@ -39,11 +39,19 @@ def test_reflect_registers_artifact_without_terminal_advance(project_root):
 def test_sprint_terminal_step_orders_land_collect_advance_and_close(project_root):
     sprint = (project_root / "commands" / "sprint.md").read_text()
     step_ten = sprint[sprint.index("## Step 10: Ship") :]
+    assert "scripts/sprint-gate.sh" in sprint
 
     land = step_ten.index("clavain:land")
-    required = step_ten.index('runtime-evidence required "$CLAVAIN_BEAD_ID"')
-    collect = step_ten.index('runtime-evidence collect "$CLAVAIN_BEAD_ID"')
-    advance = step_ten.index('sprint-advance "$CLAVAIN_BEAD_ID" "reflect"')
-    close = step_ten.index('scripts/gates/bead-close.sh" "$CLAVAIN_BEAD_ID"')
+    ship_close = step_ten.index("step10-ship-close")
+    assert land < ship_close
 
-    assert land < required < collect < advance < close
+    gate = (project_root / "scripts" / "sprint-gate.sh").read_text()
+    fn = gate[gate.index("cmd_step10_ship_close()") :]
+    close_ref = fn.index("scripts/gates/bead-close.sh")
+    required = fn.index('runtime-evidence required "$bead_id"')
+    collect = fn.index('runtime-evidence collect "$bead_id"')
+    advance = fn.index('sprint-advance "$bead_id" "reflect"')
+    close_call = fn.index('"$close_gate" "$bead_id"')
+
+    assert close_ref < advance
+    assert required < collect < advance < close_call
