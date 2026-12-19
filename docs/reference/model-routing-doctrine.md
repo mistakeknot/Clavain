@@ -5,7 +5,7 @@ Authoritative runtime policy lives in `config/routing.yaml`, `config/fleet-polic
 
 ## Capability-routing doctrine (historical Claude-pool evidence)
 
-This section retains historical Claude-pool observations; its model assignments and retry rules are superseded by the portable reasoning policy. The role-dispatch table in `commands/model-routing.md` governs new cross-provider execution; concrete model names below describe the historical Claude-only overlay. No historical model table below overrides frontier requirements or independence. Final acceptance always checks the actual checkout.
+This section retains historical Claude-pool observations; its model assignments and retry rules are superseded by the portable reasoning policy. Live role routing in `config/routing.yaml` (resolved via `ic route dispatch --role=<role> --json`) governs new cross-provider execution; concrete model names below describe the historical Claude-only overlay. No historical model table below overrides frontier requirements or independence. Final acceptance always checks the actual checkout.
 
 | Role | Tier | Why |
 |------|------|-----|

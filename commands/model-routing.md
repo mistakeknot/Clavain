@@ -18,6 +18,6 @@ Run `"${CLAUDE_PLUGIN_ROOT}/scripts/routing-mode.sh" <status|economy|quality>` (
 
 ## Dispatch, Policy & Elench Seam
 - **Forbidden:** `config/fleet-policy.yaml` forbids `gpt-6.2-astra`/`gpt-6.2-sol` (primary/fallback) & retires `gpt-5.*`.
-- **Live dispatch:** `ic route dispatch --role=<role> --json`; `scripts/dispatch.sh --role <role>`.
-- **Gates:** `clavain_verify_tier.py`; `clavain_review_gate.py {admit|consume|record-receipt|check-merge}` (`--state-dir`/`--repo-id`/`--head-sha`/`--work-key`/`--policy`/`--base-sha`/`--repo-dir`; `clavain_review_gate.py --help`).
-- **Elench seam:** `scripts/elench-route.py` (`{route,shadow,posterior,review-eval,baseline}`).
+- **Dispatch:** `ic route dispatch --role=<role> --json`; `scripts/dispatch.sh --role <role>`.
+- **Gates:** `clavain_verify_tier.py`; `clavain_review_gate.py` (all: `--state-dir`/`--repo-id`/`--head-sha`; `admit`/`check-merge`: `--work-key`/`--policy`/`--base-sha`/`--repo-dir`; `clavain_review_gate.py --help`).
+- **Elench:** `scripts/elench-route.py` (`route|shadow|posterior|review-eval|baseline`).

@@ -261,6 +261,9 @@ def test_model_routing_and_next_goal_are_thin_facades(project_root):
     assert '"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-gather.sh"' in ng_text
     assert '"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-verify.sh"' in ng_text
     assert "${CLAUDE_PLUGIN_ROOT:-" not in ng_text
+    # Claude Code expands exact $ARGUMENTS, never ${ARGUMENTS:-} (PR #312 I2).
+    assert '--scope "$ARGUMENTS"' in ng_text
+    assert "${ARGUMENTS:-" not in ng_text
 
 
 def test_quality_gates_documents_exact_review_gate_flags(project_root):

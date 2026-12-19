@@ -14,7 +14,7 @@ teardown() {
   rm -rf "$SANDBOX"
 }
 
-@test "next-goal-gather --help exits 0 and invalid CLI flags exit 2" {
+@test "next-goal-gather --help exits 0 and invalid or conflicting CLI flags exit 2 (M3)" {
   run bash "$GATHER" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"Usage: next-goal-gather.sh"* ]]
@@ -27,9 +27,18 @@ teardown() {
 
   run bash "$GATHER" scope1 scope2
   [ "$status" -eq 2 ]
+
+  run bash "$GATHER" a --scope b
+  [ "$status" -eq 2 ]
+
+  run bash "$GATHER" --scope a b
+  [ "$status" -eq 2 ]
+
+  run bash "$GATHER" --scope a --scope b
+  [ "$status" -eq 2 ]
 }
 
-@test "next-goal-gather merges local candidates and verified remontoire-promotion entries with unique_by(.id)" {
+@test "next-goal-gather merges local candidates and verified remontoire-promotion entries with unique_by(.id) (M4)" {
   local scope_log="$SANDBOX/scope.log"
   cat > "$FAKE_CAND" <<EOF
 #!/usr/bin/env bash
@@ -37,8 +46,8 @@ printf '%s' "\${1:-}" > "$scope_log"
 cat <<'JSON'
 {
   "candidates": [
-    {"id": "mk-1", "title": "Local one"},
-    {"id": "mk-2", "title": "Shared id local"}
+    {"id": "mk-1", "title": "Local one", "priority": 1, "dependent_count": 3},
+    {"id": "mk-2", "title": "Shared id local", "priority": 2}
   ],
   "tracker_reachable": true,
   "lookup_failures": [],
@@ -76,12 +85,72 @@ EOF
     and .promotions_count == 2
     and (.candidates | length == 3)
     and ([.candidates[].id] == ["mk-1", "mk-2", "mk-3"])
+    and ((.candidates[] | select(.id == "mk-2") | .title) == "Shared id local")
     and .roadmap.status == "fresh"
     and .serving.status == "present"
   '
 }
 
-@test "next-goal-gather degrades honestly on missing, failing, or malformed candidates helper" {
+@test "next-goal-gather emits metadata before candidates, projects bulky fields, and handles 200KB payloads without ARG_MAX failure (I1, M1)" {
+  python3 - "$FAKE_CAND" "$FAKE_REM" <<'PY'
+import json, sys
+big_desc = "X" * 4000
+local = [
+    {"id": f"mk-{i:03d}", "title": f"Task {i}", "priority": 2, "issue_type": "task",
+     "dependent_count": i % 5, "description": big_desc, "notes": big_desc}
+    for i in range(40)
+]
+open(sys.argv[1], "w").write(
+    "#!/usr/bin/env bash\ncat <<'JSON'\n"
+    + json.dumps({
+        "candidates": local,
+        "tracker_reachable": True,
+        "lookup_failures": [],
+        "roadmap": {"status": "fresh", "generated_at": "2026-12-19T00:00:00Z"},
+        "serving": {"status": "missing"},
+    })
+    + "\nJSON\n"
+)
+promos = [
+    {"id": f"rem-{i:03d}", "title": f"Promo {i}", "labels": ["remontoire-promotion"],
+     "description": big_desc}
+    for i in range(45)
+]
+open(sys.argv[2], "w").write(
+    "#!/usr/bin/env bash\ncat <<'JSON'\n"
+    + json.dumps({
+        "schema_version": "clavain.remontoire-attention/v1",
+        "available": True,
+        "promotions": promos,
+    })
+    + "\nJSON\n"
+)
+PY
+  chmod +x "$FAKE_CAND" "$FAKE_REM"
+
+  run env NEXT_GOAL_CANDIDATES_HELPER="$FAKE_CAND" NEXT_GOAL_REMONTOIRE_HELPER="$FAKE_REM" \
+    bash "$GATHER"
+  [ "$status" -eq 0 ]
+
+  # Verify compact output size is bounded (bulky descriptions stripped; 85 candidates << 20 KB vs >500 KB raw)
+  local byte_len="${#output}"
+  [ "$byte_len" -lt 20000 ]
+
+  # Verify decisive metadata keys appear BEFORE "candidates" (within first 500 bytes)
+  python3 - "$output" <<'PY'
+import json, sys
+raw = sys.argv[1]
+cand_pos = raw.index('"candidates":')
+for key in ('"tracker_reachable":', '"lookup_failures":', '"roadmap":', '"serving":'):
+    pos = raw.index(key)
+    assert pos < cand_pos and pos < 500, f"{key} at {pos}, candidates at {cand_pos}"
+data = json.loads(raw)
+assert len(data["candidates"]) == 85
+assert all("description" not in c and "notes" not in c for c in data["candidates"])
+PY
+}
+
+@test "next-goal-gather degrades honestly on missing, failing, multi-doc, or malformed candidates helper (M1)" {
   cat > "$FAKE_REM" <<'EOF'
 #!/usr/bin/env bash
 echo '{"schema_version":"clavain.remontoire-attention/v1","available":false,"promotions":[]}'
@@ -115,7 +184,17 @@ EOF
     and (.lookup_failures[0].reason | contains("exited 7"))
   '
 
-  # 3. Non-array candidates field & non-object items handled safely
+  # 3. Multi-document JSON stream -> caught as invalid JSON (rc 0, honest degradation, never jq rc 2)
+  cat > "$FAKE_CAND" <<'EOF'
+#!/usr/bin/env bash
+printf '{"candidates":[],"tracker_reachable":true}\n{"candidates":[],"tracker_reachable":false}\n'
+EOF
+  run env NEXT_GOAL_CANDIDATES_HELPER="$FAKE_CAND" NEXT_GOAL_REMONTOIRE_HELPER="$FAKE_REM" \
+    bash "$GATHER"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.tracker_reachable == false and (.lookup_failures | length == 1)'
+
+  # 4. Non-array candidates field handled safely
   cat > "$FAKE_CAND" <<'EOF'
 #!/usr/bin/env bash
 echo '{"candidates":"oops","tracker_reachable":true,"lookup_failures":[]}'
@@ -157,23 +236,50 @@ EOF
   done
 }
 
-@test "next-goal-gather runs cleanly in a fresh env -i shell via CLAUDE_PLUGIN_ROOT with empty --scope" {
+@test "next-goal-gather prefers sibling helpers over stale HOME copy and works via Codex converted prompt with CLAUDE_PLUGIN_ROOT unset (I3, M2)" {
   local fake_plugin="$SANDBOX/plugin"
-  mkdir -p "$fake_plugin/scripts"
+  local fake_home="$SANDBOX/home"
+  mkdir -p "$fake_plugin/scripts" "$fake_home/.codex/clavain/scripts"
   cp "$GATHER" "$fake_plugin/scripts/next-goal-gather.sh"
   chmod +x "$fake_plugin/scripts/next-goal-gather.sh"
   cat > "$fake_plugin/scripts/next-goal-candidates.sh" <<'EOF'
 #!/usr/bin/env bash
-echo '{"candidates":[{"id":"mk-fresh"}],"tracker_reachable":true,"lookup_failures":[],"roadmap":{"status":"missing"},"serving":{"status":"missing"}}'
+echo '{"candidates":[{"id":"mk-sibling"}],"tracker_reachable":true,"lookup_failures":[],"roadmap":{"status":"missing"},"serving":{"status":"missing"}}'
 EOF
   cat > "$fake_plugin/scripts/remontoire-attention.sh" <<'EOF'
 #!/usr/bin/env bash
 echo '{"schema_version":"clavain.remontoire-attention/v1","available":false,"promotions":[]}'
 EOF
-  chmod +x "$fake_plugin/scripts/next-goal-candidates.sh" "$fake_plugin/scripts/remontoire-attention.sh"
+  cat > "$fake_home/.codex/clavain/scripts/next-goal-candidates.sh" <<'EOF'
+#!/usr/bin/env bash
+echo '{"candidates":[{"id":"mk-stale-home"}],"tracker_reachable":true,"lookup_failures":[]}'
+EOF
+  chmod +x "$fake_plugin/scripts/next-goal-candidates.sh" "$fake_plugin/scripts/remontoire-attention.sh" "$fake_home/.codex/clavain/scripts/next-goal-candidates.sh"
 
-  run env -i PATH="$PATH" HOME="$SANDBOX/empty-home" CLAUDE_PLUGIN_ROOT="$fake_plugin" \
-    bash -c '"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-gather.sh" --scope ""'
+  # M2: CLAUDE_PLUGIN_ROOT pointing elsewhere still prefers sibling helpers over stale $HOME
+  run env -i PATH="$PATH" HOME="$fake_home" CLAUDE_PLUGIN_ROOT="$SANDBOX/elsewhere" \
+    bash "$fake_plugin/scripts/next-goal-gather.sh" --scope ""
   [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.tracker_reachable == true and ([.candidates[].id] == ["mk-fresh"])'
+  echo "$output" | jq -e '([.candidates[].id] == ["mk-sibling"])'
+
+  # I3: install-codex.sh convert_body_for_codex substitutes ${CLAUDE_PLUGIN_ROOT} -> SOURCE_DIR
+  local conv_out="$SANDBOX/codex-next-goal.md"
+  local conv_stats="$SANDBOX/codex-stats.txt"
+  bash -c '
+    source_fn="$(awk "/^convert_body_for_codex\\(\\) \\{/{f=1} f{print} f && /^PERL$/{seen=1} seen && /^\\}$/{exit}" "$1")"
+    eval "$source_fn"
+    SOURCE_DIR="$2"
+    convert_body_for_codex "$3" "$4" "$5" "next-goal|model-routing"
+  ' _ "$ROOT/scripts/install-codex.sh" "$fake_plugin" "$ROOT/commands/next-goal.md" "$conv_out" "$conv_stats"
+  run grep -q 'CLAUDE_PLUGIN_ROOT' "$conv_out"
+  [ "$status" -eq 1 ]
+  grep -q "$fake_plugin/scripts/next-goal-gather.sh" "$conv_out"
+
+  # Execute the converted Step 1 command with CLAUDE_PLUGIN_ROOT unset!
+  local cmd_line
+  cmd_line="$(grep -oE '"[^"]+/scripts/next-goal-gather\.sh" --scope "\$ARGUMENTS"' "$conv_out" | head -1)"
+  [ -n "$cmd_line" ]
+  run env -i PATH="$PATH" HOME="$fake_home" bash -c "ARGUMENTS=''; $cmd_line"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.tracker_reachable == true and ([.candidates[].id] == ["mk-sibling"])'
 }
