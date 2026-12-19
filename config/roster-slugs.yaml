@@ -26,7 +26,21 @@
 # `ref` binds a non-tier reference (local model) whose routing.yaml entry
 # declares its mode; its declared effort/mode are still re-checked.
 rows:
-  # Proposed current-seat rows; missing snapshot rows still fail closed.
+  # Current frontier Astra rows (gpt-6.3-astra); historical gpt-6.2-* rows below
+  # remain for receipt attribution. Missing snapshot rows still fail closed.
+  - model: gpt-6.3-astra
+    effort: medium
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-medium
+  - model: gpt-6.3-astra
+    effort: high
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-high
+  - model: gpt-6.3-astra
+    effort: xhigh
+    reasoning_mode: reasoning
+    slug: gpt-6.3-astra-xhigh
+  # Historical 6.2 rows kept for receipt attribution.
   - model: gpt-6.2-sol
     effort: medium
     reasoning_mode: reasoning

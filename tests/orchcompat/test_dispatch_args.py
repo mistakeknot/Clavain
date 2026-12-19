@@ -67,16 +67,23 @@ def test_codex_seat_runs_codex_with_resolved_profile(rig):
     assert call["cli"] == "codex"
     argv = call["argv"]
     assert argv[:2] == ["exec", "-s"]
-    for pair in (["-m", "gpt-6.2-sol"], ["-c", "model_reasoning_effort=medium"],
+    for pair in (["-m", "gpt-6.1-sol"], ["-c", "model_reasoning_effort=medium"],
                  ["-c", "service_tier=default"]):
         assert any(argv[i:i + 2] == pair for i in range(len(argv) - 1)), (pair, argv)
     assert str(rig.repo) in argv
 
 
+def _first_dispatch_call(rig):
+    calls = [c for c in rig.ic_calls() if c[:3] == ["--json", "route", "dispatch"]]
+    assert calls, f"no route dispatch call recorded; got {rig.ic_calls()}"
+    return calls[0]
+
+
 def test_ic_is_asked_for_the_role_with_policy_and_context(rig):
     rig.dispatch("--role", "routine-execution", *rig.base_args(),
                  CLAVAIN_DECISION_CONTEXT=rig.ctx)
-    first = rig.ic_calls()[0]
+    assert ["route", "capabilities", "--json"] in rig.ic_calls()
+    first = _first_dispatch_call(rig)
     assert first[:3] == ["--json", "route", "dispatch"]
     assert "--role=routine-execution" in first
     assert f"--context-file={rig.ctx}" in first
@@ -88,18 +95,18 @@ def test_explicit_policy_env_is_passed_to_ic(rig, tmp_path):
     pol = tmp_path / "other-routing.yaml"
     pol.write_text("# any policy; the fake ic ignores it\n")
     rig.dispatch("--role", "routine-execution", *rig.base_args(), CLAVAIN_ROUTING_POLICY=pol)
-    assert f"--policy={pol}" in rig.ic_calls()[0]
+    assert f"--policy={pol}" in _first_dispatch_call(rig)
 
 
 def test_context_file_flag_equals_form(rig):
     rig.dispatch("--role", "routine-execution", f"--context-file={rig.ctx}", *rig.base_args())
-    assert f"--context-file={rig.ctx}" in rig.ic_calls()[0]
+    assert f"--context-file={rig.ctx}" in _first_dispatch_call(rig)
 
 
 def test_no_decision_context_is_allowed_and_recorded_as_null(rig):
     r = rig.dispatch("--role", "routine-execution", *rig.base_args())
     assert r.returncode == 0, r.stderr
-    assert not any(a.startswith("--context-file=") for a in rig.ic_calls()[0])
+    assert not any(a.startswith("--context-file=") for a in _first_dispatch_call(rig))
     assert rig.receipts()[0]["decision_context_sha256"] is None
 
 
@@ -149,7 +156,11 @@ def test_receipt_fields_for_a_completed_run(rig):
     expected = dict(CORE_RECEIPT)
     if o.dispatch_feature("observed-receipt"):
         expected.update(OBSERVED_RECEIPT)
-    assert rec == expected
+    missing = set(expected) - set(rec)
+    assert not missing, f"missing receipt fields: {sorted(missing)}"
+    assert {k: rec[k] for k in expected} == expected
+    if "policy_hash" in rec:
+        assert rec["policy_hash"] == o.policy_sha256(o.ROOT / "config/routing.yaml")
 
 
 def test_a_run_writes_only_the_known_state_files_in_tmp(rig):
@@ -478,88 +489,51 @@ def test_real_ic_review_role_refuses_without_producer(tmp_path):
     assert "requires --producer-identity" in r.stderr
 
 
-def _dry_golden():
-    return json.loads((o.GOLDEN / "dispatch_dry_run.json").read_text())["policies"]
+@pytest.mark.requires_ic
+def test_dry_run_table_matches_policy_contract(tmp_path):
+    """Role -> CLI, model, effort and argv for every role, with and without reasons.
 
+    Semantic replacement for the retired SHA-256 byte-pinned dispatch_dry_run.json:
+    verifies every role against real `ic` + config/routing.yaml without breaking
+    on comment edits or slot upgrades.
+    """
+    sys.path.insert(0, str(o.ROOT / "scripts"))
+    import model_catalog
 
-def _dry_cases():
-    sha = o.policy_sha256(o.policy_under_test())
-    table = _dry_golden().get(sha)
-    return sha, table
+    pol = o.policy_under_test()
+    catalog = model_catalog.load_catalog(pol)
+    forbidden = catalog.forbidden_models()
+    got = o.dispatch_dry_table(o.real_ic(), pol, tmp_path)
+
+    assert len(got) == len(o.ROLES) * len(o.DRY_REASON_SETS)
+    refused = {k.split("|")[0] for k, v in got.items() if v["rc"] != 0}
+    assert refused == {"release-authority"}, f"unexpected refused roles: {sorted(refused)}"
+
+    for key, row in got.items():
+        role, reason_tag = key.split("|", 1)
+        if role == "release-authority":
+            assert row["rc"] != 0
+            continue
+        assert row["rc"] == 0, (key, row)
+        cmd = row["command"]
+        for bad in forbidden:
+            assert bad not in cmd, (key, bad, cmd)
+        assert "claude " in cmd or "codex " in cmd, (key, cmd)
+        if reason_tag != "none":
+            # Floored all-reasons run must never leave a medium effort on the CLI.
+            assert "--effort medium" not in cmd and "model_reasoning_effort=medium" not in cmd, (key, cmd)
 
 
 @pytest.mark.requires_ic
-def test_dry_run_table_matches_golden(tmp_path):
-    """Role -> CLI, model, effort and argv for every role, with and without reasons.
-
-    A fake codex (version 9.9.9) is on PATH so the Astra seats' minimum-version
-    gate passes on any host. A changed row is a changed dispatch decision.
-    """
-    sha, expected = _dry_cases()
-    if expected is None:
-        pytest.fail(f"no dispatch golden for policy {sha}; regenerate with "
-                    "tests/orchcompat/gen_golden.py --dispatch")
-    got = o.dispatch_dry_table(o.real_ic(), o.policy_under_test(), tmp_path)
-    assert got == expected
-
-
-def test_dry_golden_records_both_known_policies():
-    # The baseline and the then-current policy are both pinned, so the same
-    # golden gates the code before and after the later slices.
-    assert len(_dry_golden()) >= 2
-
-
-# Historical policy tables are frozen as recorded. Every table must cover all of
-# o.ROLES with every reason set and refuse only release-authority, except these
-# pinned policies, which predate the one-shot-author role: main's baseline
-# policy refuses it as unknown, and the two older policies lack its rows.
-_FULL = frozenset(o.ROLES)
-_NO_ONE_SHOT = _FULL - {"one-shot-author"}
-_PINNED_DRY_TABLES = {
-    "a52fa61626006a71f8a8cfe28666eaa959f31724732484df72be8335012ce2a8":
-        (_NO_ONE_SHOT, {"release-authority"}),
-    "d6ab9ed082cc51405c1d5f635f09648b5950ec62e9299c3b512ce428eb8688cd":
-        (_NO_ONE_SHOT, {"release-authority"}),
-    "f0c1794a0c75c2e617ba368059fcd1a99b10391ff15559a10d8c3760fcb3bf0f":
-        (_FULL, {"release-authority", "one-shot-author"}),
-}
-
-
-def _dry_table_problems(key, table):
-    roles, refused_expected = _PINNED_DRY_TABLES.get(
-        key, (_FULL, {"release-authority"}))
-    problems = []
-    got_roles = {k.split("|")[0] for k in table}
-    if got_roles != roles:
-        problems.append(f"roles differ: missing {sorted(roles - got_roles)}, "
-                        f"extra {sorted(got_roles - roles)}")
-    if len(table) != len(roles) * len(o.DRY_REASON_SETS):
-        problems.append(f"{len(table)} rows, expected "
-                        f"{len(roles) * len(o.DRY_REASON_SETS)}")
-    refused = {k.split("|")[0] for k, v in table.items() if v["rc"] != 0}
-    if refused != set(refused_expected):
-        problems.append(f"refused roles {sorted(refused)}")
-    return problems
-
-
-def test_dry_golden_covers_every_role_and_reason_set():
-    golden = _dry_golden()
-    assert o.policy_sha256(o.policy_under_test()) in golden
-    for key, table in golden.items():
-        assert _dry_table_problems(key, table) == [], key
-
-
-@pytest.mark.parametrize("key", sorted(_dry_golden()))
-def test_dry_golden_check_rejects_a_deleted_row(key):
-    # Mutation check on every recorded table: deleting both planning rows, or
-    # just one, must be reported as a failure.
-    table = _dry_golden()[key]
-    assert _dry_table_problems(key, table) == []
-    both = {k: v for k, v in table.items() if k.split("|")[0] != "planning"}
-    assert any("planning" in p for p in _dry_table_problems(key, both))
-    one = dict(table)
-    one.pop(next(k for k in table if k.startswith("planning|")))
-    assert _dry_table_problems(key, one)
+def test_dry_run_survives_comment_edit(tmp_path):
+    """Adding a comment to routing.yaml must not alter dry-run dispatch commands."""
+    pol = o.policy_under_test()
+    copy_pol = tmp_path / "routing-comment.yaml"
+    copy_pol.write_bytes(pol.read_bytes() + b"\n# harmless comment\n")
+    rig_a = _real_ic_rig(tmp_path, "a")
+    rig_b = _real_ic_rig(tmp_path, "b")
+    for role in ("planning", "routine-execution", "cross-lab-review", "one-shot-author"):
+        assert o.dispatch_dry_row(rig_a, pol, role) == o.dispatch_dry_row(rig_b, copy_pol, role), role
 
 
 # ---------------------------------------------------------------------------

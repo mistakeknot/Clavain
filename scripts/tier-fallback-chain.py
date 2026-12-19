@@ -41,6 +41,11 @@ except ImportError:  # pyyaml missing: let the caller degrade gracefully
     print("tier-fallback-chain: pyyaml is required", file=sys.stderr)
     sys.exit(3)
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+import model_catalog  # noqa: E402
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -65,6 +70,12 @@ def main() -> int:
     with open(args.policy, encoding="utf-8") as fh:
         policy = yaml.safe_load(fh) or {}
 
+    try:
+        catalog = model_catalog.ModelCatalog.from_dict(policy, policy_path=Path(args.policy))
+    except ValueError as exc:
+        print(f"tier-fallback-chain: invalid model catalog: {exc}", file=sys.stderr)
+        return 1
+
     tiers = ((policy.get("dispatch") or {}).get("tiers")) or {}
 
     chain = []
@@ -86,14 +97,29 @@ def main() -> int:
         if tier is None:
             print(f"tier-fallback-chain: unknown tier '{name}'" + ("" if name == args.tier else f" (referenced from a fallbacks: list)"), file=sys.stderr)
             return 1
+        raw_model = tier.get("model")
+        if raw_model is not None:
+            try:
+                resolved_model = catalog.resolve_slot(raw_model)
+            except ValueError as exc:
+                print(f"tier-fallback-chain: tier '{name}' invalid model '{raw_model}': {exc}", file=sys.stderr)
+                return 1
+            if catalog.is_forbidden(resolved_model):
+                print(f"tier-fallback-chain: tier '{name}' resolves to forbidden model '{resolved_model}'", file=sys.stderr)
+                return 1
+        else:
+            resolved_model = None
+        minimum = tier.get("minimum_codex_version")
+        if not minimum and resolved_model is not None:
+            minimum = catalog.min_cli(resolved_model)
         chain.append({
             "tier": name,
             "role": tier.get("role"),
             "backend": tier.get("backend"),
-            "model": tier.get("model"),
+            "model": resolved_model,
             "reasoning_effort": tier.get("reasoning_effort"),
             "service_tier": tier.get("service_tier"),
-            "minimum_codex_version": tier.get("minimum_codex_version"),
+            "minimum_codex_version": minimum,
         })
         queue.extend(tier.get("fallbacks") or [])
 

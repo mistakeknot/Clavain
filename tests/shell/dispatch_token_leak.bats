@@ -844,7 +844,9 @@ SPY
 JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
-if [[ "$*" == *"route dispatch"* ]]; then
+if [[ "$*" == *"route capabilities"* ]]; then
+  echo '{"capabilities":["dispatch_models"]}'
+elif [[ "$*" == *"route dispatch"* ]]; then
   cat "$ROUTE_JSON"
 fi
 exit 0

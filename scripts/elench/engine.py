@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -27,6 +28,19 @@ SCHEMA: dict[str, Any] = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 _DEF_VALIDATORS: dict[str, jsonschema.Draft202012Validator] = {}
+
+
+def _load_model_catalog():
+    catalog_path = Path(__file__).resolve().parents[1] / "model_catalog.py"
+    spec = importlib.util.spec_from_file_location("model_catalog", catalog_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("model_catalog.py unavailable")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_MODEL_CATALOG = _load_model_catalog()
 
 
 def validate_wire(obj: Any) -> None:
@@ -46,49 +60,44 @@ def validate_def(obj: Any, def_name: str) -> None:
     validator.validate(obj)
 
 
+# Elench-owned surface-policy rules: maps backend/provider to allowed execution surfaces.
+# Model membership, lab, provider/backend, and forbidden status come from scripts/model_catalog.py.
+PROVIDER_ALLOWED_SURFACES: Mapping[str, frozenset[str]] = MappingProxyType({
+    "claude": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
+    "codex": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
+    "google_neon": frozenset({"native_t3_antigravity_neon", "scanned_neon_executor"}),
+    "kimi": frozenset({"cli_kimi"}),
+})
+
+
+def _build_model_registry() -> Mapping[str, Mapping[str, Any]]:
+    registry: dict[str, Mapping[str, Any]] = {}
+    for mid, info in _MODEL_CATALOG.active_models().items():
+        provider = info.get("backend", "")
+        lab = info.get("lab", "")
+        surfaces = PROVIDER_ALLOWED_SURFACES.get(provider)
+        if not lab or surfaces is None:
+            continue
+        registry[mid] = MappingProxyType({
+            "lab": lab,
+            "provider": provider,
+            "allowed_surfaces": surfaces,
+        })
+    return MappingProxyType(registry)
+
+
 # Canonical immutable approved model registry binding model_id -> (lab, provider, allowed_surfaces).
 # No prefix-only resolution (mk-1x4u3 F2), and callers can never override lab/provider/surface or mutate registry entries.
-MODEL_REGISTRY: Mapping[str, Mapping[str, Any]] = MappingProxyType({
-    "claude-opus-5-5": MappingProxyType({
-        "lab": "anthropic",
-        "provider": "claude",
-        "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
-    }),
-    "claude-sonnet-5-5": MappingProxyType({
-        "lab": "anthropic",
-        "provider": "claude",
-        "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
-    }),
-    "claude-fable-5-2": MappingProxyType({
-        "lab": "anthropic",
-        "provider": "claude",
-        "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
-    }),
-    "gpt-6.3-astra": MappingProxyType({
-        "lab": "openai",
-        "provider": "codex",
-        "allowed_surfaces": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
-    }),
-    "gpt-6.1-sol": MappingProxyType({
-        "lab": "openai",
-        "provider": "codex",
-        "allowed_surfaces": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
-    }),
-    "gemini-4-neon": MappingProxyType({
-        "lab": "google",
-        "provider": "google_neon",
-        "allowed_surfaces": frozenset({"native_t3_antigravity_neon", "scanned_neon_executor"}),
-    }),
-    "kimi-code/k3": MappingProxyType({
-        "lab": "moonshot",
-        "provider": "kimi",
-        "allowed_surfaces": frozenset({"cli_kimi"}),
-    }),
-})
+MODEL_REGISTRY: Mapping[str, Mapping[str, Any]] = _build_model_registry()
 
 APPROVED_SERVICE_IDS = frozenset(MODEL_REGISTRY.keys())
 
+FORBIDDEN_MODEL_IDS: frozenset[str] = _MODEL_CATALOG.forbidden_models()
 FORBIDDEN_GPT62_RE = re.compile(r"^gpt-6\.2($|[-._])", re.IGNORECASE)
+
+
+def _is_forbidden_model(model_id: str) -> bool:
+    return model_id in FORBIDDEN_MODEL_IDS or bool(FORBIDDEN_GPT62_RE.match(model_id))
 UTC_TIMESTAMP_RE = re.compile(
     r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\Z"
 )
@@ -472,8 +481,8 @@ def filter_and_rank(
         eff_lab = reg["lab"] if reg is not None else cand["lab"]
         eff_provider = reg["provider"] if reg is not None else cand["provider"]
 
-        # Gate 2: Exact approved model ID, gpt-6.2* deny-list, and canonical identity binding
-        if FORBIDDEN_GPT62_RE.match(mid):
+        # Gate 2: Exact approved model ID, forbidden model deny-list, and canonical identity binding
+        if _is_forbidden_model(mid):
             reasons.append("forbidden_model_gpt62")
         elif reg is None:
             reasons.append("unapproved_model_id")
@@ -946,7 +955,7 @@ def verify_shadow_record(record: dict[str, Any]) -> dict[str, Any]:
 
     spec_mid = record["specialist_model_id"]
     shad_mid = record["shadow_model_id"]
-    if FORBIDDEN_GPT62_RE.match(spec_mid) or FORBIDDEN_GPT62_RE.match(shad_mid):
+    if _is_forbidden_model(spec_mid) or _is_forbidden_model(shad_mid):
         raise ValueError("forbidden_model_gpt62")
     spec_reg = canonical_model_spec(spec_mid)
     shad_reg = canonical_model_spec(shad_mid)
@@ -1034,7 +1043,7 @@ def init_posterior_state(
     pilot_records_verified: int = 0,
 ) -> dict[str, Any]:
     """Initialize a fresh uninformative Beta(1,1) posterior calibration state."""
-    if FORBIDDEN_GPT62_RE.match(specialist_model_id) or FORBIDDEN_GPT62_RE.match(shadow_model_id):
+    if _is_forbidden_model(specialist_model_id) or _is_forbidden_model(shadow_model_id):
         raise ValueError("forbidden_model_gpt62")
     spec_reg = canonical_model_spec(specialist_model_id)
     shad_reg = canonical_model_spec(shadow_model_id)

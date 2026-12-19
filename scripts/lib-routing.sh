@@ -36,6 +36,7 @@ declare -gA _ROUTING_SA_OVERRIDE=()       # [agent]=model
 declare -gA _ROUTING_DISPATCH_TIER=()     # [tier]=model
 declare -gA _ROUTING_DISPATCH_DESC=()     # [tier]=description
 declare -gA _ROUTING_DISPATCH_FALLBACK=() # [tier]=fallback_tier
+declare -gA _ROUTING_DISPATCH_ALIAS=()    # [alias]=target_model
 declare -g _ROUTING_CONFIG_PATH=""
 declare -g _ROUTING_CONFIG_SHA256=""
 declare -g _ROUTING_CACHE_POPULATED=""
@@ -453,6 +454,10 @@ _routing_load_cache() {
 
     # --- dispatch section ---
     if [[ "$section" == "dispatch" ]]; then
+      if [[ "$line" =~ ^[[:space:]]{2}model_aliases: ]]; then
+        subsection="model_aliases"; current_tier=""
+        continue
+      fi
       if [[ "$line" =~ ^[[:space:]]{2}tiers: ]]; then
         subsection="tiers"; current_tier=""
         continue
@@ -465,10 +470,24 @@ _routing_load_cache() {
         subsection=""; current_tier=""
       fi
 
+      # --- model_aliases ---
+      if [[ "$subsection" == "model_aliases" ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}([a-zA-Z0-9_./-]+):[[:space:]]*(.+) ]]; then
+          local alias_key="${BASH_REMATCH[1]}"
+          local alias_val="${BASH_REMATCH[2]%%[[:space:]#]*}"
+          alias_val="${alias_val#\"}"
+          alias_val="${alias_val%\"}"
+          alias_val="${alias_val#\'}"
+          alias_val="${alias_val%\'}"
+          [[ -n "$alias_val" ]] && _ROUTING_DISPATCH_ALIAS["$alias_key"]="$alias_val"
+          continue
+        fi
+      fi
+
       # --- tiers ---
       if [[ "$subsection" == "tiers" ]]; then
         # Tier name (4-space indent)
-        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_-]*):[[:space:]]*$ ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_.-]*):[[:space:]]*$ ]]; then
           current_tier="${BASH_REMATCH[1]}"
           continue
         fi
@@ -486,7 +505,7 @@ _routing_load_cache() {
 
       # --- fallback ---
       if [[ "$subsection" == "fallback" ]]; then
-        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_-]*):[[:space:]]*(.+) ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_.-]*):[[:space:]]*(.+) ]]; then
           local fb_tier="${BASH_REMATCH[1]}"
           local fb_val="${BASH_REMATCH[2]%%[[:space:]#]*}"
           _ROUTING_DISPATCH_FALLBACK["$fb_tier"]="$fb_val"
@@ -1457,6 +1476,29 @@ routing_resolve_dispatch_tier_complex() {
   return $?
 }
 
+# --- Internal: expand dispatch.model_aliases transitively with cycle detection ---
+_routing_expand_model_alias() {
+  local current="$1"
+  local seen=$'\n'
+  local hops=0
+  local next=""
+
+  while [[ $hops -lt 8 ]]; do
+    if [[ "$seen" == *$'\n'"$current"$'\n'* ]]; then
+      return 1
+    fi
+    seen+="${current}"$'\n'
+    next="${_ROUTING_DISPATCH_ALIAS[$current]:-}"
+    if [[ -z "$next" ]]; then
+      echo "$current"
+      return 0
+    fi
+    current="$next"
+    hops=$(( hops + 1 ))
+  done
+  return 1
+}
+
 # --- Public: resolve dispatch tier to model ---
 routing_resolve_dispatch_tier() {
   # Fast path: delegate to compiled Go router when available.
@@ -1464,8 +1506,9 @@ routing_resolve_dispatch_tier() {
   if [[ -z "${CLAVAIN_ROUTING_CONFIG:-}" ]] && command -v ic >/dev/null 2>&1; then
     local _ic_result
     _ic_result=$(ic route dispatch --tier="$1" 2>/dev/null) && {
-      echo "$_ic_result"
-      return 0
+      _routing_load_cache
+      _routing_expand_model_alias "$_ic_result" && return 0
+      return 1
     }
   fi
 
@@ -1475,8 +1518,8 @@ routing_resolve_dispatch_tier() {
 
   while [[ $hops -lt 3 ]]; do
     if [[ -n "${_ROUTING_DISPATCH_TIER[$tier]:-}" ]]; then
-      echo "${_ROUTING_DISPATCH_TIER[$tier]}"
-      return 0
+      _routing_expand_model_alias "${_ROUTING_DISPATCH_TIER[$tier]}"
+      return $?
     fi
     # Try fallback
     if [[ -n "${_ROUTING_DISPATCH_FALLBACK[$tier]:-}" ]]; then

@@ -14,10 +14,10 @@
 # This script never edits config/routing.yaml and never edits a policy snapshot.
 # It writes a derived decision context next to the original and prints receipts.
 #
-#   scripts/capacity-fallback.sh --seat gpt-6.2-astra \
+#   scripts/capacity-fallback.sh --seat openai_frontier \
 #     --context .clavain/decisions/2026-09-17-rift-slice-1-planning.json \
 #     --evidence .clavain/capacity/2026-09-18-astra-usage-limit.md \
-#     --role plan-review --producer-identity claude-opus-5-5 \
+#     --role plan-review --producer-identity anthropic_frontier \
 #     --role deep-execution
 #
 # Exit 0 only when every requested role resolved AND no resolution landed on the
@@ -94,17 +94,19 @@ command -v jq >/dev/null || die "jq not on PATH"
 # Every concrete model the policy can select. --seat subtracts from this set so a
 # caller does not have to enumerate a whole lane by hand.
 mapfile -t POLICY_MODELS < <(
-  python3 - "$POLICY" <<'PY'
+  python3 - "$POLICY" "$ROOT/scripts" <<'PY'
 import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import model_catalog
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
 dispatch = cfg.get("dispatch") or {}
-aliases = dispatch.get("model_aliases") or {}
 seen = []
 for tier in (dispatch.get("tiers") or {}).values():
     model = (tier or {}).get("model")
     if not model:
         continue
-    model = aliases.get(model, model)
+    model = catalog.resolve_slot(model)
     if model not in seen:
         seen.append(model)
 print("\n".join(seen))

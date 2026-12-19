@@ -101,19 +101,111 @@ def binding():
     return None
 
 
-def selected_policy(explicit):
+def selected_policy_path(explicit):
     override = os.environ.get('CLAVAIN_ROUTING_POLICY')
     if explicit is not None:
-        source, path = 'explicit', explicit
-    elif override:
-        source, path = 'environment', Path(override)
-    else:
-        source, path = 'packaged', CONFIG / 'routing.yaml'
+        return 'explicit', explicit
+    if override:
+        return 'environment', Path(override)
+    return 'packaged', CONFIG / 'routing.yaml'
+
+
+def selected_policy(explicit):
+    source, path = selected_policy_path(explicit)
     try:
         sha = digest(read_file(path, 4 * 1024 * 1024))
     except (OSError, ValueError):
         sha = None
     return dict(selection=source, sha256=sha)
+
+
+def _policy_required_capabilities(policy_path):
+    """Read dispatch.required_capabilities from policy_path without leaking paths."""
+    raw = read_file(policy_path, 4 * 1024 * 1024).decode('utf-8')
+    import importlib.util
+    catalog_path = ROOT / 'scripts' / 'model_catalog.py'
+    if catalog_path.is_file():
+        spec = importlib.util.spec_from_file_location('model_catalog', catalog_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return list(mod.load_catalog(policy_path).required_capabilities())
+    # Minimal inline fallback when workflow-doctor.py is copied standalone.
+    caps = []
+    in_dispatch = False
+    in_req = False
+    for line in raw.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        indent = len(line) - len(line.lstrip(' '))
+        stripped = line.strip()
+        if indent == 0:
+            in_dispatch = stripped == 'dispatch:'
+            in_req = False
+            continue
+        if not in_dispatch:
+            continue
+        if indent == 2:
+            if stripped.startswith('required_capabilities:'):
+                rest = stripped.split(':', 1)[1].split('#', 1)[0].strip()
+                if rest.startswith('[') and rest.endswith(']'):
+                    caps.extend(p.strip().strip("'\"") for p in rest[1:-1].split(',') if p.strip())
+                    in_req = False
+                else:
+                    in_req = True
+            else:
+                in_req = False
+        elif in_req and indent >= 4 and stripped.startswith('- '):
+            item = stripped[2:].split('#', 1)[0].strip().strip("'\"")
+            if item:
+                caps.append(item)
+    return caps
+
+
+def inspect_ic_capabilities(explicit):
+    """Compare dispatch.required_capabilities against `ic route capabilities --json`."""
+    _, policy_path = selected_policy_path(explicit)
+    try:
+        required = _policy_required_capabilities(policy_path)
+    except (OSError, ValueError, UnicodeError):
+        return dict(status='unknown', reason='policy-unreadable',
+                    required=[], supported=None, missing=[])
+    if not required:
+        return dict(status='not-required', required=[], supported=None, missing=[])
+    ic_bin = shutil.which('ic')
+    if not ic_bin:
+        return dict(status='absent', reason='ic-absent',
+                    required=required, supported=None, missing=list(required))
+    try:
+        proc = subprocess.run(
+            [ic_bin, 'route', 'capabilities', '--json'],
+            capture_output=True, text=True, timeout=5,
+            env=dict(PATH=os.environ.get('PATH', os.defpath), LC_ALL='C.UTF-8'),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return dict(status='mismatch', reason='ic-invocation-failed',
+                    required=required, supported=[], missing=list(required))
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return dict(status='mismatch', reason='capabilities-unsupported',
+                    required=required, supported=[], missing=list(required))
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        return dict(status='mismatch', reason='invalid-capabilities-json',
+                    required=required, supported=[], missing=list(required))
+    if isinstance(payload, list) and all(isinstance(x, str) for x in payload):
+        supported = list(payload)
+    elif (isinstance(payload, dict) and isinstance(payload.get('capabilities'), list)
+          and all(isinstance(x, str) for x in payload['capabilities'])):
+        supported = list(payload['capabilities'])
+    else:
+        return dict(status='mismatch', reason='invalid-capabilities-shape',
+                    required=required, supported=[], missing=list(required))
+    missing = [cap for cap in required if cap not in supported]
+    if missing:
+        return dict(status='mismatch', reason='missing-capabilities',
+                    required=required, supported=supported, missing=missing)
+    return dict(status='match', required=required, supported=supported, missing=[])
 
 
 def has_sidecar(path):
@@ -207,6 +299,8 @@ def main():
                         help='Full commit ID, requires --expected-policy-sha256')
     parser.add_argument('--expected-policy-sha256', action='append', default=[], metavar='DIGEST',
                         help='Policy SHA-256, requires --expected-head')
+    parser.add_argument('--check-ic-capabilities', action='store_true',
+                        help='Verify installed ic advertises dispatch.required_capabilities')
     args = parser.parse_args()
     if args.expected_schema is not None and not 0 < args.expected_schema < 2**31:
         parser.error('expected a positive signed 32-bit schema version')
@@ -219,6 +313,8 @@ def main():
     if pinned:
         result['pins'] = compare_pins(result['binding'], result['policy'],
                                       args.expected_head[0], args.expected_policy_sha256[0])
+    if args.check_ic_capabilities:
+        result['ic_capabilities'] = inspect_ic_capabilities(args.policy)
     print(json.dumps(result, sort_keys=True))
 
 

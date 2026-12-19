@@ -213,6 +213,9 @@ if log:
     with open(log, "a") as fh:
         fh.write(json.dumps(args) + "\n")
 words = [a for a in args if not a.startswith("-")]
+if words[:2] == ["route", "capabilities"]:
+    sys.stdout.write(json.dumps({"capabilities": ["dispatch_models"]}) + "\n")
+    sys.exit(0)
 if words[:2] == ["route", "dispatch"]:
     if os.environ.get("FAKE_IC_STDERR"):
         sys.stderr.write(os.environ["FAKE_IC_STDERR"] + "\n")
@@ -252,7 +255,7 @@ ROLES = (
 )
 # Roles that refuse to resolve without a producer identity (checked by the
 # golden: the no-producer case for these records the refusal).
-PRODUCERS = (None, "claude-opus-5-5", "gpt-6.2-sol", "claude-fable-5-2")
+PRODUCERS = (None, "claude-opus-5-5", "gpt-6.1-sol", "claude-fable-5-2")
 REASON_SETS = ((),) + tuple((r,) for r in REASONS) + (tuple(REASONS),)
 
 

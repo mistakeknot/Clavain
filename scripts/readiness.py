@@ -6,11 +6,26 @@ reasons nor grants acceptance. Native authorship and execution ordering are
 necessary evidence; independent review still judges the decision and planning.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import re
 from pathlib import Path
 import stat
+
+
+def _load_model_catalog():
+    spec = importlib.util.spec_from_file_location(
+        "model_catalog", Path(__file__).resolve().with_name("model_catalog.py")
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("model_catalog.py unavailable")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_CATALOG = _load_model_catalog()
 
 REASONS = (
     "unresolved-success-criteria", "foundational-invariants", "broad-consequences",
@@ -26,7 +41,10 @@ SCHEMA = {
     },
     "required": ["reasons", "rationale"], "additionalProperties": False,
 }
-MODELS = {"codex": "gpt-6.2-astra", "claude": "claude-opus-5-5"}
+MODELS = {
+    "codex": _CATALOG.resolve_slot("openai_frontier"),
+    "claude": _CATALOG.resolve_slot("anthropic_frontier"),
+}
 # Models a recorded, user-authorized capacity fallback may substitute for the
 # fixed assignment. Empty since mk-3b8z (2026-09-25): Opus 5.5 replaced Fable
 # 5.1 as the fixed Claude model, and the former Opus-for-Fable substitute has

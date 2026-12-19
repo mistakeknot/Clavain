@@ -43,6 +43,7 @@ def launch(tmp_path):
         script.chmod(0o700)
 
     shim("ic", """
+case "$*" in *"route capabilities"*) echo '{"capabilities":["dispatch_models"]}'; exit 0 ;; esac
 case "$*" in *"route dispatch"*) cat "$HOME/route"; exit ;; esac
 if [ "$1 $2 $3" = "--json route independence" ]; then
     for arg do

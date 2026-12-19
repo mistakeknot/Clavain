@@ -429,3 +429,22 @@ def test_environment_shorthand_requires_released_policy_alias(inputs, monkeypatc
     data = report(run(inputs, *scope), 1)
     assert any(f["kind"] == "unreleased-model" and f["subject"] == f"env:{variable}"
                and model in f["detail"] for f in data["findings"])
+
+
+def test_catalog_forbidden_model_and_effort_ladder_checks(inputs):
+    inputs[1]["dispatch"]["models"] = {
+        "claude-sonnet-5-5": {"lab": "anthropic", "backend": "claude", "efforts": ["medium", "high"], "status": "active"},
+        "gpt-6.2-sol": {"lab": "openai", "backend": "codex", "status": "forbidden"},
+    }
+    data = report(run(inputs), 1)
+    assert any(f["kind"] == "retired-pin" and f["subject"] == "tier:sol" for f in data["findings"])
+
+    # Move sol to an active model with an effort not in its catalog ladder -> unsupported-effort.
+    inputs[1]["dispatch"]["models"]["gpt-6.1-sol"] = {
+        "lab": "openai", "backend": "codex", "efforts": ["high"], "status": "active",
+    }
+    inputs[1]["dispatch"]["tiers"]["sol"]["model"] = "gpt-6.1-sol"
+    inputs[1]["dispatch"]["tiers"]["sol"]["reasoning_effort"] = "medium"
+    inputs[2]["models"].append({"id": "gpt-6.1-sol"})
+    data2 = report(run(inputs), 1)
+    assert any(f["kind"] == "unsupported-effort" and f["subject"] == "tier:sol" for f in data2["findings"])
