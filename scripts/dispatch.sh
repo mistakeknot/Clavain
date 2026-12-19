@@ -5412,13 +5412,20 @@ _jsonl_parser() {
   '
 }
 
+# Preserve #309 usage=0 ledger isolation: _token_leak_scan_all does not scan
+# CLAVAIN_REVIEW_EVENTS, so raw Codex events append there only when usage
+# accounting is required (CLAVAIN_REQUIRE_USAGE=1).
+_codex_record_review_events() {
+  [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]
+}
+
 # Preserve the pipeline before any scan or display command changes PIPESTATUS.
 # Only tee writes are required here. The optional last stage renders progress.
 _codex_pipeline_status() {
   CODEX_EXIT="$1"
   CODEX_CAPTURE_FAILURE=""
   local review_rc=null
-  if [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then review_rc="$3"; fi
+  if _codex_record_review_events; then review_rc="${3:-1}"; fi
   if [[ "$2" != 0 || ( "$review_rc" != null && "$review_rc" != 0 ) ]]; then
     printf -v CODEX_CAPTURE_FAILURE \
       '{"provider_exit_code":%s,"provider_events_exit_code":%s,"review_events_exit_code":%s}' \
@@ -7423,7 +7430,11 @@ elif [[ "$HAS_GAWK" == true ]]; then
   # set -e is disabled around the pipeline so a non-zero codex exit still lets
   # us run verdict override + cleanup before exiting with the captured code.
   set +e
-  if [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && -z "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+    echo "Error: budget-bound dispatch requires an event destination" >&2
+    exit 1
+  fi
+  if _codex_record_review_events; then
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" | _jsonl_parser "$STATE_FILE" "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "$SUMMARY_FILE"
     _codex_pipeline_status "${PIPESTATUS[@]}"
@@ -7469,20 +7480,19 @@ else
   _experiment_start
   _hold_before_launch
   set +e
-  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
-    if [[ -z "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
-      echo "Error: budget-bound dispatch requires an event destination" >&2
-      exit 1
-    fi
-    # The Go supervisor parses raw JSONL independently of optional GNU awk.
-    # Stock macOS awk must not prevent budget-governed execution, and raw JSONL
-    # events must never mirror to stdout before _token_leak_scan_all runs.
-    [[ "$HELD_MODE" == true ]] || CMD+=(--json)
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && -z "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+    echo "Error: budget-bound dispatch requires an event destination" >&2
+    exit 1
+  fi
+  # The Go supervisor parses raw JSONL independently of optional GNU awk.
+  # Stock macOS awk must not prevent budget-governed execution, and raw JSONL
+  # events must never mirror to stdout before _token_leak_scan_all runs.
+  [[ "$HELD_MODE" == true ]] || CMD+=(--json)
+  if _codex_record_review_events; then
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
     _codex_pipeline_status "${PIPESTATUS[@]}"
   else
-    [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" >/dev/null
     _codex_pipeline_status "${PIPESTATUS[@]}"

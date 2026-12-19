@@ -153,6 +153,8 @@ exec "$REAL_AWK" "$@"
 case "$*" in *provider_usage.py*) exit 1 ;; esac
 exec "$REAL_PYTHON" "$@"
 """)
+        ledger_path = tmp_path / "ledger"
+        before_ledger = ledger_path.read_bytes() if ledger_path.is_file() else None
         proc = subprocess.run(["bash", str(DISPATCH), *args, "--sandbox", "read-only",
                                "-C", str(repo), "-o", str(output), "Verify the fixture"],
                               env=env, cwd=repo, capture_output=True, text=True, timeout=45)
@@ -163,17 +165,22 @@ exec "$REAL_PYTHON" "$@"
         assert proc.stdout == ""
         if receipt == "fallback":
             return proc
-        failed = fault and fault != "parser"
+        ledger_active = budget and ledger
+        ledger_failed = ledger_active and fault in ("ledger", "both", "directory")
+        failed = fault in ("events", "both") or ledger_failed
         assert proc.returncode == (code or (1 if failed else 0)), proc.stderr
         assert output.read_bytes() == payload.encode()
         capture, = tmp_path.glob(output.name + ".provider-events.*.jsonl")
         assert capture.read_bytes() == (events.splitlines(True)[0] if fault in ("events", "both") else events).encode()
-        if ledger and fault not in ("ledger", "both", "directory"):
-            content = (tmp_path / "ledger").read_bytes()
-            if budget:
-                assert content == events.encode()
-            else:
-                assert content.endswith(events.encode())
+        if ledger_active and not ledger_failed:
+            assert ledger_path.read_bytes() == (before_ledger or b"") + events.encode()
+        elif ledger and not budget:
+            # #309 usage=0 ledger isolation: unscanned raw events must never append
+            # to CLAVAIN_REVIEW_EVENTS when CLAVAIN_REQUIRE_USAGE=0.
+            if before_ledger is not None:
+                assert ledger_path.read_bytes() == before_ledger
+            elif fault != "directory":
+                assert not ledger_path.exists()
         return output.with_suffix(".verdict").read_text(), proc.stderr, output.with_suffix(".summary")
 
     return run
@@ -183,14 +190,15 @@ exec "$REAL_PYTHON" "$@"
 @pytest.mark.parametrize("native", AWK_MODES)
 @pytest.mark.parametrize("fault,budget,ledger,code,denial", [
     (None, False, True, 0, False),
+    (None, True, True, 0, False),
     ("events", False, False, 0, False),
     ("events", False, False, 0, True),
     ("events", False, True, 17, True),
     ("events", True, True, 17, True),
-    ("ledger", False, True, 17, False),
+    ("ledger", True, True, 17, False),
     ("ledger", True, True, 0, False),
-    ("both", False, True, 0, False),
-    ("directory", False, True, 0, False),
+    ("both", True, True, 0, False),
+    ("directory", True, True, 0, False),
 ])
 def test_capture_evidence(tmp_path, launch, native, fault, budget, ledger, code, denial):
     verdict, stderr, summary = launch(
@@ -226,25 +234,31 @@ def test_capture_evidence(tmp_path, launch, native, fault, budget, ledger, code,
     assert run["event_capture"] == terminal["event_capture"] == {
         "provider_exit_code": code,
         "provider_events_exit_code": 6 if fault in ("events", "both") else 0,
-        "review_events_exit_code": {"ledger": 8, "both": 8, "directory": 1}.get(fault, 0 if ledger else None),
+        "review_events_exit_code": (
+            {"ledger": 8, "both": 8, "directory": 1}.get(fault, 0) if (budget and ledger) else None
+        ),
     }
 
 
 @pytest.mark.parametrize("native", AWK_MODES)
-@pytest.mark.parametrize("fault", [None, "events", "ledger"])
-def test_capture_fault_stops_capacity_fallback(tmp_path, launch, native, fault):
+@pytest.mark.parametrize("budget,fault,expected", [
+    (False, None, ["quota_exhausted", "quota_exhausted"]),
+    (False, "events", ["terminal_recording"]),
+    (True, "ledger", ["terminal_accounting"]),
+])
+def test_capture_fault_stops_capacity_fallback(tmp_path, launch, native, budget, fault, expected):
     proc = launch(QUOTA + EVENTS, payload="VERDICT: PASS", receipt="fallback",
-                  native=native, ledger=True, fault=fault)
+                  native=native, budget=budget, ledger=True, fault=fault)
     assert proc.returncode == 1, proc.stderr
-    assert (tmp_path / "launched").read_text().splitlines() == ["exec"] * (1 if fault else 2)
+    assert (tmp_path / "launched").read_text().splitlines() == ["exec"] * len(expected)
     records = [json.loads(line) for line in (tmp_path / "lifecycle").read_text().splitlines()]
     failures = [r["result"]["failure_class"] for r in records if r["terminal"]]
-    assert failures == (["terminal_recording"] if fault else ["quota_exhausted"] * 2)
+    assert failures == expected
 
 
-@pytest.mark.parametrize("ledger", [False, True])
-def test_capture_ignores_display_exit(tmp_path, launch, ledger):
-    verdict, _, _ = launch(payload="VERDICT: PASS", native=True, ledger=ledger, fault="parser")
+@pytest.mark.parametrize("budget,ledger", [(False, False), (False, True), (True, True)])
+def test_capture_ignores_display_exit(tmp_path, launch, budget, ledger):
+    verdict, _, _ = launch(payload="VERDICT: PASS", native=True, budget=budget, ledger=ledger, fault="parser")
     assert (tmp_path / "parsed").exists()
     assert "STATUS: pass" in verdict
 
@@ -256,22 +270,35 @@ def test_capture_fault_does_not_archive_an_unrelated_pass(tmp_path, launch):
     assert not (tmp_path / "result.verdict.pre-error").exists()
 
 
+@pytest.mark.parametrize("native", AWK_MODES)
 @pytest.mark.parametrize("code", [0, 17])
 @pytest.mark.parametrize("budget,ledger", [(False, False), (False, True), (True, True)])
-def test_event_destination_is_independent_of_budget(tmp_path, launch, code, budget, ledger):
+def test_review_ledger_respects_usage_isolation(tmp_path, launch, native, code, budget, ledger):
+    """Preserve #309 usage=0 ledger isolation across both GNU and non-GNU awk paths."""
     path = tmp_path / "ledger"
-    prefix = b'{"type":"earlier"}\n' if ledger and not budget else b""
+    prefix = b'{"type":"earlier"}\n' if ledger else b""
     if prefix:
         path.write_bytes(prefix)
-    launch(code=code, budget=budget, ledger=ledger)
-    if ledger:
+    launch(code=code, native=native, budget=budget, ledger=ledger)
+    if budget and ledger:
         assert path.read_bytes() == prefix + EVENTS.encode()
+    elif ledger:
+        assert path.read_bytes() == prefix
     else:
         assert not path.exists()
 
 
-def test_missing_required_destination_stops_before_launch(launch):
-    launch(budget=True, ledger=False)
+@pytest.mark.parametrize("native", AWK_MODES)
+def test_usage_zero_ignores_ledger_faults(tmp_path, launch, native):
+    """When CLAVAIN_REQUIRE_USAGE=0, an unwritable ledger path is never opened."""
+    verdict, _, _ = launch(payload="VERDICT: PASS", native=native, budget=False, ledger=True, fault="directory")
+    assert "STATUS: pass" in verdict
+    assert (tmp_path / "ledger").is_dir() and not list((tmp_path / "ledger").iterdir())
+
+
+@pytest.mark.parametrize("native", AWK_MODES)
+def test_missing_required_destination_stops_before_launch(launch, native):
+    launch(native=native, budget=True, ledger=False)
 
 
 @pytest.mark.skipif(not shutil.which("flock"), reason="receipt writer requires flock")
