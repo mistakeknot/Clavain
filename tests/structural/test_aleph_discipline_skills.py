@@ -15,12 +15,31 @@ ALEPH_WAVE_S1 = {
     "aleph-verify": {
         "supersedes": ["intertest:verification-before-completion"],
         "required_refs": [],
-        "must_mention": ["NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE", "fleet-policy.yaml"],
+        "must_mention_full": [
+            "NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE",
+            "fleet-policy.yaml",
+        ],
+        "must_mention_compact": [
+            "fresh post-edit verification",
+            "fleet-policy.yaml",
+        ],
     },
     "aleph-tdd": {
         "supersedes": ["intertest:test-driven-development"],
-        "required_refs": ["references/examples-and-troubleshooting.md", "references/writing-good-tests.md"],
-        "must_mention": ["clavain:aleph-verify", "clavain:aleph-debug"],
+        "required_refs": [
+            "references/examples-and-troubleshooting.md",
+            "references/writing-good-tests.md",
+        ],
+        "must_mention_full": [
+            "clavain:aleph-verify",
+            "clavain:aleph-debug",
+            "never excuses new behavior from writing its failing test first",
+        ],
+        "must_mention_compact": [
+            "clavain:aleph-verify",
+            "clavain:aleph-debug",
+            "report the planted bug and failing output",
+        ],
     },
     "aleph-debug": {
         "supersedes": ["intertest:systematic-debugging"],
@@ -29,9 +48,24 @@ ALEPH_WAVE_S1 = {
             "references/root-cause-tracing.md",
             "references/defense-in-depth.md",
             "references/condition-based-waiting.md",
+            "references/condition-based-waiting-example.ts",
             "references/find-polluter.sh",
         ],
-        "must_mention": ["NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST", "DEBUG-TEMP:", "clavain:aleph-tdd", "clavain:aleph-verify"],
+        "must_mention_full": [
+            "NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST",
+            "DEBUG-TEMP:",
+            "retaining the underlying operation",
+            "3-Fix Architectural Stop",
+            "Falsified hypotheses",
+            "clavain:aleph-tdd",
+            "clavain:aleph-verify",
+        ],
+        "must_mention_compact": [
+            "retaining the underlying operation",
+            "3+ failed fixes",
+            "Falsified hypotheses",
+            "find-polluter.sh",
+        ],
     },
     "aleph-beads": {
         "supersedes": [
@@ -44,7 +78,25 @@ ALEPH_WAVE_S1 = {
             "references/file-coordination.md",
             "references/troubleshooting.md",
         ],
-        "must_mention": ["--actor", "--claim", "clavain:aleph-verify", "clavain:land"],
+        "must_mention_full": [
+            "--actor",
+            "--claim",
+            "bd export",
+            "bd backup sync",
+            "work is not done until pushed",
+            "do NOT edit the file",
+            "Preserve overlapping holds",
+            "clavain:aleph-verify",
+            "clavain:land",
+        ],
+        "must_mention_compact": [
+            "--actor",
+            "--claim",
+            "bd export",
+            "work is not done until pushed",
+            "do NOT edit the conflicted file",
+            "Preserve overlapping holds",
+        ],
     },
 }
 
@@ -55,6 +107,14 @@ FORBIDDEN_PATTERNS = [
     re.compile(r"\bgpt-6\.2\b|\bgpt-5(?:\.\d+)?\b", re.IGNORECASE),
     re.compile(r"\bfile-todos\b|\blanding-a-change\b|\bdispatching-parallel-agents\b"),
 ]
+FORBIDDEN_BEADS_COMMANDS = [
+    re.compile(r"`bd sync\b"),
+    re.compile(r"`bd daemons?\b"),
+    re.compile(r"`bd resolve-conflicts\b"),
+    re.compile(r"--no-daemon\b"),
+    re.compile(r"`bd backup`"),
+]
+MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s#]+)(?:#[^)]*)?\)")
 
 
 @pytest.mark.parametrize("skill_name", sorted(ALEPH_WAVE_S1))
@@ -78,15 +138,18 @@ def test_aleph_skill_budgets_and_structure(skill_name: str) -> None:
     for rel in spec["required_refs"]:
         assert (sdir / rel).is_file(), f"{skill_name} missing required reference {rel}"
 
-    text = skill_md.read_text(encoding="utf-8")
+    full_text = skill_md.read_text(encoding="utf-8")
+    compact_text = compact_md.read_text(encoding="utf-8")
     for legacy in spec["supersedes"]:
-        assert legacy in text, f"{skill_name}/SKILL.md must record legacy supersession of {legacy}"
-    for phrase in spec["must_mention"]:
-        assert phrase in text, f"{skill_name}/SKILL.md missing required guidance {phrase!r}"
+        assert legacy in full_text, f"{skill_name}/SKILL.md must record legacy supersession of {legacy}"
+    for phrase in spec["must_mention_full"]:
+        assert phrase in full_text, f"{skill_name}/SKILL.md missing required guidance {phrase!r}"
+    for phrase in spec["must_mention_compact"]:
+        assert phrase in compact_text, f"{skill_name}/SKILL-compact.md missing required guidance {phrase!r}"
 
 
 @pytest.mark.parametrize("skill_name", sorted(ALEPH_WAVE_S1))
-def test_aleph_skill_public_hygiene(skill_name: str) -> None:
+def test_aleph_skill_public_hygiene_and_recursive_links(skill_name: str) -> None:
     sdir = SKILLS_DIR / skill_name
     for path in sorted(sdir.rglob("*")):
         if not path.is_file():
@@ -97,6 +160,20 @@ def test_aleph_skill_public_hygiene(skill_name: str) -> None:
             assert m is None, (
                 f"{path.relative_to(REPO_ROOT)} contains forbidden pattern {m.group(0)!r}"
             )
+        if skill_name == "aleph-beads":
+            for pat in FORBIDDEN_BEADS_COMMANDS:
+                m = pat.search(text)
+                assert m is None, (
+                    f"{path.relative_to(REPO_ROOT)} documents removed/no-op bd command {m.group(0)!r}"
+                )
+        if path.suffix == ".md":
+            for target in MD_LINK_RE.findall(text):
+                if target.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                resolved = (path.parent / target).resolve()
+                assert resolved.exists(), (
+                    f"broken relative link {target!r} in {path.relative_to(REPO_ROOT)}"
+                )
 
 
 def test_aleph_skills_registered_in_plugin_manifest_and_router() -> None:

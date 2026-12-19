@@ -21,7 +21,7 @@ Complete each phase before advancing. Keep an investigation notebook during debu
 
 ### Phase 1: Root Cause Investigation
 1. **Read errors completely:** Full stack trace, error codes, file paths, line numbers. *Done when:* exact symptom and location are recorded.
-2. **Reproduce consistently:** Build one fast command (aiming for seconds) that exposes the exact bug. For intermittent failures, run a bounded loop recording `failures/runs`, attempt limit, and elapsed time. *Done when:* executed command, rate, and timing are recorded.
+2. **Reproduce consistently:** Build one fast command (aiming for seconds) that exposes the exact bug. For intermittent failures, run a bounded loop recording `failures/runs`, attempt limit, and elapsed time. Withhold causal explanations until this command is established. *Done when:* executed command, rate, and timing are recorded.
 3. **Check recent changes:** `git diff`, recent commits, dependency/config/env deltas. *Done when:* candidate deltas are recorded.
 4. **Instrument component boundaries (multi-layer systems):** Log inputs, outputs, and env/config across each boundary to pinpoint which layer fails. Tag every temporary diagnostic log or block with `DEBUG-TEMP:` so cleanup finds every site via `rg -n --hidden 'DEBUG-TEMP:' .`. *Done when:* failing boundary is isolated (or confirmed single-component) and all temporary logs carry `DEBUG-TEMP:`.
 5. **Trace data flow backward:** Trace bad values to their origin rather than patching the symptom site (see [references/root-cause-tracing.md](references/root-cause-tracing.md)). *Done when:* origin is traced or confirmed local.
@@ -42,8 +42,9 @@ Complete each phase before advancing. Keep an investigation notebook during debu
 ### Phase 4: Implementation & Verification
 1. **Failing regression test:** Follow `clavain:aleph-tdd` to capture the reduced failing case before fixing.
 2. **Single root-cause fix:** Address the evidenced cause in one focused change — no bundled refactors or "while I'm here" edits.
-3. **Verify & clean up:** Re-run the Phase 1 reproduction command with the same run count and record `Rate after`. Run the project test suite under `clavain:aleph-verify`. Clean up all temporary diagnostics by running `rg -n --hidden 'DEBUG-TEMP:' .` from repo root and removing temporary statements/blocks.
+3. **Verify & clean up:** Re-run the Phase 1 reproduction command with the same run count and record `Rate after`. Run the project test suite under `clavain:aleph-verify`. Clean up temporary diagnostics by running `rg -n --hidden 'DEBUG-TEMP:' .` from repo root: inspect every match, remove temporary statements and marked diagnostic blocks **while retaining the underlying operation**, and keep permanent skill instructions that describe the `DEBUG-TEMP:` prefix.
 4. **3-Fix Architectural Stop:** If a fix fails, count total failed fix attempts. If `< 3`, return to Phase 1. If **`>= 3`**, **STOP** — do not try Fix #4. Repeated cascading failures signal an architectural flaw; discuss fundamentals with the user/owner before editing further.
+5. **When no root cause exists:** If full investigation proves the failure is environmental, external, or timing-dependent (rare — 95% of "no root cause" cases are incomplete investigation), document what was investigated, add appropriate handling (timeout/retry/error message labeled `WORKAROUND:`), and add observability.
 
 ## Red Flags — STOP and Return to Phase 1
 

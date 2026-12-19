@@ -11,7 +11,7 @@ Use Beads (`bd`) for work that spans sessions, has dependencies, or involves mul
 
 - **Workspace tracker root:** Run `bd` from the repository or workspace hub directory whose `.beads/` binds the active Dolt tracker (never from an archived/read-only submodule `.beads/` or a fenced legacy workspace). From remote hosts, use the configured operator adapter if present.
 - **Distinct actor & atomic claim:** Always pass a distinct `--actor <role-or-agent>` and claim work atomically (`bd update <id> --claim`) so concurrent agents cannot double-claim the same item.
-- **Dolt & JSONL recovery:** `.beads/dolt/` holds the live database (gitignored); `.beads/issues.jsonl` is the git-portable backup. Flush state with `bd backup` at session close; repair Dolt issues via `bd doctor --fix --source=jsonl`.
+- **Dolt & JSONL backup/recovery (`bd` 1.1+):** `.beads/dolt/` holds the live Dolt database (gitignored). Use `bd export -o .beads/issues.jsonl` to refresh portable JSONL, `bd backup sync` when a Dolt backup destination is configured (`bd backup init <dest>`), and `bd dolt commit && bd dolt push` (or `bash .beads/push.sh` when present) to push tracker state. Only run `bd doctor --fix --source=jsonl` when `.beads/issues.jsonl` is verified fresh — rebuilding from stale JSONL discards newer Dolt changes.
 
 ## Essential Beads Commands
 
@@ -47,7 +47,7 @@ When multiple agents may edit the same repository:
 
 1. **Check & Reserve narrowly before editing:** Use `ic coordination check` / `ic coordination reserve --owner=<o> --scope=<s> --pattern=<p> --ttl=900 --reason="..."` (or `interlock` MCP `check_conflicts` → `reserve_files` after joining). Reserve only files you will edit, with short TTLs.
 2. **Release immediately after commit:** Call `ic coordination release` or `release_files` / `release_all` right after committing — do not rely on session-end hooks as primary cleanup.
-3. **Conflict recovery ladder (when another agent holds a file):**
+3. **Conflict recovery ladder (when another agent holds a file — do NOT edit the file while conflicted):**
    1. **Inspect** (`check_conflicts` / `ic coordination list --active`): check holder, bead/thread, reason, and `expires_at`.
    2. **Work elsewhere** on unreserved files if possible.
    3. **Negotiate release** (`negotiate_release` with reason; use `urgent` only for true critical blockers).
@@ -59,7 +59,10 @@ Read [references/file-coordination.md](references/file-coordination.md) for the 
 ## Batch-Creation Consolidation & Session Close
 
 - **After creating 5+ beads** (from an audit, review, or plan): run `bd list --status=open`, merge same-file duplicates, absorb tiny subtasks into parent acceptance criteria, add missing `bd dep add` links, and ensure every bead has concrete acceptance criteria.
-- **Before claiming completion:** Verify work under `clavain:aleph-verify`, record receipts on the bead, run `bd backup`, and coordinate git push / PR handoff via `clavain:land`.
+- **Session close protocol (NEVER skip; work is not done until pushed):**
+  1. Verify code/tests under `clavain:aleph-verify` and record receipts on the bead.
+  2. Export/sync tracker state: `bd export -o .beads/issues.jsonl` (plus `bd backup sync` if a backup destination is configured), then push tracker state via `bash .beads/push.sh` (when present) or `bd dolt commit && bd dolt push`.
+  3. Push git changes / prepare PR handoff via `clavain:land`.
 
 ## References (Load on Demand)
 

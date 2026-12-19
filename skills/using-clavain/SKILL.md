@@ -27,7 +27,7 @@ Routes compose across phases. Fixing a bug requires `clavain:aleph-debug` for re
 | Review code or plan | `clavain:code-review-discipline` | Interflux deeper-review engine (`interflux`) |
 | Prepare an authorized release | `clavain:aleph-verify` | `clavain:land` (`trunk-land` / `quick-ship` / `pr-full-stop`) and release procedure |
 | Repository upkeep (lint-first cleanup, baselines, docs-pins drift) | `clavain:gardener` | Manual `upstreams.json` cherry-pick with owner sign-off |
-| Choose next work | `/clavain:next-goal` | `clavain:aleph-beads` |
+| Choose next work | `internext:next-work` | `clavain:aleph-beads` |
 | Operate portfolio agency | `clavain:remontoire` | Only for portfolio operations |
 | Requirements are vague or a plan has open branches | `/clavain:grill-me` (invoke only when the user asks; asks the whole open frontier per round) | `clavain:brainstorm` for design capture |
 | Judge what a change could break elsewhere (any PR touching instruction files, hooks, settings, CI or release scripts gets this before review) | `/clavain:blast-radius` | `clavain:code-review-discipline` |
