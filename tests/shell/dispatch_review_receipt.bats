@@ -196,7 +196,7 @@ _P2S='### [P2] [style] naming (a.py:1)\nx\n\n### P2 another naming issue\nx\n\n'
     run _review_receipt_write "$OUT" 0
     [ "$status" -eq 0 ]
     f="$T/reviews/o__r/7-$HEAD_SHA.json"
-    [ "$(stat -c %a "$f")" = 600 ]
+    python3 -I -c 'import os, stat, sys; sys.exit(stat.S_IMODE(os.stat(sys.argv[1]).st_mode) != 0o600)' "$f"
     [ "$(jq -r .role "$f")" = cross-lab-review ]
     [ "$(jq -r .bead_id "$f")" = test-1 ]
     [ "$(jq -r .verdict "$f")" = PASS ]
@@ -558,6 +558,59 @@ _reject_passing_suffix() {
     d="$T/reviews/o__r"
     [ "$(ls "$d"/7-"$HEAD_SHA"*.json | wc -l)" -eq 8 ]
     [ "$(jq -r .sequence "$d"/7-"$HEAD_SHA"*.json | sort -n | uniq | wc -l)" -eq 8 ]
+}
+
+# Interleave a second writer after slot selection, while the first writer
+# serializes its draft. Only the hard link can arbitrate this race.
+_race_receipt_slot() {
+    slot="$T/reviews/o__r/7-$HEAD_SHA.json"
+    jq() {
+        if [[ "$1" == --argjson && "$2" == seq && "$3" == 1 ]]; then
+            case "$collision" in
+                writer) (unset -f jq; DISPATCH_ID=winner; _review_receipt_write "$OUT" 0) || return 1 ;;
+                directory) mkdir "$slot" || return 1 ;;
+                symlink) ln -s "$T/missing" "$slot" || return 1 ;;
+            esac
+        fi
+        command jq "$@"
+    }
+}
+
+@test "receipt collision rescans the chain after another writer wins the selected slot" {
+    _review_receipt_prepare "$R"
+    collision=writer
+    _race_receipt_slot
+    _review_receipt_write "$OUT" 0
+    second="${slot%.json}.2.json"
+    [ "$(find "$T/reviews" -name '*.json' | wc -l)" -eq 2 ]
+    jq -e '.dispatch_id=="winner" and .sequence==1 and .supersedes==null' "$slot"
+    jq -e --arg prev "${slot##*/}" '.dispatch_id=="d1" and .sequence==2 and .supersedes==$prev' "$second"
+}
+
+@test "receipt collision refuses a directory or dangling symlink created after slot selection" {
+    _review_receipt_prepare "$R"
+    _race_receipt_slot
+    collision=directory
+    run _review_receipt_write "$OUT" 0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"non-regular file: $slot"* ]]
+    rmdir "$slot"
+    collision=symlink
+    run _review_receipt_write "$OUT" 0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"non-regular file: $slot"* ]]
+    [ -L "$slot" ]
+    [ ! -e "$T/missing" ]
+    [ -z "$(find "$T/reviews" -type f)" ]
+}
+
+@test "receipt creation fails closed when the link helper cannot run" {
+    _review_receipt_prepare "$R"
+    python3() { return 127; }
+    run _review_receipt_write "$OUT" 0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is unwritable"* ]]
+    [ -z "$(find "$T/reviews" -type f)" ]
 }
 
 @test "a dangling symlink at the next numbered path is refused" {

@@ -180,7 +180,8 @@ _role_audit_context() {
   if [[ "$state" == completed || "$state" == failed ]] && [[ "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka && -n "${OUTPUT:-}" && -f "${OUTPUT}.verdict" ]]; then
     verdict="$(head -c 4096 "${OUTPUT}.verdict")"
   fi
-  if [[ "$state" == completed || "$state" == failed ]] && [[ "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka && -n "${OUTPUT:-}" && -r "$OUTPUT" && -s "$OUTPUT" ]]; then
+  if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && ( "$state" == completed || "$state" == failed ) ]] &&
+    [[ "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka && -n "${OUTPUT:-}" && -r "$OUTPUT" && -s "$OUTPUT" ]]; then
     [[ -n "$findings_helper" ]] || findings_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     findings="$(python3 "$findings_helper/receipt-findings.py" "$OUTPUT" 2>/dev/null)" || findings=null
     jq -e 'type == "object"' <<< "$findings" >/dev/null 2>&1 || findings=null
@@ -346,7 +347,7 @@ _build_dispatch_run_receipt() {
   local exit_code="$1" ended_ts ctx_hash="" tokens_in="" tokens_out="" outcome=completed line
   local review_verdict_class=""
   # Never infer review failure from a provider exit code or a stale output.
-  if [[ "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}" ]]; then
+  if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}" ]]; then
     case "${ROLE:-}" in
       cross-lab-review) review_verdict_class="$(verdict_strict_class "$OUTPUT")" ;;
       plan-review|validation) review_verdict_class="$(verdict_final_class "$OUTPUT")" ;;
@@ -356,7 +357,7 @@ _build_dispatch_run_receipt() {
   if [[ -n "${CLAVAIN_DECISION_CONTEXT:-}" && -f "$CLAVAIN_DECISION_CONTEXT" ]]; then
     ctx_hash="$(sha256sum "$CLAVAIN_DECISION_CONTEXT" 2>/dev/null | awk '{print $1}')"
   fi
-  if [[ -n "${SUMMARY_FILE:-}" && -f "$SUMMARY_FILE" ]]; then
+  if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && -n "${SUMMARY_FILE:-}" && -f "$SUMMARY_FILE" ]]; then
     tokens_in="$(sed -n 's/^Tokens: \([0-9][0-9]*\) in \/ \([0-9][0-9]*\) out.*/\1/p' "$SUMMARY_FILE" | head -1)"
     tokens_out="$(sed -n 's/^Tokens: \([0-9][0-9]*\) in \/ \([0-9][0-9]*\) out.*/\2/p' "$SUMMARY_FILE" | head -1)"
   fi
@@ -365,7 +366,9 @@ _build_dispatch_run_receipt() {
   # they survive a missing gawk or --output. Failure leaves the fields unset.
   local usage_json="{}" usage_script
   usage_script="$(dirname "${BASH_SOURCE[0]}")/provider_usage.py"
-  if [[ -f "$usage_script" ]] && command -v python3 >/dev/null 2>&1; then
+  if [[ -n "${CODEX_CAPTURE_FAILURE:-}" ]]; then
+    usage_json='{"usage_status":"unavailable"}'
+  elif [[ -f "$usage_script" ]] && command -v python3 >/dev/null 2>&1; then
     usage_json="$(python3 -I "$usage_script" --backend "${ENGINE:-}" \
       --events "${PROVIDER_EVENTS:-}" \
       --ledger "$([[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]] && printf '%s' "${CLAVAIN_REVIEW_EVENTS:-}")" \
@@ -429,9 +432,11 @@ _augment_dispatch_receipt() {
     held="$(_hold_receipt_fields)" || return 1
   fi
   jq -cn --argjson base "$line" --argjson held "$held" --arg outcome "${HELD_OUTCOME:-}" \
+    --argjson capture "${CODEX_CAPTURE_FAILURE:-null}" \
     --argjson held_mode "${HELD_MODE:-false}" --argjson attribution "${DISPATCH_ATTRIBUTION_JSON:-null}" \
     '(if $held_mode then $base+$held else $held+$base end)
       + ($attribution // {project:null,repository:null,pr_number:null})
+      + (if $capture != null then {event_capture:$capture} else {} end)
       | if $outcome!="" then .outcome=$outcome else . end'
 }
 

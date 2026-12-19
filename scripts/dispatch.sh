@@ -222,6 +222,7 @@ NEON_CODE_SLICE=false
 REVIEW_CODEX_TMPDIR=""
 ROLE_RESOLVED=false
 DISPATCH_RESULT_READY=false
+CODEX_CAPTURE_FAILURE=""
 RESOLVED_PROFILE_REF=""
 RESOLVED_ROUTE_JSON=""
 RESOLVED_PROFILE_JSON=""
@@ -1431,11 +1432,17 @@ _dispatch_cleanup_state() {
         && ( -z "${EXPERIMENT_ENTRY:-}" || "${EXPERIMENT_STARTED:-false}" == true ) ]]; then
     RUN_RECEIPT_WRITTEN=true
     local _sig_rc="" _used="" _line=""
+    # The portable summary is display-only. Keep it visible to every scan,
+    # but never use it as a receipt fallback if provider accounting fails.
+    local _receipt_summary="${SUMMARY_FILE:-}"
+    if [[ "${ENGINE:-}" == codex && "${HAS_GAWK:-}" == false ]]; then
+      _receipt_summary=""
+    fi
     trap '_sig_rc=130' INT
     trap '_sig_rc=143' TERM
     while :; do
       _used="${_sig_rc:-$_rc}"
-      _line="$(_build_dispatch_run_receipt "$_used" 2>/dev/null)" || _line=""
+      _line="$(SUMMARY_FILE="$_receipt_summary" _build_dispatch_run_receipt "$_used" 2>/dev/null)" || _line=""
       trap '' INT TERM
       [[ "${_sig_rc:-$_rc}" == "$_used" ]] && break
     done
@@ -5405,6 +5412,94 @@ _jsonl_parser() {
   '
 }
 
+# Preserve #309 usage=0 ledger isolation: _token_leak_scan_all does not scan
+# CLAVAIN_REVIEW_EVENTS, so raw Codex events append there only when usage
+# accounting is required (CLAVAIN_REQUIRE_USAGE=1).
+_codex_record_review_events() {
+  [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]
+}
+
+# Preserve the pipeline before any scan or display command changes PIPESTATUS.
+# Only tee writes are required here. The optional last stage renders progress.
+_codex_pipeline_status() {
+  CODEX_EXIT="$1"
+  CODEX_CAPTURE_FAILURE=""
+  local review_rc=null
+  if _codex_record_review_events; then review_rc="${3:-1}"; fi
+  if [[ "$2" != 0 || ( "$review_rc" != null && "$review_rc" != 0 ) ]]; then
+    printf -v CODEX_CAPTURE_FAILURE \
+      '{"provider_exit_code":%s,"provider_events_exit_code":%s,"review_events_exit_code":%s}' \
+      "$1" "$2" "$review_rc"
+  fi
+}
+
+# Recover counters without GNU awk, or replace a failed capture's display
+# with unknown totals. Display counters never supply accounting evidence.
+_dispatch_report_codex_events() {
+  local counts observed='' turns=unknown cmds=unknown msgs=unknown tokens=unknown tmp elapsed
+  local name="$1" events="$2" summary="$3"
+  if [[ -z "$CODEX_CAPTURE_FAILURE" && -f "$events" && ! -L "$events" ]] && command -v jq >/dev/null 2>&1 &&
+    counts=$(jq -Rner '
+      def nonblank: type == "string" and test("\\S");
+      def count: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
+      reduce inputs as $line (
+        {turns:0, cmds:0, msgs:0, active:false, usage:true, tin:0, tout:0, completions:0};
+        # Skip non-JSON startup notices. A broken event poisons the whole
+        # count, even when earlier turns were complete.
+        if $line | test("^\\s*\\[[^\\]]+\\]\\s+[A-Za-z]") then .
+        elif $line | test("^\\s*[\\[{]") then
+          ($line | try fromjson catch null) as $ev |
+          if ($ev | type) != "object" or ($ev.type | nonblank | not) then .broken = true
+          elif $ev.type == "turn.started" then
+            if .active then .bad = true else .active = true | .turns += 1 end
+          elif $ev.type == "turn.completed" then
+            .completions += 1 |
+            if .active then .active = false else .bad = true end |
+            if ($ev.usage | type) == "object" and
+               ($ev.usage.input_tokens | count) and ($ev.usage.output_tokens | count)
+            then .tin += $ev.usage.input_tokens | .tout += $ev.usage.output_tokens
+            else .usage = false end
+          elif $ev.type == "turn.failed" then .bad = true
+          elif $ev.type == "item.started" or $ev.type == "item.completed" then
+            if ($ev.item | type) != "object" or ($ev.item.type | nonblank | not) then .broken = true
+            # Startup notices can arrive as error items before a turn.
+            elif $ev.item.type == "error" then .
+            elif .active == false then .bad = true
+            elif $ev.type == "item.started" then .
+            elif $ev.item.type == "command_execution" then .cmds += 1
+            elif $ev.item.type == "agent_message" then .msgs += 1
+            else . end
+          else . end
+        else . end
+      ) |
+      select(.broken | not) |
+      (if .usage and (.tin | count) and (.tout | count) then "\(.tin) in / \(.tout) out" else "unknown" end) as $usage |
+      if (.bad or .active) == false and .turns > 0 then
+        ["complete", .turns, .cmds, .msgs, $usage]
+      elif .completions == 1 and .usage then ["single", $usage]
+      else empty end
+      | @tsv
+    ' < "$events" 2>/dev/null); then
+    if [[ "$counts" == complete$'\t'* ]]; then
+      IFS=$'\t' read -r turns cmds msgs tokens <<< "${counts#*$'\t'}"
+      _dispatch_write_state_files "$name" "${WORKDIR:-.}" "$STARTED_TS" finished "$turns" "$cmds" "$msgs"
+    elif [[ "$counts" == single$'\t'* ]]; then
+      # An individual observation is neither a run total nor a receipt input.
+      observed=$'\nObserved turn.completed usage (one event) | Tokens: '"${counts#*$'\t'}"
+    fi
+  fi
+
+  [[ -n "$summary" && ! -L "$summary" && ! -d "$summary" ]] || return 0
+  elapsed=$(( $(date +%s) - STARTED_TS ))
+  tmp=$(mktemp "$summary.XXXXXXXX") || return 1
+  if ! printf 'Dispatch: %s\nDuration: %dm %ds\nTurns: %s | Commands: %s | Messages: %s\nTokens: %s%s\n' \
+      "$name" "$((elapsed / 60))" "$((elapsed % 60))" "$turns" "$cmds" "$msgs" "$tokens" "$observed" > "$tmp" ||
+      ! mv -f -- "$tmp" "$summary"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 # One line per file (content hash) and per entry (type, mode, link target) of
 # a directory tree, for comparing before and after a run. Unlike
 # _seat_snapshot this sees untracked and ignored files, file contents, modes,
@@ -6146,7 +6241,13 @@ _extract_verdict() {
         # decision to a trailing block wholesale, below) — it stays on the
         # first line: warn, never a synthesized pass.
         status="warn"
-        summary="Verdict mentioned but not in a recognized 'Verdict: TOKEN' shape: $first_line"
+        # A structured result may name a check such as verdict_clean.
+        # Preserve the warning without copying the payload into the sidecar.
+        if [[ "$normalized" =~ ^[[:space:]]*(\{|\[) ]]; then
+            summary="Structured output mentions verdict (content withheld). No review decision inferred."
+        else
+            summary="Verdict mentioned but not in a recognized 'Verdict: TOKEN' shape: $first_line"
+        fi
         first_line_recognized=2
     elif [[ -z "$verdict_line" ]]; then
         status="warn"
@@ -6464,7 +6565,9 @@ _detect_codex_error() {
         cmds=$(jq -r '.commands // 0' "$state_file" 2>/dev/null || echo 0)
         if [[ "$turns" == "0" && "$msgs" == "0" && "$cmds" == "0" ]]; then
             if [[ -n "$output_file" && -s "$output_file" ]]; then
-                echo "Warning: state file reports zero turns but output exists — meta parser suspect, verdict left intact ($state_file)" >&2
+                if [[ "${HAS_GAWK:-}" != false ]]; then
+                    echo "Warning: state file reports zero turns but output exists — meta parser suspect, verdict left intact ($state_file)" >&2
+                fi
             else
                 kind="warn"
                 detail="No model output — zero turns, messages, and commands."
@@ -6491,7 +6594,9 @@ _write_error_verdict() {
         *)     status="warn"  ;;
     esac
 
-    if [[ -f "$verdict_file" ]]; then
+    # No verdict was extracted on capture failure. An existing sidecar
+    # could belong to an older attempt at the same output path.
+    if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && -f "$verdict_file" ]]; then
         # The prior verdict may carry provider text from an earlier write.
         _redact_provider_text < "$verdict_file" > "${verdict_file}.pre-error" 2>/dev/null || true
     fi
@@ -6530,6 +6635,14 @@ _surface_codex_errors() {
     _write_error_verdict "$OUTPUT" "$err_kind" "$err_detail"
     echo "Warning: dispatch surfaced codex $err_kind — verdict overridden: $err_detail" >&2
   fi
+}
+
+_codex_output_verdict() {
+  # A failed capture gets only the final error verdict. Extracting a pass
+  # first would also preserve it in the pre-error sidecar.
+  [[ -z "$CODEX_CAPTURE_FAILURE" ]] || return 0
+  [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
+  _surface_codex_errors "$CODEX_EXIT"
 }
 
 _persist_dispatch_failure_evidence() {
@@ -6974,7 +7087,7 @@ _finalize_dispatch_result() {
   # correctly-classified capacity failure into a terminal one and suppressing
   # the fallback walk). Once provider-errors.py has already structured the
   # failure as one of those two, only a policy denial can override it.
-  if [[ -n "$failure_class" ]]; then
+  if [[ -n "$failure_class" || -n "$CODEX_CAPTURE_FAILURE" ]]; then
     local stderr_class
     stderr_class="$(_classify_dispatch_failure "$STDERR_FILE" 1)"
     case "$stderr_class" in
@@ -6984,7 +7097,7 @@ _finalize_dispatch_result() {
         # failure only an explicit denial (a 403 status or "policy
         # blocked/denied") may override it.
         case "$failure_class" in
-          rate_limited|quota_exhausted)
+          rate_limited|quota_exhausted|"")
             if grep -qiE 'http/[0-9.]+[[:space:]]+403\b|\b(status_code|status|code|http)[^0-9a-z]{0,15}403\b|\b403[^0-9a-z]{0,15}forbidden|policy[^[:alnum:]]+(block(s|ed|ing)?|den(y|ied|ies|ying))\b' "$STDERR_FILE" 2>/dev/null; then
               failure_class="$stderr_class"
             fi
@@ -6995,12 +7108,19 @@ _finalize_dispatch_result() {
       terminal_configuration)
         case "$failure_class" in
           rate_limited|quota_exhausted) ;;
+          terminal_policy) [[ -n "$CODEX_CAPTURE_FAILURE" ]] || failure_class="$stderr_class" ;;
           *) failure_class="$stderr_class" ;;
         esac
         ;;
     esac
   fi
-  if [[ -n "$failure_class" ]]; then
+  if [[ -n "$CODEX_CAPTURE_FAILURE" ]]; then
+    # Even complete-looking events can be a prefix. A local write fault must
+    # never authorize another provider attempt or a passing review.
+    [[ "$exit_code" != 0 ]] || exit_code=1
+    [[ "$failure_class" == terminal_policy ]] || failure_class=terminal_recording
+    echo "Error: Codex event recording failed. Usage is unavailable." >&2
+  elif [[ -n "$failure_class" ]]; then
     exit_code=1
     if [[ -n "$OUTPUT" ]]; then
       local provider_text=""
@@ -7035,6 +7155,9 @@ _finalize_dispatch_result() {
       terminal_error|terminal_configuration)
         if _claude_auth_failure "$STDERR_FILE"; then failure_class=account_access_absent; fi ;;
     esac
+  fi
+  if [[ -n "$CODEX_CAPTURE_FAILURE" && -n "$OUTPUT" ]]; then
+    _write_error_verdict "$OUTPUT" error "$failure_class"
   fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
@@ -7307,30 +7430,35 @@ elif [[ "$HAS_GAWK" == true ]]; then
   # set -e is disabled around the pipeline so a non-zero codex exit still lets
   # us run verdict override + cleanup before exiting with the captured code.
   set +e
-  if [[ -n "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && -z "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+    echo "Error: budget-bound dispatch requires an event destination" >&2
+    exit 1
+  fi
+  if _codex_record_review_events; then
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" | _jsonl_parser "$STATE_FILE" "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "$SUMMARY_FILE"
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   else
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | _jsonl_parser "$STATE_FILE" "${NAME:-$ENGINE}" "${WORKDIR:-.}" "$STARTED_TS" "$SUMMARY_FILE"
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored
   _emit_provider_stderr "$STDERR_FILE"
   set -e
 
   # Write summary from bash if awk didn't (fallback for short/failed runs)
-  if [[ -n "$SUMMARY_FILE" && ! -f "$SUMMARY_FILE" ]]; then
+  if [[ -n "$CODEX_CAPTURE_FAILURE" ]]; then
+    _dispatch_report_codex_events "${NAME:-$ENGINE}" "$PROVIDER_EVENTS" "$SUMMARY_FILE" ||
+      echo "Warning: unable to save dispatch activity summary" >&2
+  elif [[ -n "$SUMMARY_FILE" && ! -f "$SUMMARY_FILE" ]]; then
     ELAPSED=$(( $(date +%s) - STARTED_TS ))
     MINS=$(( ELAPSED / 60 ))
     SECS=$(( ELAPSED % 60 ))
     printf 'Dispatch: %s\nDuration: %dm %ds\n' "${NAME:-$ENGINE}" "$MINS" "$SECS" > "$SUMMARY_FILE"
   fi
 
-  # Extract verdict sidecar from output, then override on codex-level errors.
-  [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
-  _surface_codex_errors "$CODEX_EXIT"
+  _codex_output_verdict
 
   # Post-dispatch validation: scope check + secret scan
   _post_dispatch_validate "$WORKDIR"
@@ -7347,28 +7475,27 @@ elif [[ "$HAS_GAWK" == true ]]; then
   fi
   exit "$CODEX_EXIT"
 else
-  # Fallback: no gawk, run without JSONL parsing (no live statusline updates)
+  # Without GNU awk, read the saved JSONL only after the verdict is settled.
   echo "Note: gawk not found — running without live statusline updates" >&2
   _experiment_start
   _hold_before_launch
   set +e
-  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
-    if [[ -z "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
-      echo "Error: budget-bound dispatch requires an event destination" >&2
-      exit 1
-    fi
-    # The Go supervisor parses raw JSONL independently of optional GNU awk.
-    # Stock macOS awk must not prevent budget-governed execution, and raw JSONL
-    # events must never mirror to stdout before _token_leak_scan_all runs.
-    [[ "$HELD_MODE" == true ]] || CMD+=(--json)
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && -z "${CLAVAIN_REVIEW_EVENTS:-}" ]]; then
+    echo "Error: budget-bound dispatch requires an event destination" >&2
+    exit 1
+  fi
+  # The Go supervisor parses raw JSONL independently of optional GNU awk.
+  # Stock macOS awk must not prevent budget-governed execution, and raw JSONL
+  # events must never mirror to stdout before _token_leak_scan_all runs.
+  [[ "$HELD_MODE" == true ]] || CMD+=(--json)
+  if _codex_record_review_events; then
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" | tee -a "$CLAVAIN_REVIEW_EVENTS" >/dev/null
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   else
-    [[ "$HELD_MODE" == true ]] || CMD+=(--json)
     _experiment_launch_check
     _hold_launch "${CMD[@]}" </dev/null 2> "$STDERR_FILE" | tee "$PROVIDER_EVENTS" >/dev/null
-    CODEX_EXIT="${PIPESTATUS[0]}"
+    _codex_pipeline_status "${PIPESTATUS[@]}"
   fi
   _token_leak_scan_all  # mk-ouz83: before stderr is mirrored
   _emit_provider_stderr "$STDERR_FILE"
@@ -7376,9 +7503,9 @@ else
 
   _dispatch_sync_interband_from_legacy
 
-  # Extract verdict sidecar from output, then override on codex-level errors.
-  [[ -n "$OUTPUT" ]] && _extract_verdict "$OUTPUT"
-  _surface_codex_errors "$CODEX_EXIT"
+  _codex_output_verdict
+  _dispatch_report_codex_events "${NAME:-$ENGINE}" "$PROVIDER_EVENTS" "$SUMMARY_FILE" ||
+    echo "Warning: unable to save dispatch activity summary" >&2
 
   # Post-dispatch validation: scope check + secret scan
   _post_dispatch_validate "$WORKDIR"
