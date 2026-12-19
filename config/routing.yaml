@@ -16,7 +16,7 @@
 # When this file is absent, all consumers fall back to their existing defaults.
 #
 # Capability-routing doctrine (frontier-tier sessions):
-#   see commands/model-routing.md § "Capability-routing doctrine" — frontier plans/reviews,
+#   see docs/reference/model-routing-doctrine.md § "Capability-routing doctrine" — frontier plans/reviews,
 #   sonnet executes, opus validates against plan criteria, two-strikes escalation.
 
 # Executor routing (CLI-backend dimension) — ported from FLUXrig doctrine.
@@ -79,7 +79,7 @@ subagents:
     # PILOT-1 EVIDENCE (n=1/arm, provisional): both fable- and opus-authored
     # plans produced exact code and DEFECTIVE VERIFY GAUGES — gauge review by
     # a model other than the plan author is required before freeze; see
-    # commands/model-routing.md § Routing-table v2.
+    # docs/reference/model-routing-doctrine.md.
     strategized:
       model: opus  # plan authoring
       categories:

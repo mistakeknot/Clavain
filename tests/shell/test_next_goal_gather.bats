@@ -91,22 +91,30 @@ EOF
   '
 }
 
-@test "next-goal-gather emits metadata before candidates, projects bulky fields, and handles 200KB payloads without ARG_MAX failure (I1, M1)" {
+@test "next-goal-gather emits serving/metadata before candidates, trims stale roadmaps, hoists roots, and handles 200KB payloads under 10KB (I1, M1)" {
   python3 - "$FAKE_CAND" "$FAKE_REM" <<'PY'
 import json, sys
 big_desc = "X" * 4000
 local = [
-    {"id": f"mk-{i:03d}", "title": f"Task {i}", "priority": 2, "issue_type": "task",
-     "dependent_count": i % 5, "description": big_desc, "notes": big_desc}
+    {"id": f"mk-{i:03d}", "title": f"Task {i} doing concrete work", "priority": 2,
+     "issue_type": "task", "dependent_count": i % 5, "status": "open",
+     "_root": "/home/user/projects/workspace", "description": big_desc, "notes": big_desc}
     for i in range(40)
 ]
+stale_roadmap = {
+    "status": "stale",
+    "age_days": 14,
+    "generated_at": "2026-12-01T00:00:00Z",
+    "stale_after_days": 7,
+    "backlog": {"items": [{"id": f"b-{j}", "note": "Y" * 100} for j in range(25)]},
+}
 open(sys.argv[1], "w").write(
     "#!/usr/bin/env bash\ncat <<'JSON'\n"
     + json.dumps({
         "candidates": local,
         "tracker_reachable": True,
         "lookup_failures": [],
-        "roadmap": {"status": "fresh", "generated_at": "2026-12-19T00:00:00Z"},
+        "roadmap": stale_roadmap,
         "serving": {"status": "missing"},
     })
     + "\nJSON\n"
@@ -132,21 +140,26 @@ PY
     bash "$GATHER"
   [ "$status" -eq 0 ]
 
-  # Verify compact output size is bounded (bulky descriptions stripped; 85 candidates << 20 KB vs >500 KB raw)
+  # Verify compact output size stays well under 10 KB even with 85 bulky candidates + 2.5 KB stale roadmap
   local byte_len="${#output}"
-  [ "$byte_len" -lt 20000 ]
+  [ "$byte_len" -lt 10000 ]
 
-  # Verify decisive metadata keys appear BEFORE "candidates" (within first 500 bytes)
+  # Verify decisive metadata keys (with serving before roadmap) appear BEFORE "candidates" (within first 400 bytes)
   python3 - "$output" <<'PY'
 import json, sys
 raw = sys.argv[1]
 cand_pos = raw.index('"candidates":')
-for key in ('"tracker_reachable":', '"lookup_failures":', '"roadmap":', '"serving":'):
+serv_pos = raw.index('"serving":')
+road_pos = raw.index('"roadmap":')
+assert serv_pos < road_pos < cand_pos, f"expected serving < roadmap < candidates ({serv_pos}, {road_pos}, {cand_pos})"
+for key in ('"tracker_reachable":', '"lookup_failures":', '"serving":', '"roadmap":'):
     pos = raw.index(key)
-    assert pos < cand_pos and pos < 500, f"{key} at {pos}, candidates at {cand_pos}"
+    assert pos < cand_pos and pos < 400, f"{key} at {pos}, candidates at {cand_pos}"
 data = json.loads(raw)
 assert len(data["candidates"]) == 85
-assert all("description" not in c and "notes" not in c for c in data["candidates"])
+assert data["roots"] == ["/home/user/projects/workspace"]
+assert "backlog" not in data["roadmap"] and data["roadmap"]["status"] == "stale" and data["roadmap"]["age_days"] == 14
+assert all("description" not in c and "notes" not in c and "_root" not in c for c in data["candidates"])
 PY
 }
 
@@ -236,9 +249,9 @@ EOF
   done
 }
 
-@test "next-goal-gather prefers sibling helpers over stale HOME copy and works via Codex converted prompt with CLAUDE_PLUGIN_ROOT unset (I3, M2)" {
-  local fake_plugin="$SANDBOX/plugin"
+@test "next-goal-gather prefers sibling helpers over stale HOME copy and works via Codex converted prompt from a .claude/plugins/cache source root (I3, M2)" {
   local fake_home="$SANDBOX/home"
+  local fake_plugin="$fake_home/.claude/plugins/cache/interagency-marketplace/clavain/0.6.344"
   mkdir -p "$fake_plugin/scripts" "$fake_home/.codex/clavain/scripts"
   cp "$GATHER" "$fake_plugin/scripts/next-goal-gather.sh"
   chmod +x "$fake_plugin/scripts/next-goal-gather.sh"
@@ -263,6 +276,7 @@ EOF
   echo "$output" | jq -e '([.candidates[].id] == ["mk-sibling"])'
 
   # I3: install-codex.sh convert_body_for_codex substitutes ${CLAUDE_PLUGIN_ROOT} -> SOURCE_DIR
+  # AFTER .claude/ -> .codex/ normalization, so a ~/.claude/plugins/cache/... source is NEVER corrupted!
   local conv_out="$SANDBOX/codex-next-goal.md"
   local conv_stats="$SANDBOX/codex-stats.txt"
   bash -c '
@@ -272,6 +286,8 @@ EOF
     convert_body_for_codex "$3" "$4" "$5" "next-goal|model-routing"
   ' _ "$ROOT/scripts/install-codex.sh" "$fake_plugin" "$ROOT/commands/next-goal.md" "$conv_out" "$conv_stats"
   run grep -q 'CLAUDE_PLUGIN_ROOT' "$conv_out"
+  [ "$status" -eq 1 ]
+  run grep -q '\.codex/plugins/cache' "$conv_out"
   [ "$status" -eq 1 ]
   grep -q "$fake_plugin/scripts/next-goal-gather.sh" "$conv_out"
 

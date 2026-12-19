@@ -10,7 +10,7 @@ argument-hint: "[optional: repo path or bead-prefix to scope candidates to]"
 Manual opt-in; emit 2–4 ranked candidates, recommendation, and `/goal` text (Step 4 degraded path if empty). Guide: `docs/reference/next-goal-guide.md`.
 
 ## Step 1: Gather candidates
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-gather.sh" --scope "$ARGUMENTS"` (wraps `scripts/next-goal-candidates.sh` + `scripts/remontoire-attention.sh --format=json`, filters `remontoire-promotion`, merges `unique_by(.id)` into compact JSON with `TRACKER_REACHABLE`/`tracker_reachable`, `LOOKUP_FAILURES`/`lookup_failures`, `roadmap`, `serving`, then `candidates`). Also run `ic goal audit --project="$PWD"` (fail-open); surface defects first.
+Run `"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-gather.sh" --scope "$ARGUMENTS"` (wraps `scripts/next-goal-candidates.sh` + `scripts/remontoire-attention.sh --format=json`, filters `remontoire-promotion`, merges `unique_by(.id)` into compact JSON with `TRACKER_REACHABLE`/`tracker_reachable`, `LOOKUP_FAILURES`/`lookup_failures`, `serving`, `roadmap`, `roots`, then `candidates`; if truncated, read the saved output file). Also run `ic goal audit --project="$PWD"` (fail-open); surface defects first.
 
 ## Step 2: Rank by leverage
 1. **Serving:** skip if `"missing"`. If `"present"`, read `charter`, `non_goals`, `map`; rank `map.blocked` (`unserved_streak >= 2` first), then consumers, then others. Quote `map.blocked[].reason`; drop/name `non_goals` violations.

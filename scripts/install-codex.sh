@@ -371,13 +371,15 @@ if ($re ne '') {
   $bare += ($content =~ s{(?<![A-Za-z0-9_./:-])/(?!prompts:)(($re))(?=(?:$|[\s\)\]\}\.,;:\!\?\'\"`]))}{"/prompts:clavain-$1"}ge);
 }
 
+$path += ($content =~ s{\Q~/.claude/\E}{~/.codex/}g);
+$path += ($content =~ s{(?<!~)\Q.claude/\E}{.codex/}g);
+
+# Substitute ${CLAUDE_PLUGIN_ROOT} AFTER .claude/ -> .codex/ normalization so
+# source paths inside ~/.claude/plugins/cache/... are never corrupted (PR #312 I3).
 if ($plugin_root ne '') {
   $path += ($content =~ s/\$\{CLAUDE_PLUGIN_ROOT\}/$plugin_root/g);
   $path += ($content =~ s/\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])/$plugin_root/g);
 }
-
-$path += ($content =~ s{\Q~/.claude/\E}{~/.codex/}g);
-$path += ($content =~ s{(?<!~)\Q.claude/\E}{.codex/}g);
 
 # AskUserQuestion is Claude-specific. Normalize to a Codex elicitation adapter contract.
 $elicitation += ($content =~ s/\bAskUserQuestion tool\b/Codex elicitation adapter/g);

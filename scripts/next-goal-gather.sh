@@ -200,7 +200,9 @@ main() {
   fi
 
   # Emit compact JSON via --slurpfile (avoids ARG_MAX limits on large payloads; M1)
-  # with decisive metadata keys BEFORE candidates, projecting candidates to ranking fields (I1).
+  # with decisive metadata keys (including serving) BEFORE candidates, trimming
+  # non-fresh roadmaps and hoisting repeated _root paths so real 40-candidate runs
+  # stay well under Claude Code's ~10 KB Bash output limit (I1).
   jq -cn \
     --slurpfile local "$local_file" \
     --slurpfile promoted "$promo_file" \
@@ -210,20 +212,37 @@ main() {
     --argjson reachable "$tracker_reachable" \
     --argjson rem_avail "$remontoire_available" \
     '
-    def project_candidate:
-      {
-        id: .id,
-        title: .title,
-        priority: .priority,
-        issue_type: .issue_type,
-        dependent_count: .dependent_count,
-        labels: .labels,
-        status: .status,
-        _root: ._root
-      }
+    def trim_roadmap:
+      if (.status // "") == "fresh" then .
+      else
+        {
+          status: (.status // "missing"),
+          age_days: .age_days,
+          generated_at: .generated_at,
+          stale_after_days: .stale_after_days,
+          reason: .reason
+        }
+        | with_entries(select(.value != null))
+      end;
+    def project_candidate($roots):
+      ._root as $rt
+      | (if ($rt | type) == "string" then ($roots | index($rt)) else null end) as $ri
+      | (if (.title | type) == "string" and (.title | length) > 120 then (.title[:117] + "...") else .title end) as $t
+      | {
+          id: .id,
+          title: $t,
+          priority: .priority,
+          issue_type: .issue_type,
+          dependent_count: .dependent_count,
+          labels: (if (.labels | type) == "array" and (.labels | length) > 0 then .labels else null end),
+          status: (if (.status // "open") == "open" then null else .status end),
+          r: $ri
+        }
       | with_entries(select(.value != null));
     ([$local[0][] | select(type == "object")]) as $loc
     | ([$promoted[0][] | select(type == "object")]) as $pro
+    | (($loc + $pro) | unique_by(.id)) as $merged
+    | ([$merged[] | ._root | select(type == "string")] | unique) as $roots
     | {
         schema_version: "clavain.next-goal-gather/v1",
         tracker_reachable: $reachable,
@@ -231,9 +250,10 @@ main() {
         promotions_count: ($pro | length),
         remontoire_available: $rem_avail,
         lookup_failures: $failures[0],
-        roadmap: $roadmap[0],
         serving: $serving[0],
-        candidates: (($loc + $pro) | unique_by(.id) | map(project_candidate))
+        roadmap: ($roadmap[0] | trim_roadmap),
+        roots: $roots,
+        candidates: ($merged | map(project_candidate($roots)))
       }
     '
 }
