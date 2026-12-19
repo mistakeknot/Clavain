@@ -8,11 +8,8 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
-import stat
 import sys
 from typing import Any, Sequence
 
@@ -27,6 +24,7 @@ from .engine import (
     ingest_transfer_result,
     init_posterior_state,
     route_request,
+    route_request_with_policy_file,
     seal_prediction,
     validate_def,
     verify_shadow_record,
@@ -60,42 +58,12 @@ def _dump_json(obj: Any) -> str:
     return json.dumps(obj, indent=2, sort_keys=True, allow_nan=False)
 
 
-def _sha256_regular_file(path_str: str) -> str:
-    """Compute SHA-256 of a regular non-symlink policy file fail-closed without blocking on FIFOs."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path_str, flags)
-    except OSError as exc:
-        raise ValueError(f"cannot_open_policy_file:{path_str}:{exc}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"policy_file_not_regular:{path_str}")
-        h = hashlib.sha256()
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            for chunk in iter(lambda: fh.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    finally:
-        os.close(fd)
-
-
 def _cmd_route(args: argparse.Namespace) -> int:
     if not args.preview:
         raise ValueError("live_route_execution_unsupported:pass_--preview")
     req = _load_json(args.request)
     if not isinstance(req, dict):
         raise ValueError("routing_request_must_be_object")
-    policy_verified = False
-    if args.policy_file is not None:
-        digest = _sha256_regular_file(args.policy_file)
-        existing = req.get("policy_digest_sha256")
-        if existing is not None and existing != digest:
-            raise ValueError(
-                f"policy_digest_mismatch:request={existing}:policy_file={digest}"
-            )
-        req["policy_digest_sha256"] = digest
-        policy_verified = True
     if args.calibration_state is not None:
         pst = _load_json(args.calibration_state)
         validate_def(pst, "PosteriorState")
@@ -137,7 +105,10 @@ def _cmd_route(args: argparse.Namespace) -> int:
         alephrank_src = _load_json(args.alephrank)
         req = AlephrankAdapter.apply_alephrank_overlay(req, alephrank_src)
 
-    decision = route_request(req, policy_digest_verified=policy_verified)
+    if args.policy_file is not None:
+        decision = route_request_with_policy_file(req, args.policy_file)
+    else:
+        decision = route_request(req, policy_digest_verified=False)
     if args.markdown:
         print(format_route_preview_markdown(decision))
     else:
@@ -390,6 +361,14 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
 
+    # elench funes (lazy delegation to interim Funes lesson registry & pre-reveal injector)
+    subparsers.add_parser(
+        "funes",
+        help="Interim Funes lesson intake registry & pre-reveal checklist injector (mk-f313 compatible).",
+        add_help=False,
+        allow_abbrev=False,
+    )
+
     return parser
 
 
@@ -397,7 +376,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning POSIX exit code (0 success, 2 error)."""
     args_list = list(sys.argv[1:] if argv is None else argv)
 
-    # Seamless lazy delegation to Track A baseline subcommand before argparse consumes its flags.
+    # Seamless lazy delegation to Track A baseline and interim Funes subcommands.
     if args_list and args_list[0] == "baseline":
         try:
             from .baseline import run_baseline_cli
@@ -405,6 +384,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: baseline_module_unavailable: {exc}", file=sys.stderr)
             return 2
         return int(run_baseline_cli(args_list[1:]))
+
+    if args_list and args_list[0] == "funes":
+        try:
+            from .funes import run_funes_cli
+        except ImportError as exc:
+            print(f"error: funes_module_unavailable: {exc}", file=sys.stderr)
+            return 2
+        return int(run_funes_cli(args_list[1:]))
 
     parser = build_parser()
     try:
