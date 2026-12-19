@@ -391,9 +391,18 @@ defines three top-level fields on new receipts. Historical receipts may omit the
 The receipt holds
 identifiers and counts only: no prompt text, secrets or file contents. Writing
 is best-effort and isolated, so a write failure never changes the dispatch exit
-status or verdict. Appends are serialized with `flock` on a sibling `.lock` file; where `flock`
-is absent no receipt is written (the dispatch exit status is unchanged). The
-record is built after the exit status is final, and SIGINT and SIGTERM are
+status or verdict. Both writers lock a sibling `.lock` file. When the
+`flock` executable is missing, ordinary runs use Python 3 and
+`fcntl.flock`. Experiment and held runs still require the executable.
+Without a working lock, the writer refuses to append.
+
+Both writers check the last byte under lock and attempt to undo a failed
+write before unlocking. If a receipt stops midway through a line, further
+appends stop. Pause writers, save a private copy, validate each complete
+JSON line and restore only the verified records before restarting writers.
+Leave missing evidence unknown. An incomplete line cannot establish an outcome.
+
+The record is built after the exit status is final, and SIGINT and SIGTERM are
 ignored only for the short lock and append, so `exit_code` and `outcome` always
 match the process exit status. The directory and files are created owner-only
 (0700 and 0600). A run killed by SIGINT or SIGTERM is receipted once with

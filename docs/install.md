@@ -2,6 +2,10 @@
 
 The recommended full install is in the [README](../README.md#install).
 
+For a first run with Git, Python and one local model, try the
+[standalone commit subject workflow](standalone.md). It needs no account
+broker and changes no host configuration.
+
 ## Uninstall
 
 Run the Clavain uninstall commands from a local Clavain clone, not this docs directory.
