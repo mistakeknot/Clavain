@@ -104,4 +104,4 @@ bd orphans                                    # Find beads referenced in commits
 bd preflight                                  # PR readiness checklist
 ```
 
-Note: Only rebuild a fresh tracker from JSONL (`bd init --from-jsonl`, or `bd init` then `bd import .beads/issues.jsonl`) after verifying `.beads/issues.jsonl` was freshly exported with `bd export`; rebuilding from stale JSONL discards newer Dolt writes.
+Note: Only rebuild a fresh tracker from JSONL (`bd init -p <prefix> --from-jsonl --skip-agents --skip-hooks`, or `bd init -p <prefix> --skip-agents --skip-hooks` then `bd import .beads/issues.jsonl`) after verifying `.beads/issues.jsonl` was freshly exported with `bd export`; rebuilding from stale JSONL discards newer Dolt writes. Pass `-p <prefix>` so new issues keep the workspace prefix instead of inheriting the directory name, and `--skip-agents --skip-hooks` to avoid generating extra agent/hook files.

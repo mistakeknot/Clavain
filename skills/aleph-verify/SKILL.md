@@ -13,7 +13,7 @@ description: Use before claiming work is complete, fixed, or passing, or before 
 NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE
 ```
 
-If you have not run the verification command after your last edit and read its full output, you cannot claim it passes.
+If you have not run the verification command fresh in this turn after your last edit and read its full output, you cannot claim it passes.
 
 ## The Gate Function
 

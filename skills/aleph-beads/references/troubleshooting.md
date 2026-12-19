@@ -47,10 +47,10 @@ bd ready
 **Fix:**
 1. **Check JSONL freshness FIRST** (timestamp and latest issue IDs in `.beads/issues.jsonl`) before rebuilding from JSONL. Rebuilding from stale JSONL will lose newer Dolt commits.
 2. If a Dolt backup destination is configured (`bd backup status`), prefer `bd backup restore <path> --force` (when replacing an existing database) over stale JSONL.
-3. Only if `.beads/issues.jsonl` is verified current, rebuild in a clean tracker directory via:
+3. Only if `.beads/issues.jsonl` is verified current, rebuild in a clean tracker directory (passing `-p <prefix>` so new issues keep the workspace prefix rather than the directory name, and `--skip-agents --skip-hooks` to avoid scaffolding `AGENTS.md`/`CLAUDE.md`/hooks):
    ```bash
-   bd init --from-jsonl
-   # Or: bd init && bd import .beads/issues.jsonl
+   bd init -p <prefix> --from-jsonl --skip-agents --skip-hooks
+   # Or: bd init -p <prefix> --skip-agents --skip-hooks && bd import .beads/issues.jsonl
    ```
 4. For read-only inspection during a temporary schema mismatch, `--ignore-schema-skew` allows read queries while checking version status (`bd upgrade` reports version status; install the new binary via your package manager).
 
