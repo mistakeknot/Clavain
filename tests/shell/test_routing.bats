@@ -1145,3 +1145,103 @@ YAML
     [ "$_ROUTING_B5_MODE" = "enforce" ]
     unset INTERFERE_ROUTING_MODE
 }
+
+_write_b5_cloud_config() {
+    cat > "$TEST_DIR/config/routing.yaml" << 'YAML'
+subagents:
+  defaults:
+    model: sonnet
+
+complexity:
+  mode: enforce
+  tiers:
+    C1:
+      description: trivial
+    C2:
+      description: routine
+    C3:
+      description: moderate
+  overrides:
+    C1:
+      subagent_model: haiku
+    C2:
+      subagent_model: haiku
+    C3:
+      subagent_model: inherit
+
+local_models:
+  mode: shadow
+  endpoint: "http://127.0.0.1:8421"
+  tier_mappings:
+    "local:qwen3.6-35b-a3b-4bit": 2
+  complexity_routing:
+    C1: "local:qwen3.6-35b-a3b-4bit"
+    C2: "local:qwen3.6-35b-a3b-4bit"
+    C3: "cloud"
+  ineligible_agents:
+    - fd-safety
+    - fd-correctness
+YAML
+}
+
+_install_curl_probe_stub() {
+    local stub_dir="$TEST_DIR/bin"
+    mkdir -p "$stub_dir"
+    cat > "$stub_dir/curl" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TEST_DIR/curl-probes.log"
+exit 0
+STUB
+    chmod +x "$stub_dir/curl"
+    export PATH="$stub_dir:$PATH"
+}
+
+@test "B5: default config/routing.yaml sets local_models.mode to off (opt-in via INTERFERE_ROUTING_MODE)" {
+    unset INTERFERE_ROUTING_MODE
+    _source_routing "$BATS_TEST_DIRNAME/../../config/routing.yaml"
+    _routing_load_cache
+    [ "$_ROUTING_B5_MODE" = "off" ]
+
+    export INTERFERE_ROUTING_MODE=shadow
+    _source_routing "$BATS_TEST_DIRNAME/../../config/routing.yaml"
+    _routing_load_cache
+    [ "$_ROUTING_B5_MODE" = "shadow" ]
+    unset INTERFERE_ROUTING_MODE
+}
+
+@test "B5: C3=cloud skips endpoint probe and shadow log in shadow mode" {
+    _write_b5_cloud_config
+    _install_curl_probe_stub
+    unset INTERFERE_ROUTING_MODE
+    _source_routing "$TEST_DIR/config/routing.yaml"
+
+    run routing_resolve_model_complex --complexity C3 --phase executing
+    [ "$status" -eq 0 ]
+    [ "$output" = "sonnet" ]
+    [ ! -e "$TEST_DIR/curl-probes.log" ]
+
+    # Even an ineligible agent on a cloud-routed tier must not emit B5 shadow noise or probe.
+    run routing_resolve_model_complex --complexity C3 --phase executing --agent fd-safety
+    [ "$status" -eq 0 ]
+    [ "$output" = "sonnet" ]
+    [ ! -e "$TEST_DIR/curl-probes.log" ]
+}
+
+@test "B5: C3=cloud skips endpoint probe and never emits literal cloud in enforce mode" {
+    _write_b5_cloud_config
+    _install_curl_probe_stub
+    export INTERFERE_ROUTING_MODE=enforce
+    _source_routing "$TEST_DIR/config/routing.yaml"
+
+    run routing_resolve_model_complex --complexity C3 --phase executing
+    [ "$status" -eq 0 ]
+    [ "$output" = "sonnet" ]
+    [ ! -e "$TEST_DIR/curl-probes.log" ]
+
+    # Positive control: C2 local model still probes endpoint and resolves locally in enforce mode.
+    run routing_resolve_model_complex --complexity C2 --phase executing
+    [ "$status" -eq 0 ]
+    [ "$output" = "local:qwen3.6-35b-a3b-4bit" ]
+    [ -s "$TEST_DIR/curl-probes.log" ]
+    unset INTERFERE_ROUTING_MODE
+}

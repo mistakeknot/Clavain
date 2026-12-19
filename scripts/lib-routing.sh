@@ -563,8 +563,8 @@ _routing_load_cache() {
     # --- calibration section (B3) ---
     # --- local_models section (Track B5) ---
     if [[ "$section" == "local_models" ]]; then
-      # mode: off | shadow | enforce
-      if [[ "$line" =~ ^[[:space:]]{2}mode:[[:space:]]*(.+) ]]; then
+      # mode: off | shadow | enforce (quoted or unquoted; YAML 1.1 parses bare off as bool)
+      if [[ "$line" =~ ^[[:space:]]{2}mode:[[:space:]]*[\"\']?([^\"\'#]+)[\"\']? ]]; then
         _ROUTING_B5_MODE="${BASH_REMATCH[1]%%[[:space:]#]*}"
         continue
       fi
@@ -1050,22 +1050,22 @@ _routing_b5_resolve() {
   local mode="${_ROUTING_B5_MODE:-off}"
   [[ "$mode" == "off" ]] && return 0
 
-  # Ineligible agent check
-  if [[ -n "$agent" && -n "${_ROUTING_B5_INELIGIBLE[$agent]:-}" ]]; then
-    if [[ "$mode" == "shadow" ]]; then
-      echo "[B5-shadow] ineligible: $agent (safety floor)" >&2
-    fi
-    return 0
-  fi
-
   # Determine which local model would serve this
   local local_model=""
   if [[ -n "$complexity" && -n "${_ROUTING_B5_CX_MODEL[$complexity]:-}" ]]; then
     local_model="${_ROUTING_B5_CX_MODEL[$complexity]}"
   fi
 
-  # No local model for this complexity tier
-  if [[ -z "$local_model" ]]; then
+  # No local model for this complexity tier (or explicitly escalated to cloud)
+  if [[ -z "$local_model" || "$local_model" == "cloud" ]]; then
+    return 0
+  fi
+
+  # Ineligible agent check
+  if [[ -n "$agent" && -n "${_ROUTING_B5_INELIGIBLE[$agent]:-}" ]]; then
+    if [[ "$mode" == "shadow" ]]; then
+      echo "[B5-shadow] ineligible: $agent (safety floor)" >&2
+    fi
     return 0
   fi
 
@@ -1086,7 +1086,9 @@ _routing_b5_resolve() {
   fi
 
   # Enforce mode: return local model
-  echo "$local_model"
+  if [[ "$mode" == "enforce" ]]; then
+    echo "$local_model"
+  fi
 }
 
 # --- Public: resolve subagent model ---

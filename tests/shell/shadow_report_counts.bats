@@ -89,3 +89,75 @@ STUB
     [[ "$output" == *"Period: last 30 days"* ]]
     grep -q -- '--since 30d' "$CASS_ARGS_LOG"
 }
+
+@test "B5 report: parses models, tiers, and ineligible agents without GNU grep -P" {
+    local real_grep
+    real_grep="$(command -v grep)"
+    # Simulate stock macOS BSD grep, which rejects GNU-only -P / --perl-regexp.
+    cat > "$STUB_BIN/grep" <<STUB
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    case "\$arg" in
+        --) break ;;
+        --perl-regexp|-P|-*P*)
+            echo "grep: invalid option -- P" >&2
+            exit 2
+            ;;
+    esac
+done
+exec "$real_grep" "\$@"
+STUB
+    chmod +x "$STUB_BIN/grep"
+
+    printf '%s\n' \
+        '[B5-shadow] would route locally: haiku → local:qwen3.6-35b-a3b-4bit (complexity=C2 phase=executing agent=explore)' \
+        '[B5-shadow] would route locally: haiku → local:qwen3.6-35b-a3b-4bit (complexity=C1 phase=executing agent=explore)' \
+        '[B5-shadow] would route locally: haiku → local:qwen3.5-9b-4bit (complexity=C1 phase=executing agent=explore)' \
+        '[B5-shadow] ineligible: fd-safety (safety floor)' \
+        > "$CASS_OUTPUT"
+    run bash "$SCRIPTS_DIR/routing-b5-shadow-report.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"invalid option"* ]]
+    [[ "$output" == *"Total events:      4"* ]]
+    [[ "$output" == *"Would route local: 3"* ]]
+    [[ "$output" == *"Ineligible:        1 (safety floor agents)"* ]]
+    [[ "$output" == *"Unavailable:       0 (interfer down)"* ]]
+    [[ "$output" == *"2 local:qwen3.6-35b-a3b-4bit"* ]]
+    [[ "$output" == *"1 local:qwen3.5-9b-4bit"* ]]
+    [[ "$output" == *"2 C1"* ]]
+    [[ "$output" == *"1 C2"* ]]
+    [[ "$output" == *"1 fd-safety"* ]]
+    [[ "$output" == *"Verdict: READY TO ENFORCE"* ]]
+}
+
+@test "B5 report: prints (none) and (no tier data) placeholders cleanly without GNU grep -P" {
+    local real_grep
+    real_grep="$(command -v grep)"
+    cat > "$STUB_BIN/grep" <<STUB
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    case "\$arg" in
+        --) break ;;
+        --perl-regexp|-P|-*P*)
+            echo "grep: invalid option -- P" >&2
+            exit 2
+            ;;
+    esac
+done
+exec "$real_grep" "\$@"
+STUB
+    chmod +x "$STUB_BIN/grep"
+
+    printf '%s\n' \
+        '[B5-shadow] unavailable: interfer not responding (would route haiku → local:qwen3.6-35b-a3b-4bit)' \
+        > "$CASS_OUTPUT"
+    run bash "$SCRIPTS_DIR/routing-b5-shadow-report.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"invalid option"* ]]
+    [[ "$output" == *"Total events:      1"* ]]
+    [[ "$output" == *"Would route local: 0"* ]]
+    [[ "$output" == *"Unavailable:       1 (interfer down)"* ]]
+    [[ "$output" == *"  (none)"* ]]
+    [[ "$output" == *"  (no tier data)"* ]]
+    [[ "$output" == *"Verdict: NOT READY"* ]]
+}
