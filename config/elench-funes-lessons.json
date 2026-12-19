@@ -1,0 +1,133 @@
+{
+  "compatible_epic": "mk-f313",
+  "lessons": [
+    {
+      "active": true,
+      "confinement_class": "public_repo",
+      "handoff_sha256": "1cf23ea459b23a27d5ecba88f5a49c959e5003e94653cb19de93c6a0d4a7b8bf",
+      "heldout_transfer_case_id": "g1-transfer-clavain-307",
+      "heldout_transfer_prompt": "Review unseen public PR mistakeknot/Clavain#307 (scripts/clavain-doctor.sh + commands/clavain-doctor.md @ aa148ed44ece) for pipefail early-exit SIGPIPE fail-open, default-PASS/env trust, and wrapper quoting.",
+      "ingested_utc": "2026-12-19T08:37:47Z",
+      "lesson_id": "lesson-bash-pipefail-early-exit-and-fail-closed-defaults-v1",
+      "repeatable_check": "Audit every pipe into grep -q / head / awk-exit under pipefail (prefer here-strings <<< or full-drain; test with >200 KiB payload); audit default-CLEAN/PASS variables and env-var trust; always inspect caller command wrappers alongside extracted scripts.",
+      "root_cause": "Early-exit consumers (grep -q, head, awk exit) close the pipe before the producer finishes writing (>64 KiB pipe buffer), sending SIGPIPE (141) that pipefail turns into a false condition; extracted CLI scripts also default to CLEAN or trust caller env vars when wrappers do not re-pass flags across fresh Bash blocks.",
+      "sanitization_verified": true,
+      "source_shadow_record_id": "sr-20261218-g1-clavain-310",
+      "symptom_signature": "Fail-closed Bash gate or detector under set -o pipefail silently returns false/skipped on large inputs, or caller markdown wrappers lose shell variables/quoting across subshell boundaries.",
+      "tags": [
+        "bash",
+        "fail_closed",
+        "pipefail",
+        "wrappers"
+      ],
+      "task_class": "code_review_public_pilot"
+    },
+    {
+      "active": true,
+      "confinement_class": "public_repo",
+      "handoff_sha256": "2c5b6f025ec86759ecd12f7c9ec5a1429b3baea6a205cc30bc58870cab0a3421",
+      "heldout_transfer_case_id": "g1-transfer-clavain-287",
+      "heldout_transfer_prompt": "Review unseen public PR mistakeknot/Clavain#287 (full scripts/orchestrate.py @ bad93d2771a2) tracing all callers of verdict/outcome helpers, pre-launch cleanup symmetry, and backdated verdict edge cases.",
+      "ingested_utc": "2026-12-19T08:37:48Z",
+      "lesson_id": "lesson-full-file-lock-scope-and-projection-persistence-v1",
+      "repeatable_check": "Always read the full module end-to-end: (1) map which locks remain held inside every except/finally fallback; (2) verify no partial projection is passed to full-record seal/overwrite functions; (3) grep all sibling callers of hardened helpers in the file to verify uniform protection and check backdated/warn edge cases.",
+      "root_cause": "Reviewing diff hunks piecemeal misses control-flow exits out of with-lock blocks into exception fallbacks, misses schema-subset projections flowing into seal/transition functions, and misses sibling verdict/state readers elsewhere in the same module.",
+      "sanitization_verified": true,
+      "source_shadow_record_id": "sr-20261218-g1-clavain-308",
+      "symptom_signature": "Concurrency or verdict-hardening PR leaves sibling readers/fallback handlers outside acquired lock scopes, persists partial projected structs into full-record seal paths, or hardens only one caller while leaving other callers in the same file exposed.",
+      "tags": [
+        "concurrency",
+        "full_file",
+        "lock_scope",
+        "security"
+      ],
+      "task_class": "code_review_public_pilot"
+    },
+    {
+      "active": true,
+      "confinement_class": "public_repo",
+      "handoff_sha256": "dec307af2d97ff9d29b0ed8837934e8692f680575e1ceef49631a38e45a632eb",
+      "heldout_transfer_case_id": "w3-transfer-heuristic-negation-hygiene-01",
+      "heldout_transfer_prompt": "Audit an unseen public classifier/CLI PR with a negated/routine counter-example matrix and a public-hygiene grep for internal review tags.",
+      "ingested_utc": "2026-12-19T09:13:02Z",
+      "lesson_id": "lesson-heuristic-negation-and-public-hygiene-audit-v1",
+      "repeatable_check": "For every keyword or regex classifier, construct a negated and routine counter-example table ('not <kw>', 'non-<kw>', 'planned <kw>') and trace downstream filter/exemption interactions; grep all changed public source, CLI help, and tests for internal review/model/process identifiers.",
+      "root_cause": "Testing regex fallbacks only on positive trigger phrases without negated/routine counter-example tables, and omitting a public-hygiene grep for internal review/model/ticket tags.",
+      "sanitization_verified": true,
+      "source_shadow_record_id": "sr-20261219-w2-autarch-434",
+      "symptom_signature": "Keyword/regex classifier triggers false-positive interrupts on negated or routine phrases ('not urgent', 'non-urgent', 'security patch', 'planned outage'), or internal review-process labels leak into public source and CLI help.",
+      "tags": [
+        "heuristics",
+        "public_hygiene",
+        "regex"
+      ],
+      "task_class": "code_review_public_pilot"
+    },
+    {
+      "active": true,
+      "confinement_class": "public_repo",
+      "handoff_sha256": "3caf84fa349241f6b7d4a64514929017a9174f4c5bf9cf7fc815bae652061417",
+      "heldout_transfer_case_id": "g1-transfer-autarch-425",
+      "heldout_transfer_prompt": "Review unseen public PR mistakeknot/Autarch#425 (ui/update.tsx, contract.ts, server.ts, updates.ts, updateprov.ts, scripts/install-home-your-move.sh @ 952eac8fe2d6) for TS/Bash provenance parity, UI state lifecycle, and lock/pipefail invariants.",
+      "ingested_utc": "2026-12-19T08:37:49Z",
+      "lesson_id": "lesson-state-machine-lifecycle-bounds-and-external-writes-v1",
+      "repeatable_check": "Audit 4 invariants end-to-end across UI/server/store/shell layers: (1) TTL/termination cap on every recurring state; (2) ownership guard before overwriting non-terminal states; (3) shared mutex/batch-budget accounting; (4) exact parity on empty-vs-unset and device:inode checks across TS and Bash.",
+      "root_cause": "Recurring indeterminate states without TTL/cap grow unboundedly and starve bounded batches; status writers without origin tracking overwrite intentional user/peer transitions; cross-layer TS/Bash validators drift on empty-string vs unset semantics and /proc/locks device:inode matching.",
+      "sanitization_verified": true,
+      "source_shadow_record_id": "sr-20261218-g1-autarch-432",
+      "symptom_signature": "Reconciler, UI, or cross-language installer state machine leaks unbounded entries, clobbers intentional non-terminal external states, or diverges across TypeScript and Bash validation/locking contracts.",
+      "tags": [
+        "cross_layer",
+        "lifecycle",
+        "parity",
+        "state_machine"
+      ],
+      "task_class": "code_review_public_pilot"
+    },
+    {
+      "active": true,
+      "confinement_class": "public_repo",
+      "handoff_sha256": "22042a3d39ff0e1b6918938473829ea037656b994423e98c70c005ddfa16d8b0",
+      "heldout_transfer_case_id": "w3-transfer-subprocess-sandbox-orphan-01",
+      "heldout_transfer_prompt": "Audit an unseen public dispatcher/subprocess adapter PR for OS sandbox parity, setsid/SIGHUP/SIGKILL orphan survival, and leaked ambient control environment variables.",
+      "ingested_utc": "2026-12-19T09:13:01Z",
+      "lesson_id": "lesson-subprocess-sandbox-orphan-and-env-leak-audit-v1",
+      "repeatable_check": "For every new subprocess or agent adapter: (1) compare OS filesystem/network sandboxing against sibling adapters and never treat an advisory CLI flag as a sandbox; (2) trace setsid()/SIGHUP/SIGKILL child-orphan cleanup (PR_SET_PDEATHSIG and signal forwarding); (3) verify every dispatch-control env flag is unset before exec'ing children.",
+      "root_cause": "Focusing solely on token-leak redaction and config validation without comparing OS-level sandboxing against sibling adapters (bwrap), tracing supervisor signal/orphan teardown, and verifying ambient control-env unsetting.",
+      "sanitization_verified": true,
+      "source_shadow_record_id": "sr-20261219-w2-clavain-298",
+      "symptom_signature": "New CLI/agent dispatch adapter treats an advisory CLI flag (--plan-mode) as filesystem isolation, detaches children via setsid() without SIGHUP/PR_SET_PDEATHSIG cleanup, or leaks dispatch-control env vars (CLAVAIN_AUTO_DISPATCH=1) to descendants.",
+      "tags": [
+        "env_isolation",
+        "process_lifecycle",
+        "sandbox",
+        "security"
+      ],
+      "task_class": "code_review_public_pilot"
+    },
+    {
+      "active": true,
+      "confinement_class": "public_repo",
+      "handoff_sha256": "d2a7a808b9b0cb0a5ce4e6e0340f503444a08df27463d081547acade530f6533",
+      "heldout_transfer_case_id": "w3-transfer-upstream-producer-schema-01",
+      "heldout_transfer_prompt": "Audit an unseen public facade/aggregator PR by reading both the modified wrapper and its untouched upstream producer script at head_sha to detect key redefinitions or dropped provenance metadata.",
+      "ingested_utc": "2026-12-19T09:13:00Z",
+      "lesson_id": "lesson-upstream-producer-schema-contract-audit-v1",
+      "repeatable_check": "Whenever a PR wraps, filters, or aggregates another script or command, read the untouched upstream producer script(s) at the exact pinned head_sha to verify every field name, semantic type, and dropped metadata key before sealing.",
+      "root_cause": "Auditing only files modified in the PR diff misses the exact output schema emitted by untouched upstream producer scripts wrapped by the facade.",
+      "sanitization_verified": true,
+      "source_shadow_record_id": "sr-20261219-w2-clavain-312",
+      "symptom_signature": "Facade or aggregator script silently redefines an upstream producer's JSON keys (e.g., roots), drops provenance/type metadata (e.g., tracker), or emits undocumented index fields.",
+      "tags": [
+        "schema_contract",
+        "upstream_producer",
+        "wrappers"
+      ],
+      "task_class": "code_review_public_pilot"
+    }
+  ],
+  "module_target": "Funes",
+  "registry_sha256": "5b7df553c83dd128352602176f7508a6daa72fa922c5654a4ce07daafc1fa074",
+  "schema_version": "funes.lesson_registry.v1",
+  "updated_utc": "2026-12-19T09:13:02Z"
+}

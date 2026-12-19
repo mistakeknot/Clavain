@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sylveste.local/schemas/elench/funes-registry-v1.schema.json",
+  "title": "Interim Funes Lesson Registry & Pre-Reveal Injection Wire Schema (v1)",
+  "description": "Fail-closed interim Funes lesson intake registry compatible with mk-f313 Funes consolidation and Elench pre-reveal shadow injection.",
+  "oneOf": [
+    { "$ref": "#/$defs/FunesLessonRegistry" },
+    { "$ref": "#/$defs/FunesLessonInjection" }
+  ],
+  "$defs": {
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "UtcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "LessonTag": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"
+    },
+    "SingleLineId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\r\\n`]+$"
+    },
+    "LessonText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "FunesRegistryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lesson_id",
+        "task_class",
+        "source_shadow_record_id",
+        "symptom_signature",
+        "root_cause",
+        "repeatable_check",
+        "heldout_transfer_case_id",
+        "heldout_transfer_prompt",
+        "confinement_class",
+        "sanitization_verified",
+        "ingested_utc",
+        "handoff_sha256",
+        "tags",
+        "active"
+      ],
+      "properties": {
+        "lesson_id": { "$ref": "#/$defs/SingleLineId" },
+        "task_class": { "$ref": "#/$defs/SingleLineId" },
+        "source_shadow_record_id": { "$ref": "#/$defs/SingleLineId" },
+        "symptom_signature": { "$ref": "#/$defs/LessonText" },
+        "root_cause": { "$ref": "#/$defs/LessonText" },
+        "repeatable_check": { "$ref": "#/$defs/LessonText" },
+        "heldout_transfer_case_id": { "$ref": "#/$defs/SingleLineId" },
+        "heldout_transfer_prompt": { "$ref": "#/$defs/LessonText" },
+        "confinement_class": {
+          "type": "string",
+          "enum": ["public_repo", "sanitized_interop"]
+        },
+        "sanitization_verified": { "const": true },
+        "ingested_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "handoff_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/LessonTag" }
+        },
+        "active": { "type": "boolean" }
+      }
+    },
+    "FunesLessonRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "module_target",
+        "compatible_epic",
+        "updated_utc",
+        "lessons",
+        "registry_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "funes.lesson_registry.v1" },
+        "module_target": { "const": "Funes" },
+        "compatible_epic": { "const": "mk-f313" },
+        "updated_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "lessons": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FunesRegistryEntry" }
+        },
+        "registry_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "InjectedLessonItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lesson_id",
+        "task_class",
+        "tags",
+        "handoff_sha256",
+        "symptom_signature",
+        "root_cause",
+        "repeatable_check"
+      ],
+      "properties": {
+        "lesson_id": { "$ref": "#/$defs/SingleLineId" },
+        "task_class": { "$ref": "#/$defs/SingleLineId" },
+        "tags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LessonTag" }
+        },
+        "handoff_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "symptom_signature": { "$ref": "#/$defs/LessonText" },
+        "root_cause": { "$ref": "#/$defs/LessonText" },
+        "repeatable_check": { "$ref": "#/$defs/LessonText" }
+      }
+    },
+    "FunesLessonInjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "module_target",
+        "registry_sha256",
+        "filter_task_class",
+        "filter_tags",
+        "pre_reveal_only",
+        "substitutes_for_tier1_review",
+        "injected_lesson_ids",
+        "lessons",
+        "injection_digest_sha256"
+      ],
+      "properties": {
+        "schema_version": { "const": "funes.lesson_injection.v1" },
+        "module_target": { "const": "Funes" },
+        "registry_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "filter_task_class": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }]
+        },
+        "filter_tags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LessonTag" }
+        },
+        "pre_reveal_only": { "const": true },
+        "substitutes_for_tier1_review": { "const": false },
+        "injected_lesson_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "lessons": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InjectedLessonItem" }
+        },
+        "injection_digest_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    }
+  }
+}
