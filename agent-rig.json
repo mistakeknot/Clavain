@@ -121,10 +121,6 @@
     ],
     "optional": [
       {
-        "source": "interject@interagency-marketplace",
-        "description": "Ambient discovery and research engine (MCP)"
-      },
-      {
         "source": "interstat@interagency-marketplace",
         "description": "Token efficiency benchmarking"
       },
@@ -226,7 +222,6 @@
         "intersight@interagency-marketplace"
       ],
       "mcp": [
-        "interject@interagency-marketplace",
         "intermux@interagency-marketplace",
         "intersearch@interagency-marketplace",
         "interrank@interagency-marketplace",

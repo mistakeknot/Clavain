@@ -69,16 +69,13 @@ func TestCollectPluginEvidenceRecordsReadsPluginDatabases(t *testing.T) {
 	tmpDir := t.TempDir()
 	interspectDB := filepath.Join(tmpDir, "interspect.db")
 	interstatDB := filepath.Join(tmpDir, "interstat.db")
-	interjectDB := filepath.Join(tmpDir, "interject.db")
 
 	createInterspectFixture(t, interspectDB)
 	createInterstatFixture(t, interstatDB)
-	createInterjectFixture(t, interjectDB)
 
 	items, cursor, err := collectPluginEvidenceRecords("sylveste-xcn4", PluginEvidenceOptions{
 		InterspectDB: interspectDB,
 		InterstatDB:  interstatDB,
-		InterjectDB:  interjectDB,
 	}, PluginEvidenceCursor{})
 	if err != nil {
 		t.Fatalf("collect plugin evidence: %v", err)
@@ -93,7 +90,6 @@ func TestCollectPluginEvidenceRecordsReadsPluginDatabases(t *testing.T) {
 		"interspect:evidence:7":              {"interspect", "route_outcome", "session-1", "green"},
 		"interstat:agent_runs:11":            {"interstat", "agent_run", "session-1", "green"},
 		"interstat:tool_selection_events:12": {"interstat", "tool_selection", "session-1", "green"},
-		"interject:promotions:4":             {"interject", "promotion", "", ""},
 	}
 	if len(items) != len(wantBySourceID) {
 		t.Fatalf("got %d records, want %d: %#v", len(items), len(wantBySourceID), items)
@@ -124,7 +120,7 @@ func TestCollectPluginEvidenceRecordsReadsPluginDatabases(t *testing.T) {
 			t.Errorf("missing source id %s", sourceID)
 		}
 	}
-	if cursor.InterspectEvidenceID != 7 || cursor.InterstatAgentRunID != 11 || cursor.InterstatToolSelectionID != 12 || cursor.InterjectPromotionID != 4 {
+	if cursor.InterspectEvidenceID != 7 || cursor.InterstatAgentRunID != 11 || cursor.InterstatToolSelectionID != 12 {
 		t.Fatalf("cursor did not advance to max row ids: %#v", cursor)
 	}
 }
@@ -194,38 +190,6 @@ func createInterstatFixture(t *testing.T, path string) {
 	)`)
 	mustExec(t, db, `INSERT INTO tool_selection_events (id, timestamp, session_id, seq, tool_name, tool_input_summary, outcome, preceding_tool, retry_of_seq, bead_id, phase)
 		VALUES (12, '2026-04-28T20:02:00Z', 'session-1', 3, 'terminal', 'go test', 'success', 'read_file', NULL, 'sylveste-xcn4', 'green')`)
-}
-
-func createInterjectFixture(t *testing.T, path string) {
-	t.Helper()
-	db := mustOpenSQLite(t, path)
-	defer db.Close()
-	mustExec(t, db, `CREATE TABLE discoveries (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		source TEXT NOT NULL,
-		source_id TEXT,
-		title TEXT NOT NULL,
-		summary TEXT,
-		url TEXT,
-		raw_metadata TEXT,
-		embedding BLOB,
-		relevance_score REAL,
-		confidence_tier TEXT,
-		status TEXT,
-		discovered_at TEXT,
-		reviewed_at TEXT
-	)`)
-	mustExec(t, db, `CREATE TABLE promotions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		discovery_id INTEGER NOT NULL,
-		bead_id TEXT NOT NULL,
-		bead_priority TEXT,
-		promoted_at TEXT
-	)`)
-	mustExec(t, db, `INSERT INTO discoveries (id, source, source_id, title, summary, url, raw_metadata, relevance_score, confidence_tier, status, discovered_at)
-		VALUES (3, 'paper', 'arxiv:1234', 'Routing paper', 'Useful route/outcome method', 'https://example.test/paper', '{"topic":"routing"}', 0.92, 'high', 'promoted', '2026-04-28T19:59:00+00:00')`)
-	mustExec(t, db, `INSERT INTO promotions (id, discovery_id, bead_id, bead_priority, promoted_at)
-		VALUES (4, 3, 'sylveste-xcn4', 'P1', '2026-04-28T20:03:00+00:00')`)
 }
 
 func mustOpenSQLite(t *testing.T, path string) *sql.DB {

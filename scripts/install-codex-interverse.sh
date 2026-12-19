@@ -121,7 +121,6 @@ EOF
       ;;
     mcp)
       cat <<'EOF'
-interject
 intermap
 intermux
 interrank
