@@ -64,75 +64,158 @@ def test_canon_namespace():
     assert c("/none") == "none"
 
 
-def test_preflight():
-    pf = _load_script().preflight
-    hdr = "\t".join(["ID", "Label", "Email", "Provider", "Kind", "Enabled", "Priority", "5h"] + ["x"] * 6 + ["Status"]) + "\n"
-    def row(kind, en, st, pct):
-        return "\t".join(["i", "l", "e", "claude", kind, en, "1", pct, "-", "-", "-", "-", "-", "-", st]) + "\n"
-    assert pf(hdr + row("oauth", "true", "ready", "0%"))[0]
-    assert not pf(hdr + row("api_key", "true", "ready", "0%"))[0]
-    assert not pf(hdr + row("oauth", "true", "ready", "100%"))[0]
-    assert not pf(hdr + row("oauth", "false", "ready", "0%"))[0]
-    assert not pf(hdr)[0]
-
-
-def test_preflight_stock_bb_052():
-    pf = _load_script().preflight
-    hdr = "\t".join([
+def _stock_header():
+    return "\t".join([
         "ID", "Label", "Email", "Provider", "Kind", "Plan", "Active",
         "Enabled", "Priority", "Windows", "Extra usage", "Fable", "Status",
     ]) + "\n"
-    def row(kind, en, win, extra, st, provider="claude"):
-        return "\t".join(["id", "lbl", "a@b", provider, kind, "Ultra", "yes", en, "1", win, extra, "-", st]) + "\n"
-    assert pf(hdr + row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "rejected", "ready"))[0]
-    assert not pf(hdr + row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "allowed", "ready"))[0]
-    assert not pf(hdr + row("oauth", "true", "7d=100% 2026-12-19T17:00:00Z", "rejected", "exhausted"))[0]
-    assert not pf(hdr + row("api_key", "true", "7d=0%", "rejected", "ready"))[0]
-    # Exhausted reserve alongside a ready account still passes when all enabled accounts reject extra usage.
+
+
+def _stock_row(kind, en, win, extra, st, provider="claude"):
+    return "\t".join(["id", "lbl", "a@b", provider, kind, "Ultra", "yes", en, "1", win, extra, "-", st]) + "\n"
+
+
+def test_preflight_stock_bb_052_and_fail_closed():
+    pf = _load_script().preflight
+    hdr = _stock_header()
+    clean_env = {"PATH": "/usr/bin"}
+
+    assert pf(hdr + _stock_row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "rejected", "ready"), env=clean_env)[0]
+    assert not pf(hdr + _stock_row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "allowed", "ready"), env=clean_env)[0]
+    assert not pf(hdr + _stock_row("oauth", "true", "7d=27% 2026-12-19T19:00:00Z", "", "ready"), env=clean_env)[0]
+    assert not pf(hdr + _stock_row("oauth", "true", "7d=100% 2026-12-19T17:00:00Z", "rejected", "exhausted"), env=clean_env)[0]
+    assert not pf(hdr + _stock_row("oauth", "true", "7d=100.0% 2026-12-19T17:00:00Z", "rejected", "ready"), env=clean_env)[0]
+    assert not pf(hdr + _stock_row("api_key", "true", "7d=0%", "rejected", "ready"), env=clean_env)[0]
+    assert not pf(hdr + _stock_row("oauth", "false", "7d=0%", "rejected", "ready"), env=clean_env)[0]
+    assert not pf(hdr, env=clean_env)[0]
+
+    # Exhausted reserve alongside a ready account passes when every enabled account rejects extra usage.
     mixed = (
-        row("oauth", "true", "7d=100% 2026-12-19T17:00:00Z", "rejected", "exhausted")
-        + row("oauth", "true", "7d=1% 2026-12-26T02:00:00Z", "rejected", "ready")
+        _stock_row("oauth", "true", "7d=100% 2026-12-19T17:00:00Z", "rejected", "exhausted")
+        + _stock_row("oauth", "true", "7d=1% 2026-12-26T02:00:00Z", "rejected", "ready")
     )
-    assert pf(hdr + mixed)[0]
+    assert pf(hdr + mixed, env=clean_env)[0]
+
+    # Missing Extra usage column (legacy format) fails closed because zero extra usage cannot be proven.
+    legacy_hdr = "\t".join(["ID", "Label", "Email", "Provider", "Kind", "Enabled", "Priority", "5h", "Status"]) + "\n"
+    legacy_row = "\t".join(["i", "l", "e", "claude", "oauth", "true", "1", "0%", "ready"]) + "\n"
+    assert not pf(legacy_hdr + legacy_row, env=clean_env)[0]
+
+    # Truncated/malformed rows fail closed rather than being skipped silently.
+    good = _stock_row("oauth", "true", "7d=5%", "rejected", "ready")
+    short_row = "id\tlbl\ta@b\tclaude\tapi_key\n"
+    assert not pf(hdr + good + short_row, env=clean_env)[0]
+
+    # Non-claudeAgent provider and ANTHROPIC_API_KEY env var both fail closed.
+    assert not pf(hdr + good, provider="codex", env=clean_env)[0]
+    assert not pf(hdr + good, env={"ANTHROPIC_API_KEY": "sk-dummy-test-key"})[0]
 
 
 def test_preflight_rejects_any_enabled_non_oauth():
     m = _load_script()
-    hdr = "\t".join(["ID"] * 15) + "\n"
-    def row(kind, en, pct="0%"):
-        return "\t".join(["i", "l", "e", "claude", kind, en, "1", pct, "-", "-", "-", "-", "-", "-", "ready"]) + "\n"
-    good = row("oauth", "true")
-    assert m.preflight(hdr + good)[0]
-    assert not m.preflight(hdr + good + row("api_key", "true"))[0]
-    assert m.preflight(hdr + good + row("api_key", "false"))[0]
+    hdr = _stock_header()
+    clean_env = {"PATH": "/usr/bin"}
+    good = _stock_row("oauth", "true", "7d=0%", "rejected", "ready")
+    assert m.preflight(hdr + good, env=clean_env)[0]
+    assert not m.preflight(hdr + good + _stock_row("api_key", "true", "7d=0%", "rejected", "ready"), env=clean_env)[0]
+    assert m.preflight(hdr + good + _stock_row("api_key", "false", "7d=0%", "rejected", "ready"), env=clean_env)[0]
 
 
-def test_build_command_transports_and_no_pool_exec():
+def test_build_command_transports_and_model_denylist():
     import pytest
     m = _load_script()
-    t3_cmd = m.build_command("sonnet", transport="t3", provider="claudeAgent")
-    assert t3_cmd[1:3] == ["thread", "start"]
-    assert "--provider" in t3_cmd and t3_cmd[t3_cmd.index("--provider") + 1] == "claudeAgent"
-    assert "--model" in t3_cmd and t3_cmd[t3_cmd.index("--model") + 1] == "claude-sonnet-5-5"
-    assert "--wait" in t3_cmd and "--json" in t3_cmd and t3_cmd[-1] == "-"
-    assert "pool" not in t3_cmd and "exec" not in t3_cmd
 
     claude_cmd = m.build_command("sonnet", transport="claude")
     assert "--print" in claude_cmd and "--no-session-persistence" in claude_cmd
+    assert "--tools=" in claude_cmd and "--setting-sources=" in claude_cmd
+    assert "--strict-mcp-config" in claude_cmd and "--max-turns" in claude_cmd
     assert claude_cmd[claude_cmd.index("--model") + 1] == "sonnet"
     assert "pool" not in claude_cmd
 
-    with pytest.raises(ValueError, match="forbidden model"):
-        m.build_command("gpt-6.2-astra", transport="t3", provider="codex")
+    t3_cmd = m.build_command("sonnet", transport="t3", provider="claudeAgent", t3_project="/tmp/empty", schema_path="/tmp/s.json")
+    assert t3_cmd[1:3] == ["thread", "start"]
+    assert "--provider" in t3_cmd and t3_cmd[t3_cmd.index("--provider") + 1] == "claudeAgent"
+    assert "--model" in t3_cmd and t3_cmd[t3_cmd.index("--model") + 1] == "claude-sonnet-5-5"
+    assert "--output-schema" in t3_cmd and t3_cmd[t3_cmd.index("--output-schema") + 1] == "/tmp/s.json"
+    assert "--wait" in t3_cmd and "--json" in t3_cmd and t3_cmd[-2:] == ["/tmp/empty", "-"]
+    assert "pool" not in t3_cmd and "exec" not in t3_cmd
+
+    # Denylist precision: catch variants of 6.2 without false-positiving 6.20 or dates.
+    for bad in ("gpt-6.2-astra", "openai/gpt-6.2", "gpt6.2", "gpt-06.2-sol"):
+        with pytest.raises(ValueError, match="forbidden model"):
+            m.resolve_model(bad, "claude", "claudeAgent")
+    assert m.resolve_model("gpt-6.20", "claude", "claudeAgent") == "gpt-6.20"
+    assert m.resolve_model("gpt-6-2026-01-01", "claude", "claudeAgent") == "gpt-6-2026-01-01"
+
+    with pytest.raises(ValueError, match="unsupported provider"):
+        m.build_command("sonnet", transport="t3", provider="codex", t3_project="/tmp/empty")
 
 
-def test_extract_reply_text_t3_json():
+def test_extract_reply_text_t3_real_envelopes():
     m = _load_script()
-    raw = json.dumps({"threadId": "abc", "output": {"1": "route"}})
-    assert json.loads(m.extract_reply_text(raw, "t3")) == {"1": "route"}
-    raw_reply = json.dumps({"reply": '{"1": "none"}'})
-    assert m.extract_reply_text(raw_reply, "t3") == '{"1": "none"}'
-    assert m.extract_reply_text('{"1": "route"}', "claude") == '{"1": "route"}'
+    ok_output = json.dumps({"threadId": "t1", "runId": "r1", "status": "completed", "reply": "", "error": None, "output": {"1": "route"}})
+    text, err = m.extract_reply_text(ok_output, "t3")
+    assert err == "" and json.loads(text) == {"1": "route"}
+
+    ok_reply = json.dumps({"threadId": "t1", "runId": "r1", "status": "completed", "reply": '{"1": "none"}', "error": None})
+    text, err = m.extract_reply_text(ok_reply, "t3")
+    assert err == "" and text == '{"1": "none"}'
+
+    failed = json.dumps({"threadId": "t1", "runId": "r1", "status": "failed", "reply": "", "error": "rate limit"})
+    text, err = m.extract_reply_text(failed, "t3")
+    assert text == "" and "rate limit" in err
+
+    text, err = m.extract_reply_text('{"1": "route"}', "claude")
+    assert err == "" and text == '{"1": "route"}'
+
+
+def test_ask_and_main_mocked_transports_and_env_scrubbing(monkeypatch):
+    import subprocess
+    m = _load_script()
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["cwd"] = kwargs["cwd"]
+        seen["env"] = kwargs["env"]
+        if cmd[0].endswith("t3"):
+            out = json.dumps({"threadId": "t1", "runId": "r1", "status": "completed", "reply": "", "error": None, "output": {"1": "route"}})
+        else:
+            out = '{"1": "route"}'
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+
+    # Claude transport scrubs ANTHROPIC_AUTH_TOKEN/BASE_URL, refuses ANTHROPIC_API_KEY, and isolates cwd away from ROOT.
+    ans, _, err = m.ask(
+        "prompt", "sonnet", transport="claude",
+        env={"PATH": "/usr/bin", "ANTHROPIC_AUTH_TOKEN": "tok", "ANTHROPIC_BASE_URL": "http://127.0.0.1:1/pool"},
+    )
+    assert err == "" and ans == {"1": "route"}
+    assert "ANTHROPIC_AUTH_TOKEN" not in seen["env"]
+    assert "ANTHROPIC_BASE_URL" not in seen["env"]
+    assert Path(seen["cwd"]) != ROOT
+
+    ans, _, err = m.ask("prompt", "sonnet", transport="claude", env={"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-dummy"})
+    assert ans is None and "ANTHROPIC_API_KEY" in err
+
+    # T3 transport isolates project arg away from ROOT and passes --output-schema.
+    ans, _, err = m.ask("prompt", "sonnet", transport="t3", provider="claudeAgent", batch_size=1, env={"PATH": "/usr/bin"})
+    assert err == "" and ans == {"1": "route"}
+    assert "--output-schema" in seen["cmd"]
+    assert seen["cmd"][-2] != str(ROOT)
+
+    # Empty stderr on failure still surfaces structured T3 error and main exits non-zero when ran == 0.
+    def fake_fail(cmd, **kwargs):
+        out = json.dumps({"threadId": "t1", "runId": "r1", "status": "failed", "reply": "", "error": "quota blocked"})
+        return subprocess.CompletedProcess(cmd, 1, stdout=out, stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_fail)
+    ans, _, err = m.ask("prompt", "sonnet", transport="t3", provider="claudeAgent", batch_size=1, env={"PATH": "/usr/bin"})
+    assert ans is None and "quota blocked" in err
+
+    monkeypatch.setattr(m, "preflight", lambda provider="claudeAgent": (True, ""))
+    assert m.main(["--limit", "1", "--batch-size", "1", "--transport", "t3"]) == 1
 
 
 def test_positive_int():
