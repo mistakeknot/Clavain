@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sylveste.local/schemas/elench/baseline-v1.schema.json",
+  "title": "Elench Prospective Baseline Cohort & Report Schema Bundle (v1)",
+  "description": "Strict fail-closed JSON Schema (Draft 2020-12) for frozen T0 baseline cohort manifests (elench.baseline_cohort_t0.v1) and prospective/observational baseline reports (elench.baseline_report.v1) for mk-dtb2x.2, mk-dtb2x.2.1, and mk-dtb2x.4.",
+  "oneOf": [
+    { "$ref": "#/$defs/BaselineCohortT0" },
+    { "$ref": "#/$defs/BaselineReport" }
+  ],
+  "$defs": {
+    "UtcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "GitSha": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "RepoFullName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"
+    },
+    "LeadTimeSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["p50", "p95", "total"],
+      "properties": {
+        "p50": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "p95": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "total": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "PrimaryCohortSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo_full_name",
+        "repo_id",
+        "repo_graphql_id",
+        "default_branch",
+        "cohort_role",
+        "zklw_ci_task_id",
+        "selection_rationale"
+      ],
+      "properties": {
+        "repo_full_name": { "$ref": "#/$defs/RepoFullName" },
+        "repo_id": { "type": "integer", "minimum": 1 },
+        "repo_graphql_id": { "type": "string", "minLength": 1 },
+        "default_branch": { "type": "string", "minLength": 1 },
+        "cohort_role": { "const": "primary_fixed" },
+        "zklw_ci_task_id": { "type": "string", "minLength": 1 },
+        "selection_rationale": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ComparatorRepos12Spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preserved_separately",
+        "excluded_from_primary_cohort",
+        "expected_repo_count",
+        "registry_source",
+        "inventory_status"
+      ],
+      "properties": {
+        "preserved_separately": { "const": true },
+        "excluded_from_primary_cohort": { "const": true },
+        "expected_repo_count": { "const": 12 },
+        "registry_source": { "type": "string", "minLength": 1 },
+        "inventory_status": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ProspectiveRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window_half_open_interval",
+        "window_duration_days",
+        "require_prospective_mode",
+        "allow_pre_t0_as_trial_baseline",
+        "require_dispatch_receipt_join",
+        "require_escaped_defect_join",
+        "allow_pre_review_counted_as_tier1",
+        "allow_zero_fill_unknown_tokens",
+        "staged_trial_sequence"
+      ],
+      "properties": {
+        "window_half_open_interval": { "const": "[window_start_utc, window_end_utc)" },
+        "window_duration_days": { "type": "integer", "minimum": 1 },
+        "require_prospective_mode": { "const": true },
+        "allow_pre_t0_as_trial_baseline": { "const": false },
+        "require_dispatch_receipt_join": { "const": true },
+        "require_escaped_defect_join": { "const": true },
+        "allow_pre_review_counted_as_tier1": { "const": false },
+        "allow_zero_fill_unknown_tokens": { "const": false },
+        "staged_trial_sequence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "PreT0ObservationalSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "prospective_eligible",
+        "source_fixture",
+        "merged_pr_count",
+        "oldest_pr_number",
+        "oldest_merged_at_utc",
+        "newest_pr_number",
+        "newest_merged_at_utc",
+        "newest_merge_commit_sha",
+        "lead_time_seconds",
+        "notes"
+      ],
+      "properties": {
+        "prospective_eligible": { "const": false },
+        "source_fixture": { "type": "string", "minLength": 1 },
+        "merged_pr_count": { "type": "integer", "minimum": 0 },
+        "oldest_pr_number": { "type": "integer", "minimum": 1 },
+        "oldest_merged_at_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "newest_pr_number": { "type": "integer", "minimum": 1 },
+        "newest_merged_at_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "newest_merge_commit_sha": { "$ref": "#/$defs/GitSha" },
+        "lead_time_seconds": { "$ref": "#/$defs/LeadTimeSummary" },
+        "notes": { "type": "string", "minLength": 1 }
+      }
+    },
+    "BaselineCohortT0": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "repo_full_name",
+        "repo_id",
+        "repo_graphql_id",
+        "t0_utc",
+        "window_start_utc",
+        "window_end_utc",
+        "main_head_sha",
+        "primary_cohort",
+        "comparator_repos_12",
+        "prospective_rules",
+        "pre_t0_observational_summary"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.baseline_cohort_t0.v1" },
+        "repo_full_name": { "$ref": "#/$defs/RepoFullName" },
+        "repo_id": { "type": "integer", "minimum": 1 },
+        "repo_graphql_id": { "type": "string", "minLength": 1 },
+        "t0_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "window_start_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "window_end_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "main_head_sha": { "$ref": "#/$defs/GitSha" },
+        "primary_cohort": { "$ref": "#/$defs/PrimaryCohortSpec" },
+        "comparator_repos_12": { "$ref": "#/$defs/ComparatorRepos12Spec" },
+        "prospective_rules": { "$ref": "#/$defs/ProspectiveRules" },
+        "pre_t0_observational_summary": { "$ref": "#/$defs/PreT0ObservationalSummary" }
+      }
+    },
+    "ReviewMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "distinct_reviewed_heads",
+        "total_review_attempts",
+        "repeat_review_attempts_on_same_head",
+        "post_block_reviewed_commits",
+        "r7_undercount_delta",
+        "unmatched_dispatches",
+        "unmatched_receipts"
+      ],
+      "properties": {
+        "distinct_reviewed_heads": { "type": "integer", "minimum": 0 },
+        "total_review_attempts": { "type": "integer", "minimum": 0 },
+        "repeat_review_attempts_on_same_head": { "type": "integer", "minimum": 0 },
+        "post_block_reviewed_commits": { "type": "integer", "minimum": 0 },
+        "r7_undercount_delta": { "type": "integer" },
+        "unmatched_dispatches": { "type": "integer", "minimum": 0 },
+        "unmatched_receipts": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EscapeMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "p0_p1_count",
+        "p0_p1_rate",
+        "p2_p3_count",
+        "p2_p3_rate",
+        "unmatched_or_premerge_escapes"
+      ],
+      "properties": {
+        "p0_p1_count": { "type": "integer", "minimum": 0 },
+        "p0_p1_rate": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "p2_p3_count": { "type": "integer", "minimum": 0 },
+        "p2_p3_rate": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0 }
+          ]
+        },
+        "unmatched_or_premerge_escapes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "TokenMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attributed_weighted_tokens",
+        "codex_weighting_status",
+        "attributed_pr_count",
+        "unknown_token_pr_count",
+        "coverage_ratio"
+      ],
+      "properties": {
+        "attributed_weighted_tokens": { "type": "number", "minimum": 0 },
+        "codex_weighting_status": {
+          "type": "string",
+          "enum": ["verified", "unverified"]
+        },
+        "attributed_pr_count": { "type": "integer", "minimum": 0 },
+        "unknown_token_pr_count": { "type": "integer", "minimum": 0 },
+        "coverage_ratio": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "number", "minimum": 0, "maximum": 1 }
+          ]
+        }
+      }
+    },
+    "PreReviewArmSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "prs",
+        "counted_review_attempts",
+        "p0_p1_escapes",
+        "pre_review_runs"
+      ],
+      "properties": {
+        "prs": { "type": "integer", "minimum": 0 },
+        "counted_review_attempts": { "type": "integer", "minimum": 0 },
+        "p0_p1_escapes": { "type": "integer", "minimum": 0 },
+        "pre_review_runs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "PreReviewABSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "matched_pairs",
+        "control_arm",
+        "treatment_arm",
+        "any_pre_review_counted_as_tier1"
+      ],
+      "properties": {
+        "matched_pairs": { "type": "integer", "minimum": 0 },
+        "control_arm": { "$ref": "#/$defs/PreReviewArmSummary" },
+        "treatment_arm": { "$ref": "#/$defs/PreReviewArmSummary" },
+        "any_pre_review_counted_as_tier1": { "const": false }
+      }
+    },
+    "BaselineReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "cohort_mode",
+        "baseline_ready_for_trial",
+        "window_start_utc",
+        "window_end_utc",
+        "repo_full_name",
+        "repo_id",
+        "merged_pr_count",
+        "lead_time_seconds",
+        "review_metrics",
+        "escape_metrics",
+        "token_metrics",
+        "pre_review_ab_summary",
+        "integrity_errors",
+        "blocking_reasons"
+      ],
+      "properties": {
+        "schema_version": { "const": "elench.baseline_report.v1" },
+        "cohort_mode": {
+          "type": "string",
+          "enum": ["prospective", "retrospective_observational_only"]
+        },
+        "baseline_ready_for_trial": { "type": "boolean" },
+        "window_start_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "window_end_utc": { "$ref": "#/$defs/UtcTimestamp" },
+        "repo_full_name": { "$ref": "#/$defs/RepoFullName" },
+        "repo_id": { "type": "integer", "minimum": 1 },
+        "merged_pr_count": { "type": "integer", "minimum": 0 },
+        "lead_time_seconds": { "$ref": "#/$defs/LeadTimeSummary" },
+        "review_metrics": { "$ref": "#/$defs/ReviewMetrics" },
+        "escape_metrics": { "$ref": "#/$defs/EscapeMetrics" },
+        "token_metrics": { "$ref": "#/$defs/TokenMetrics" },
+        "pre_review_ab_summary": { "$ref": "#/$defs/PreReviewABSummary" },
+        "integrity_errors": { "type": "integer", "minimum": 0 },
+        "blocking_reasons": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "cohort_mode": { "const": "retrospective_observational_only" } },
+            "required": ["cohort_mode"]
+          },
+          "then": {
+            "properties": { "baseline_ready_for_trial": { "const": false } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "integrity_errors": { "minimum": 1 } },
+            "required": ["integrity_errors"]
+          },
+          "then": {
+            "properties": { "baseline_ready_for_trial": { "const": false } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "merged_pr_count": { "const": 0 } },
+            "required": ["merged_pr_count"]
+          },
+          "then": {
+            "properties": { "baseline_ready_for_trial": { "const": false } }
+          }
+        }
+      ]
+    }
+  }
+}

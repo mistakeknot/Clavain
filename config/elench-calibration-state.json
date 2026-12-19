@@ -1,0 +1,65 @@
+{
+  "alpha_agree": 2.65,
+  "alpha_transfer": 4.0,
+  "beta_agree": 2.35,
+  "beta_transfer": 1.0,
+  "elench_metrics_escape_regression": false,
+  "graduation": {
+    "agreement_lcb90": 0.268866,
+    "blocking_reasons": [
+      "insufficient_sealed_comparisons",
+      "agreement_lcb90_below_threshold",
+      "recent_critical_miss_present"
+    ],
+    "eligible_for_specialist_promotion": false,
+    "relaxes_tier1_review": false,
+    "status": "calibrating",
+    "transfer_pass_rate": 1.0
+  },
+  "n_sealed_comparisons": 3,
+  "pilot_records_verified": 3,
+  "recent_critical_misses": [
+    true,
+    true,
+    true
+  ],
+  "risk_tier": "standard",
+  "schema_version": "elench.posterior_state.v1",
+  "seen_case_ids": [
+    "g1-clavain-310",
+    "g1-clavain-308",
+    "g1-autarch-432"
+  ],
+  "shadow_effort": "xhigh",
+  "shadow_model_id": "gemini-4-neon",
+  "shadow_unique_catches_total": 3,
+  "specialist_effort": "high",
+  "specialist_model_id": "claude-opus-5-5",
+  "task_class": "code_review_public_pilot",
+  "transfer_results": [
+    {
+      "heldout_unseen": true,
+      "lesson_id": "lesson-bash-pipefail-early-exit-and-fail-closed-defaults-v1",
+      "observed_utc": "2026-12-18T23:59:23Z",
+      "passed": true,
+      "source_case_id": "g1-clavain-310",
+      "transfer_case_id": "g1-transfer-clavain-307"
+    },
+    {
+      "heldout_unseen": true,
+      "lesson_id": "lesson-full-file-lock-scope-and-projection-persistence-v1",
+      "observed_utc": "2026-12-18T23:59:23Z",
+      "passed": true,
+      "source_case_id": "g1-clavain-308",
+      "transfer_case_id": "g1-transfer-clavain-287"
+    },
+    {
+      "heldout_unseen": true,
+      "lesson_id": "lesson-state-machine-lifecycle-bounds-and-external-writes-v1",
+      "observed_utc": "2026-12-18T23:59:23Z",
+      "passed": true,
+      "source_case_id": "g1-autarch-432",
+      "transfer_case_id": "g1-transfer-autarch-425"
+    }
+  ]
+}
