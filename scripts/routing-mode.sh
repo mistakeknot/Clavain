@@ -6,7 +6,7 @@
 # `model:` line under subagents.phases, so a mode toggle silently reverted the
 # routing-table v2 entries (brainstorm/strategized/planned → opus, which was
 # fable until mk-3b8z, with cheap categories as the dose guard; see
-# commands/model-routing.md § Routing-table v2). Those three phases are never rewritten here. Everything else under
+# docs/reference/model-routing-doctrine.md). Those three phases are never rewritten here. Everything else under
 # phases: is, and so are the defaults.
 set -euo pipefail
 
@@ -16,6 +16,10 @@ PROTECTED_PHASES="${PROTECTED_PHASES:-brainstorm strategized planned}"
 usage() { echo "usage: routing-mode.sh economy|quality|status" >&2; exit 2; }
 [[ $# -eq 1 ]] || usage
 mode="$1"
+case "$mode" in
+  -h|--help) echo "usage: routing-mode.sh economy|quality|status"; exit 0 ;;
+esac
+[[ -f "$ROUTING_FILE" ]] || { echo "routing-mode: routing file not found: $ROUTING_FILE" >&2; exit 1; }
 
 rewrite_defaults() {
   # $1 = model for defaults.model, $2..$5 = research review workflow synthesis
@@ -38,7 +42,7 @@ rewrite_phases() {
   # $2 = value for unprotected phase category lines, or "keep" to leave them
   local phase_model="$1" cat_model="$2" tmp
   tmp="$(mktemp)"
-  awk -v pm="$phase_model" -v cm="$cat_model" -v protected=" $PROTECTED_PHASES " '
+  if awk -v pm="$phase_model" -v cm="$cat_model" -v protected=" $PROTECTED_PHASES " '
     BEGIN { inphases = 0; phase = "" }
     /^  phases:/ { inphases = 1; print; next }
     inphases && /^[a-z]/ { inphases = 0 }          # left the subagents block
@@ -54,7 +58,12 @@ rewrite_phases() {
       sub(/:.*/, ": " cm); print; next
     }
     { print }
-  ' "$ROUTING_FILE" > "$tmp" && mv "$tmp" "$ROUTING_FILE"
+  ' "$ROUTING_FILE" > "$tmp"; then
+    mv "$tmp" "$ROUTING_FILE"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 case "$mode" in
@@ -69,7 +78,13 @@ case "$mode" in
     echo "routing: quality (doctrine phases untouched: $PROTECTED_PHASES)"
     ;;
   status)
-    awk '/^subagents:/,/^dispatch:/' "$ROUTING_FILE" | grep -E '^(  defaults:|    model:|      (research|review|workflow|synthesis):|    [a-z][a-z0-9_-]*:$|      model:)' | sed 's/^/  /'
+    awk '
+      /^subagents:/ { in_sub = 1 }
+      /^dispatch:/  { in_sub = 0 }
+      in_sub && /^(  defaults:|    model:|      (research|review|workflow|synthesis):|    [a-z][a-z0-9_-]*:$|      model:)/ {
+        print "  " $0
+      }
+    ' "$ROUTING_FILE"
     ;;
   *) usage ;;
 esac

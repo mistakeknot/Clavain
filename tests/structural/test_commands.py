@@ -237,6 +237,35 @@ def test_quality_gates_and_sprint_are_thin_gate_wrappers(project_root):
             assert expected_call in cmd_text, f"{cmd_rel} missing self-contained call: {expected_call}"
 
 
+def test_model_routing_and_next_goal_are_thin_facades(project_root):
+    """Wave 3-Infra-C: model-routing.md (<= 1.5 KB) and next-goal.md (<= 3 KB) are thin CLI facades."""
+    import os
+
+    mr_cmd = project_root / "commands" / "model-routing.md"
+    mr_cli = project_root / "scripts" / "routing-mode.sh"
+    mr_text = mr_cmd.read_text(encoding="utf-8")
+    assert mr_cmd.stat().st_size <= 1536, f"commands/model-routing.md is {mr_cmd.stat().st_size} B (cap 1536 B)"
+    assert mr_cli.is_file() and os.access(mr_cli, os.X_OK), "scripts/routing-mode.sh must exist and be executable"
+    assert '"${CLAUDE_PLUGIN_ROOT}/scripts/routing-mode.sh"' in mr_text
+    assert "${CLAUDE_PLUGIN_ROOT:-" not in mr_text
+    for needle in ("ic route dispatch", "clavain_review_gate.py", "scripts/elench-route.py"):
+        assert needle in mr_text, f"commands/model-routing.md missing {needle}"
+
+    ng_cmd = project_root / "commands" / "next-goal.md"
+    ng_gather = project_root / "scripts" / "next-goal-gather.sh"
+    ng_verify = project_root / "scripts" / "next-goal-verify.sh"
+    ng_text = ng_cmd.read_text(encoding="utf-8")
+    assert ng_cmd.stat().st_size <= 3072, f"commands/next-goal.md is {ng_cmd.stat().st_size} B (cap 3072 B)"
+    assert ng_gather.is_file() and os.access(ng_gather, os.X_OK), "scripts/next-goal-gather.sh must exist and be executable"
+    assert ng_verify.is_file() and os.access(ng_verify, os.X_OK), "scripts/next-goal-verify.sh must exist and be executable"
+    assert '"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-gather.sh"' in ng_text
+    assert '"${CLAUDE_PLUGIN_ROOT}/scripts/next-goal-verify.sh"' in ng_text
+    assert "${CLAUDE_PLUGIN_ROOT:-" not in ng_text
+    # Claude Code expands exact $ARGUMENTS, never ${ARGUMENTS:-} (PR #312 I2).
+    assert '--scope "$ARGUMENTS"' in ng_text
+    assert "${ARGUMENTS:-" not in ng_text
+
+
 def test_quality_gates_documents_exact_review_gate_flags(project_root):
     """Regression guard (PR #300 Minor N2): derive required flags from clavain_review_gate.py."""
     import re

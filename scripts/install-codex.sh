@@ -356,11 +356,12 @@ convert_body_for_codex() {
   local stats_file="$3"
   local command_regex="$4"
 
-  CLAVAIN_COMMAND_REGEX="$command_regex" perl -0777 - "$input_file" >"$output_file" 2>"$stats_file" <<'PERL'
+  CLAVAIN_COMMAND_REGEX="$command_regex" CLAVAIN_PLUGIN_ROOT_SUBST="${SOURCE_DIR:-}" perl -0777 - "$input_file" >"$output_file" 2>"$stats_file" <<'PERL'
 use strict;
 use warnings;
 
 my $re = $ENV{CLAVAIN_COMMAND_REGEX} // '';
+my $plugin_root = $ENV{CLAVAIN_PLUGIN_ROOT_SUBST} // '';
 local $/;
 my $content = <>;
 my ($namespaced, $bare, $path, $elicitation) = (0, 0, 0, 0);
@@ -372,6 +373,13 @@ if ($re ne '') {
 
 $path += ($content =~ s{\Q~/.claude/\E}{~/.codex/}g);
 $path += ($content =~ s{(?<!~)\Q.claude/\E}{.codex/}g);
+
+# Substitute ${CLAUDE_PLUGIN_ROOT} AFTER .claude/ -> .codex/ normalization so
+# source paths inside ~/.claude/plugins/cache/... are never corrupted (PR #312 I3).
+if ($plugin_root ne '') {
+  $path += ($content =~ s/\$\{CLAUDE_PLUGIN_ROOT\}/$plugin_root/g);
+  $path += ($content =~ s/\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])/$plugin_root/g);
+}
 
 # AskUserQuestion is Claude-specific. Normalize to a Codex elicitation adapter contract.
 $elicitation += ($content =~ s/\bAskUserQuestion tool\b/Codex elicitation adapter/g);
