@@ -50,7 +50,7 @@ CLAUSES = {
         "all_specialists": "Every installed unique capability remains eligible beyond this table",
         "codex_body": "In Codex, read the selected skill's full `SKILL.md`",
         "claude_skill": "In Claude Code, invoke the corresponding Skill tool",
-        "debug_dependency": "Fixing a bug requires `intertest:systematic-debugging` for reproduction and diagnosis, then `intertest:test-driven-development`",
+        "debug_dependency": "Fixing a bug requires `clavain:aleph-debug` for reproduction and diagnosis, then `clavain:aleph-tdd` for implementation and `clavain:aleph-verify` before any completion claim",
         "plan_dependency": "Executing an existing plan requires `clavain:executing-plans`",
         "interflux": "Interflux deeper-review engine",
         "authorized_release": "Prepare an authorized release",
