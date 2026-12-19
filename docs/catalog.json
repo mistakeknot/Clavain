@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-18T23:10:41Z",
+  "generated": "2026-12-19T16:24:56Z",
   "counts": {
-    "skills": 18,
+    "skills": 22,
     "agents": 4,
     "commands": 61,
     "hooks": 22,
@@ -10,6 +10,22 @@
     "workflow": 3
   },
   "skills": [
+    {
+      "name": "aleph-beads",
+      "description": "Persistent multi-session issue tracking with Beads (bd), structured holds, and multi-agent file reservation & conflict recovery; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery."
+    },
+    {
+      "name": "aleph-debug",
+      "description": "Systematic root-cause debugging before proposing any fix \u2014 use on bugs, test failures, build failures, or unexpected behavior; supersedes intertest:systematic-debugging."
+    },
+    {
+      "name": "aleph-tdd",
+      "description": "Implement or fix behavior with a failing regression test first, then verify the minimal change against the full documented suite; supersedes intertest:test-driven-development."
+    },
+    {
+      "name": "aleph-verify",
+      "description": "Use before claiming work is complete, fixed, or passing, or before committing, opening PRs, or handing off \u2014 requires running fresh verification commands and confirming output before any success claims; supersedes intertest:verification-before-completion."
+    },
     {
       "name": "code-review-discipline",
       "description": "Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates."

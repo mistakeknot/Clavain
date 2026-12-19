@@ -24,7 +24,7 @@ these routes do not restrict automatic selection of any other unique capability.
 | Plugin authoring/validation | `plugin-creator` for Codex, `interplug:create-plugin`, `interplug:validate` |
 | Claude integration | `interdev:working-with-claude-code` |
 | Codex configuration | `openai-docs` |
-| Coordination when delegated work is authorized | `clavain:executing-plans`, `clavain:delegate-work`, `interlock:coordination-protocol` |
+| Coordination when delegated work is authorized | `clavain:executing-plans`, `clavain:delegate-work`, `clavain:aleph-beads` |
 
 Process guidance determines how to work; domain guidance supplies the specialist
 details. Read only what helps the next decision. Research and documentation are

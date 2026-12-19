@@ -9,25 +9,25 @@ Load this router once at the first substantive task and reuse it on resume unles
 
 Read the selected `docs/canon/reasoning-routing.md` before substantive planning or execution and record its accountable decision context. It contains the binding classification, role, frontier, reviewer, failure, evidence and authority rules. Code behavior changes and execution of plans count even when small. Select installed skills by actual task, read each selected body before applying it, and retain all unique specialist and companion capabilities. Trivial requests stay lightweight. Load reference detail only as needed.
 
-## Quick Router — 18 skills, 4 agents, and 61 commands
+## Quick Router — 22 skills, 4 agents, and 61 commands
 
 In Codex, read the selected skill's full `SKILL.md` from its path in the current catalog. Claude slash commands are not shell commands or Codex APIs. In Claude Code, invoke the corresponding Skill tool or installed command. Names below are capability hints; resolve the installed path before use.
 
-Routes compose across phases. Fixing a bug requires `intertest:systematic-debugging` for reproduction and diagnosis, then `intertest:test-driven-development` for implementation and its verification skill. Executing an existing plan requires `clavain:executing-plans`; keep its acceptance criteria. Load each required body before work.
+Routes compose across phases. Fixing a bug requires `clavain:aleph-debug` for reproduction and diagnosis, then `clavain:aleph-tdd` for implementation and `clavain:aleph-verify` before any completion claim. Executing an existing plan requires `clavain:executing-plans`; keep its acceptance criteria. Load each required body before work.
 
 | Task | Primary skill | Add when relevant |
 |------|---------------|-------------------|
-| Diagnose bug or failure | `intertest:systematic-debugging` | `/clavain:repro-first-debugging` |
+| Diagnose bug or failure | `clavain:aleph-debug` | `/clavain:repro-first-debugging` |
 | Plan implementation | `clavain:writing-plans` | `/clavain:plan-review` (`interflux`) |
 | Execute existing plan | `clavain:executing-plans` | Domain skill, focused verification |
-| Implement feature or fix | `intertest:test-driven-development` | `clavain:refactor-safely` for significant refactors |
+| Implement feature or fix | `clavain:aleph-tdd` | `clavain:refactor-safely` for significant refactors |
 | Research | Matching research skill | Prior sessions and domain references |
 | Document a solution | Matching documentation skill | `clavain:engineering-docs` when useful |
 | Audit or consolidate docs | `interscribe:interscribe` | `interwatch:doc-watch` for drift |
 | Review code or plan | `clavain:code-review-discipline` | Interflux deeper-review engine (`interflux`) |
-| Prepare an authorized release | `intertest:verification-before-completion` | `clavain:land` (`trunk-land` / `quick-ship` / `pr-full-stop`) and release procedure |
+| Prepare an authorized release | `clavain:aleph-verify` | `clavain:land` (`trunk-land` / `quick-ship` / `pr-full-stop`) and release procedure |
 | Repository upkeep (lint-first cleanup, baselines, docs-pins drift) | `clavain:gardener` | Manual `upstreams.json` cherry-pick with owner sign-off |
-| Choose next work | `internext:next-work` | `interphase:beads-workflow` |
+| Choose next work | `/clavain:next-goal` | `clavain:aleph-beads` |
 | Operate portfolio agency | `clavain:remontoire` | Only for portfolio operations |
 | Requirements are vague or a plan has open branches | `/clavain:grill-me` (invoke only when the user asks; asks the whole open frontier per round) | `clavain:brainstorm` for design capture |
 | Judge what a change could break elsewhere (any PR touching instruction files, hooks, settings, CI or release scripts gets this before review) | `/clavain:blast-radius` | `clavain:code-review-discipline` |

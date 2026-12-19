@@ -1,0 +1,24 @@
+---
+name: aleph-beads
+description: Beads (bd) issue tracking, structured holds, and multi-agent file reservation/conflict recovery; supersedes interphase:beads-workflow and interlock coordination skills.
+---
+
+# Aleph Beads (Compact)
+
+## Beads Tracking
+- Run `bd` from the workspace tracker root (never archived submodule `.beads/`).
+- Use distinct `--actor <agent>` and atomic `bd --actor <agent> update <id> --claim`.
+- Priorities: `0`–`4` or `P0`–`P4`. Wire dependencies with `bd dep add <downstream> <upstream>`.
+- After creating 5+ beads, consolidate duplicates and absorb tiny subtasks into parent criteria.
+- Flush state with `bd backup` before closing a session; verify work under `clavain:aleph-verify` and land via `clavain:land`.
+
+## Holds
+- Record holds on the bead with ID, revision, owner, reason, authority, scope, release condition, evidence, and next review.
+- Revalidate against authoritative sources live; stale notes or closed parents never grant permission.
+
+## Multi-Agent File Coordination
+1. **Reserve narrowly** before editing (`ic coordination reserve` or `interlock` `check_conflicts` → `reserve_files`, short TTL).
+2. **Release early** right after commit (`ic coordination release` / `release_files`).
+3. **On conflict:** Inspect holder & `expires_at` → work on unreserved files → `negotiate_release` → wait if expiry `<5m` → escalate to user. Never bypass with `--no-verify` unapproved.
+
+References: [references/cli-reference.md](references/cli-reference.md), [references/file-coordination.md](references/file-coordination.md), [references/troubleshooting.md](references/troubleshooting.md). Pairs with `clavain:executing-plans`.
