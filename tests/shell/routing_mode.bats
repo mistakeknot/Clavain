@@ -62,3 +62,24 @@ phase_cat() {    # $1 = phase, $2 = category → value
     awk '/^dispatch:/,0' "$ROUTING_FILE" > "$TMP/dispatch-after.yaml"
     cmp "$TMP/dispatch-before.yaml" "$TMP/dispatch-after.yaml"
 }
+
+@test "routing-mode --help exits 0, status succeeds, invalid args exit 2, missing file exits 1" {
+    run bash "$SCRIPT" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"usage: routing-mode.sh"* ]]
+
+    run bash "$SCRIPT" status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"defaults:"* ]]
+
+    run bash "$SCRIPT" bogus
+    [ "$status" -eq 2 ]
+
+    run env ROUTING_FILE="$TMP/missing.yaml" bash "$SCRIPT" status
+    [ "$status" -eq 1 ]
+
+    # Empty subagents section does not abort status under set -o pipefail
+    printf 'dispatch:\n  tier: fast\n' > "$TMP/empty.yaml"
+    run env ROUTING_FILE="$TMP/empty.yaml" bash "$SCRIPT" status
+    [ "$status" -eq 0 ]
+}
