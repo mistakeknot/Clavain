@@ -31,12 +31,14 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import sys
 import textwrap
 import time
 import tempfile
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from graphlib import CycleError, TopologicalSorter
@@ -411,38 +413,107 @@ def _as_text(x: str | bytes | None) -> str:
     return x
 
 
-def _outcome_check(task: Task, project_dir: str, since: float) -> bool:
-    """Ground-truth probe: do the task's declared files exist, with at least
-    one touched since dispatch started?
+@dataclass(frozen=True)
+class _WorkFile:
+    target: str
+    # None means confirmed absent. A failed observation is not an absence.
+    version: tuple[int, int, int, int] | None
 
-    Used when the verdict channel is unreliable (timeout, missing sidecar,
-    nonzero exit) so a completed-but-unwitnessed task is not marked ERROR
-    and its dependents wrongly skipped (Sylveste-e9y). The mtime clause
-    keeps modify-only tasks from passing trivially on pre-existing files.
+
+def _work_file(path: str) -> _WorkFile | None:
+    """Observe through the declared name. realpath alone can erase a missing component."""
+    try:
+        target = os.path.realpath(path)
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            return _WorkFile(target, None)
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return _WorkFile(target, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+
+
+def _outcome_check(
+    task: Task, project_dir: str, since: float | None = None, *,
+    before: dict[str, _WorkFile | None] | None = None,
+) -> bool:
+    """Require all declared files and observable work on at least one of them.
+
+    Compare each attempt with its own baseline. A filesystem timestamp may
+    precede the process start, and an untouched file may be dated in the future.
+    A change supports a warning only. It cannot establish authorship or a pass.
     """
-    if not task.files:
-        return False
-    paths = [os.path.join(project_dir, f) for f in task.files]
-    if not all(os.path.exists(p) for p in paths):
-        return False
-    return any(os.path.getmtime(p) >= since for p in paths)
+    changed = False
+    for name in task.files or ():
+        current = _work_file(os.path.join(project_dir, name))
+        if current is None or current.version is None:
+            return False
+        if before is None:
+            # Compatibility for callers supplying a cutoff without a snapshot.
+            changed |= since is not None and current.version[-1] / 1e9 >= since
+            continue
+        prior = before.get(name)
+        if prior is not None and prior.target == current.target:
+            changed |= prior.version != current.version
+    return changed
 
 
 def _read_verdict_status(verdict_path: str) -> str | None:
     if not os.path.exists(verdict_path):
         return None
+    with open(verdict_path, errors="replace") as f:
+        return _select_status(_verdict_statuses(f))
+
+
+def _verdict_statuses(lines: Iterable[str]) -> list[str]:
     # Every STATUS line counts (case-insensitively): the first non-pass value
     # wins, so a "pass" ahead of a later "fail" cannot read as pass.
     statuses = []
-    with open(verdict_path, errors="replace") as f:
-        for line in f:
-            m = re.match(r"status:(.*)$", line.rstrip("\r\n"), re.I)
-            if m:
-                # an empty STATUS is unreadable, never a pass
-                statuses.append(m.group(1).strip().lower() or "invalid")
+    for line in lines:
+        m = re.match(r"status:(.*)$", line.rstrip("\r\n"), re.I)
+        if m:
+            # An empty STATUS is unreadable, never a pass.
+            statuses.append(m.group(1).strip().lower() or "invalid")
+    return statuses
+
+
+def _select_status(statuses: list[str]) -> str | None:
     if not statuses:
         return None
     return next((s for s in statuses if s != "pass"), "pass")
+
+
+def _dispatch_verdict(path: str, prompt: os.stat_result) -> str | None:
+    """Check the new sidecar against the prompt written in the same directory.
+
+    Equal filesystem ticks are normal. Preserve the absent-sidecar fallback
+    for backdated pass/warn files, but never discard a blocking decision.
+    """
+    try:
+        entry = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(entry.st_mode) or not hasattr(os, "O_NOFOLLOW"):
+        raise ValueError("unverifiable verdict file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or not os.path.samestat(info, entry) or info.st_dev != prompt.st_dev):
+            raise ValueError("verdict file changed or linked")
+        with os.fdopen(fd, "r", errors="replace", closefd=False) as stream:
+            statuses = _verdict_statuses(stream)
+    finally:
+        os.close(fd)
+    if not statuses:
+        raise ValueError("missing verdict status")
+    if info.st_mtime_ns < prompt.st_mtime_ns:
+        if any(value not in ("pass", "warn") for value in statuses):
+            raise ValueError("stale blocking verdict")
+        return None
+    return _select_status(statuses)
 
 
 def _read_verdict_provisional(verdict_path: str) -> str | None:
@@ -1049,11 +1120,21 @@ def dispatch_task(
     verdict_path = f"{output_path}.verdict"
     log_path = os.path.join(task_dir, f"{stem}dispatch.log")
 
-    _clear_dispatch_artifacts(output_path, verdict_path)
-
-    prompt = prompt_text or build_prompt(task, plan_path, dep_outputs, manifest.tasks)
-    with open(prompt_path, "w") as f:
-        f.write(prompt)
+    try:
+        _clear_dispatch_artifacts(output_path, verdict_path)
+        prompt = prompt_text or build_prompt(task, plan_path, dep_outputs, manifest.tasks)
+        with open(prompt_path, "w") as f:
+            f.write(prompt)
+            f.flush()
+            prompt_info = os.fstat(f.fileno())
+        try:
+            os.lstat(verdict_path)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("previous verdict still present")
+    except (OSError, ValueError) as exc:
+        return TaskResult(task_id=task.id, status="error", error=f"dispatch setup: {exc}")
 
     tier = task.tier or manifest.tier
     cmd = [
@@ -1071,6 +1152,7 @@ def dispatch_task(
     if os.path.exists(flag_file):
         env["CLAVAIN_DISPATCH_PROFILE"] = "interserve"
 
+    before = {name: _work_file(os.path.join(project_dir, name)) for name in task.files or ()}
     start = time.time()
     start_mono = time.monotonic()
     timed_out = False
@@ -1115,12 +1197,14 @@ def dispatch_task(
     # output.md through tee on the claude and kimi engines, so an existence
     # check reads a silent timeout as output movement.
     fresh_output = os.path.exists(output_path) and os.path.getsize(output_path) > 0
-    fresh_verdict = (
-        os.path.exists(verdict_path)
-        and os.path.getmtime(verdict_path) >= start
-    )
-    verdict_status = _read_verdict_status(verdict_path) if fresh_verdict else None
-    if verdict_status:
+    try:
+        verdict_status = _dispatch_verdict(verdict_path, prompt_info)
+    except (OSError, ValueError) as exc:
+        verdict_status = None
+        note = f"unverified verdict: {exc}. Artifacts: {task_dir}"
+    if note:
+        status = "error"
+    elif verdict_status:
         status = verdict_status
         if timed_out:
             note = "timed out after verdict was written"
@@ -1129,7 +1213,7 @@ def dispatch_task(
             cause = "timed out, no fresh output"
         else:
             cause = "timeout (no output movement)" if timed_out else f"dispatch exit {returncode}"
-        if _outcome_check(task, project_dir, since=start):
+        if _outcome_check(task, project_dir, before=before):
             status = "warn"
             note = (f"{cause}, but outcome-check passed (declared files present "
                     f"and touched) — completed-unverified; dependents run. Log: {log_path}")
@@ -1165,7 +1249,7 @@ def dispatch_task(
         task_id=task.id,
         status=status,
         output_path=output_path if fresh_output else None,
-        verdict_path=verdict_path if fresh_verdict else None,
+        verdict_path=verdict_path if verdict_status else None,
         error=note,
         duration_s=duration,
     )
