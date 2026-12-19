@@ -2,19 +2,71 @@
 
 ## Unreleased
 
-- After installing this version, mk must move existing review-round authority
-  material before granting sandbox write access to the old state directory.
-  Stop decision writers and review dispatches that could claim a decision.
-  Run `python3 scripts/move-review-round-authority.py --reviews-dir <old-reviews-dir> --dry-run`
-  to list the files. Run the same command without `--dry-run` to move and verify
-  them. Extra-round decisions are refused until the move. Ordinary reviews
-  continue to use the existing ledger, receipts and summaries.
-
 - Move all Astra and Sol routing seats to GPT-6.2, retaining efforts and fallback
   order. Update frontier eligibility, experiment bindings, roster identities and
   routing examples. Older roster identities remain available for attribution.
 - Live effort-floor resolution requires the GPT-6.2 effort ladder from Intercore
   PR #72; installations without that support may reject floored seats.
+
+## 0.6.344
+
+### Migration
+
+- Move review-round authority outside writable receipt storage (PR #290). After
+  installing this version, mk must move existing review-round authority material
+  before granting sandbox write access to the old state directory: stop decision
+  writers and review dispatches that could claim a decision, run
+  `python3 scripts/move-review-round-authority.py --reviews-dir <old-reviews-dir> --dry-run`
+  to list the files, then re-run without `--dry-run` to move and verify them.
+  Extra-round decisions are refused until the move; ordinary reviews continue to
+  use the existing ledger, receipts, and summaries.
+
+### Added
+
+- Add Elench S1 offline telemetry and read-only Tier 2 promotion evidence
+  (PR #297) plus the calibrating dynamic routing preview CLI and optional
+  zero-spend `delegate-work` integration (PR #311).
+- Add opt-in shadow Skaffen local-SLM/cascade dispatch adapter (PR #298) and
+  confined Neon authoring for code slices (PR #272).
+- Add opt-in `comms-polish` skill with frozen offline verification fixtures
+  (PR #299).
+- Add cryptographically signed route-only recovery recorder with durable replay
+  and root-safe git handling (PR #293).
+- Add deterministic CLI facades for `clavain-doctor` (`clavain-doctor.sh`,
+  PR #307), `quality-gates` and `sprint` fail-closed gates
+  (`quality-gates-gate.sh` / `sprint-gate.sh`, PR #310), and `next-goal`
+  (`next-goal-gather.sh`, PR #312).
+- Enforce proportional PR review (PR #265) and measure observed orchestration
+  timing and coverage (PR #264).
+
+### Changed
+
+- Retire 6 legacy skills and align routing/gate documentation with fleet policy
+  (Wave 1A, PR #300), consolidate landing and execution/delegation skills into
+  `land`, `executing-plans`, and `delegate-work` (Waves 2A/2B, PRs #302 and
+  #305), and shrink the top 5 command monoliths by 91.4% while pruning thin
+  aliases (Wave 2C and Wave 3 Track 3-Infra, PRs #306, #307, #310, #312).
+- Clean deprecated Wave 1 plugin consumer references under `mk-f313` (PR #304).
+- Unify Option C verification tiers, review gate, and runner on ratified fleet
+  policy v1.3 (PR #296), and consolidate checkpoint reader lookup (PR #261).
+- Update `wayfind` guidance for decision cards, `bd` frontier queries, and
+  label-inheritance hygiene (PR #271).
+
+### Fixed
+
+- Harden review gate and runner against r5-interop concurrency races (PR #308),
+  isolate BB identity at review process launch (PR #291), and archive consumed
+  review decisions before publishing replacements (PR #274).
+- Enforce tri-state fail-closed sprint vetting and strict gates (PR #295) and
+  close calibration-streak completion-window and strict-label validation gaps
+  (PR #294).
+- Fix `install-codex.sh` `${CLAUDE_PLUGIN_ROOT}` plugin-cache discovery
+  (PR #312), silence raw Codex JSONL stdout in non-GNU awk fallbacks (PR #309),
+  and harden macOS `/tmp` / `TMPDIR` symlinked roots in `token-leak-scan`
+  (PRs #301 and #303).
+- Accept audited Intercore scheduler schema 41 (PR #288), isolate Mac kernel
+  test fixtures from ancestor databases (PR #289), and raise the
+  `structural-and-shell` CI timeout from 25 to 40 minutes (PR #276).
 
 ## 0.6.343
 
