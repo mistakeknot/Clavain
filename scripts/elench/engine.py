@@ -13,9 +13,12 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
-from typing import Any
+import stat
+from types import MappingProxyType
+from typing import Any, Mapping
 
 import jsonschema
 
@@ -43,51 +46,51 @@ def validate_def(obj: Any, def_name: str) -> None:
     validator.validate(obj)
 
 
-# Canonical approved model registry binding model_id -> (lab, provider, allowed_surfaces).
-# No prefix-only resolution (mk-1x4u3 F2), and callers can never override lab/provider/surface.
-MODEL_REGISTRY: dict[str, dict[str, Any]] = {
-    "claude-opus-5-5": {
+# Canonical immutable approved model registry binding model_id -> (lab, provider, allowed_surfaces).
+# No prefix-only resolution (mk-1x4u3 F2), and callers can never override lab/provider/surface or mutate registry entries.
+MODEL_REGISTRY: Mapping[str, Mapping[str, Any]] = MappingProxyType({
+    "claude-opus-5-5": MappingProxyType({
         "lab": "anthropic",
         "provider": "claude",
         "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
-    },
-    "claude-sonnet-5-5": {
+    }),
+    "claude-sonnet-5-5": MappingProxyType({
         "lab": "anthropic",
         "provider": "claude",
         "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
-    },
-    "claude-fable-5-2": {
+    }),
+    "claude-fable-5-2": MappingProxyType({
         "lab": "anthropic",
         "provider": "claude",
         "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
-    },
-    "gpt-6.3-astra": {
+    }),
+    "gpt-6.3-astra": MappingProxyType({
         "lab": "openai",
         "provider": "codex",
         "allowed_surfaces": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
-    },
-    "gpt-6.1-sol": {
+    }),
+    "gpt-6.1-sol": MappingProxyType({
         "lab": "openai",
         "provider": "codex",
         "allowed_surfaces": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
-    },
-    "gemini-4-neon": {
+    }),
+    "gemini-4-neon": MappingProxyType({
         "lab": "google",
         "provider": "google_neon",
         "allowed_surfaces": frozenset({"native_t3_antigravity_neon", "scanned_neon_executor"}),
-    },
-    "kimi-code/k3": {
+    }),
+    "kimi-code/k3": MappingProxyType({
         "lab": "moonshot",
         "provider": "kimi",
         "allowed_surfaces": frozenset({"cli_kimi"}),
-    },
-}
+    }),
+})
 
 APPROVED_SERVICE_IDS = frozenset(MODEL_REGISTRY.keys())
 
 FORBIDDEN_GPT62_RE = re.compile(r"^gpt-6\.2($|[-._])", re.IGNORECASE)
 UTC_TIMESTAMP_RE = re.compile(
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$"
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\Z"
 )
 
 EFFORT_RANK: dict[str, int] = {
@@ -156,9 +159,53 @@ def _is_finite_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
-def canonical_model_spec(model_id: str) -> dict[str, Any] | None:
-    """Return the canonical registry entry for an approved model_id, or None."""
+def canonical_model_spec(model_id: str) -> Mapping[str, Any] | None:
+    """Return the immutable canonical registry entry for an approved model_id, or None."""
     return MODEL_REGISTRY.get(model_id)
+
+
+def read_regular_file_bytes(path_str: str | Path, *, label: str = "policy_file") -> bytes:
+    """Read raw bytes from a regular non-symlink file fail-closed without blocking on FIFOs."""
+    raw_path = str(path_str)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(raw_path, flags)
+    except OSError as exc:
+        raise ValueError(f"cannot_open_{label}:{raw_path}:{exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}_not_regular:{raw_path}")
+        chunks: list[bytes] = []
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def sha256_regular_policy_file(path_str: str | Path) -> str:
+    """Compute SHA-256 of a caller-supplied regular non-symlink policy file fail-closed."""
+    return hashlib.sha256(read_regular_file_bytes(path_str, label="policy_file")).hexdigest()
+
+
+def route_request_with_policy_file(
+    req: dict[str, Any],
+    policy_file: str | Path,
+) -> dict[str, Any]:
+    """Cryptographically bind/verify policy_digest_sha256 against the caller-supplied policy file before routing."""
+    if not isinstance(req, dict):
+        raise ValueError("routing_request_must_be_object")
+    digest = sha256_regular_policy_file(policy_file)
+    bound = copy.deepcopy(req)
+    existing = bound.get("policy_digest_sha256")
+    if existing is not None and existing != digest:
+        raise ValueError(
+            f"policy_digest_mismatch:request={existing}:policy_file={digest}"
+        )
+    bound["policy_digest_sha256"] = digest
+    return route_request(bound, policy_digest_verified=True)
 
 
 def canonical_json(obj: Any) -> str:
@@ -613,7 +660,11 @@ def route_request(
     *,
     policy_digest_verified: bool = False,
 ) -> dict[str, Any]:
-    """Execute all 7 fail-closed routing gates, dynamic Bayesian ranking, VoI shadow, and A/B pre-review."""
+    """Execute all 7 fail-closed routing gates, dynamic Bayesian ranking, VoI shadow, and A/B pre-review.
+
+    Note (R2 N2): ``policy_digest_verified`` defaults to False and is only cryptographically attested
+    when callers invoke ``route_request_with_policy_file`` or the CLI ``--policy-file`` option.
+    """
     validate_def(req, "RoutingRequest")
     validate_wire(req)
     if "elapsed_seconds" in req and not _is_finite_number(req["elapsed_seconds"]):
