@@ -160,7 +160,7 @@ Missing fleet service or authentication is an explicit prerequisite failure.
 
 **4a: Interwatch** — if `.interwatch/` missing, create from templates. Always generate `.interwatch/project.yaml` with `{{PROJECT_NAME}}` and `{{ROADMAP_SCAN_DIRS}}` (Q6 or empty). Merge without overwriting if file already exists.
 
-**4b: Intertree** — register in intertree hierarchy if interkasten MCP tools available; skip silently if not.
+**4b: Repo & Rig Onboarding** — keep project metadata self-contained in the repository (`.interwatch/project.yaml`, `CLAUDE.md`, `AGENTS.md`, and `agent-rig` manifests where applicable) without external hierarchy/Notion MCP dependencies.
 
 ## Phase 5: Content Seeding
 

@@ -326,3 +326,78 @@ def test_codex_update_checker_fallback_excludes_archived_intersense(project_root
     fallback = script.split("cat <<'EOF'", 1)[1].split("EOF", 1)[0]
 
     assert "intersense" not in fallback
+
+
+WAVE1_DEPRECATED_SLATE = {
+    "intercache",
+    "interchart",
+    "interdeploy",
+    "interfer",
+    "interform",
+    "interkasten",
+    "intername",
+    "intership",
+    "interslack",
+    "intertrack",
+    "intertree",
+    "interfluence",
+    "interscout",
+    "intersense",
+    "interseed",
+    "interop",
+    "interboxd",
+}
+
+
+def test_wave1_deprecated_plugins_excluded_and_interject_held(project_root, tmp_path):
+    """Wave 1 deprecated plugins stay out of agent-rig and Codex fallbacks while interject stays held."""
+    rig = json.loads((project_root / "agent-rig.json").read_text(encoding="utf-8"))
+    plugins = rig["plugins"]
+
+    sources = {
+        entry["source"].split("@", 1)[0]
+        for tier in ("recommended", "optional")
+        for entry in plugins.get(tier, [])
+    }
+    profile_sources = {
+        src.split("@", 1)[0]
+        for items in plugins.get("profiles", {}).values()
+        for src in items
+    }
+
+    assert sources.isdisjoint(WAVE1_DEPRECATED_SLATE), sorted(sources & WAVE1_DEPRECATED_SLATE)
+    assert profile_sources.isdisjoint(WAVE1_DEPRECATED_SLATE), sorted(profile_sources & WAVE1_DEPRECATED_SLATE)
+    assert "interject" in sources
+    assert "interject@interagency-marketplace" in plugins["profiles"]["mcp"]
+
+    installer = (project_root / "scripts" / "install-codex-interverse.sh").read_text(encoding="utf-8")
+    fallback_block = installer.split("interverse_plugins_fallback()", 1)[1].split("interverse_recommended_plugins()", 1)[0]
+    overrides_block = installer.split("skill_specs_overrides()", 1)[1].split("usage()", 1)[0]
+    for plugin in WAVE1_DEPRECATED_SLATE:
+        assert f"\n{plugin}\n" not in fallback_block, f"{plugin} still in install-codex-interverse fallback"
+        assert f"\n{plugin}|" not in overrides_block, f"{plugin} still in skill_specs_overrides"
+    assert "\ninterject\n" in fallback_block
+
+    checker = (project_root / "scripts" / "check-install-updates.sh").read_text(encoding="utf-8")
+    checker_fallback = checker.split("recommended_plugins()", 1)[1].split("cat <<'EOF'", 1)[1].split("EOF", 1)[0]
+    for plugin in WAVE1_DEPRECATED_SLATE:
+        assert f"\n{plugin}\n" not in f"\n{checker_fallback}\n", f"{plugin} still in check-install-updates fallback"
+
+    # Dry-run all 9 named profiles cleanly (fresh HOME)
+    script = project_root / "scripts" / "modpack-install.sh"
+    env = {**os.environ, "HOME": str(tmp_path)}
+    for profile_name, expected_entries in plugins["profiles"].items():
+        assert expected_entries, f"profile {profile_name} must remain non-empty"
+        result = subprocess.run(
+            ["bash", str(script), "--dry-run", "--quiet", f"--profile={profile_name}"],
+            capture_output=True,
+            env=env,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert result.returncode == 0, f"profile={profile_name}: {result.stderr}"
+        data = json.loads(result.stdout)
+        assert data["profile"] == profile_name
+        for expected in expected_entries:
+            assert expected in data["would_install"]

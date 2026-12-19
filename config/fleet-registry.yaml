@@ -370,26 +370,6 @@ agents:
     cold_start_tokens: 400
     tags: []
 
-  # ─── Interfluence Agents (1) ───────────────────────────────────────
-
-  voice-analyzer:
-    source: interfluence
-    category: research
-    capability_level: 1  # L1: analysis only, no mutations
-    description: "Deep analysis agent for generating voice profiles from writing corpora"
-    capabilities: []
-    roles:
-      - voice-analyzer
-    runtime:
-      mode: subagent
-      subagent_type: "interfluence:voice-analyzer"
-    models:
-      preferred: opus
-      supported: [sonnet, opus]
-    tools: [Read, Grep, Glob]
-    cold_start_tokens: 600
-    tags: []
-
   # ─── Intercraft Agents (1) ────────────────────────────────────────
 
   agent-native-reviewer:

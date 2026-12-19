@@ -63,6 +63,8 @@ _run_doctor() {
 @test "clavain-doctor rejects unknown scope, empty scopes, newline scopes, and unknown flags with exit 2" {
   run _run_doctor --scope=bogus
   [ "$status" -eq 2 ]
+  run _run_doctor --scope=notion
+  [ "$status" -eq 2 ]
   run _run_doctor --scope=,
   [ "$status" -eq 2 ]
   run _run_doctor --scope="   "
@@ -73,10 +75,10 @@ _run_doctor() {
   [ "$status" -eq 2 ]
 }
 
-@test "clavain-doctor --scope=interwatch,interpath,notion --check-only --json emits schema v1" {
-  run _run_doctor --scope=interwatch,interpath,notion --check-only --json
+@test "clavain-doctor --scope=interwatch,interpath --check-only --json emits schema v1" {
+  run _run_doctor --scope=interwatch,interpath --check-only --json
   [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.schema_version == 1 and .check_only == true and .scopes == ["interwatch","interpath","notion"] and (.checks | length == 3)'
+  echo "$output" | jq -e '.schema_version == 1 and .check_only == true and .scopes == ["interwatch","interpath"] and (.checks | length == 2)'
 }
 
 @test "clavain-doctor fails closed (exit 1) on malformed config/routing.yaml" {

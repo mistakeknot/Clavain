@@ -1,7 +1,7 @@
 ---
 name: clavain-doctor
 description: Quick health check — verifies MCP servers, tools, beads, and plugins (safe auto-fixes; --check-only for read-only)
-argument-hint: "[optional: --scope=clavain|interpath|interwatch|interlock|notion|all, --check-only]"
+argument-hint: "[optional: --scope=clavain|interpath|interwatch|interlock|all, --check-only]"
 disable-model-invocation: true
 ---
 
@@ -20,7 +20,7 @@ Thin wrapper over `scripts/clavain-doctor.sh` (rationale: `docs/reference/clavai
    [ -f "$_doc" ] || { echo "clavain-doctor: scripts/clavain-doctor.sh not found" >&2; exit 1; }
    bash "$_doc" $ARGUMENTS
    ```
-   - Scopes (`clavain` default): `clavain`, `interlock`, `interwatch`, `interpath`, `notion`, `all`.
+   - Scopes (`clavain` default): `clavain`, `interlock`, `interwatch`, `interpath`, `all`.
    - `--check-only` skips auto-fixes (marketplace association, §3b zombie auto-close via `scripts/gates/bead-close.sh`); `--json` emits `schema_version: 1` JSON.
    - Delegates agency health to `scripts/remontoire-operator.sh doctor` and fail-closed reconciliation to `scripts/runtime-evidence-audit.sh --json`. Never installs plugins, edits `settings.json`, runs `bd init`, or auto-closes orphans.
 3. **Output:** Present the `Check | Status | Details` table and summary with fixes for any `WARN`/`FAIL`.

@@ -18,7 +18,7 @@ these routes do not restrict automatic selection of any other unique capability.
 | Review findings | `clavain:pr-comment-resolver` |
 | Deep review | `interflux:flux-engine`, `interflux:flux-review-engine`, `interflux:flux-melange-engine` according to the requested review |
 | Cross-model opinion | `interpeer:interpeer-engine` |
-| UI design or polish | `interform:distinctive-design`, `clavain:ui-polish` |
+| UI design or polish | `clavain:ui-polish` |
 | Native runtime verification | `interhelm:runtime-diagnostics`, `interhelm:cuj-verification` |
 | Skill authoring/audit | `skill-creator` for Codex, `interskill:skill` for Claude, `interskill:audit` |
 | Plugin authoring/validation | `plugin-creator` for Codex, `interplug:create-plugin`, `interplug:validate` |

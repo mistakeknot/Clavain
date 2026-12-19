@@ -311,14 +311,6 @@
     "synthesis"
    ],
    false
-  ],
-  "voice-analyzer": [
-   "research",
-   "interfluence",
-   [
-    "voice-analyzer"
-   ],
-   false
   ]
  },
  "fleet_version": "1.0",

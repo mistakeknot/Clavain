@@ -84,7 +84,7 @@ unavailable service/authentication remains a prerequisite failure.
 
 1. Create `.interwatch/watchables.yaml` from template (AGENTS.md 14d, roadmap 30d, philosophy 90d)
 2. Create `.interwatch/project.yaml` from template (project name from Q1, scan_dirs from Q6)
-3. Register in intertree (skip silently if unavailable)
+3. Keep repo onboarding metadata self-contained (`.interwatch/project.yaml`, `CLAUDE.md`, `AGENTS.md`, and `agent-rig` manifests where applicable)
 
 ## Phase 5: Content Seeding
 

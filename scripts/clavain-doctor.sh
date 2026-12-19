@@ -22,7 +22,7 @@ Usage: clavain-doctor.sh [OPTIONS]
 
 Options:
   --scope=<scopes>       Comma- or space-separated scopes:
-                         clavain (default), interlock, interwatch, interpath, notion, all
+                         clavain (default), interlock, interwatch, interpath, all
   --scope <scopes>       Same as --scope=<scopes>
   --check-only           Strictly read-only; skips safe local auto-fixes
                          (marketplace association and zombie-bead auto-close)
@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    clavain|interlock|interwatch|interpath|notion|all)
+    clavain|interlock|interwatch|interpath|all)
       RAW_SCOPES+=("$1")
       shift
       ;;
@@ -107,7 +107,6 @@ RUN_CLAVAIN=false
 RUN_INTERLOCK=false
 RUN_INTERWATCH=false
 RUN_INTERPATH=false
-RUN_NOTION=false
 EXPANDED_SCOPES=()
 
 for _s in "${RAW_SCOPES[@]}"; do
@@ -116,16 +115,14 @@ for _s in "${RAW_SCOPES[@]}"; do
     interlock) RUN_INTERLOCK=true ;;
     interwatch) RUN_INTERWATCH=true ;;
     interpath) RUN_INTERPATH=true ;;
-    notion) RUN_NOTION=true ;;
     all)
       RUN_CLAVAIN=true
       RUN_INTERLOCK=true
       RUN_INTERWATCH=true
       RUN_INTERPATH=true
-      RUN_NOTION=true
       ;;
     *)
-      echo "clavain-doctor: unknown scope '$_s' (expected clavain|interlock|interwatch|interpath|notion|all)" >&2
+      echo "clavain-doctor: unknown scope '$_s' (expected clavain|interlock|interwatch|interpath|all)" >&2
       exit 2
       ;;
   esac
@@ -135,7 +132,6 @@ $RUN_CLAVAIN && EXPANDED_SCOPES+=("clavain")
 $RUN_INTERLOCK && EXPANDED_SCOPES+=("interlock")
 $RUN_INTERWATCH && EXPANDED_SCOPES+=("interwatch")
 $RUN_INTERPATH && EXPANDED_SCOPES+=("interpath")
-$RUN_NOTION && EXPANDED_SCOPES+=("notion")
 
 if [[ ${#EXPANDED_SCOPES[@]} -eq 0 ]]; then
   echo "clavain-doctor: no valid scope selected" >&2
@@ -1114,14 +1110,6 @@ check_scope_companion() {
   fi
 }
 
-check_scope_notion() {
-  if _has_cached_file "*/interkasten/*"; then
-    record_check "scope:notion" "notion_interkasten" "INFO" "interkasten cached (Notion sync is optional/legacy)"
-  else
-    record_check "scope:notion" "notion_interkasten" "SKIP" "interkasten not installed (Notion sync inactive)"
-  fi
-}
-
 # Execute requested scopes.
 if $RUN_CLAVAIN; then
   check_external_tools
@@ -1147,7 +1135,6 @@ fi
 $RUN_INTERLOCK && check_scope_interlock
 $RUN_INTERWATCH && check_scope_companion "interwatch" "scripts/interwatch.sh"
 $RUN_INTERPATH && check_scope_companion "interpath" "scripts/interpath.sh"
-$RUN_NOTION && check_scope_notion
 
 OVERALL="PASS"
 [[ "$WARN_COUNT" -gt 0 ]] && OVERALL="WARN"
