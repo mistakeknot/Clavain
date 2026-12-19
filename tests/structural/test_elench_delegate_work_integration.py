@@ -93,6 +93,7 @@ def test_elench_route_preview_binds_policy_file_and_calibration_state(tmp_path: 
     decision = json.loads(proc_json.stdout)
     assert decision["schema_version"] == "elench.routing_decision.v1"
     assert decision["policy_digest_sha256"] == policy_sha
+    assert decision["policy_digest_verified"] is True
     assert decision["decision_status"] == "selected"
     assert decision["selected_model_id"] != "gpt-6.2-astra"
     assert any(
@@ -118,6 +119,27 @@ def test_elench_route_preview_binds_policy_file_and_calibration_state(tmp_path: 
     )
     assert proc_md.returncode == 0, proc_md.stderr
     assert "decision_digest_sha256" in proc_md.stdout or decision["selected_model_id"] in proc_md.stdout
+    assert "(`verified`)" in proc_md.stdout
+
+    # M3: Without --policy-file, preview marks policy_digest_verified as false/unverified
+    proc_unverified = _run_route(
+        "route",
+        "--preview",
+        "--request",
+        str(req_path),
+        "--json",
+    )
+    assert proc_unverified.returncode == 0, proc_unverified.stderr
+    assert json.loads(proc_unverified.stdout)["policy_digest_verified"] is False
+    proc_unverified_md = _run_route(
+        "route",
+        "--preview",
+        "--request",
+        str(req_path),
+        "--markdown",
+    )
+    assert proc_unverified_md.returncode == 0, proc_unverified_md.stderr
+    assert "(`unverified`)" in proc_unverified_md.stdout
 
 
 def test_policy_file_fail_closed_on_mismatch_symlink_and_fifo(tmp_path: Path):
@@ -231,3 +253,14 @@ def test_delegate_work_skill_and_compact_manifest_integrity():
         assert "elench-calibration-state.json" in text
         assert "eligible_for_specialist_promotion: false" in text
         assert "relaxes_tier1_review: false" in text
+
+    # M2: Schema requires shadow_mode with no default, and reference doc must match that contract
+    schema = json.loads(
+        (REPO_ROOT / "config" / "elench-routing-contract.schema.json").read_text(encoding="utf-8")
+    )
+    shadow_mode_prop = schema["$defs"]["RoutingRequest"]["properties"]["shadow_mode"]
+    assert "default" not in shadow_mode_prop
+    assert "shadow_mode" in schema["$defs"]["RoutingRequest"]["required"]
+    ref_text = ref_doc.read_text(encoding="utf-8")
+    assert "Default shadow calibration mode is" not in ref_text
+    assert "`shadow_mode` is required" in ref_text

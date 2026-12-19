@@ -43,16 +43,47 @@ def validate_def(obj: Any, def_name: str) -> None:
     validator.validate(obj)
 
 
-# Exact approved service ID registry (no prefix-only resolution per mk-1x4u3 F2).
-APPROVED_SERVICE_IDS = frozenset({
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-fable-5-2",
-    "gpt-6.3-astra",
-    "gpt-6.1-sol",
-    "gemini-4-neon",
-    "kimi-code/k3",
-})
+# Canonical approved model registry binding model_id -> (lab, provider, allowed_surfaces).
+# No prefix-only resolution (mk-1x4u3 F2), and callers can never override lab/provider/surface.
+MODEL_REGISTRY: dict[str, dict[str, Any]] = {
+    "claude-opus-5-5": {
+        "lab": "anthropic",
+        "provider": "claude",
+        "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
+    },
+    "claude-sonnet-5-5": {
+        "lab": "anthropic",
+        "provider": "claude",
+        "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
+    },
+    "claude-fable-5-2": {
+        "lab": "anthropic",
+        "provider": "claude",
+        "allowed_surfaces": frozenset({"native_t3_claude", "balveda_pooled_claude"}),
+    },
+    "gpt-6.3-astra": {
+        "lab": "openai",
+        "provider": "codex",
+        "allowed_surfaces": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
+    },
+    "gpt-6.1-sol": {
+        "lab": "openai",
+        "provider": "codex",
+        "allowed_surfaces": frozenset({"native_t3_codex", "balveda_pooled_codex"}),
+    },
+    "gemini-4-neon": {
+        "lab": "google",
+        "provider": "google_neon",
+        "allowed_surfaces": frozenset({"native_t3_antigravity_neon", "scanned_neon_executor"}),
+    },
+    "kimi-code/k3": {
+        "lab": "moonshot",
+        "provider": "kimi",
+        "allowed_surfaces": frozenset({"cli_kimi"}),
+    },
+}
+
+APPROVED_SERVICE_IDS = frozenset(MODEL_REGISTRY.keys())
 
 FORBIDDEN_GPT62_RE = re.compile(r"^gpt-6\.2($|[-._])", re.IGNORECASE)
 UTC_TIMESTAMP_RE = re.compile(
@@ -117,7 +148,17 @@ H_MIN = 0.25
 H_GAMMA = 0.50
 EFFICIENCY_WEIGHT = 0.05
 DEFAULT_VOI_THRESHOLD = 0.06
-DEFAULT_POLICY_DIGEST = hashlib.sha256(b"policy-v1.5-ratified-2026-12-18").hexdigest()
+PLACEHOLDER_POLICY_DIGEST = hashlib.sha256(b"policy-v1.5-ratified-2026-12-18").hexdigest()
+
+
+def _is_finite_number(val: Any) -> bool:
+    """Return True iff val is an int/float (not bool) and mathematically finite."""
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
+def canonical_model_spec(model_id: str) -> dict[str, Any] | None:
+    """Return the canonical registry entry for an approved model_id, or None."""
+    return MODEL_REGISTRY.get(model_id)
 
 
 def canonical_json(obj: Any) -> str:
@@ -149,6 +190,8 @@ def format_utc(dt: datetime) -> str:
 
 def beta_stats(alpha: float, beta: float) -> tuple[float, float]:
     """Return (mean, std) of Beta(alpha, beta)."""
+    if not (_is_finite_number(alpha) and _is_finite_number(beta)):
+        raise ValueError("non_finite_beta_parameters")
     if alpha <= 0.0 or beta <= 0.0:
         raise ValueError("beta_parameters_must_be_positive")
     total = alpha + beta
@@ -160,6 +203,12 @@ def beta_stats(alpha: float, beta: float) -> tuple[float, float]:
 def prior_to_beta(prior: dict[str, Any]) -> tuple[float, float]:
     """Convert an AlephrankPrior dict into conjugate Beta(alpha0, beta0) parameters."""
     prov = prior["prior_provenance"]
+    if not (
+        _is_finite_number(prior["score"])
+        and _is_finite_number(prior["confidence"])
+        and _is_finite_number(prior["efficiency_norm"])
+    ):
+        raise ValueError("non_finite_prior_metric")
     if prov == "fallback_uninformative":
         return 2.0, 2.0
     mu0 = min(0.95, max(0.05, prior["score"] / 100.0))
@@ -218,7 +267,9 @@ def evaluate_confinement(
     if copy_conf["credential_access_allowed"]:
         reasons.append("credential_access_forbidden")
 
-    if candidate["provider"] != "google_neon":
+    reg = canonical_model_spec(candidate["model_id"])
+    eff_provider = reg["provider"] if reg is not None else candidate["provider"]
+    if eff_provider != "google_neon":
         return reasons
 
     surface = candidate["execution_surface"]
@@ -273,6 +324,18 @@ def evaluate_headroom(
     """Gate 6: Live Balveda headroom, staleness, frozen, bound-identity, and overage check."""
     hr = candidate["headroom"]
     reasons: list[str] = []
+    reg = canonical_model_spec(candidate["model_id"])
+    eff_provider = reg["provider"] if reg is not None else candidate["provider"]
+
+    numeric_fields = (
+        hr.get("scale_points"),
+        hr.get("raw_free_points"),
+        hr.get("deductions_points"),
+        hr.get("policy_floor_points"),
+        hr.get("shadow_floor_points"),
+    )
+    if not all(_is_finite_number(v) for v in numeric_fields) or hr["scale_points"] <= 0:
+        return None, ["headroom_invalid"]
 
     if hr["governor_level"] > 0:
         reasons.append("governor_active")
@@ -285,28 +348,30 @@ def evaluate_headroom(
 
     snap_dt = parse_utc(hr["snapshot_at_utc"])
     age_s = (now_dt - snap_dt).total_seconds()
-    if age_s < 0 or age_s > hr["max_stale_seconds"]:
+    if not math.isfinite(age_s) or age_s < 0 or age_s > hr["max_stale_seconds"]:
         reasons.append("capacity_stale")
 
     if not hr["pooled_routing_active"] and hr["bound_identity_ready"] != "ready":
         reasons.append("bound_identity_exhausted")
 
-    if candidate["provider"] == "claude" and hr["extra_usage_policy"] != "rejected":
+    if eff_provider == "claude" and hr["extra_usage_policy"] != "rejected":
         reasons.append("claude_extra_usage_not_rejected")
 
     if (
-        candidate["provider"] == "codex"
-        and hr["extra_usage_policy"] == "allowed"
+        eff_provider == "codex"
+        and hr["extra_usage_policy"] != "rejected"
         and not hr["bounded_subscription_exposure"]
     ):
         reasons.append("codex_unbounded_exposure")
 
     floor = hr["shadow_floor_points"] if role == "shadow" else hr["policy_floor_points"]
-    if candidate["provider"] == "google_neon" and client == "bb":
+    if eff_provider == "google_neon" and client == "bb":
         floor = max(floor, 20.0)
 
     scale = hr["scale_points"]
     net_primary = hr["raw_free_points"] - hr["deductions_points"]
+    if not math.isfinite(net_primary):
+        return None, list(dict.fromkeys(reasons + ["headroom_invalid"]))
     if net_primary < floor:
         reasons.append("shadow_reserve_floor_unmet" if role == "shadow" else "headroom_below_floor")
 
@@ -318,8 +383,12 @@ def evaluate_headroom(
         sec_ded = hr.get("secondary_window_deductions_points")
         if sec_raw is None or sec_ded is None:
             reasons.append("missing_secondary_window_headroom")
+        elif not (_is_finite_number(sec_raw) and _is_finite_number(sec_ded)):
+            return None, list(dict.fromkeys(reasons + ["headroom_invalid"]))
         else:
             net_sec = sec_raw - sec_ded
+            if not math.isfinite(net_sec):
+                return None, list(dict.fromkeys(reasons + ["headroom_invalid"]))
             if net_sec < floor:
                 code = "shadow_reserve_floor_unmet" if role == "shadow" else "headroom_below_floor"
                 if code not in reasons:
@@ -327,6 +396,8 @@ def evaluate_headroom(
             surplus_sec = max(0.0, min(1.0, (net_sec - floor) / max(1e-9, scale - floor)))
             surplus = min(surplus_primary, surplus_sec)
 
+    if not math.isfinite(surplus):
+        return None, list(dict.fromkeys(reasons + ["headroom_invalid"]))
     if reasons:
         return None, reasons
     return surplus, []
@@ -350,12 +421,21 @@ def filter_and_rank(
         reasons: list[str] = []
         mid = cand["model_id"]
         effort = cand["effort"]
+        reg = canonical_model_spec(mid)
+        eff_lab = reg["lab"] if reg is not None else cand["lab"]
+        eff_provider = reg["provider"] if reg is not None else cand["provider"]
 
-        # Gate 2: Exact approved model ID & gpt-6.2* deny-list
+        # Gate 2: Exact approved model ID, gpt-6.2* deny-list, and canonical identity binding
         if FORBIDDEN_GPT62_RE.match(mid):
             reasons.append("forbidden_model_gpt62")
-        elif mid not in APPROVED_SERVICE_IDS:
+        elif reg is None:
             reasons.append("unapproved_model_id")
+        elif (
+            cand["lab"] != reg["lab"]
+            or cand["provider"] != reg["provider"]
+            or cand["execution_surface"] not in reg["allowed_surfaces"]
+        ):
+            reasons.append("model_identity_mismatch")
 
         # Gate 4: Effort floor & selected-profile capability
         if effort not in cand["supported_efforts"]:
@@ -363,8 +443,8 @@ def filter_and_rank(
         elif EFFORT_RANK[effort] < EFFORT_RANK[required_effort]:
             reasons.append("effort_floor_unmet")
 
-        # Gate 5: Cross-lab independence
-        if excluded_lab is not None and cand["lab"] == excluded_lab:
+        # Gate 5: Cross-lab independence (evaluated against canonical registry lab)
+        if excluded_lab is not None and eff_lab == excluded_lab:
             reasons.append(
                 "same_lab_shadow_forbidden"
                 if role == "shadow"
@@ -377,14 +457,24 @@ def filter_and_rank(
             pin_lab = req.get("explicit_required_lab")
             if pin_model is not None and mid != pin_model:
                 reasons.append("excluded_by_explicit_pin")
-            if pin_lab is not None and cand["lab"] != pin_lab:
+            if pin_lab is not None and eff_lab != pin_lab:
                 reasons.append("excluded_by_explicit_pin")
 
-        # Gate 3: Confinement
+        # Gate 3: Confinement (evaluated against canonical registry provider)
         reasons.extend(evaluate_confinement(cand, confinement, req["client"], role))
-        # Gate 6: Live headroom & reserve floor
+        # Gate 6: Live headroom & reserve floor (rejects non-finite metrics fail-closed)
         surplus, hr_reasons = evaluate_headroom(cand, role, now_dt, req["client"])
         reasons.extend(hr_reasons)
+
+        prior = cand["prior"]
+        if not (
+            _is_finite_number(prior["score"])
+            and _is_finite_number(prior["confidence"])
+            and _is_finite_number(prior["efficiency_norm"])
+            and _is_finite_number(cand["local_successes"])
+            and _is_finite_number(cand["local_failures"])
+        ):
+            reasons.append("candidate_metric_invalid")
 
         if reasons:
             excluded.append({
@@ -396,12 +486,12 @@ def filter_and_rank(
             continue
 
         assert surplus is not None
-        a0, b0 = prior_to_beta(cand["prior"])
+        a0, b0 = prior_to_beta(prior)
         alpha = a0 + cand["local_successes"]
         beta = b0 + cand["local_failures"]
         p_hat, sigma = beta_stats(alpha, beta)
         h_mult = H_MIN + (1.0 - H_MIN) * (surplus ** H_GAMMA)
-        eff_mod = 1.0 + EFFICIENCY_WEIGHT * cand["prior"]["efficiency_norm"]
+        eff_mod = 1.0 + EFFICIENCY_WEIGHT * prior["efficiency_norm"]
         utility = max(0.0, p_hat - z_risk * sigma) * h_mult * eff_mod
 
         net_points = cand["headroom"]["raw_free_points"] - cand["headroom"]["deductions_points"]
@@ -416,8 +506,8 @@ def filter_and_rank(
             "rank": 0,
             "model_id": mid,
             "effort": effort,
-            "lab": cand["lab"],
-            "provider": cand["provider"],
+            "lab": eff_lab,
+            "provider": eff_provider,
             "execution_surface": cand["execution_surface"],
             "utility": round(utility, 8),
             "posterior_mean": round(p_hat, 8),
@@ -462,6 +552,7 @@ def _build_decision(
     shadow_skip_reason: str | None = None,
     shadow_budget: dict[str, Any] | None = None,
     pre_review: dict[str, Any] | None = None,
+    policy_digest_verified: bool = False,
 ) -> dict[str, Any]:
     winner = ranked[0] if ranked else None
     binding_payload = {
@@ -479,6 +570,7 @@ def _build_decision(
             execution_budget["budget_snapshot_at_utc"] if execution_budget else None
         ),
         "policy_digest_sha256": req["policy_digest_sha256"],
+        "policy_digest_verified": policy_digest_verified,
         "shadow_decision": shadow_decision,
         "shadow_model_id": shadow_model_id,
         "pre_review_model_id": pre_review["model_id"] if pre_review else None,
@@ -508,6 +600,7 @@ def _build_decision(
         "shadow_budget": shadow_budget,
         "pre_review": pre_review,
         "policy_digest_sha256": req["policy_digest_sha256"],
+        "policy_digest_verified": policy_digest_verified,
         "decision_digest_sha256": sha256_canonical(binding_payload),
     }
     validate_def(decision, "RoutingDecision")
@@ -515,10 +608,18 @@ def _build_decision(
     return decision
 
 
-def route_request(req: dict[str, Any]) -> dict[str, Any]:
+def route_request(
+    req: dict[str, Any],
+    *,
+    policy_digest_verified: bool = False,
+) -> dict[str, Any]:
     """Execute all 7 fail-closed routing gates, dynamic Bayesian ranking, VoI shadow, and A/B pre-review."""
     validate_def(req, "RoutingRequest")
     validate_wire(req)
+    if "elapsed_seconds" in req and not _is_finite_number(req["elapsed_seconds"]):
+        raise ValueError("non_finite_elapsed_seconds")
+    if "shadow_voi_threshold" in req and not _is_finite_number(req["shadow_voi_threshold"]):
+        raise ValueError("non_finite_shadow_voi_threshold")
     req_effort = compute_required_effort(req)
     role = req["role"]
 
@@ -534,6 +635,7 @@ def route_request(req: dict[str, Any]) -> dict[str, Any]:
             excluded=[],
             shadow_decision="not_applicable",
             shadow_skip_reason=hold_reason,
+            policy_digest_verified=policy_digest_verified,
         )
 
     excluded_lab: str | None = None
@@ -548,6 +650,7 @@ def route_request(req: dict[str, Any]) -> dict[str, Any]:
                 excluded=[],
                 shadow_decision="not_applicable",
                 shadow_skip_reason="missing_producer_provenance",
+                policy_digest_verified=policy_digest_verified,
             )
         excluded_lab = req["verified_producer_lab"]
 
@@ -577,6 +680,7 @@ def route_request(req: dict[str, Any]) -> dict[str, Any]:
             excluded=excluded,
             shadow_decision="not_applicable",
             shadow_skip_reason=reason,
+            policy_digest_verified=policy_digest_verified,
         )
 
     winner = ranked[0]
@@ -763,6 +867,7 @@ def route_request(req: dict[str, Any]) -> dict[str, Any]:
         shadow_skip_reason=shadow_skip_reason,
         shadow_budget=shadow_budget,
         pre_review=pre_review,
+        policy_digest_verified=policy_digest_verified,
     )
 
 
@@ -788,12 +893,20 @@ def verify_shadow_record(record: dict[str, Any]) -> dict[str, Any]:
     validate_def(record, "ShadowRecord")
     validate_wire(record)
 
-    if FORBIDDEN_GPT62_RE.match(record["specialist_model_id"]) or FORBIDDEN_GPT62_RE.match(
-        record["shadow_model_id"]
-    ):
+    spec_mid = record["specialist_model_id"]
+    shad_mid = record["shadow_model_id"]
+    if FORBIDDEN_GPT62_RE.match(spec_mid) or FORBIDDEN_GPT62_RE.match(shad_mid):
         raise ValueError("forbidden_model_gpt62")
-    if record["specialist_lab"] == record["shadow_lab"]:
+    spec_reg = canonical_model_spec(spec_mid)
+    shad_reg = canonical_model_spec(shad_mid)
+    if spec_reg is None or shad_reg is None:
+        raise ValueError("unapproved_model_id")
+    if record["specialist_lab"] != spec_reg["lab"] or record["shadow_lab"] != shad_reg["lab"]:
+        raise ValueError("model_identity_mismatch")
+    if spec_reg["lab"] == shad_reg["lab"]:
         raise ValueError("same_lab_shadow_forbidden")
+    if not _is_finite_number(record["agreement_score"]):
+        raise ValueError("non_finite_agreement_score")
     if record["shipping_path_mutated"] is not False:
         raise ValueError("shadow_shipping_path_violation")
     if record["substitutes_for_tier1_review"] is not False:
@@ -817,8 +930,8 @@ def verify_shadow_record(record: dict[str, Any]) -> dict[str, Any]:
         "prediction_sha256": expected_hash,
         "sealed_utc": record["sealed_utc"],
         "specialist_revealed_utc": record["specialist_revealed_utc"],
-        "specialist_lab": record["specialist_lab"],
-        "shadow_lab": record["shadow_lab"],
+        "specialist_lab": spec_reg["lab"],
+        "shadow_lab": shad_reg["lab"],
         "shipping_path_mutated": False,
         "substitutes_for_tier1_review": False,
     }
@@ -872,8 +985,14 @@ def init_posterior_state(
     """Initialize a fresh uninformative Beta(1,1) posterior calibration state."""
     if FORBIDDEN_GPT62_RE.match(specialist_model_id) or FORBIDDEN_GPT62_RE.match(shadow_model_id):
         raise ValueError("forbidden_model_gpt62")
+    spec_reg = canonical_model_spec(specialist_model_id)
+    shad_reg = canonical_model_spec(shadow_model_id)
+    if spec_reg is None or shad_reg is None:
+        raise ValueError("unapproved_model_id")
     if specialist_model_id == shadow_model_id:
         raise ValueError("same_model_shadow_forbidden")
+    if spec_reg["lab"] == shad_reg["lab"]:
+        raise ValueError("same_lab_shadow_forbidden")
     if isinstance(pilot_records_verified, bool) or pilot_records_verified < 0:
         raise ValueError("invalid_pilot_records_verified")
 
@@ -925,6 +1044,9 @@ def ingest_shadow_record(state: dict[str, Any], record: dict[str, Any]) -> dict[
         raise ValueError("posterior_tuple_mismatch")
     if record["case_id"] in state["seen_case_ids"]:
         raise ValueError("duplicate_shadow_case_id")
+    used_transfer_ids = {r["transfer_case_id"] for r in state["transfer_results"]}
+    if record["case_id"] in used_transfer_ids:
+        raise ValueError("shadow_case_already_used_as_transfer")
 
     nxt = copy.deepcopy(state)
     score = record["agreement_score"]
@@ -1140,7 +1262,10 @@ def format_route_preview_markdown(decision: dict[str, Any]) -> str:
     if decision["hold_reason"]:
         lines.append(f"| Hold Reason | `{decision['hold_reason']}` |")
     lines.append(f"| Selected Winner | {winner_str} |")
-    lines.append(f"| Policy Digest | `{decision['policy_digest_sha256']}` |")
+    verified_tag = "verified" if decision["policy_digest_verified"] else "unverified"
+    lines.append(
+        f"| Policy Digest | `{decision['policy_digest_sha256']}` (`{verified_tag}`) |"
+    )
     lines.append(f"| Decision Digest | `{decision['decision_digest_sha256']}` |")
     lines.append("")
 

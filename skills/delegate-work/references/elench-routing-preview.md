@@ -28,7 +28,7 @@ Optional overlays (read-only, fail-closed, credentials rejected):
 
 ## Shadow Sealing & Posterior Inspection
 
-Default shadow calibration mode is `off` unless explicitly requested (`shadow_mode: "auto"` or `"force_if_eligible"`, subject to the conservative 25% net shadow reserve floor):
+`shadow_mode` is required in every routing request (there is no schema default); pass `"off"` unless explicitly opting into shadow calibration (`"auto"` or `"force_if_eligible"`, subject to the conservative 25% net shadow reserve floor):
 
 ```bash
 # Seal a pre-reveal shadow prediction before specialist output is revealed

@@ -40,14 +40,18 @@ REVIEW_EVAL_OPTIONAL_KEYS = frozenset({
 REVIEW_EVAL_ALLOWED_KEYS = REVIEW_EVAL_REQUIRED_KEYS | REVIEW_EVAL_OPTIONAL_KEYS
 
 
+def _reject_nonfinite(token: str) -> Any:
+    raise ValueError(f"non_finite_number:{token}")
+
+
 def _load_json(path_str: str) -> Any:
     path = Path(path_str)
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"cannot_read_file:{path_str}:{exc}") from exc
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_reject_nonfinite)
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid_json:{path_str}:{exc}") from exc
 
@@ -77,9 +81,12 @@ def _sha256_regular_file(path_str: str) -> str:
 
 
 def _cmd_route(args: argparse.Namespace) -> int:
+    if not args.preview:
+        raise ValueError("live_route_execution_unsupported:pass_--preview")
     req = _load_json(args.request)
     if not isinstance(req, dict):
         raise ValueError("routing_request_must_be_object")
+    policy_verified = False
     if args.policy_file is not None:
         digest = _sha256_regular_file(args.policy_file)
         existing = req.get("policy_digest_sha256")
@@ -88,6 +95,7 @@ def _cmd_route(args: argparse.Namespace) -> int:
                 f"policy_digest_mismatch:request={existing}:policy_file={digest}"
             )
         req["policy_digest_sha256"] = digest
+        policy_verified = True
     if args.calibration_state is not None:
         pst = _load_json(args.calibration_state)
         validate_def(pst, "PosteriorState")
@@ -129,7 +137,7 @@ def _cmd_route(args: argparse.Namespace) -> int:
         alephrank_src = _load_json(args.alephrank)
         req = AlephrankAdapter.apply_alephrank_overlay(req, alephrank_src)
 
-    decision = route_request(req)
+    decision = route_request(req, policy_digest_verified=policy_verified)
     if args.markdown:
         print(format_route_preview_markdown(decision))
     else:
@@ -251,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_route.add_argument(
         "--preview",
         action="store_true",
-        help="Explicit no-spend preview mode (zero provider calls or mutations).",
+        help="Required no-spend preview flag (live execution is unsupported until promoted).",
     )
     p_route.add_argument(
         "--balveda",
@@ -335,7 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--pilot-records",
         type=int,
         default=0,
-        help="Verified Fashion Something pilot record count (default: 0).",
+        help="Verified pilot shadow record count (default: 0).",
     )
     p_init.set_defaults(func=_cmd_posterior_init)
 
@@ -409,4 +417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(ns.func(ns))
     except (ValueError, KeyError, TypeError, jsonschema.ValidationError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"error: internal_error:{type(exc).__name__}:{exc}", file=sys.stderr)
         return 2

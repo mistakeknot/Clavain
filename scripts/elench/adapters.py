@@ -17,6 +17,7 @@ from typing import Any
 from .engine import (
     APPROVED_SERVICE_IDS,
     FORBIDDEN_GPT62_RE,
+    MODEL_REGISTRY,
     format_utc,
     parse_utc,
     sha256_canonical,
@@ -47,6 +48,7 @@ BALVEDA_BUNDLE_ALLOWED_KEYS = frozenset({
 
 VALID_PROVIDERS = frozenset({"claude", "codex", "google_neon", "kimi"})
 VALID_EXTRA_USAGE_POLICIES = frozenset({"rejected", "allowed", "unknown"})
+EXTRA_USAGE_SEVERITY = {"allowed": 2, "unknown": 1, "rejected": 0}
 VALID_BOUND_READY = frozenset({"ready", "exhausted", "held", "unknown"})
 BOUND_READY_SEVERITY = {"exhausted": 3, "held": 2, "unknown": 1, "ready": 0}
 NON_POOLED_SURFACES = frozenset({
@@ -359,25 +361,43 @@ class BalvedaAdapter:
                 raw_free = round(total_free, 6)
                 deductions = round(10.0 + 10.0 + 5.0 * total_inflight + extra_ded, 6)
 
-                if "extra_usage_policy" in provider_window:
-                    extra_usage_policy = provider_window["extra_usage_policy"]
-                elif all(e == "rejected" for e in acc_extras):
-                    extra_usage_policy = "rejected"
+                if all(e == "rejected" for e in acc_extras):
+                    acc_extra_policy = "rejected"
                 elif any(e == "allowed" for e in acc_extras):
-                    extra_usage_policy = "allowed"
+                    acc_extra_policy = "allowed"
                 else:
-                    extra_usage_policy = "unknown"
+                    acc_extra_policy = "unknown"
 
-                if "bound_identity_ready" in provider_window:
-                    bound_identity_ready = provider_window["bound_identity_ready"]
-                elif matched_readies:
-                    bound_identity_ready = max(
+                if "extra_usage_policy" in provider_window:
+                    win_extra = provider_window["extra_usage_policy"]
+                    if win_extra not in VALID_EXTRA_USAGE_POLICIES:
+                        raise ValueError(f"invalid_extra_usage_policy:{provider}:{win_extra!r}")
+                    extra_usage_policy = max(
+                        (acc_extra_policy, win_extra),
+                        key=lambda p: EXTRA_USAGE_SEVERITY[p],
+                    )
+                else:
+                    extra_usage_policy = acc_extra_policy
+
+                if matched_readies:
+                    acc_bound_ready = max(
                         matched_readies, key=lambda r: BOUND_READY_SEVERITY[r]
                     )
                 elif pooled_routing_active and any(r == "ready" for r in all_readies):
-                    bound_identity_ready = "ready"
+                    acc_bound_ready = "ready"
                 else:
-                    bound_identity_ready = "unknown"
+                    acc_bound_ready = "unknown"
+
+                if "bound_identity_ready" in provider_window:
+                    win_ready = provider_window["bound_identity_ready"]
+                    if win_ready not in VALID_BOUND_READY:
+                        raise ValueError(f"invalid_bound_identity_ready:{provider}:{win_ready!r}")
+                    bound_identity_ready = max(
+                        (acc_bound_ready, win_ready),
+                        key=lambda r: BOUND_READY_SEVERITY[r],
+                    )
+                else:
+                    bound_identity_ready = acc_bound_ready
             else:
                 scale_points = 300.0
                 policy_floor = 30.0
@@ -406,12 +426,12 @@ class BalvedaAdapter:
                 min_val=0.0,
             )
             deductions = round(10.0 + committed, 6)
-            extra_usage_policy = provider_window.get("extra_usage_policy", "rejected")
+            extra_usage_policy = provider_window.get("extra_usage_policy", "unknown")
             pooled_routing_active = _require_bool(
                 provider_window.get("pooled_routing_active", False),
                 "codex.pooled_routing_active",
             )
-            bound_identity_ready = provider_window.get("bound_identity_ready", "ready")
+            bound_identity_ready = provider_window.get("bound_identity_ready", "unknown")
             bounded_subscription_exposure = _require_bool(
                 provider_window.get("bounded_subscription_exposure", False),
                 "codex.bounded_subscription_exposure",
@@ -494,12 +514,12 @@ class BalvedaAdapter:
             else:
                 raise ValueError("missing_neon_dual_window")
 
-            extra_usage_policy = provider_window.get("extra_usage_policy", "rejected")
+            extra_usage_policy = provider_window.get("extra_usage_policy", "unknown")
             pooled_routing_active = _require_bool(
                 provider_window.get("pooled_routing_active", False),
                 "google_neon.pooled_routing_active",
             )
-            bound_identity_ready = provider_window.get("bound_identity_ready", "ready")
+            bound_identity_ready = provider_window.get("bound_identity_ready", "unknown")
             bounded_subscription_exposure = _require_bool(
                 provider_window.get("bounded_subscription_exposure", True),
                 "google_neon.bounded_subscription_exposure",
@@ -517,12 +537,12 @@ class BalvedaAdapter:
                 min_val=0.0,
             )
             deductions = round(10.0 + 10.0 + committed, 6)
-            extra_usage_policy = provider_window.get("extra_usage_policy", "rejected")
+            extra_usage_policy = provider_window.get("extra_usage_policy", "unknown")
             pooled_routing_active = _require_bool(
                 provider_window.get("pooled_routing_active", False),
                 "kimi.pooled_routing_active",
             )
-            bound_identity_ready = provider_window.get("bound_identity_ready", "ready")
+            bound_identity_ready = provider_window.get("bound_identity_ready", "unknown")
             bounded_subscription_exposure = _require_bool(
                 provider_window.get("bounded_subscription_exposure", True),
                 "kimi.bounded_subscription_exposure",
@@ -588,14 +608,21 @@ class BalvedaAdapter:
         for cand in out["candidates"]:
             if not isinstance(cand, dict) or "provider" not in cand:
                 raise ValueError("invalid_candidate_missing_provider")
-            provider = cand["provider"]
+            mid = cand.get("model_id")
+            reg = MODEL_REGISTRY.get(mid) if isinstance(mid, str) else None
+            # Key headroom strictly on the canonical registry provider for approved models so a
+            # mislabeled candidate cannot attach another provider's pool headroom.
+            provider = reg["provider"] if reg is not None else cand["provider"]
             if provider not in providers:
                 raise ValueError(f"missing_balveda_provider:{provider}")
             window = copy.deepcopy(providers[provider])
             if not isinstance(window, dict):
                 raise ValueError(f"invalid_provider_window:{provider}")
-            # A fixed-identity client surface can never claim pooled routing.
-            if cand.get("execution_surface") in NON_POOLED_SURFACES:
+            # A fixed-identity or mismatched client surface can never claim pooled routing.
+            surface = cand.get("execution_surface")
+            if surface in NON_POOLED_SURFACES or (
+                reg is not None and surface not in reg["allowed_surfaces"]
+            ):
                 window["pooled_routing_active"] = False
             max_stale = window.get("max_stale_seconds", bundle_max_stale)
             cand["headroom"] = BalvedaAdapter.build_provider_headroom(

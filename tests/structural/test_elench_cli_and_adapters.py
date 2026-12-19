@@ -22,7 +22,7 @@ import pytest
 from elench.adapters import AlephrankAdapter, BalvedaAdapter
 from elench.cli import main as cli_main
 from elench.engine import (
-    DEFAULT_POLICY_DIGEST,
+    PLACEHOLDER_POLICY_DIGEST,
     build_funes_lesson_handoff,
     format_route_preview_markdown,
     ingest_shadow_record,
@@ -326,7 +326,7 @@ def test_balveda_neon_dual_windows_codex_exposure_and_shortcuts():
     assert dec_unbounded["decision_status"] == "hold"
     assert "codex_unbounded_exposure" in dec_unbounded["excluded_candidates"][0]["reasons"]
 
-    # Bounded exposure passes
+    # Bounded exposure with explicit ready identity passes
     codex_bounded = BalvedaAdapter.build_provider_headroom(
         "codex",
         balveda_view=None,
@@ -336,10 +336,16 @@ def test_balveda_neon_dual_windows_codex_exposure_and_shortcuts():
             "committed_points": 10.0,
             "extra_usage_policy": "allowed",
             "bounded_subscription_exposure": True,
+            "bound_identity_ready": "ready",
         },
     )
     astra["headroom"] = codex_bounded
     assert route_request(req)["decision_status"] == "selected"
+
+    # I2: Missing bound_identity_ready and extra_usage_policy default to "unknown" for neon/codex/kimi
+    assert neon_hr["bound_identity_ready"] == "unknown"
+    assert neon_hr["extra_usage_policy"] == "unknown"
+    assert codex_unbounded["bound_identity_ready"] == "unknown"
 
     # Caller-supplied net shortcut rejected fail-closed
     with pytest.raises(ValueError, match="caller_net_shortcut_forbidden"):
@@ -980,16 +986,40 @@ def test_cli_error_exit_codes_and_standalone_route(tmp_path: Path):
 
     # Mutually exclusive --json and --markdown fails with exit 2
     assert (
-        run_cli("route", "--request", str(SAMPLE_REQUEST), "--json", "--markdown").returncode == 2
+        run_cli("route", "--preview", "--request", str(SAMPLE_REQUEST), "--json", "--markdown").returncode == 2
     )
 
+    # M1: route without --preview fails closed until live execution exists
+    r_no_preview = run_cli("route", "--request", str(SAMPLE_REQUEST))
+    assert r_no_preview.returncode == 2
+    assert "live_route_execution_unsupported" in r_no_preview.stderr
+
     # Missing file fails with exit 2
-    assert run_cli("route", "--request", str(tmp_path / "does_not_exist.json")).returncode == 2
+    assert run_cli("route", "--preview", "--request", str(tmp_path / "does_not_exist.json")).returncode == 2
 
     # Invalid JSON fails with exit 2
     bad_json = tmp_path / "broken.json"
     bad_json.write_text("{not valid json", encoding="utf-8")
-    assert run_cli("route", "--request", str(bad_json)).returncode == 2
+    assert run_cli("route", "--preview", "--request", str(bad_json)).returncode == 2
+
+    # I1: NaN and Infinity in raw request JSON fail closed with exit 2
+    for bad_num in ("NaN", "Infinity"):
+        nan_req_text = SAMPLE_REQUEST.read_text(encoding="utf-8").replace(
+            '"raw_free_points": 270.0', f'"raw_free_points": {bad_num}', 1
+        )
+        nan_path = tmp_path / f"req_{bad_num}.json"
+        nan_path.write_text(nan_req_text, encoding="utf-8")
+        r_nan = run_cli("route", "--preview", "--request", str(nan_path))
+        assert r_nan.returncode == 2
+        assert "non_finite_number" in r_nan.stderr
+
+    # M5: Deeply nested JSON triggering RecursionError exits 2 without traceback
+    deep_path = tmp_path / "deep.json"
+    deep_path.write_text('{"a":' * 12000 + "1" + "}" * 12000, encoding="utf-8")
+    r_deep = run_cli("route", "--preview", "--request", str(deep_path))
+    assert r_deep.returncode == 2
+    assert "Traceback" not in r_deep.stderr
+    assert "internal_error:RecursionError" in r_deep.stderr
 
     # posterior init rejects forbidden gpt-6.2* with exit 2
     r_gpt62 = run_cli(
@@ -1017,3 +1047,103 @@ def test_cli_error_exit_codes_and_standalone_route(tmp_path: Path):
     sealed = json.loads(r_auto.stdout)
     assert sealed["sealed_utc"].endswith("Z")
     assert len(sealed["prediction_sha256"]) == 64
+
+
+def test_i2_balveda_window_overrides_never_beat_per_account_evidence_and_defaults_are_unknown():
+    """I2: Window-level fields cannot weaken per-account exhaustion/overage; missing telemetry is unknown."""
+    # Probe 2B: matched account exhausted cannot be flipped to ready by window-level bound_identity_ready="ready"
+    hr_2b = BalvedaAdapter.build_provider_headroom(
+        "claude",
+        balveda_view=None,
+        provider_window={
+            "snapshot_at_utc": "2026-12-18T21:24:45Z",
+            "pooled_routing_active": False,
+            "bound_identity_ready": "ready",
+            "accounts": [
+                {
+                    "match": True,
+                    "ready": "exhausted",
+                    "in_flight": 0,
+                    "extra_usage_policy": "rejected",
+                    "weekly_used_fraction": 1.0,
+                },
+                {
+                    "match": False,
+                    "ready": "ready",
+                    "in_flight": 0,
+                    "extra_usage_policy": "rejected",
+                    "weekly_used_fraction": 0.1,
+                },
+            ],
+        },
+    )
+    assert hr_2b["bound_identity_ready"] == "exhausted"
+
+    # Probe 2C: account extra_usage_policy="allowed" cannot be masked by window-level "rejected"
+    hr_2c = BalvedaAdapter.build_provider_headroom(
+        "claude",
+        balveda_view=None,
+        provider_window={
+            "snapshot_at_utc": "2026-12-18T21:24:45Z",
+            "pooled_routing_active": True,
+            "extra_usage_policy": "rejected",
+            "accounts": [
+                {
+                    "match": True,
+                    "ready": "ready",
+                    "in_flight": 0,
+                    "extra_usage_policy": "allowed",
+                    "weekly_used_fraction": 0.1,
+                },
+            ],
+        },
+    )
+    assert hr_2c["extra_usage_policy"] == "allowed"
+    req = load_sample_request()
+    opus = copy.deepcopy([c for c in req["candidates"] if c["model_id"] == "claude-opus-5-5"][0])
+    opus["headroom"] = hr_2c
+    req["candidates"] = [opus]
+    req["shadow_mode"] = "off"
+    req["pre_review_trial_arm"] = "off"
+    dec_2c = route_request(req)
+    assert dec_2c["decision_status"] == "hold"
+    assert "claude_extra_usage_not_rejected" in dec_2c["excluded_candidates"][0]["reasons"]
+
+    # Probe 2D: missing bound_identity_ready / extra_usage_policy defaults to unknown for codex, neon, kimi
+    for prov, win in (
+        ("codex", {"snapshot_at_utc": "2026-12-18T21:24:45Z", "raw_free_points": 80.0}),
+        (
+            "google_neon",
+            {
+                "snapshot_at_utc": "2026-12-18T21:24:45Z",
+                "weekly": {"raw_free_points": 80.0},
+                "five_hour": {"raw_free_points": 80.0},
+            },
+        ),
+        ("kimi", {"snapshot_at_utc": "2026-12-18T21:24:45Z", "raw_free_points": 80.0}),
+    ):
+        hr_d = BalvedaAdapter.build_provider_headroom(prov, balveda_view=None, provider_window=win)
+        assert hr_d["bound_identity_ready"] == "unknown", prov
+        assert hr_d["extra_usage_policy"] == "unknown", prov
+
+
+def test_c1_balveda_overlay_keys_on_canonical_registry_provider():
+    """C1: Spoofing provider='claude' on gemini-4-neon cannot attach Claude-pool headroom."""
+    req = load_sample_request()
+    bundle = json.loads(SAMPLE_BALVEDA.read_text(encoding="utf-8"))
+    spoofed_neon = copy.deepcopy([c for c in req["candidates"] if c["model_id"] == "gemini-4-neon"][0])
+    spoofed_neon["provider"] = "claude"
+    spoofed_neon["lab"] = "anthropic"
+    spoofed_neon["execution_surface"] = "balveda_pooled_claude"
+    req["candidates"] = [spoofed_neon]
+    req["shadow_mode"] = "off"
+    req["pre_review_trial_arm"] = "off"
+
+    overlaid = BalvedaAdapter.apply_balveda_overlay(req, bundle)
+    hr = overlaid["candidates"][0]["headroom"]
+    assert hr["accounting_mode"] == "dual_window_headroom_points"
+    assert hr["pooled_routing_active"] is False
+
+    dec = route_request(overlaid)
+    assert dec["decision_status"] == "hold"
+    assert "model_identity_mismatch" in dec["excluded_candidates"][0]["reasons"]

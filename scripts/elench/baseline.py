@@ -952,10 +952,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _reject_nonfinite(token: str) -> Any:
+    raise ValueError(f"non_finite_number:{token}")
+
+
 def _load_json_list(path: Path | None, wrapper_key: str) -> list[dict[str, Any]]:
     if path is None:
         return []
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_nonfinite)
     if isinstance(raw, list):
         return raw
     if isinstance(raw, dict) and isinstance(raw.get(wrapper_key), list):
@@ -966,7 +970,7 @@ def _load_json_list(path: Path | None, wrapper_key: str) -> list[dict[str, Any]]
 def _load_json_obj(path: Path | None) -> dict[str, Any] | None:
     if path is None:
         return None
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_nonfinite)
     if not isinstance(raw, dict):
         raise ValueError(f"Expected JSON object in {path}")
     return raw
@@ -1088,6 +1092,9 @@ def run_baseline_cli(argv: list[str]) -> int:
         return 2
     except (ValueError, OSError, json.JSONDecodeError, jsonschema.ValidationError) as exc:
         print(f"elench baseline error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"elench baseline internal_error:{type(exc).__name__}:{exc}", file=sys.stderr)
         return 2
 
 

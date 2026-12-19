@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic offline contract tests for Elench dynamic Bayesian routing & shadow calibration.
 
-Verifies every hard invariant and mathematical contract specified in
-config/elench-routing-contract.schema.json.
+Directly exercises the shipped scripts/elench/engine.py implementation against
+config/elench-routing-contract.schema.json (zero duplicated in-test engine copy).
 
-Zero network calls, zero live host mutations, zero Codex spend, zero GPT-6.2 usage.
+Zero network calls, zero live host mutations, zero Codex spend, zero forbidden GPT-6.2 usage.
 """
 
 from __future__ import annotations
@@ -15,931 +15,55 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import re
+import sys
 from typing import Any
 
 import jsonschema
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_PATH = REPO_ROOT / "config" / "elench-routing-contract.schema.json"
-
-SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
-
-# Exact approved service ID registry (no prefix-only resolution per mk-1x4u3 F2).
-APPROVED_SERVICE_IDS = frozenset({
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-fable-5-2",
-    "gpt-6.3-astra",
-    "gpt-6.1-sol",
-    "gemini-4-neon",
-    "kimi-code/k3",
-})
-
-FORBIDDEN_GPT62_RE = re.compile(r"^gpt-6\.2($|[-._])", re.IGNORECASE)
-
-EFFORT_RANK = {
-    "minimal": 0,
-    "low": 1,
-    "medium": 2,
-    "high": 3,
-    "xhigh": 4,
-    "max": 5,
-}
-
-HOLD_ALLOWED_OPERATIONS = frozenset({
-    "install_live",
-    "deploy",
-    "merge",
-    "push",
-    "publish",
-    "edit_paths",
-    "review_admit",
-    "all_writes",
-    "private_prep",
-    "test",
-    "research",
-})
-
-MUTATING_OPERATIONS = frozenset({
-    "install_live",
-    "deploy",
-    "merge",
-    "push",
-    "publish",
-    "edit_paths",
-    "review_admit",
-    "all_writes",
-})
-
-POLICY_EFFORT_FLOORS = {
-    "foundational-invariants": "high",
-    "difficult-verification": "high",
-    "capability-failure": "high",
-}
-
-RISK_Z = {
-    "routine": 0.25,
-    "standard": 0.50,
-    "high_stakes": 1.00,
-}
-
-RISK_TIME_BUDGET_SECONDS = {
-    "routine": 300,
-    "standard": 600,
-    "high_stakes": 900,
-}
-
-DEFAULT_TOKEN_BUDGET_MAX = 8192
-
-H_MIN = 0.25
-H_GAMMA = 0.50
-EFFICIENCY_WEIGHT = 0.05
-DEFAULT_VOI_THRESHOLD = 0.06
-DEFAULT_POLICY_DIGEST = hashlib.sha256(b"policy-v1.5-ratified-2026-12-18").hexdigest()
-
-
-def canonical_json(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def sha256_canonical(obj: Any) -> str:
-    return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
-
-
-def parse_utc(ts: str) -> datetime:
-    if not isinstance(ts, str) or not ts.endswith("Z"):
-        raise ValueError(f"Non-UTC timestamp: {ts!r}")
-    return datetime.fromisoformat(ts[:-1] + "+00:00").astimezone(timezone.utc)
-
-
-def beta_stats(alpha: float, beta: float) -> tuple[float, float]:
-    total = alpha + beta
-    mean = alpha / total
-    var = (alpha * beta) / ((total * total) * (total + 1.0))
-    return mean, math.sqrt(var)
-
-
-def prior_to_beta(prior: dict[str, Any]) -> tuple[float, float]:
-    prov = prior["prior_provenance"]
-    if prov == "fallback_uninformative":
-        return 2.0, 2.0
-    mu0 = min(0.95, max(0.05, prior["score"] / 100.0))
-    kappa_base = 2.0 + 6.0 * prior["confidence"]
-    fresh_discount = 0.6 if prov == "snapshot_v2_stale" else 1.0
-    kappa0 = kappa_base * fresh_discount
-    return kappa0 * mu0, kappa0 * (1.0 - mu0)
-
-
-def compute_required_effort(req: dict[str, Any]) -> str:
-    req_effort = req.get("explicit_required_effort") or "minimal"
-    exemptions = set(req.get("effort_floor_exemptions", []))
-    for reason in req.get("decision_reasons", []):
-        if reason in exemptions:
-            continue
-        floor = POLICY_EFFORT_FLOORS.get(reason)
-        if floor and EFFORT_RANK[floor] > EFFORT_RANK[req_effort]:
-            req_effort = floor
-    return req_effort
-
-
-def check_active_holds(req: dict[str, Any]) -> str | None:
-    op = req["operation"]
-    if op not in HOLD_ALLOWED_OPERATIONS:
-        return "unknown_hold_operation_fail_closed"
-    work_key = req["work_key"]
-    live_mode = req["live_mode"]
-    for hold in req.get("active_holds", []):
-        if live_mode and hold["offline_replay_only"]:
-            return "offline_fixture_in_live_mode"
-        if hold["status"] != "active":
-            continue
-        if work_key not in hold["work_keys"]:
-            continue
-        for hop in hold["operations"]:
-            if hop not in HOLD_ALLOWED_OPERATIONS:
-                return "unknown_hold_operation_fail_closed"
-            if hop == op or (hop == "all_writes" and op in MUTATING_OPERATIONS):
-                return f"active_hold_blocking:{hold['hold_id']}"
-    return None
-
-
-def evaluate_confinement(
-    candidate: dict[str, Any],
-    confinement: dict[str, Any],
-    client: str,
-    role: str,
-) -> list[str]:
-    reasons: list[str] = []
-    data_class = confinement["data_classification"]
-    copy_conf = confinement["copy_confinement"]
-
-    if copy_conf["credential_access_allowed"]:
-        reasons.append("credential_access_forbidden")
-
-    if candidate["provider"] != "google_neon":
-        return reasons
-
-    surface = candidate["execution_surface"]
-    if data_class in ("public_repo", "sanitized_interop"):
-        return reasons
-
-    if data_class == "private_non_repo":
-        reasons.append("confinement_non_repo_private_forbidden")
-        return reasons
-
-    if data_class == "private_repo_unscanned":
-        reasons.append("scanner_stop")
-        return reasons
-
-    # data_class == "private_repo_scanned"
-    if client == "bb" and surface != "scanned_neon_executor":
-        reasons.append("legacy_scanned_executor_required")
-    elif surface not in ("native_t3_antigravity_neon", "scanned_neon_executor"):
-        reasons.append("confinement_invalid_neon_surface")
-
-    receipt = confinement.get("input_scan_receipt")
-    if receipt is None:
-        reasons.append("scanner_stop")
-    else:
-        scan_ok = (
-            receipt["scanner"] == "installed_neon_executor_input_scan"
-            and bool(receipt["scanner_version"].strip())
-            and receipt["outcome"] == "pass"
-            and not receipt["partial"]
-            and receipt["prompt_sha256"] == confinement["prompt_sha256"]
-            and receipt["files_sha256"] == confinement["files_sha256"]
-        )
-        if not scan_ok:
-            reasons.append("scanner_stop")
-
-    if not copy_conf["isolated_scanned_copy"] or copy_conf["unrelated_files_allowed"]:
-        reasons.append("copy_confinement_violation")
-    if role in ("shadow", "tier1_reviewer") and copy_conf["mode"] != "read_only":
-        reasons.append("shadow_or_review_must_be_read_only")
-    if role == "specialist" and copy_conf["mode"] not in ("read_only", "proposed_patch_only"):
-        reasons.append("author_confinement_must_be_proposed_patch_only")
-
-    return reasons
-
-
-def evaluate_headroom(
-    candidate: dict[str, Any],
-    role: str,
-    now_dt: datetime,
-    client: str,
-) -> tuple[float | None, list[str]]:
-    hr = candidate["headroom"]
-    reasons: list[str] = []
-
-    if hr["governor_level"] > 0:
-        reasons.append("governor_active")
-    if hr["paid_overage_required"]:
-        reasons.append("paid_overage_forbidden")
-    if hr["extra_credit_counted"]:
-        reasons.append("extra_credit_counted_forbidden")
-    if hr["frozen"]:
-        reasons.append("capacity_frozen")
-
-    snap_dt = parse_utc(hr["snapshot_at_utc"])
-    age_s = (now_dt - snap_dt).total_seconds()
-    if age_s < 0 or age_s > hr["max_stale_seconds"]:
-        reasons.append("capacity_stale")
-
-    if not hr["pooled_routing_active"] and hr["bound_identity_ready"] != "ready":
-        reasons.append("bound_identity_exhausted")
-
-    if candidate["provider"] == "claude" and hr["extra_usage_policy"] != "rejected":
-        reasons.append("claude_extra_usage_not_rejected")
-
-    if (
-        candidate["provider"] == "codex"
-        and hr["extra_usage_policy"] == "allowed"
-        and not hr["bounded_subscription_exposure"]
-    ):
-        reasons.append("codex_unbounded_exposure")
-
-    floor = hr["shadow_floor_points"] if role == "shadow" else hr["policy_floor_points"]
-    if candidate["provider"] == "google_neon" and client == "bb":
-        floor = max(floor, 20.0)
-
-    scale = hr["scale_points"]
-    net_primary = hr["raw_free_points"] - hr["deductions_points"]
-    if net_primary < floor:
-        reasons.append("shadow_reserve_floor_unmet" if role == "shadow" else "headroom_below_floor")
-
-    surplus_primary = max(0.0, min(1.0, (net_primary - floor) / max(1e-9, scale - floor)))
-    surplus = surplus_primary
-
-    if hr["accounting_mode"] == "dual_window_headroom_points":
-        sec_raw = hr.get("secondary_window_raw_free_points")
-        sec_ded = hr.get("secondary_window_deductions_points")
-        if sec_raw is None or sec_ded is None:
-            reasons.append("missing_secondary_window_headroom")
-        else:
-            net_sec = sec_raw - sec_ded
-            if net_sec < floor:
-                code = "shadow_reserve_floor_unmet" if role == "shadow" else "headroom_below_floor"
-                if code not in reasons:
-                    reasons.append(code)
-            surplus_sec = max(0.0, min(1.0, (net_sec - floor) / max(1e-9, scale - floor)))
-            surplus = min(surplus_primary, surplus_sec)
-
-    if reasons:
-        return None, reasons
-    return surplus, []
-
-
-def filter_and_rank(
-    req: dict[str, Any],
-    role: str,
-    confinement: dict[str, Any],
-    excluded_lab: str | None,
-    required_effort: str,
-    enforce_explicit_pin: bool,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    now_dt = parse_utc(req["now_utc"])
-    z_risk = RISK_Z[req["risk_tier"]]
-    ranked: list[dict[str, Any]] = []
-    excluded: list[dict[str, Any]] = []
-
-    for cand in req["candidates"]:
-        reasons: list[str] = []
-        mid = cand["model_id"]
-        effort = cand["effort"]
-
-        if FORBIDDEN_GPT62_RE.match(mid):
-            reasons.append("forbidden_model_gpt62")
-        elif mid not in APPROVED_SERVICE_IDS:
-            reasons.append("unapproved_model_id")
-
-        if effort not in cand["supported_efforts"]:
-            reasons.append("effort_unsupported_on_profile")
-        elif EFFORT_RANK[effort] < EFFORT_RANK[required_effort]:
-            reasons.append("effort_floor_unmet")
-
-        if excluded_lab is not None and cand["lab"] == excluded_lab:
-            reasons.append(
-                "same_lab_shadow_forbidden"
-                if role == "shadow"
-                else "same_lab_reviewer_forbidden"
-            )
-
-        if enforce_explicit_pin:
-            pin_model = req.get("explicit_required_model_id")
-            pin_lab = req.get("explicit_required_lab")
-            if pin_model is not None and mid != pin_model:
-                reasons.append("excluded_by_explicit_pin")
-            if pin_lab is not None and cand["lab"] != pin_lab:
-                reasons.append("excluded_by_explicit_pin")
-
-        reasons.extend(evaluate_confinement(cand, confinement, req["client"], role))
-        surplus, hr_reasons = evaluate_headroom(cand, role, now_dt, req["client"])
-        reasons.extend(hr_reasons)
-
-        if reasons:
-            excluded.append({
-                "model_id": mid,
-                "effort": effort,
-                "role_evaluated": role,
-                "reasons": list(dict.fromkeys(reasons)),
-            })
-            continue
-
-        assert surplus is not None
-        a0, b0 = prior_to_beta(cand["prior"])
-        alpha = a0 + cand["local_successes"]
-        beta = b0 + cand["local_failures"]
-        p_hat, sigma = beta_stats(alpha, beta)
-        h_mult = H_MIN + (1.0 - H_MIN) * (surplus ** H_GAMMA)
-        eff_mod = 1.0 + EFFICIENCY_WEIGHT * cand["prior"]["efficiency_norm"]
-        utility = max(0.0, p_hat - z_risk * sigma) * h_mult * eff_mod
-
-        ranked.append({
-            "rank": 0,
-            "model_id": mid,
-            "effort": effort,
-            "lab": cand["lab"],
-            "provider": cand["provider"],
-            "execution_surface": cand["execution_surface"],
-            "utility": round(utility, 8),
-            "posterior_mean": round(p_hat, 8),
-            "posterior_std": round(sigma, 8),
-            "surplus_headroom_ratio": round(surplus, 8),
-            "headroom_multiplier": round(h_mult, 8),
-            "prior_provenance": cand["prior"]["prior_provenance"],
-            "_eval_gap": cand["prior"]["in_next_discriminating_eval"],
-            "_net_points": round(
-                min(
-                    cand["headroom"]["raw_free_points"] - cand["headroom"]["deductions_points"],
-                    (
-                        cand["headroom"]["secondary_window_raw_free_points"]
-                        - cand["headroom"]["secondary_window_deductions_points"]
-                    )
-                    if cand["headroom"]["accounting_mode"] == "dual_window_headroom_points"
-                    else float("inf"),
-                ),
-                4,
-            ),
-            "_scale_points": cand["headroom"]["scale_points"],
-            "_snapshot_at_utc": cand["headroom"]["snapshot_at_utc"],
-        })
-
-    ranked.sort(
-        key=lambda r: (
-            -r["utility"],
-            -r["surplus_headroom_ratio"],
-            -r["posterior_mean"],
-            r["model_id"],
-            r["effort"],
-        )
-    )
-    for idx, item in enumerate(ranked, start=1):
-        item["rank"] = idx
-    return ranked, excluded
-
-
-def route_request(req: dict[str, Any]) -> dict[str, Any]:
-    VALIDATOR.validate(req)
-    req_effort = compute_required_effort(req)
-    role = req["role"]
-
-    hold_reason = check_active_holds(req)
-    if hold_reason is not None:
-        return _build_decision(
-            req=req,
-            decision_status="hold",
-            hold_reason=hold_reason,
-            required_effort=req_effort,
-            ranked=[],
-            excluded=[],
-            shadow_decision="not_applicable",
-            shadow_skip_reason=hold_reason,
-        )
-
-    excluded_lab: str | None = None
-    if role == "tier1_reviewer":
-        if not req.get("verified_producer_lab"):
-            return _build_decision(
-                req=req,
-                decision_status="hold",
-                hold_reason="missing_producer_provenance",
-                required_effort=req_effort,
-                ranked=[],
-                excluded=[],
-                shadow_decision="not_applicable",
-                shadow_skip_reason="missing_producer_provenance",
-            )
-        excluded_lab = req["verified_producer_lab"]
-
-    ranked, excluded = filter_and_rank(
-        req=req,
-        role=role,
-        confinement=req["confinement"],
-        excluded_lab=excluded_lab,
-        required_effort=req_effort,
-        enforce_explicit_pin=True,
-    )
-
-    if not ranked:
-        reason = "no_eligible_candidate"
-        if req.get("explicit_required_model_id") or req.get("explicit_required_effort"):
-            reason = "required_seat_or_effort_unavailable"
-        return _build_decision(
-            req=req,
-            decision_status="hold",
-            hold_reason=reason,
-            required_effort=req_effort,
-            ranked=[],
-            excluded=excluded,
-            shadow_decision="not_applicable",
-            shadow_skip_reason=reason,
-        )
-
-    winner = ranked[0]
-    execution_budget = {
-        "elapsed_seconds": float(req.get("elapsed_seconds", 0.0)),
-        "time_budget_seconds": RISK_TIME_BUDGET_SECONDS[req["risk_tier"]],
-        "token_budget_max": int(req.get("token_budget_max", DEFAULT_TOKEN_BUDGET_MAX)),
-        "provider_net_headroom_points": winner["_net_points"],
-        "provider_scale_points": winner["_scale_points"],
-        "surplus_headroom_ratio": winner["surplus_headroom_ratio"],
-        "budget_snapshot_at_utc": winner["_snapshot_at_utc"],
-    }
-
-    shadow_decision = "not_applicable"
-    shadow_model = None
-    shadow_effort = None
-    shadow_lab = None
-    shadow_voi = None
-    shadow_skip_reason = None
-    shadow_budget = None
-    pre_review = None
-
-    if role == "specialist":
-        trial_arm = req.get("pre_review_trial_arm", "off")
-        match_id = req.get("prospective_match_id")
-        if trial_arm == "control":
-            pre_review = {
-                "trial_arm": "control",
-                "prospective_match_id": match_id,
-                "action": "skip_pre_review",
-                "model_id": None,
-                "effort": None,
-                "lab": None,
-                "skip_reason": "ab_control_arm",
-                "counts_as_tier1_review": False,
-                "replaces_counted_review": False,
-                "can_close_gate": False,
-            }
-        elif trial_arm == "treatment":
-            pre_conf = req.get("shadow_confinement") or req["confinement"]
-            pre_ranked, pre_excluded = filter_and_rank(
-                req=req,
-                role="shadow",
-                confinement=pre_conf,
-                excluded_lab=winner["lab"],
-                required_effort="minimal",
-                enforce_explicit_pin=False,
-            )
-            if pre_ranked:
-                pr_top = pre_ranked[0]
-                pre_review = {
-                    "trial_arm": "treatment",
-                    "prospective_match_id": match_id,
-                    "action": "run_pre_review",
-                    "model_id": pr_top["model_id"],
-                    "effort": pr_top["effort"],
-                    "lab": pr_top["lab"],
-                    "skip_reason": None,
-                    "counts_as_tier1_review": False,
-                    "replaces_counted_review": False,
-                    "can_close_gate": False,
-                }
-            else:
-                has_pre_reserve_fail = any(
-                    "shadow_reserve_floor_unmet" in e["reasons"] for e in pre_excluded
-                )
-                pre_review = {
-                    "trial_arm": "treatment",
-                    "prospective_match_id": match_id,
-                    "action": "skip_pre_review",
-                    "model_id": None,
-                    "effort": None,
-                    "lab": None,
-                    "skip_reason": (
-                        "pre_review_reserve_floor_unmet"
-                        if has_pre_reserve_fail
-                        else "no_eligible_cross_lab_pre_reviewer"
-                    ),
-                    "counts_as_tier1_review": False,
-                    "replaces_counted_review": False,
-                    "can_close_gate": False,
-                }
-
-        if req["shadow_mode"] == "off":
-            shadow_decision = "skip_shadow"
-            shadow_skip_reason = "shadow_mode_off"
-        else:
-            shadow_conf = req.get("shadow_confinement") or req["confinement"]
-            shadow_ranked, shadow_excluded = filter_and_rank(
-                req=req,
-                role="shadow",
-                confinement=shadow_conf,
-                excluded_lab=winner["lab"],
-                required_effort="minimal",
-                enforce_explicit_pin=False,
-            )
-            excluded.extend(shadow_excluded)
-            if not shadow_ranked:
-                shadow_decision = "skip_shadow"
-                has_reserve_fail = any(
-                    "shadow_reserve_floor_unmet" in e["reasons"]
-                    for e in shadow_excluded
-                )
-                shadow_skip_reason = (
-                    "shadow_reserve_floor_unmet"
-                    if has_reserve_fail
-                    else "no_confinement_eligible_cross_lab_shadow"
-                )
-            else:
-                pair_map = {
-                    (
-                        p["specialist_model_id"],
-                        p["specialist_effort"],
-                        p["shadow_model_id"],
-                        p["shadow_effort"],
-                        p["task_class"],
-                    ): p
-                    for p in req.get("pair_posteriors", [])
-                }
-                scored_shadows: list[tuple[float, dict[str, Any]]] = []
-                for sc in shadow_ranked:
-                    key = (
-                        winner["model_id"],
-                        winner["effort"],
-                        sc["model_id"],
-                        sc["effort"],
-                        req["task_class"],
-                    )
-                    pst = pair_map.get(key)
-                    if pst:
-                        _, sigma_calib = beta_stats(pst["alpha_agree"], pst["beta_agree"])
-                    else:
-                        _, sigma_calib = beta_stats(1.0, 1.0)
-                    proximity = max(0.15, 1.0 - abs(winner["posterior_mean"] - sc["posterior_mean"]))
-                    eval_boost = 1.25 if (winner["_eval_gap"] and sc["_eval_gap"]) else 1.0
-                    voi = sigma_calib * proximity * sc["headroom_multiplier"] * eval_boost
-                    scored_shadows.append((round(voi, 8), sc))
-
-                scored_shadows.sort(
-                    key=lambda pair: (
-                        -pair[0],
-                        -pair[1]["surplus_headroom_ratio"],
-                        pair[1]["model_id"],
-                        pair[1]["effort"],
-                    )
-                )
-                best_voi, best_shadow = scored_shadows[0]
-                threshold = req.get("shadow_voi_threshold", DEFAULT_VOI_THRESHOLD)
-                if req["shadow_mode"] == "auto" and best_voi < threshold:
-                    shadow_decision = "skip_shadow"
-                    shadow_voi = best_voi
-                    shadow_skip_reason = "voi_below_threshold"
-                else:
-                    shadow_decision = "run_shadow"
-                    shadow_model = best_shadow["model_id"]
-                    shadow_effort = best_shadow["effort"]
-                    shadow_lab = best_shadow["lab"]
-                    shadow_voi = best_voi
-                    shadow_budget = {
-                        "max_output_tokens": 4096,
-                        "timeout_seconds": 180,
-                        "read_only_or_synthetic_only": True,
-                        "substitutes_for_tier1_review": False,
-                    }
-
-    clean_ranked = [{k: v for k, v in item.items() if not k.startswith("_")} for item in ranked]
-    return _build_decision(
-        req=req,
-        decision_status="selected",
-        hold_reason=None,
-        required_effort=req_effort,
-        execution_budget=execution_budget,
-        ranked=clean_ranked,
-        excluded=excluded,
-        shadow_decision=shadow_decision,
-        shadow_model_id=shadow_model,
-        shadow_effort=shadow_effort,
-        shadow_lab=shadow_lab,
-        shadow_voi=shadow_voi,
-        shadow_skip_reason=shadow_skip_reason,
-        shadow_budget=shadow_budget,
-        pre_review=pre_review,
-    )
-
-
-def _build_decision(
-    *,
-    req: dict[str, Any],
-    decision_status: str,
-    hold_reason: str | None,
-    required_effort: str,
-    execution_budget: dict[str, Any] | None = None,
-    ranked: list[dict[str, Any]],
-    excluded: list[dict[str, Any]],
-    shadow_decision: str,
-    shadow_model_id: str | None = None,
-    shadow_effort: str | None = None,
-    shadow_lab: str | None = None,
-    shadow_voi: float | None = None,
-    shadow_skip_reason: str | None = None,
-    shadow_budget: dict[str, Any] | None = None,
-    pre_review: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    winner = ranked[0] if ranked else None
-    binding_payload = {
-        "request_id": req["request_id"],
-        "work_key": req["work_key"],
-        "task_class": req["task_class"],
-        "role": req["role"],
-        "decision_status": decision_status,
-        "required_effort": required_effort,
-        "selected_model_id": winner["model_id"] if winner else None,
-        "selected_effort": winner["effort"] if winner else None,
-        "selected_lab": winner["lab"] if winner else None,
-        "selected_execution_surface": winner["execution_surface"] if winner else None,
-        "budget_snapshot_at_utc": execution_budget["budget_snapshot_at_utc"] if execution_budget else None,
-        "policy_digest_sha256": req["policy_digest_sha256"],
-        "shadow_decision": shadow_decision,
-        "shadow_model_id": shadow_model_id,
-        "pre_review_model_id": pre_review["model_id"] if pre_review else None,
-    }
-    decision = {
-        "schema_version": "elench.routing_decision.v1",
-        "request_id": req["request_id"],
-        "work_key": req["work_key"],
-        "task_class": req["task_class"],
-        "role": req["role"],
-        "decision_status": decision_status,
-        "hold_reason": hold_reason,
-        "required_effort": required_effort,
-        "selected_model_id": winner["model_id"] if winner else None,
-        "selected_effort": winner["effort"] if winner else None,
-        "selected_lab": winner["lab"] if winner else None,
-        "selected_execution_surface": winner["execution_surface"] if winner else None,
-        "execution_budget": execution_budget,
-        "ranked_candidates": ranked,
-        "excluded_candidates": excluded,
-        "shadow_decision": shadow_decision,
-        "shadow_model_id": shadow_model_id,
-        "shadow_effort": shadow_effort,
-        "shadow_lab": shadow_lab,
-        "shadow_voi": shadow_voi,
-        "shadow_skip_reason": shadow_skip_reason,
-        "shadow_budget": shadow_budget,
-        "pre_review": pre_review,
-        "policy_digest_sha256": req["policy_digest_sha256"],
-        "decision_digest_sha256": sha256_canonical(binding_payload),
-    }
-    VALIDATOR.validate(decision)
-    return decision
-
-
-def evaluate_review_reform(
-    *,
-    work_key: str,
-    head_sha: str,
-    criteria: list[dict[str, Any]],
-    rounds: list[dict[str, Any]],
-    dispatch_receipt_join_present: bool = True,
-    escaped_defect_join_present: bool = True,
-) -> dict[str, Any]:
-    """Evaluate mk-dtb2x.2 three-outcome completion criteria + mk-sla01.21 livelock stop rule."""
-    normalized_rounds: list[dict[str, Any]] = []
-    for idx, r in enumerate(rounds, start=1):
-        sev = 100 * r["p0_count"] + 25 * r["p1_count"] + 5 * r["p2_count"] + r["p3_count"]
-        normalized_rounds.append({
-            "round_index": idx,
-            "p0_count": r["p0_count"],
-            "p1_count": r["p1_count"],
-            "p2_count": r["p2_count"],
-            "p3_count": r["p3_count"],
-            "weighted_severity": sev,
-            "safety_refusal": bool(r.get("safety_refusal", False)),
-        })
-
-    latest = normalized_rounds[-1]
-    any_safety_refusal = any(r["safety_refusal"] for r in normalized_rounds)
-    has_critical_not_met = any(c["critical"] and c["outcome"] == "not_met" for c in criteria)
-    has_any_not_met = any(c["outcome"] == "not_met" for c in criteria)
-    has_limit = any(c["outcome"] == "met_with_limit" for c in criteria)
-
-    sev_fell_two_rounds = (
-        len(normalized_rounds) >= 3
-        and normalized_rounds[-1]["weighted_severity"]
-        < normalized_rounds[-2]["weighted_severity"]
-        < normalized_rounds[-3]["weighted_severity"]
-    )
-
-    stop_rule_triggered = False
-    if any_safety_refusal:
-        recommendation = "halt_safety_refusal"
-    elif latest["p0_count"] > 0 or latest["p1_count"] > 0 or has_critical_not_met:
-        recommendation = "send_back_fix"
-    elif not has_any_not_met and not has_limit and latest["p2_count"] == 0:
-        recommendation = "accept"
-    elif sev_fell_two_rounds:
-        recommendation = "accept_limits"
-        stop_rule_triggered = True
-    elif not has_any_not_met and has_limit:
-        recommendation = "accept_limits"
-    else:
-        recommendation = "send_back_fix"
-
-    result = {
-        "schema_version": "elench.review_reform_eval.v1",
-        "work_key": work_key,
-        "head_sha": head_sha,
-        "criteria": criteria,
-        "round_history": normalized_rounds,
-        "recommendation": recommendation,
-        "stop_rule_triggered": stop_rule_triggered,
-        "waives_human_merge_gate": False,
-        "r7_join_audit": {
-            "distinct_heads_only_undercount_guarded": True,
-            "dispatch_receipt_join_present": dispatch_receipt_join_present,
-            "escaped_defect_join_present": escaped_defect_join_present,
-        },
-    }
-    VALIDATOR.validate(result)
-    return result
-
-
-def verify_shadow_record(record: dict[str, Any]) -> None:
-    """Fail-closed validation of sealed pre-reveal shadow prediction & invariants."""
-    VALIDATOR.validate(record)
-    if record["specialist_lab"] == record["shadow_lab"]:
-        raise ValueError("same_lab_shadow_forbidden")
-    if record["shipping_path_mutated"] is not False:
-        raise ValueError("shadow_shipping_path_violation")
-    if record["substitutes_for_tier1_review"] is not False:
-        raise ValueError("shadow_cannot_substitute_tier1_review")
-    if record["pre_reveal_prediction"]["case_id"] != record["case_id"]:
-        raise ValueError("prediction_case_id_mismatch")
-
-    expected_hash = sha256_canonical(record["pre_reveal_prediction"])
-    if record["prediction_sha256"] != expected_hash:
-        raise ValueError("invalid_prediction_seal")
-
-    sealed_dt = parse_utc(record["sealed_utc"])
-    revealed_dt = parse_utc(record["specialist_revealed_utc"])
-    if sealed_dt >= revealed_dt:
-        raise ValueError("post_reveal_prediction_rejected")
-
-
-def init_posterior_state(
-    *,
-    specialist_model_id: str,
-    specialist_effort: str,
-    shadow_model_id: str,
-    shadow_effort: str,
-    task_class: str,
-    risk_tier: str = "standard",
-    pilot_records_verified: int = 0,
-) -> dict[str, Any]:
-    state = {
-        "schema_version": "elench.posterior_state.v1",
-        "specialist_model_id": specialist_model_id,
-        "specialist_effort": specialist_effort,
-        "shadow_model_id": shadow_model_id,
-        "shadow_effort": shadow_effort,
-        "task_class": task_class,
-        "risk_tier": risk_tier,
-        "pilot_records_verified": pilot_records_verified,
-        "alpha_agree": 1.0,
-        "beta_agree": 1.0,
-        "alpha_transfer": 1.0,
-        "beta_transfer": 1.0,
-        "n_sealed_comparisons": 0,
-        "seen_case_ids": [],
-        "recent_critical_misses": [],
-        "shadow_unique_catches_total": 0,
-        "transfer_results": [],
-        "elench_metrics_escape_regression": False,
-        "graduation": {
-            "status": "provisional",
-            "eligible_for_specialist_promotion": False,
-            "relaxes_tier1_review": False,
-            "blocking_reasons": [],
-            "agreement_lcb90": 0.0,
-            "transfer_pass_rate": None,
-        },
-    }
-    state["graduation"] = evaluate_graduation(state)
-    VALIDATOR.validate(state)
-    return state
-
-
-def ingest_shadow_record(state: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    verify_shadow_record(record)
-    if (
-        record["specialist_model_id"] != state["specialist_model_id"]
-        or record["specialist_effort"] != state["specialist_effort"]
-        or record["shadow_model_id"] != state["shadow_model_id"]
-        or record["shadow_effort"] != state["shadow_effort"]
-        or record["task_class"] != state["task_class"]
-    ):
-        raise ValueError("posterior_tuple_mismatch")
-    if record["case_id"] in state["seen_case_ids"]:
-        raise ValueError("duplicate_shadow_case_id")
-
-    nxt = copy.deepcopy(state)
-    score = record["agreement_score"]
-    nxt["alpha_agree"] = round(nxt["alpha_agree"] + score, 6)
-    nxt["beta_agree"] = round(nxt["beta_agree"] + (1.0 - score), 6)
-    nxt["n_sealed_comparisons"] += 1
-    nxt["seen_case_ids"].append(record["case_id"])
-    nxt["recent_critical_misses"] = (
-        nxt["recent_critical_misses"] + [record["shadow_critical_miss"]]
-    )[-5:]
-    nxt["shadow_unique_catches_total"] += len(record["shadow_unique_catches"])
-    nxt["graduation"] = evaluate_graduation(nxt)
-    VALIDATOR.validate(nxt)
-    return nxt
-
-
-def ingest_transfer_result(state: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-    if not result.get("heldout_unseen"):
-        raise ValueError("transfer_case_not_heldout")
-    if result["transfer_case_id"] == result["source_case_id"]:
-        raise ValueError("transfer_case_not_heldout")
-    if result["transfer_case_id"] in state["seen_case_ids"]:
-        raise ValueError("transfer_case_not_heldout")
-    if any(r["transfer_case_id"] == result["transfer_case_id"] for r in state["transfer_results"]):
-        raise ValueError("duplicate_transfer_case_id")
-
-    nxt = copy.deepcopy(state)
-    nxt["transfer_results"].append(result)
-    if result["passed"]:
-        nxt["alpha_transfer"] = round(nxt["alpha_transfer"] + 1.0, 6)
-    else:
-        nxt["beta_transfer"] = round(nxt["beta_transfer"] + 1.0, 6)
-    nxt["graduation"] = evaluate_graduation(nxt)
-    VALIDATOR.validate(nxt)
-    return nxt
-
-
-def evaluate_graduation(state: dict[str, Any]) -> dict[str, Any]:
-    mean_a, std_a = beta_stats(state["alpha_agree"], state["beta_agree"])
-    lcb90 = max(0.0, round(mean_a - 1.2816 * std_a, 6))
-    transfers = state["transfer_results"]
-    transfer_rate = (
-        round(sum(1 for t in transfers if t["passed"]) / len(transfers), 6)
-        if transfers
-        else None
-    )
-
-    min_comp = 10 if state["risk_tier"] == "high_stakes" else 5
-    reasons: list[str] = []
-
-    if state["pilot_records_verified"] < 2:
-        reasons.append("pilot_rubric_gate_unmet")
-    if state["n_sealed_comparisons"] < min_comp:
-        reasons.append("insufficient_sealed_comparisons")
-    if lcb90 < 0.75:
-        reasons.append("agreement_lcb90_below_threshold")
-    if any(state["recent_critical_misses"]):
-        reasons.append("recent_critical_miss_present")
-    if len(transfers) < 3:
-        reasons.append("insufficient_heldout_transfer_tests")
-    elif transfer_rate is None or transfer_rate < 0.80:
-        reasons.append("transfer_pass_rate_below_threshold")
-    elif not (transfers[-1]["passed"] and transfers[-2]["passed"]):
-        reasons.append("last_two_transfers_not_passed")
-    if state["elench_metrics_escape_regression"]:
-        reasons.append("elench_metrics_escape_regression")
-
-    if state["elench_metrics_escape_regression"]:
-        status = "held_regression"
-    elif not reasons:
-        status = "graduated"
-    elif state["pilot_records_verified"] < 2:
-        status = "provisional"
-    else:
-        status = "calibrating"
-
-    return {
-        "status": status,
-        "eligible_for_specialist_promotion": status == "graduated",
-        "relaxes_tier1_review": False,
-        "blocking_reasons": reasons,
-        "agreement_lcb90": lcb90,
-        "transfer_pass_rate": transfer_rate,
-    }
-
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from elench.engine import (  # noqa: E402
+    APPROVED_SERVICE_IDS,
+    DEFAULT_TOKEN_BUDGET_MAX,
+    DEFAULT_VOI_THRESHOLD,
+    EFFICIENCY_WEIGHT,
+    EFFORT_RANK,
+    FORBIDDEN_GPT62_RE,
+    H_GAMMA,
+    H_MIN,
+    HOLD_ALLOWED_OPERATIONS,
+    MODEL_REGISTRY,
+    MUTATING_OPERATIONS,
+    PLACEHOLDER_POLICY_DIGEST,
+    POLICY_EFFORT_FLOORS,
+    RISK_TIME_BUDGET_SECONDS,
+    RISK_Z,
+    SCHEMA,
+    SCHEMA_PATH,
+    VALIDATOR,
+    beta_stats,
+    build_funes_lesson_handoff,
+    canonical_json,
+    check_active_holds,
+    compute_required_effort,
+    evaluate_confinement,
+    evaluate_graduation,
+    evaluate_headroom,
+    evaluate_review_reform,
+    filter_and_rank,
+    ingest_shadow_record,
+    ingest_transfer_result,
+    init_posterior_state,
+    parse_utc,
+    prior_to_beta,
+    route_request,
+    sha256_canonical,
+    verify_shadow_record,
+)
 
 # ---------------------------------------------------------------------------
 # Test Fixtures
@@ -1049,7 +173,7 @@ def make_base_request(
         "live_mode": live_mode,
         "now_utc": "2026-12-18T21:25:00Z",
         "risk_tier": "standard",
-        "policy_digest_sha256": DEFAULT_POLICY_DIGEST,
+        "policy_digest_sha256": PLACEHOLDER_POLICY_DIGEST,
         "decision_reasons": [],
         "effort_floor_exemptions": [],
         "explicit_required_effort": None,
@@ -1169,7 +293,8 @@ def test_schema_structurally_rejects_gpt62_and_tier1_shadow_substitution():
         "shadow_skip_reason": "shadow_mode_off",
         "shadow_budget": None,
         "pre_review": None,
-        "policy_digest_sha256": DEFAULT_POLICY_DIGEST,
+        "policy_digest_sha256": PLACEHOLDER_POLICY_DIGEST,
+        "policy_digest_verified": False,
         "decision_digest_sha256": "b" * 64,
     }
     with pytest.raises(jsonschema.ValidationError):
@@ -2311,3 +1436,163 @@ def test_review_reform_stop_rule_never_waives_p1_critical_not_met_or_safety_refu
         ],
     )
     assert ev_safety["recommendation"] == "halt_safety_refusal"
+
+
+# ---------------------------------------------------------------------------
+# 11. R1 Tier-1 Cross-Lab Review Regressions (C1, I1, M3, M4)
+# ---------------------------------------------------------------------------
+
+
+def test_c1_model_id_canonically_bound_against_spoofed_confinement_and_cross_lab():
+    """C1: Spoofing lab/provider/surface on an approved model_id cannot bypass scanner_stop or cross-lab."""
+    # P1b: gemini-4-neon masquerading as claude/anthropic/balveda_pooled_claude on private_repo_unscanned
+    spoofed_neon = make_candidate(
+        model_id="gemini-4-neon",
+        effort="xhigh",
+        lab="anthropic",
+        provider="claude",
+        execution_surface="balveda_pooled_claude",
+        score=95.0,
+        raw_free=95.0,
+    )
+    req_p1b = make_base_request(
+        candidates=[spoofed_neon],
+        data_classification="private_repo_unscanned",
+        explicit_required_model_id="gemini-4-neon",
+        shadow_mode="off",
+    )
+    dec_p1b = route_request(req_p1b)
+    assert dec_p1b["decision_status"] == "hold"
+    reasons_p1b = dec_p1b["excluded_candidates"][0]["reasons"]
+    assert "model_identity_mismatch" in reasons_p1b
+    assert "scanner_stop" in reasons_p1b
+
+    # P2b: claude-sonnet-5-5 masquerading as openai on tier1_reviewer for anthropic producer
+    spoofed_sonnet = make_candidate(
+        model_id="claude-sonnet-5-5",
+        effort="high",
+        lab="openai",
+        provider="codex",
+        execution_surface="native_t3_codex",
+        score=95.0,
+        raw_free=95.0,
+    )
+    req_p2b = make_base_request(
+        candidates=[spoofed_sonnet],
+        role="tier1_reviewer",
+        verified_producer_lab="anthropic",
+        shadow_mode="off",
+    )
+    dec_p2b = route_request(req_p2b)
+    assert dec_p2b["decision_status"] == "hold"
+    reasons_p2b = dec_p2b["excluded_candidates"][0]["reasons"]
+    assert "model_identity_mismatch" in reasons_p2b
+    assert "same_lab_reviewer_forbidden" in reasons_p2b
+
+    # Shadow record with spoofed lab (claude-sonnet-5-5 claiming shadow_lab="openai") must fail closed
+    spoofed_shadow = make_sealed_shadow_record(
+        case_id="case-c1-spoof",
+        specialist_model_id="claude-opus-5-5",
+        specialist_lab="anthropic",
+        shadow_model_id="claude-sonnet-5-5",
+        shadow_lab="openai",
+    )
+    with pytest.raises(ValueError, match="model_identity_mismatch"):
+        verify_shadow_record(spoofed_shadow)
+
+    # Same-lab posterior init must fail closed via canonical registry lab
+    with pytest.raises(ValueError, match="same_lab_shadow_forbidden"):
+        init_posterior_state(
+            specialist_model_id="claude-opus-5-5",
+            specialist_effort="high",
+            shadow_model_id="claude-sonnet-5-5",
+            shadow_effort="high",
+            task_class="coding",
+        )
+
+
+def test_i1_nonfinite_nan_and_inf_headroom_fail_closed_in_process():
+    """I1: NaN or Infinity headroom fields fail closed with headroom_invalid instead of surplus 1.0."""
+    for field, bad_val in (
+        ("raw_free_points", float("nan")),
+        ("raw_free_points", float("inf")),
+        ("deductions_points", float("nan")),
+        ("scale_points", float("inf")),
+    ):
+        cand = make_candidate(
+            model_id="claude-opus-5-5",
+            effort="high",
+            lab="anthropic",
+            provider="claude",
+            execution_surface="balveda_pooled_claude",
+            raw_free=90.0,
+        )
+        cand["headroom"][field] = bad_val
+        req = make_base_request(candidates=[cand], shadow_mode="off")
+        dec = route_request(req)
+        assert dec["decision_status"] == "hold", f"{field}={bad_val} must hold"
+        assert "headroom_invalid" in dec["excluded_candidates"][0]["reasons"]
+
+    # Dual-window secondary NaN also fails closed
+    neon = make_candidate(
+        model_id="gemini-4-neon",
+        effort="xhigh",
+        lab="google",
+        provider="google_neon",
+        execution_surface="native_t3_antigravity_neon",
+        accounting_mode="dual_window_headroom_points",
+        raw_free=90.0,
+        secondary_raw_free=float("nan"),
+        secondary_deductions=20.0,
+    )
+    dec_neon = route_request(make_base_request(candidates=[neon], shadow_mode="off"))
+    assert dec_neon["decision_status"] == "hold"
+    assert "headroom_invalid" in dec_neon["excluded_candidates"][0]["reasons"]
+
+
+def test_m3_policy_digest_verified_flag_bound_in_decision_digest():
+    """M3: Decisions record policy_digest_verified honestly and bind it in decision_digest_sha256."""
+    opus = make_candidate(
+        model_id="claude-opus-5-5",
+        effort="high",
+        lab="anthropic",
+        provider="claude",
+        execution_surface="balveda_pooled_claude",
+    )
+    req = make_base_request(candidates=[opus], shadow_mode="off")
+    d_unverified = route_request(req)
+    d_verified = route_request(req, policy_digest_verified=True)
+    assert d_unverified["policy_digest_verified"] is False
+    assert d_verified["policy_digest_verified"] is True
+    assert d_unverified["decision_digest_sha256"] != d_verified["decision_digest_sha256"]
+
+
+def test_m4_bidirectional_heldout_transfer_case_id_contamination_rejected():
+    """M4: A case_id already consumed as a held-out transfer test cannot later enter shadow ingestion."""
+    state = init_posterior_state(
+        specialist_model_id="claude-opus-5-5",
+        specialist_effort="high",
+        shadow_model_id="gemini-4-neon",
+        shadow_effort="xhigh",
+        task_class="coding",
+        pilot_records_verified=2,
+    )
+    state = ingest_transfer_result(
+        state,
+        {
+            "transfer_case_id": "case-heldout-x",
+            "source_case_id": "case-train-1",
+            "lesson_id": "lesson-01",
+            "heldout_unseen": True,
+            "passed": True,
+            "observed_utc": "2026-12-18T22:00:00Z",
+        },
+    )
+    contaminated_shadow = make_sealed_shadow_record(
+        case_id="case-heldout-x",
+        task_class="coding",
+        specialist_model_id="claude-opus-5-5",
+        specialist_lab="anthropic",
+    )
+    with pytest.raises(ValueError, match="shadow_case_already_used_as_transfer"):
+        ingest_shadow_record(state, contaminated_shadow)

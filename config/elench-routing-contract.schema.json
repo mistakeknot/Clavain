@@ -569,6 +569,7 @@
         "shadow_budget",
         "pre_review",
         "policy_digest_sha256",
+        "policy_digest_verified",
         "decision_digest_sha256"
       ],
       "properties": {
@@ -665,6 +666,7 @@
           ]
         },
         "policy_digest_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "policy_digest_verified": { "type": "boolean" },
         "decision_digest_sha256": { "$ref": "#/$defs/Sha256Hex" }
       }
     },
