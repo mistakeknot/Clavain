@@ -30,7 +30,7 @@ domains:
     plugins: [interwatch, interdoc, interpath]
   discovery:
     description: "Code search, semantic retrieval, context extraction"
-    plugins: [intersearch, tldr-swinton, intermap, interject]
+    plugins: [intersearch, tldr-swinton, intermap]
   phase-control:
     description: "Sprint lifecycle, phase gates, bead tracking"
     plugins: [interphase, clavain]
@@ -52,8 +52,8 @@ curation_groups:
     plugins: [interwatch, interdoc, interpath]
     context: "Document maintenance — detect drift, generate artifacts, manage AGENTS.md"
   discovery-stack:
-    plugins: [intersearch, tldr-swinton, intermap, interject]
-    context: "Code investigation — semantic search, file extraction, codebase mapping, inbox triage"
+    plugins: [intersearch, tldr-swinton, intermap]
+    context: "Code investigation — semantic search, file extraction, codebase mapping"
 
 sequencing_hints:
   - first: interpath
@@ -94,6 +94,3 @@ disambiguation_hints:
   - plugins: [interflux, interpeer]
     domain: quality
     hint: "interflux uses Claude-native fd-* agents; interpeer uses cross-AI review"
-  - plugins: [interject, intersearch]
-    domain: discovery
-    hint: "interject does ambient inbox triage; intersearch does explicit code queries"

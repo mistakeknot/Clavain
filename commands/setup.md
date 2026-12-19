@@ -74,7 +74,6 @@ Present via AskUserQuestion (multi-select). Install selected: `claude plugin ins
 
 Fallback list if script unavailable:
 <!-- agent-rig:begin:install-optional -->
-- `interject@interagency-marketplace` — Ambient discovery and research engine (MCP)
 - `interstat@interagency-marketplace` — Token efficiency benchmarking
 - `intersearch@interagency-marketplace` — Shared embedding and Exa search library
 - `interpub@interagency-marketplace` — Plugin publishing automation

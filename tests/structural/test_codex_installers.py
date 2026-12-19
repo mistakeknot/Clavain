@@ -334,6 +334,7 @@ WAVE1_DEPRECATED_SLATE = {
     "interdeploy",
     "interfer",
     "interform",
+    "interject",
     "interkasten",
     "intername",
     "intership",
@@ -349,8 +350,8 @@ WAVE1_DEPRECATED_SLATE = {
 }
 
 
-def test_wave1_deprecated_plugins_excluded_and_interject_held(project_root, tmp_path):
-    """Wave 1 deprecated plugins stay out of agent-rig and Codex fallbacks while interject stays held."""
+def test_wave1_deprecated_plugins_excluded(project_root, tmp_path):
+    """Wave 1 deprecated plugins (including retired interject) stay out of agent-rig and Codex fallbacks."""
     rig = json.loads((project_root / "agent-rig.json").read_text(encoding="utf-8"))
     plugins = rig["plugins"]
 
@@ -367,8 +368,6 @@ def test_wave1_deprecated_plugins_excluded_and_interject_held(project_root, tmp_
 
     assert sources.isdisjoint(WAVE1_DEPRECATED_SLATE), sorted(sources & WAVE1_DEPRECATED_SLATE)
     assert profile_sources.isdisjoint(WAVE1_DEPRECATED_SLATE), sorted(profile_sources & WAVE1_DEPRECATED_SLATE)
-    assert "interject" in sources
-    assert "interject@interagency-marketplace" in plugins["profiles"]["mcp"]
 
     installer = (project_root / "scripts" / "install-codex-interverse.sh").read_text(encoding="utf-8")
     fallback_block = installer.split("interverse_plugins_fallback()", 1)[1].split("interverse_recommended_plugins()", 1)[0]
@@ -376,7 +375,6 @@ def test_wave1_deprecated_plugins_excluded_and_interject_held(project_root, tmp_
     for plugin in WAVE1_DEPRECATED_SLATE:
         assert f"\n{plugin}\n" not in fallback_block, f"{plugin} still in install-codex-interverse fallback"
         assert f"\n{plugin}|" not in overrides_block, f"{plugin} still in skill_specs_overrides"
-    assert "\ninterject\n" in fallback_block
 
     checker = (project_root / "scripts" / "check-install-updates.sh").read_text(encoding="utf-8")
     checker_fallback = checker.split("recommended_plugins()", 1)[1].split("cat <<'EOF'", 1)[1].split("EOF", 1)[0]
@@ -401,3 +399,18 @@ def test_wave1_deprecated_plugins_excluded_and_interject_held(project_root, tmp_
         assert data["profile"] == profile_name
         for expected in expected_entries:
             assert expected in data["would_install"]
+
+
+def test_interject_retired_from_active_wiring(project_root):
+    """Retired interject stays absent from agent-rig, hooks/lib.sh, installer, and active runtime wiring."""
+    for rel_path in (
+        "agent-rig.json",
+        "commands/setup.md",
+        "commands/route.md",
+        "config/tool-composition.yaml",
+        "hooks/lib.sh",
+        "scripts/install-codex-interverse.sh",
+        "cmd/clavain-cli/plugin_evidence.go",
+    ):
+        text = (project_root / rel_path).read_text(encoding="utf-8")
+        assert "interject" not in text.lower(), f"retired interject reference found in {rel_path}"

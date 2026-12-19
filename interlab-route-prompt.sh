@@ -106,7 +106,7 @@ check "shedding-not-present" "AskUserQuestion|discovery.*option"
 check "discovery-scan-beads" "discovery_scan_beads|lib-discovery"
 check "discovery-options" "AskUserQuestion|present.*option"
 check "discovery-orphan" "orphan|create_bead"
-check "discovery-interject" "interject|review_discovery"
+check "discovery-review" "review_discovery"
 
 # Count heuristic table rows (lines starting with | that contain /clavain:sprint or /clavain:work)
 table_rows=$(grep -cE '^\|.*/clavain:(sprint|work)' "$FILE" 2>/dev/null || true)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/zeebo/blake3"
-	"gopkg.in/yaml.v3"
 	_ "modernc.org/sqlite"
 )
 
@@ -18,7 +17,6 @@ import (
 type PluginEvidenceOptions struct {
 	InterspectDB string
 	InterstatDB  string
-	InterjectDB  string
 }
 
 // PluginEvidenceCursor records the highest consumed row IDs per plugin table.
@@ -26,7 +24,6 @@ type PluginEvidenceCursor struct {
 	InterspectEvidenceID     int64 `json:"interspect_evidence_id,omitempty"`
 	InterstatAgentRunID      int64 `json:"interstat_agent_run_id,omitempty"`
 	InterstatToolSelectionID int64 `json:"interstat_tool_selection_id,omitempty"`
-	InterjectPromotionID     int64 `json:"interject_promotion_id,omitempty"`
 }
 
 // PluginEvidenceItem is a normalized plugin event ready to append as clavain.evidence.v1.
@@ -53,9 +50,6 @@ func collectPluginEvidenceRecords(beadID string, opts PluginEvidenceOptions, cur
 	if err := collectInterstatToolSelections(beadID, opts.InterstatDB, cursor.InterstatToolSelectionID, &items, &cursor); err != nil {
 		return nil, cursor, err
 	}
-	if err := collectInterjectPromotions(beadID, opts.InterjectDB, cursor.InterjectPromotionID, &items, &cursor); err != nil {
-		return nil, cursor, err
-	}
 	return items, cursor, nil
 }
 
@@ -68,41 +62,7 @@ func (opts PluginEvidenceOptions) withDefaults() PluginEvidenceOptions {
 			opts.InterstatDB = filepath.Join(home, ".claude", "interstat", "metrics.db")
 		}
 	}
-	if opts.InterjectDB == "" {
-		opts.InterjectDB = defaultInterjectDBPath()
-	}
 	return opts
-}
-
-func defaultInterjectDBPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	configPath := filepath.Join(home, ".interject", "config.yaml")
-	if data, err := os.ReadFile(configPath); err == nil {
-		var cfg struct {
-			DBPath string `yaml:"db_path"`
-		}
-		if yaml.Unmarshal(data, &cfg) == nil && strings.TrimSpace(cfg.DBPath) != "" {
-			return expandHomePath(strings.TrimSpace(cfg.DBPath))
-		}
-	}
-	return filepath.Join(home, ".interject", "interject.db")
-}
-
-func expandHomePath(path string) string {
-	if path == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			return home
-		}
-	}
-	if strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(path, "~/"))
-		}
-	}
-	return path
 }
 
 func loadPluginEvidenceCursor(beadID string) PluginEvidenceCursor {
@@ -306,67 +266,6 @@ func collectInterstatToolSelections(beadID, dbPath string, afterID int64, items 
 			SourceID:      fmt.Sprintf("interstat:tool_selection_events:%d", id),
 			SourceTable:   "tool_selection_events",
 			SourceEventID: fmt.Sprintf("%s:%d", sessionID, seq),
-			Summary:       truncate(summary, 240),
-		}
-		*items = append(*items, PluginEvidenceItem{Record: rec})
-	}
-	return rows.Err()
-}
-
-func collectInterjectPromotions(beadID, dbPath string, afterID int64, items *[]PluginEvidenceItem, cursor *PluginEvidenceCursor) error {
-	db, ok, err := openPluginSQLite(dbPath)
-	if err != nil || !ok {
-		return err
-	}
-	defer db.Close()
-	if exists, err := sqliteTableExists(db, "promotions"); err != nil || !exists {
-		return err
-	}
-	if exists, err := sqliteTableExists(db, "discoveries"); err != nil || !exists {
-		return err
-	}
-
-	rows, err := db.Query(`SELECT p.id, COALESCE(CAST(p.discovery_id AS TEXT), ''), COALESCE(CAST(p.bead_priority AS TEXT), ''), COALESCE(p.promoted_at, ''), COALESCE(d.source, ''), COALESCE(d.source_id, ''), COALESCE(d.title, ''), COALESCE(d.summary, ''), COALESCE(d.url, ''), COALESCE(d.relevance_score, 0), COALESCE(d.confidence_tier, '')
-		FROM promotions p
-		LEFT JOIN discoveries d ON CAST(d.id AS TEXT) = CAST(p.discovery_id AS TEXT)
-		WHERE p.id > ? AND p.bead_id = ?
-		ORDER BY p.id`, afterID, beadID)
-	if err != nil {
-		return fmt.Errorf("plugin evidence: read interject promotions: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var id int64
-		var relevanceScore float64
-		var discoveryID, beadPriority, promotedAt, source, sourceID, title, summaryText, url, confidenceTier string
-		if err := rows.Scan(&id, &discoveryID, &beadPriority, &promotedAt, &source, &sourceID, &title, &summaryText, &url, &relevanceScore, &confidenceTier); err != nil {
-			return fmt.Errorf("plugin evidence: scan interject promotions: %w", err)
-		}
-		if id > cursor.InterjectPromotionID {
-			cursor.InterjectPromotionID = id
-		}
-		summary := title
-		if summaryText != "" {
-			summary = strings.TrimSpace(summary + ": " + summaryText)
-		}
-		if source != "" || confidenceTier != "" || beadPriority != "" {
-			summary = strings.TrimSpace(fmt.Sprintf("%s [source=%s confidence=%s priority=%s]", summary, source, confidenceTier, beadPriority))
-		}
-		eventID := discoveryID
-		if sourceID != "" {
-			eventID = sourceID
-		}
-
-		rec := EvidenceRecord{
-			BeadID:        beadID,
-			SourcePlugin:  "interject",
-			EvidenceType:  "promotion",
-			BlobHash:      pluginEvidenceBlobHash("interject", "promotions", id, map[string]any{"promoted_at": promotedAt, "discovery_id": discoveryID, "source": source, "source_id": sourceID, "title": title, "summary": summaryText, "url": url, "relevance_score": relevanceScore}),
-			Timestamp:     parsePluginEvidenceTimestamp(promotedAt),
-			SourceID:      fmt.Sprintf("interject:promotions:%d", id),
-			SourceTable:   "promotions",
-			SourceEventID: eventID,
 			Summary:       truncate(summary, 240),
 		}
 		*items = append(*items, PluginEvidenceItem{Record: rec})
