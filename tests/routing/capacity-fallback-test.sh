@@ -36,7 +36,7 @@ cat > "$WORK/routine.json" <<'JSON'
 JSON
 
 CLAUDE_LANE='["claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
-NO_ASTRA='["gpt-6.2-sol","claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
+NO_ASTRA='["gpt-6.1-sol","claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
 
 ctx() { # ctx <base> <available_models-json|-> <out>
   if [[ "$2" == "-" ]]; then cp "$1" "$3"; else
@@ -69,9 +69,9 @@ check_primary scout               "$WORK/c-routine.json" scout-sol
 check_primary release-preparation "$WORK/c-routine.json" release-sol
 check_primary deep-execution      "$WORK/c-routine.json" deep-exec-sol
 check_primary deep-execution      "$WORK/c-front.json"   deep-astra
-check_primary plan-review         "$WORK/c-front.json"   review-opus gpt-6.2-astra
+check_primary plan-review         "$WORK/c-front.json"   review-opus gpt-6.3-astra
 check_primary plan-review         "$WORK/c-front.json"   review-astra claude-opus-5-5
-check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.2-sol
+check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.1-sol
 
 # ---------------------------------------------------------------------------
 # 2. mk-3b8z: Opus 5.5 replaced Fable 5.1 and every Opus seat runs Opus 5.5.
@@ -80,13 +80,16 @@ check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.2
 #    routing fails CLOSED rather than admitting the producer (the agent then
 #    applies mk's declared adversarial same-model Opus review by hand, mk-2e1e).
 # ---------------------------------------------------------------------------
-python3 - "$POLICY" <<'PY' || fail "policy still selects Fable or Opus 5"
+python3 - "$POLICY" "$ROOT/scripts" <<'PY' || fail "policy still selects Fable or Opus 5"
 import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import model_catalog
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
 dispatch = cfg.get("dispatch") or {}
 aliases = dispatch.get("model_aliases") or {}
-models = {aliases.get(t.get("model"), t.get("model")) for t in (dispatch.get("tiers") or {}).values()}
-frontier = set((cfg.get("reasoning") or {}).get("frontier_models") or [])
+models = {catalog.resolve_slot(t["model"]) for t in (dispatch.get("tiers") or {}).values() if t.get("model")}
+frontier = {catalog.resolve_slot(m) for m in ((cfg.get("reasoning") or {}).get("frontier_models") or [])}
 phases = {p.get("model") for p in ((cfg.get("subagents") or {}).get("phases") or {}).values()}
 bad = ({"claude-fable-5-1", "claude-opus-5", "fable"} & (models | frontier | phases)) or ("fable" in aliases)
 opus = {m for m in models if m.startswith("claude-opus")}
@@ -95,10 +98,13 @@ PY
 
 ctx "$WORK/frontier.json" "$CLAUDE_LANE" "$WORK/c-codex-down.json"
 ctx "$WORK/frontier.json" "$NO_ASTRA" "$WORK/c-no-astra.json"
-frontier_models="$(python3 - "$POLICY" <<'PY'
+frontier_models="$(python3 - "$POLICY" "$ROOT/scripts" <<'PY'
 import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import model_catalog
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
-print(" ".join((cfg.get("reasoning") or {}).get("frontier_models") or []))
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
+print(" ".join(catalog.resolve_slot(m) for m in ((cfg.get("reasoning") or {}).get("frontier_models") or [])))
 PY
 )"
 if out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-opus-5-5)"; then
@@ -113,7 +119,7 @@ out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5
 [[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sonnet-authored plan, Astra out: expected Opus 5.5, got: $out"
 
 # An Astra-authored plan is reviewed by Opus 5.5, a distinct frontier model.
-receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.2-astra)" \
+receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)" \
   || fail "Astra-authored plan-review has no reviewer: $receipt"
 echo "$receipt" | jq -e '
   .profile_ref == "review-opus"
@@ -153,16 +159,18 @@ done
 # 4. INVARIANT: no fallback ever equals the producer, for any role, any producer,
 #    any capacity state. Checked across the primary AND the whole chain.
 # ---------------------------------------------------------------------------
-mapfile -t POLICY_MODELS < <(python3 - "$POLICY" <<'PY'
+mapfile -t POLICY_MODELS < <(python3 - "$POLICY" "$ROOT/scripts" <<'PY'
 import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import model_catalog
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
 dispatch = cfg.get("dispatch") or {}
-aliases = dispatch.get("model_aliases") or {}
 seen = []
 for tier in (dispatch.get("tiers") or {}).values():
     model = (tier or {}).get("model")
     if model:
-        model = aliases.get(model, model)
+        model = catalog.resolve_slot(model)
         if model not in seen:
             seen.append(model)
 print("\n".join(seen))
@@ -207,8 +215,8 @@ echo "$receipt" | jq -e '
 #    still be refused: eligibility (reasoning.frontier_models) and selection
 #    (dispatch.roles + fallbacks) are separate mechanisms.
 # ---------------------------------------------------------------------------
-sed 's/^  frontier_models: .*/  frontier_models: [gpt-6.2-astra]/' "$POLICY" > "$WORK/no-eligibility.yaml"
-if out="$(resolve "$WORK/no-eligibility.yaml" plan-review "$WORK/c-codex-down.json" gpt-6.2-astra)"; then
+sed 's/^  frontier_models: .*/  frontier_models: [gpt-6.3-astra]/' "$POLICY" > "$WORK/no-eligibility.yaml"
+if out="$(resolve "$WORK/no-eligibility.yaml" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)"; then
   fail "plan-review resolved without frontier eligibility for the substitute: $out"
 fi
 [[ "$out" == *"no eligible model satisfies reasoning contract"* ]] \
@@ -224,7 +232,7 @@ receipt="$(resolve "$POLICY" planning "$WORK/c-front.json")" \
 echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-5"' >/dev/null \
   || fail "frontier authoring no longer prefers Opus while it is reachable: $receipt"
 
-ctx "$WORK/frontier.json" '["gpt-6.2-astra"]' "$WORK/c-astra-only.json"
+ctx "$WORK/frontier.json" '["gpt-6.3-astra"]' "$WORK/c-astra-only.json"
 receipt="$(resolve "$POLICY" planning "$WORK/c-astra-only.json")" \
   || fail "frontier authoring has no seat when only Astra is reachable: $receipt"
 echo "$receipt" | jq -e '

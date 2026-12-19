@@ -245,8 +245,7 @@ def supervise(args):
     # mk-hpwq: Sonnet 5.5 is capped at xhigh whatever BB advertises.
     _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
     _cat_mod=importlib.util.module_from_spec(_cat_spec);_cat_spec.loader.exec_module(_cat_mod)
-    _sonnet_model=_cat_mod.resolve_slot('anthropic_fast')
-    if args.effort=='max' and args.model.startswith(_sonnet_model):
+    if _cat_mod.is_effort_capped(args.model, args.effort):
         raise SeatError('Claude Sonnet 5.5 is capped at xhigh; effort max is refused')
     tier='default' if args.service_tier=='standard' else args.service_tier
     if tier not in [t['id'] for t in available[0].get('serviceTiers',[])]:

@@ -158,7 +158,7 @@ DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 
 
 ### Model Tiers
 
-`--tier fast|deep` reads the `dispatch` section of `config/routing.yaml`. **Important:** `scripts/dispatch.sh` does not yet filter `config/routing.yaml` against `config/fleet-policy.yaml`'s forbidden-model list (`gpt-6.2-astra`, `gpt-6.2-sol`), and `config/routing.yaml` still contains legacy forbidden `gpt-6.2-*` tier entries until routing migration completes. Always verify the resolved model before dispatch (or pass an explicit policy-compliant `-m` model such as `gpt-6.3-astra` or `gpt-6.1-sol`), and refuse any forbidden `gpt-6.2-*` seat:
+`--tier fast|deep` reads the `dispatch` section of `config/routing.yaml`, which maps capability slots (`openai_fast`, `openai_frontier`, etc.) to active models in `dispatch.models` and marks forbidden models (`gpt-6.2-astra`, `gpt-6.2-sol`) as `status: forbidden` matching `config/fleet-policy.yaml`. Both `ic` and `dispatch.sh` (`--role` and `--tier`, including the no-PyYAML fallback) refuse forbidden seats fail-closed:
 
 | Tier | Policy-compliant target (verify resolved model) | Use for |
 |------|------------------------------------------------|---------|

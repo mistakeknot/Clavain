@@ -111,7 +111,9 @@ def main() -> int:
             resolved_model = None
         minimum = tier.get("minimum_codex_version")
         if not minimum and resolved_model is not None:
-            minimum = catalog.min_cli(resolved_model)
+            info = catalog.model_info(resolved_model)
+            if info and info["backend"] == tier.get("backend"):
+                minimum = info["min_cli"]
         chain.append({
             "tier": name,
             "role": tier.get("role"),

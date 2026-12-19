@@ -1911,19 +1911,40 @@ _dispatch_check_ic_capabilities() {
 # Sonnet 5.5, so max also needs an explicit non-Sonnet model.
 _claude_sonnet55_effort_cap() {
   [[ "$2" == max ]] || return 0
-  local sonnet_model=""
-  sonnet_model="$(_dispatch_resolve_model_slot anthropic_fast 2>/dev/null || true)"
-  case "$1" in
-    sonnet|sonnet\[*|anthropic_fast|anthropic_fast\[*)
-      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-      return 1 ;;
+  local raw="$1" lower="" norm="" resolved=""
+  case "$raw" in
     "")
       echo "Error: effort 'max' requires an explicit --model; the host default may be Claude Sonnet 5.5, capped at xhigh (mk-hpwq)" >&2
       return 1 ;;
   esac
-  if [[ -n "$sonnet_model" ]]; then
-    case "$1" in
-      "${sonnet_model}"*|"anthropic/${sonnet_model}"*)
+  lower="${raw,,}"
+  norm="${lower#anthropic/}"
+  norm="${norm#claude:}"
+  norm="${norm%%\[*}"
+  # Concrete model ID cap (mk-hpwq): refuse Claude Sonnet 5.5 at max even if
+  # anthropic_fast moves to a newer model or a legacy policy has no slots.
+  case "$norm" in
+    claude-sonnet-5-5*) # mk-hpwq
+      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+      return 1 ;;
+  esac
+  resolved="$(_dispatch_resolve_model_slot "$norm" 2>/dev/null || true)"
+  if [[ -n "$resolved" ]]; then
+    resolved="${resolved,,}"
+    resolved="${resolved#anthropic/}"
+    resolved="${resolved#claude:}"
+    resolved="${resolved%%\[*}"
+    case "$resolved" in
+      claude-sonnet-5-5*) # mk-hpwq
+        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+        return 1 ;;
+    esac
+  fi
+  # Fail closed when sonnet/anthropic_fast cannot be resolved away from Sonnet 5.5
+  # (e.g. pre-catalog policy file or environment without python3).
+  if [[ -z "$resolved" || "$resolved" == "$norm" ]]; then
+    case "$norm" in
+      sonnet|anthropic_fast)
         echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
         return 1 ;;
     esac
@@ -2550,6 +2571,11 @@ _dispatch_tier_profile() {
       return 1
     fi
     local alias_target="$tier" alias_hops=0
+    _ROUTING_CACHE_POPULATED=""
+    _ROUTING_DISPATCH_TIER=()
+    _ROUTING_DISPATCH_FALLBACK=()
+    _ROUTING_DISPATCH_ALIAS=()
+    _ROUTING_DISPATCH_FORBIDDEN=()
     CLAVAIN_ROUTING_CONFIG="$policy" _routing_load_cache
     while [[ $alias_hops -lt 3 ]]; do
       _experiment_tier_guard "$alias_target"
@@ -2558,8 +2584,15 @@ _dispatch_tier_profile() {
       [[ -n "$alias_target" ]] || break
       alias_hops=$((alias_hops+1))
     done
-    model="$(CLAVAIN_ROUTING_CONFIG="$policy" routing_resolve_dispatch_tier "$tier" 2>/dev/null)" || model=""
+    model="$(CLAVAIN_ROUTING_CONFIG="$policy" routing_resolve_dispatch_tier "$tier")" || {
+      echo "Error: could not resolve tier '$tier' from routing.yaml (legacy resolver)" >&2
+      return 1
+    }
     [[ -n "$model" ]] || { echo "Error: could not resolve tier '$tier' from routing.yaml (legacy resolver)" >&2; return 1; }
+    if declare -f _routing_is_forbidden_model >/dev/null 2>&1 && _routing_is_forbidden_model "$model"; then
+      echo "Error: tier '$tier' resolves to forbidden model '$model'" >&2
+      return 1
+    fi
     _experiment_tier_guard "$model"
     resolved_args=(bash "${BASH_SOURCE[0]}" --to codex --model "$model")
     resolved_args+=("${TIER_PASSTHROUGH[@]}")

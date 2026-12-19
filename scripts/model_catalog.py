@@ -28,6 +28,21 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_POLICY_PATH = ROOT / "config" / "routing.yaml"
 _VALID_STATUSES = frozenset({"active", "deprecated", "forbidden"})
+# mk-hpwq: permanent per-model safety cap (Sonnet 5.5 is capped at xhigh; max refused
+# regardless of which model anthropic_fast currently targets or whether a policy has slots).
+_EFFORT_CAP_MAX_REFUSED_PREFIXES = ("claude-sonnet-5-5",)  # mk-hpwq
+
+
+def _normalize_model_id(name: str) -> str:
+    """Normalize a model/alias spelling (strip provider prefix and bracket suffix)."""
+    norm = name.strip().lower()
+    for prefix in ("anthropic/", "openai/", "claude:", "codex:"):
+        if norm.startswith(prefix):
+            norm = norm[len(prefix):]
+            break
+    if "[" in norm:
+        norm = norm.split("[", 1)[0]
+    return norm.strip()
 
 
 def resolve_policy_path(policy_path: str | Path | None = None) -> Path:
@@ -363,6 +378,42 @@ class ModelCatalog:
 
     def model_aliases(self) -> dict[str, str]:
         return dict(self._aliases)
+
+    def is_effort_capped(self, model: str, effort: str) -> bool:
+        """Return True if (model, effort) is refused by the mk-hpwq effort cap."""
+        if (effort or "").strip().lower() != "max":
+            return False
+        norm = _normalize_model_id(model or "")
+        if not norm:
+            return True
+        if any(norm.startswith(p) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
+            return True
+        try:
+            resolved = _normalize_model_id(self.resolve_slot(norm))
+        except ValueError:
+            resolved = norm
+        if any(resolved.startswith(p) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
+            return True
+        if resolved == norm and norm in ("sonnet", "anthropic_fast"):
+            return True
+        return False
+
+
+def is_effort_capped(
+    model: str, effort: str, policy_path: str | Path | None = None
+) -> bool:
+    """Enforce the mk-hpwq effort cap even if policy loading fails or slots move."""
+    if (effort or "").strip().lower() != "max":
+        return False
+    norm = _normalize_model_id(model or "")
+    if not norm:
+        return True
+    if any(norm.startswith(p) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
+        return True
+    try:
+        return load_catalog(policy_path).is_effort_capped(model, effort)
+    except (OSError, ValueError):
+        return norm in ("sonnet", "anthropic_fast")
 
 
 def load_catalog(policy_path: str | Path | None = None) -> ModelCatalog:

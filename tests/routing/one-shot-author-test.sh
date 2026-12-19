@@ -28,15 +28,19 @@ check() {
 }
 
 # 1. Policy shape: eligible, one role, Fable only in the one-shot tiers.
-python3 - "$POLICY" "$FABLE" <<'PY' || fail "policy shape"
+python3 - "$POLICY" "$FABLE" "$ROOT/scripts" <<'PY' || fail "policy shape"
 import sys, yaml
+sys.path.insert(0, sys.argv[3])
+import model_catalog
 cfg = yaml.safe_load(open(sys.argv[1]))
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
 fable = sys.argv[2]
-assert fable in cfg["reasoning"]["frontier_models"], "fable not frontier-eligible"
+frontier = {catalog.resolve_slot(m) for m in cfg["reasoning"]["frontier_models"]}
+assert fable in frontier, "fable not frontier-eligible"
 d = cfg["dispatch"]
 assert d["roles"]["one-shot-author"] == "one-shot-fable"
 tiers = d["tiers"]
-holders = sorted(n for n, t in tiers.items() if t.get("model") == fable)
+holders = sorted(n for n, t in tiers.items() if t.get("model") and catalog.resolve_slot(t["model"]) == fable)
 assert holders == ["one-shot-fable"], f"fable tiers: {holders}"
 assert tiers["one-shot-fable"]["role"] == "one-shot-author"
 reachable = {"one-shot-fable"}
@@ -80,14 +84,14 @@ for context in routine floored; do
     "$context: Fable-produced validation must reorder to a non-Claude seat"
   r="$(resolve plan-review "$ctx" "$FABLE")"
   check "$r" '
-    .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.2-astra"
+    .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.3-astra"
     and .fallback_reason == "cross_lab_reorder"
     and ([.fallback_chain[].profile_ref] == ["review-opus"])
   ' "$context: Fable-produced plan-review must prefer Astra and retain Opus"
 done
 
 # 5. An OpenAI-produced plan still goes to Opus 5.5: it stays the plan-review seat.
-r="$(resolve plan-review "$WORK/routine.json" gpt-6.2-sol)"
+r="$(resolve plan-review "$WORK/routine.json" gpt-6.1-sol)"
 check "$r" '.profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-5"' \
   "OpenAI-produced plan-review must stay on Opus 5.5"
 

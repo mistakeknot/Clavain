@@ -863,6 +863,8 @@ dispatch:
       model: openai_frontier
       reasoning_effort: xhigh
       service_tier: standard
+      # Explicit pin: backend: main does not inherit codex's catalog min_cli.
+      minimum_codex_version: 0.177.1
       fallbacks: [release-authority-sol]
       description: Commit, push, and deploy authority retained by the main integrator
     release-authority-sol:

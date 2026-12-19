@@ -30,6 +30,17 @@ if args[:2] == ["route", "record"]:
     sys.exit(0)
 if real_ic := os.environ.get("FIXTURE_REAL_IC"):
     os.execv(real_ic, [real_ic, *args])
+if args[:2] == ["route", "capabilities"] or args[:3] == ["--json", "route", "capabilities"]:
+    print(json.dumps({
+        "capabilities": [
+            "dispatch_models",
+            "model_aliases",
+            "forbidden_model_enforcement",
+            "role_effort_minimums",
+        ],
+        "schema_version": 1,
+    }))
+    sys.exit(0)
 if args[:3] != ["--json", "route", "dispatch"]:
     sys.exit(1)
 flags = dict(arg[2:].split("=", 1) for arg in args[3:] if arg.startswith("--") and "=" in arg)

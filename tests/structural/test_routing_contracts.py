@@ -165,8 +165,8 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     ],
 }
 
-# Narrow, explicit allowlist for active files under scripts/ and config/ permitted
-# to contain literal model IDs (gpt-6.* or claude-{opus,sonnet,haiku,fable}-*).
+# Narrow, explicit allowlist for active files under scripts/, config/, and hooks/
+# permitted to contain literal model IDs (gpt-6.* or claude-{opus,sonnet,haiku,fable}-*).
 MODEL_LITERAL_ALLOWLIST = frozenset({
     "config/routing.yaml",                # Single authoritative model catalog
     "config/fleet-policy.yaml",           # Ratified governance policy
@@ -178,6 +178,13 @@ MODEL_LITERAL_ALLOWLIST = frozenset({
     "scripts/routing-check.py",           # Legacy retired-model denylist defaults
     "scripts/eval-skill-routing.py",      # Single T3 haiku alias (no dispatch tier)
 })
+
+# Line-scoped exceptions for permanent per-model safety rulings (never whole-file).
+# Any other model literal in these files is still flagged as a contract violation.
+MODEL_LITERAL_SCOPED_ALLOWLIST = {
+    "scripts/dispatch.sh": ("claude-sonnet-5-5", "mk-hpwq"),
+    "scripts/model_catalog.py": ("claude-sonnet-5-5", "mk-hpwq"),
+}
 
 MODEL_LITERAL_RE = re.compile(
     r"\b(?:gpt-6\.[0-9][A-Za-z0-9_.-]*|gpt-6-[A-Za-z0-9_.-]+|claude-(?:opus|sonnet|haiku|fable)-[0-9][A-Za-z0-9_.-]*)\b"
@@ -508,6 +515,34 @@ def test_invariant_5_complete_catalog_and_slot_lab_alignment(routing_cfg, catalo
         assert espec["provider"] == info["backend"]
 
 
+def test_invariant_5b_active_codex_frontier_models_declare_min_cli(routing_cfg, catalog):
+    """Every active Codex frontier model must declare a semver min_cli, and
+    backend: main tiers targeting it must preserve that explicit Codex minimum."""
+    semver_re = re.compile(r"^\d+\.\d+\.\d+$")
+    frontier_resolved = {catalog.resolve_slot(m) for m in routing_cfg["reasoning"]["frontier_models"]}
+    codex_frontier = [
+        (mid, info)
+        for mid, info in catalog.active_models().items()
+        if info["backend"] == "codex" and mid in frontier_resolved
+    ]
+    assert codex_frontier, "expected at least one active Codex frontier model"
+    for mid, info in codex_frontier:
+        assert info["min_cli"] and semver_re.match(info["min_cli"]), (
+            f"active Codex frontier model {mid!r} must declare semver min_cli, got {info['min_cli']!r}"
+        )
+
+    # release-authority-main uses backend: main (which does not inherit codex's
+    # catalog min_cli), so it must pin minimum_codex_version explicitly.
+    ra_tier = routing_cfg["dispatch"]["tiers"]["release-authority-main"]
+    ra_model = catalog.resolve_slot(ra_tier["model"])
+    expected_min = catalog.min_cli(ra_model)
+    assert expected_min, f"expected min_cli for {ra_model!r}"
+    assert str(ra_tier.get("minimum_codex_version") or "") == expected_min, (
+        f"release-authority-main must pin minimum_codex_version={expected_min!r}, "
+        f"got {ra_tier.get('minimum_codex_version')!r}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Invariant 6: Reader parity (--tier Python + no-PyYAML Bash + stdlib catalog)
 # ---------------------------------------------------------------------------
@@ -544,7 +579,10 @@ def test_invariant_6_reader_parity_across_tier_lib_and_catalog(routing_cfg, cata
         chain = json.loads(proc.stdout)
         assert chain and chain[0]["tier"] == tier_name
         expected_model = catalog.resolve_slot(tier["model"])
-        expected_min_cli = tier.get("minimum_codex_version") or catalog.min_cli(expected_model)
+        info = catalog.model_info(expected_model)
+        expected_min_cli = tier.get("minimum_codex_version")
+        if not expected_min_cli and info and info["backend"] == tier.get("backend"):
+            expected_min_cli = info["min_cli"]
         assert chain[0]["model"] == expected_model, f"tier {tier_name}: {chain[0]['model']} != {expected_model}"
         assert chain[0]["minimum_codex_version"] == expected_min_cli, (
             f"tier {tier_name}: min_cli {chain[0]['minimum_codex_version']!r} != {expected_min_cli!r}"
@@ -652,9 +690,11 @@ def test_invariant_6_dispatch_ic_capability_handshake(tmp_path):
 def test_invariant_7_no_hardcoded_model_literals_outside_allowlist():
     for rel in MODEL_LITERAL_ALLOWLIST:
         assert (ROOT / rel).exists(), f"stale entry in MODEL_LITERAL_ALLOWLIST: {rel}"
+    for rel in MODEL_LITERAL_SCOPED_ALLOWLIST:
+        assert (ROOT / rel).exists(), f"stale entry in MODEL_LITERAL_SCOPED_ALLOWLIST: {rel}"
 
     violations: list[str] = []
-    scan_roots = (ROOT / "scripts", ROOT / "config")
+    scan_roots = (ROOT / "scripts", ROOT / "config", ROOT / "hooks")
     for base in scan_roots:
         for path in sorted(base.rglob("*")):
             if not path.is_file():
@@ -672,6 +712,7 @@ def test_invariant_7_no_hardcoded_model_literals_outside_allowlist():
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
+            scoped = MODEL_LITERAL_SCOPED_ALLOWLIST.get(rel)
             for lineno, line in enumerate(text.splitlines(), 1):
                 stripped = line.lstrip()
                 if stripped.startswith("#"):
@@ -680,14 +721,171 @@ def test_invariant_7_no_hardcoded_model_literals_outside_allowlist():
                 code_part = line
                 if path.suffix in {".py", ".sh", ".yaml", ".yml"} and " #" in line:
                     code_part = line.split(" #", 1)[0]
-                match = MODEL_LITERAL_RE.search(code_part)
-                if match:
-                    violations.append(f"{rel}:{lineno}: {match.group(0)!r} -> {line.strip()}")
+                matches = MODEL_LITERAL_RE.findall(code_part)
+                if not matches:
+                    continue
+                if scoped is not None:
+                    allowed_lit, required_tag = scoped
+                    if required_tag in line and all(m == allowed_lit for m in matches):
+                        continue
+                violations.append(f"{rel}:{lineno}: {matches!r} -> {line.strip()}")
 
     assert not violations, (
         "Hardcoded model literal(s) found outside MODEL_LITERAL_ALLOWLIST:\n"
         + "\n".join(violations)
     )
+
+
+# ---------------------------------------------------------------------------
+# Invariant 9: mk-hpwq Sonnet 5.5 max-effort cap survives slot migration
+# ---------------------------------------------------------------------------
+
+
+def test_sonnet_55_effort_cap_persists_when_slot_moves_or_legacy_policy(tmp_path):
+    """mk-hpwq must refuse claude-sonnet-5-5 at effort=max even if anthropic_fast
+    moves to a newer model or a pre-catalog policy without slots is supplied."""
+    # Case 1: anthropic_fast and sonnet moved to a hypothetical claude-sonnet-6.
+    moved_cfg = yaml.safe_load(ROUTING_PATH.read_text(encoding="utf-8"))
+    moved_cfg["dispatch"]["models"]["claude-sonnet-6"] = {
+        "lab": "anthropic",
+        "backend": "claude",
+        "efforts": ["medium", "high"],
+        "status": "active",
+    }
+    moved_cfg["dispatch"]["model_aliases"]["anthropic_fast"] = "claude-sonnet-6"
+    moved_cfg["dispatch"]["model_aliases"]["sonnet"] = "claude-sonnet-6"
+    moved_policy = tmp_path / "moved-sonnet.yaml"
+    moved_policy.write_text(yaml.safe_dump(moved_cfg, sort_keys=False), encoding="utf-8")
+
+    # Case 2: pre-catalog legacy policy without dispatch.models or anthropic_fast.
+    legacy_policy = tmp_path / "legacy-routing.yaml"
+    legacy_policy.write_text("dispatch:\n  tiers:\n    fast:\n      model: gpt-6.1-sol\n", encoding="utf-8")
+
+    # Direct Python helper checks (used by scripts/bb-seat.py).
+    for policy in (moved_policy, legacy_policy):
+        assert model_catalog.is_effort_capped("claude-sonnet-5-5", "max", policy_path=policy) is True
+        assert model_catalog.is_effort_capped("anthropic/claude-sonnet-5-5[1m]", "max", policy_path=policy) is True
+        assert model_catalog.is_effort_capped("claude-sonnet-5-5", "xhigh", policy_path=policy) is False
+        assert model_catalog.is_effort_capped("claude-opus-5-5", "max", policy_path=policy) is False
+    assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is False
+    assert model_catalog.is_effort_capped("sonnet", "max", policy_path=legacy_policy) is True
+
+    # dispatch.sh checks with both moved-slot and legacy policies.
+    for policy in (moved_policy, legacy_policy):
+        env = dict(os.environ, CLAVAIN_ROUTING_POLICY=str(policy), CLAVAIN_CONTEXT_GATEWAY_MODE="off")
+        for model in ("claude-sonnet-5-5", "anthropic/claude-sonnet-5-5[1m]"):
+            proc = subprocess.run(
+                ["bash", str(ROOT / "scripts/dispatch.sh"), "--dry-run", "--to", "claude",
+                 "--model", model, "--reasoning-effort", "max", "hello"],
+                env=env, capture_output=True, text=True, timeout=20,
+            )
+            assert proc.returncode != 0, f"{policy.name} accepted {model} at max"
+            assert "capped at xhigh" in proc.stderr, proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Invariant 10: No-PyYAML --tier and Bash fallback refuse forbidden models
+# ---------------------------------------------------------------------------
+
+
+def test_no_pyyaml_tier_and_bash_fallback_refuse_forbidden_models(tmp_path):
+    """Without PyYAML, dispatch.sh --tier and lib-routing.sh must still parse
+    dispatch.models status: forbidden and fail closed on forbidden targets."""
+    bad_cfg = yaml.safe_load(ROUTING_PATH.read_text(encoding="utf-8"))
+    bad_cfg["dispatch"]["model_aliases"]["openai_fast"] = "gpt-6.2-sol"
+    bad_cfg["subagents"]["defaults"]["model"] = "gpt-6.2-sol"
+    bad_policy = tmp_path / "bad-forbidden.yaml"
+    bad_policy.write_text(yaml.safe_dump(bad_cfg, sort_keys=False), encoding="utf-8")
+
+    # 1. Direct lib-routing.sh bash fallback refuses both --tier and subagent resolution.
+    bash_tier = subprocess.run(
+        ["bash", "-c", 'export CLAVAIN_ROUTING_CONFIG="$1"; source "$2"; routing_resolve_dispatch_tier fast',
+         "_", str(bad_policy), str(ROOT / "scripts/lib-routing.sh")],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert bash_tier.returncode != 0
+    assert bash_tier.stdout.strip() == ""
+    assert "forbidden" in bash_tier.stderr.lower()
+
+    bash_subagent = subprocess.run(
+        ["bash", "-c", 'export CLAVAIN_ROUTING_CONFIG="$1"; source "$2"; routing_resolve_model',
+         "_", str(bad_policy), str(ROOT / "scripts/lib-routing.sh")],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert bash_subagent.returncode != 0
+    assert bash_subagent.stdout.strip() == ""
+    assert "forbidden" in bash_subagent.stderr.lower()
+
+    # 2. dispatch.sh --tier fast --dry-run with python3 shim simulating missing PyYAML (exit 3).
+    shim_dir = tmp_path / "bin-noyaml"
+    shim_dir.mkdir()
+    shim = shim_dir / "python3"
+    shim.write_text(
+        f"#!/usr/bin/env bash\n"
+        f'for a in "$@"; do\n'
+        f'  if [[ "$a" == *tier-fallback-chain.py ]]; then\n'
+        f'    echo "tier-fallback-chain: pyyaml is required" >&2\n'
+        f'    exit 3\n'
+        f'  fi\n'
+        f'done\n'
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    env = dict(
+        os.environ,
+        PATH=f"{shim_dir}:{os.environ['PATH']}",
+        CLAVAIN_ROUTING_POLICY=str(bad_policy),
+        CLAVAIN_CONTEXT_GATEWAY_MODE="off",
+    )
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts/dispatch.sh"), "--tier", "fast", "--dry-run",
+         "-C", str(repo), "hello"],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert proc.returncode != 0, f"no-PyYAML --tier accepted forbidden model:\n{proc.stdout}\n{proc.stderr}"
+    assert "forbidden" in proc.stderr.lower(), proc.stderr
+    assert "gpt-6.2-sol" not in proc.stdout, proc.stdout
+
+
+@pytest.mark.requires_ic
+def test_ic_parity_release_authority_and_capacity_fallback_slot(tmp_path):
+    """When ic with dispatch_models is installed, verify release-authority-main
+    min_cli parity and capacity-fallback.sh --seat slot resolution."""
+    caps = subprocess.run(["ic", "route", "capabilities", "--json"], capture_output=True, text=True, timeout=10)
+    if caps.returncode != 0 or "dispatch_models" not in caps.stdout:
+        pytest.skip("installed ic lacks dispatch_models capability")
+
+    ctx = tmp_path / "ctx.json"
+    ctx.write_text('{"reasons":[],"rationale":"contract parity check"}\n', encoding="utf-8")
+    ra = subprocess.run(
+        ["ic", "--json", "route", "dispatch", f"--policy={ROUTING_PATH}",
+         "--role=release-authority", f"--context-file={ctx}"],
+        capture_output=True, text=True, timeout=15, check=True,
+    )
+    ra_data = json.loads(ra.stdout)
+    assert ra_data["profile_ref"] == "release-authority-main"
+    assert ra_data["profile"]["minimum_codex_version"] == "0.177.1"
+
+    evidence = tmp_path / "cap.md"
+    evidence.write_text("usage_limit_exceeded\n", encoding="utf-8")
+    out_ctx = tmp_path / "derived.json"
+    cap = subprocess.run(
+        ["bash", str(ROOT / "scripts/capacity-fallback.sh"),
+         "--seat", "openai_frontier",
+         "--context", str(ctx),
+         "--evidence", str(evidence),
+         "--out", str(out_ctx),
+         "--role", "plan-review",
+         "--producer-identity", "gpt-6.3-astra"],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert cap.returncode == 0, cap.stderr
+    assert '"profile_ref":"review-opus"' in cap.stdout
 
 
 # ---------------------------------------------------------------------------

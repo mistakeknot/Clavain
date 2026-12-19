@@ -114,6 +114,35 @@ PY
 )
 [[ ${#POLICY_MODELS[@]} -gt 0 ]] || die "policy declares no dispatch models: $POLICY"
 
+# Resolve any capability slots or aliases passed to --seat / --available so both
+# concrete model IDs (e.g. gpt-6.3-astra) and slots (e.g. openai_frontier) work.
+if [[ ${#SEATS[@]} -gt 0 ]]; then
+  mapfile -t SEATS < <(
+    python3 - "$POLICY" "$ROOT/scripts" "${SEATS[@]}" <<'PY'
+import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import model_catalog
+cfg = yaml.safe_load(open(sys.argv[1])) or {}
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
+for s in sys.argv[3:]:
+    print(catalog.resolve_slot(s) if s.strip() else s)
+PY
+  )
+fi
+if [[ ${#AVAILABLE[@]} -gt 0 ]]; then
+  mapfile -t AVAILABLE < <(
+    python3 - "$POLICY" "$ROOT/scripts" "${AVAILABLE[@]}" <<'PY'
+import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import model_catalog
+cfg = yaml.safe_load(open(sys.argv[1])) or {}
+catalog = model_catalog.ModelCatalog.from_dict(cfg)
+for a in sys.argv[3:]:
+    print(catalog.resolve_slot(a) if a.strip() else a)
+PY
+  )
+fi
+
 if [[ ${#AVAILABLE[@]} -eq 0 ]]; then
   for model in "${POLICY_MODELS[@]}"; do
     down=0

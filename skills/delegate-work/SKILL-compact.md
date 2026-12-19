@@ -34,7 +34,7 @@ DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 
 ```
 
 ### Model Tiers & Backends
-`--tier fast|deep` reads `config/routing.yaml`, which `dispatch.sh` does not yet filter against `config/fleet-policy.yaml` — verify the resolved model (or pass `-m`) and refuse forbidden `gpt-6.2-*` seats:
+`--tier fast|deep` reads `config/routing.yaml` capability slots; `ic` and `dispatch.sh` refuse `status: forbidden` (`gpt-6.2-*`) seats fail-closed:
 - `fast`: policy-compliant fast seat (e.g., `gpt-6.1-sol`; never forbidden `gpt-6.2-*`) — read-only, verification, quick reviews.
 - `deep`: policy-compliant deep seat (e.g., `gpt-6.3-astra`; never forbidden `gpt-6.2-*`) — implementation, complex reasoning.
 `--tier` and `-m` are mutually exclusive. For elevated effort: `CLAVAIN_DISPATCH_PROFILE=interserve bash "$DISPATCH" ...`.

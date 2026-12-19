@@ -2,12 +2,15 @@
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WIKI = ROOT / "docs" / "wiki" / "src"
+sys.path.insert(0, str(ROOT / "scripts"))
+import model_catalog  # noqa: E402
 
 
 def page(name):
@@ -74,7 +77,9 @@ def test_routing_sections_and_strikes():
     assert bold_numbers(text) == [len(cfg), cfg["reasoning"]["strikes"]]
     for section in cfg:
         assert f"`{section}`" in text
+    catalog = model_catalog.ModelCatalog.from_dict(cfg, policy_path=ROOT / "config" / "routing.yaml")
+    expected_models = {catalog.resolve_slot(m) for m in cfg["reasoning"]["frontier_models"]}
     stated_models = set(re.findall(r"`((?:gpt|claude)-[a-z0-9.-]+)`", text))
-    assert stated_models == set(cfg["reasoning"]["frontier_models"])
+    assert stated_models == expected_models
     assert "five frontier reasons" in text
     assert len(cfg["reasoning"]["frontier_reasons"]) == 5

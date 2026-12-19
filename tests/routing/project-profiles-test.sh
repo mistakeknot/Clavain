@@ -54,7 +54,7 @@ jq -e '[.reasoning.profiles | to_entries[] | .value.roles | to_entries[] | selec
 jq -e '.dispatch.roles["main-session"] == "main-sonnet" and .dispatch.roles.lane == "lane-status-quo" and .dispatch.roles.coordination == "coordination-sonnet" and .dispatch.roles["coordinator-seat"] == "coordinator-seat-sonnet"' <<< "$CFG" >/dev/null \
   || fail "dispatch.roles must map main-session→main-sonnet, lane→lane-status-quo, coordination→coordination-sonnet, coordinator-seat→coordinator-seat-sonnet"
 # Rule 6 holds unchanged: every tier of the relay role coordination is Sonnet or Sol.
-jq -e '[.dispatch.tiers | to_entries[] | select(.value.role == "coordination") | .value.model] | all(test("sonnet|sol"))' <<< "$CFG" >/dev/null \
+jq -e '(.dispatch.model_aliases // {}) as $aliases | [.dispatch.tiers | to_entries[] | select(.value.role == "coordination") | ($aliases[.value.model] // .value.model)] | all(test("sonnet|sol"))' <<< "$CFG" >/dev/null \
   || fail "coordination is the relay role; its tiers admit Sonnet or Sol only (roster rule 6)"
 jq -e '.dispatch.tiers | has("coordination-opus") | not' <<< "$CFG" >/dev/null \
   || fail "coordination-opus is replaced by coordinator-seat-opus"
@@ -72,7 +72,7 @@ jq -e '.dispatch.roles | to_entries | all(.value != "coordinator-seat-opus")' <<
 
 # mk ruling 2026-09-27: no spawn chain (lane, main-session, coordinator-seat,
 # or any profile override of them) ever reaches gpt-5.6-sol. Claude exhaustion
-# lands on gpt-6.2-astra medium.
+# lands on gpt-6.3-astra medium.
 python3 - "$POLICY" <<'NOSOL' || fail "a spawn role chain reaches gpt-5.6-sol"
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
@@ -97,7 +97,8 @@ assert not bad, f"spawn chains reach gpt-5.6-sol via {bad}"
 assert "main-session-sol" not in tiers, "main-session-sol must be removed"
 for head in ("main-sonnet", "coordinator-seat-sonnet"):
     last = tiers[tiers[head]["fallbacks"][-1]]
-    assert (last["backend"], last["model"], last["reasoning_effort"]) == ("codex", "gpt-6.2-astra", "medium"), head
+    last_model = aliases.get(str(last["model"]).lower(), str(last["model"]).lower())
+    assert (last["backend"], last_model, last["reasoning_effort"]) == ("codex", "gpt-6.3-astra", "medium"), head
 print("no spawn chain reaches gpt-5.6-sol")
 NOSOL
 

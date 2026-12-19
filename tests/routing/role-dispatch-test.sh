@@ -22,6 +22,10 @@ contains() {
 cat > "$TMP_ROOT/bin/ic" <<'FAKE_IC'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_IC_LOG"
+if [[ "$*" == *"route capabilities"* ]]; then
+  printf '%s\n' '{"capabilities":["dispatch_models","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}'
+  exit 0
+fi
 if [[ "$*" == *"route dispatch"* ]]; then
   cat <<'JSON' | jq --arg args "$*" --arg policy "$FAKE_ROUTING_POLICY" --arg hash "$FAKE_POLICY_HASH" '.policy_source=$policy | .policy_hash=$hash | if env.FAKE_ROUTE_KIMI_FIRST == "1" then .profile_ref="unsupported-kimi" | .profile.backend="kimi" | .profile.model="kimi-code/k3" else . end | if ($args | contains("--producer-identity=")) then .producer_model="gpt-6.2-astra" | .validator_relationship="different-model" | .fallback_reason="producer_model_conflict" | .profile_ref=.fallback_chain[0].profile_ref | .profile=.fallback_chain[0].profile | .fallback_chain=[] else . end | if env.FAKE_ROUTE_CROSS_LAB_REORDER == "1" then .cross_lab_reorder={"from":["a","b"],"to":["b","a"]} else . end'
 {

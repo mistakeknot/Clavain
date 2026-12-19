@@ -164,6 +164,25 @@ def test_sonnet_55_max_effort_is_refused_even_when_bb_advertises_it(seat):
 
 
 @pytest.mark.requires_ic
+def test_sonnet_55_max_effort_still_refused_when_anthropic_fast_slot_moves(seat):
+    import yaml
+    root,run=seat
+    cfg=yaml.safe_load((ROOT/'config/routing.yaml').read_text(encoding='utf-8'))
+    cfg['dispatch']['models']['claude-sonnet-6']={
+        'lab':'anthropic','backend':'claude','efforts':['medium','high'],'status':'active'
+    }
+    cfg['dispatch']['model_aliases']['anthropic_fast']='claude-sonnet-6'
+    moved=root/'moved-routing.yaml'
+    moved.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
+    p=run(role='deep-execution',backend='claude',model='claude-sonnet-5-5',effort='max',
+          extra_env={'CLAVAIN_ROUTING_POLICY':str(moved)})
+    assert p.returncode!=0
+    assert 'capped at xhigh' in p.stderr
+    calls=(root/'calls').read_text() if (root/'calls').exists() else ''
+    assert '"thread", "spawn"' not in calls
+
+
+@pytest.mark.requires_ic
 def test_dispatch_carries_headroom_route_to_bb_journal(seat):
     root,run=seat
     p=run(role='routine-execution',via_dispatch=True)
