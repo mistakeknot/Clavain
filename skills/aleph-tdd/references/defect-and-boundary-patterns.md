@@ -13,13 +13,13 @@ Load on demand when writing tests (`aleph-tdd`) or auditing a diff (`code-review
 
 - **Table-driven boundary tests:** Start from one known-allowed request, mutate **one condition per case**, and assert fail-closed refusal *before* reading protected data or mutating state:
   - Caller, role, or tenant identity mismatch.
-  - Path traversal, extra path components, and symlink escapes (`O_NOFOLLOW` or equivalent safe-open).
-  - Header/token parsing: whitespace, NBSP (`\u00a0`), non-ASCII, control characters, and quoted or valued header forms.
+  - Path traversal, extra path components, and symlink escapes — test both a final-component and a parent-directory symlink (`O_NOFOLLOW` on *every* path component, or `openat2` with `RESOLVE_BENEATH`/`RESOLVE_NO_SYMLINKS`; `O_NOFOLLOW` on the full path checks only the last component).
+  - Header/token parsing: accept only legal HTTP-grammar whitespace (space/tab) and reject whitespace outside HTTP grammar (NBSP `\u00a0`, non-ASCII, control characters) as well as unpermitted quoted or valued header forms.
 - **Scrub before truncation:** Scrub secrets from full unclipped strings *before* length truncation so clipping cannot split patterns or leak partial credentials.
 - **Audit raw-error surfaces:** Check every raw-error return surface (HTTP responses, CLI stderr, logs, serialized exceptions) so internal failures never leak secrets or protected paths.
 - **Read-only admin views stay read-only:** Assert admin/inspection read-only views never create directories, write files, or call `chmod`.
 - **Implicit executables in read-only Git wrappers:** Account for and disable/isolate executables that read-only `git` wrappers can invoke (hooks, smudge/clean filters, `core.fsmonitor`, diff/textconv drivers).
-- **Mandatory security-scan guardrail:** Any missing, failed, timed-out, or partial security scan is **`INCOMPLETE`**, never **`PASS`**. Run scans static/local by default; never emit secret values in logs, diffs, or PRs.
+- **Mandatory security-scan guardrail:** Any missing, failed, timed-out, or partial security scan is **`INCOMPLETE`**, never **`PASS`**. Run scans static/local by default (active testing requires a named target and explicit owner authorization); never emit secret values in logs, diffs, or PRs.
 
 ## 3. Shared State & Concurrency
 

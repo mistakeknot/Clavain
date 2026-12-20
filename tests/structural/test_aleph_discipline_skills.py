@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -105,8 +106,11 @@ ALEPH_WAVE_S1 = {
 
 MAX_SKILL_BYTES = 6144
 MAX_COMPACT_BYTES = 2048
+HOME_PATH_RE = re.compile(r"/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|/root/")
+TRACKER_ID_RE = re.compile(r"\bmk-[a-z0-9]{3,}\b", re.IGNORECASE)
 FORBIDDEN_PATTERNS = [
-    re.compile(r"/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|/root/"),
+    HOME_PATH_RE,
+    TRACKER_ID_RE,
     re.compile(r"\bgpt-6\.2\b|\bgpt-5(?:\.\d+)?\b", re.IGNORECASE),
     re.compile(r"\bfile-todos\b|\blanding-a-change\b|\bdispatching-parallel-agents\b"),
 ]
@@ -197,7 +201,21 @@ def test_defect_and_boundary_patterns_coverage_and_pointers() -> None:
 
     required_categories = (
         ("logic_and_spec_drift", ("logic bugs & spec drift", "off-by-one", "match", "measured baselines")),
-        ("security_boundaries", ("security & access boundaries", "o_nofollow", "before", "truncation", "chmod", "fsmonitor")),
+        (
+            "security_boundaries",
+            (
+                "security & access boundaries",
+                "parent-directory symlink",
+                "o_nofollow",
+                "openat2",
+                "resolve_beneath",
+                "legal http-grammar whitespace",
+                "before",
+                "truncation",
+                "chmod",
+                "fsmonitor",
+            ),
+        ),
         ("concurrency", ("shared state & concurrency", "deferred promises", "request/run id", "fence")),
         ("docs_and_contracts", ("docs claims", "data contracts", "unknown fields")),
         ("money_and_quota", ("money, quota & spend boundaries", "idempotency", "fail-closed")),
@@ -207,11 +225,16 @@ def test_defect_and_boundary_patterns_coverage_and_pointers() -> None:
         missing = [t for t in terms if t not in ref_lower]
         assert not missing, f"defect-and-boundary-patterns.md missing {label} coverage: {missing}"
 
-    assert "INCOMPLETE" in ref_text and "PASS" in ref_text, (
-        "defect-and-boundary-patterns.md must enforce fail-closed INCOMPLETE (never PASS) security-scan guardrail"
+    assert re.search(
+        r"missing, failed, timed-out, or partial security scan is \*\*`INCOMPLETE`\*\*, never \*\*`PASS`\*\*",
+        ref_text,
+    ), (
+        "defect-and-boundary-patterns.md must enforce fail-closed INCOMPLETE (never PASS) "
+        "for missing, failed, timed-out, or partial security scans"
     )
-    assert "static/local" in ref_lower, (
-        "defect-and-boundary-patterns.md must specify static/local scans by default"
+    assert "static/local" in ref_lower and "explicit owner authorization" in ref_lower, (
+        "defect-and-boundary-patterns.md must specify static/local scans by default "
+        "and require explicit owner authorization for active testing"
     )
     assert "never emit secret values" in ref_lower, (
         "defect-and-boundary-patterns.md must forbid emitting secret values in logs/diffs/PRs"
@@ -225,6 +248,11 @@ def test_defect_and_boundary_patterns_coverage_and_pointers() -> None:
     )
     for doc in pointer_targets:
         text = doc.read_text(encoding="utf-8")
+        for pat in (HOME_PATH_RE, TRACKER_ID_RE):
+            m = pat.search(text)
+            assert m is None, (
+                f"{doc.relative_to(REPO_ROOT)} contains forbidden hygiene pattern {m.group(0)!r}"
+            )
         assert "defect-and-boundary-patterns.md" in text, (
             f"{doc.relative_to(REPO_ROOT)} must reference defect-and-boundary-patterns.md"
         )
@@ -237,3 +265,14 @@ def test_defect_and_boundary_patterns_coverage_and_pointers() -> None:
             assert (doc.parent / target).resolve() == ref.resolve(), (
                 f"{doc.relative_to(REPO_ROOT)} link {target!r} does not resolve to {ref.relative_to(REPO_ROOT)}"
             )
+
+
+def test_code_review_discipline_compact_manifest_matches_skill() -> None:
+    crd_dir = SKILLS_DIR / "code-review-discipline"
+    skill_md = crd_dir / "SKILL.md"
+    manifest = json.loads((crd_dir / ".skill-compact-manifest.json").read_text(encoding="utf-8"))
+    actual = hashlib.sha256(skill_md.read_bytes()).hexdigest()
+    assert manifest.get("SKILL.md") == actual, (
+        f"skills/code-review-discipline/.skill-compact-manifest.json is stale: "
+        f"recorded {manifest.get('SKILL.md')!r}, actual {actual!r}"
+    )
