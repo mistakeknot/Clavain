@@ -27,8 +27,8 @@ import jsonschema
 
 from .engine import (
     format_utc,
+    load_regular_json_file,
     parse_utc,
-    read_regular_file_bytes,
     sha256_canonical,
     validate_def,
 )
@@ -41,27 +41,28 @@ FUNES_VALIDATOR = jsonschema.Draft202012Validator(FUNES_SCHEMA)
 _FUNES_DEF_VALIDATORS: dict[str, jsonschema.Draft202012Validator] = {}
 
 TAG_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,47}\Z")
-SINGLE_LINE_ID_RE = re.compile(r"\A[^\r\n`]{1,200}\Z")
+SHA256_HEX_RE = re.compile(r"\A[a-f0-9]{64}\Z")
+SINGLE_LINE_ID_RE = re.compile(r"\A[^\r\n\v\f\x85\u2028\u2029`]{1,200}\Z")
 
 # Fail-closed leakage guard on lesson content (values-blind public/sanitized contract).
 FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "local_home_path",
         re.compile(
-            r"(?:(?:/home/|/Users/|/root/|/private/var/|/tmp/)[^\s\"']+|(?<![A-Za-z0-9_])~/[^\s\"']+|(?<![A-Za-z0-9_])[A-Za-z]:\\Users\\[^\s\"']+)",
+            r"(?:(?:/home/|/Users/|/root/|/private/var/|/tmp/)[^\s\"']+|(?<![A-Za-z0-9_])~/[^\s\"']+|(?<![A-Za-z0-9_])[A-Za-z]:\\Users\\[^\s\"']+|\\\\[A-Za-z0-9._-]+\\[^\s\"']+)",
             re.IGNORECASE,
         ),
     ),
     (
         "remote_host_path",
-        re.compile(r"\b[a-z0-9][a-z0-9.-]{1,32}:/(?:srv|home|root|etc|var|opt|Users)/[^\s\"']+"),
+        re.compile(r"\b[a-z0-9][a-z0-9.-]{1,32}:/(?:srv|home|root|etc|var|opt|Users|data)/[^\s\"']+"),
     ),
     ("private_handoff_doc", re.compile(r"\bHANDOFF\.md\b")),
     ("private_classification", re.compile(r"\b(?:private_non_repo|private_repo_unscanned)\b")),
     (
         "credential_token_marker",
         re.compile(
-            r"(?:ANTHROPIC_AUTH_TOKEN|OPENAI_API_KEY|GITHUB_TOKEN|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,})"
+            r"(?:ANTHROPIC_AUTH_TOKEN|OPENAI_API_KEY|GITHUB_TOKEN|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{10,}|sk_live_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----)"
         ),
     ),
 )
@@ -83,10 +84,6 @@ _HANDOFF_TEXT_FIELDS = (
     "heldout_transfer_case_id",
     "heldout_transfer_prompt",
 )
-
-
-def _reject_nonfinite(token: str) -> Any:
-    raise ValueError(f"non_finite_number:{token}")
 
 
 def validate_funes_def(obj: Any, def_name: str) -> None:
@@ -146,7 +143,7 @@ def _compute_handoff_sha256_from_entry(entry: dict[str, Any]) -> str:
 
 
 def init_funes_registry(*, updated_utc: str | None = None) -> dict[str, Any]:
-    """Initialize an empty tamper-evident funes.lesson_registry.v1 document."""
+    """Initialize an empty integrity-checked funes.lesson_registry.v1 document."""
     ts = updated_utc if updated_utc is not None else format_utc(datetime.now(timezone.utc))
     parse_utc(ts)
     reg: dict[str, Any] = {
@@ -163,11 +160,17 @@ def init_funes_registry(*, updated_utc: str | None = None) -> dict[str, Any]:
     return reg
 
 
-def verify_funes_registry(registry: dict[str, Any]) -> dict[str, Any]:
-    """Fail-closed verification of schema, digest, uniqueness, and sanitization of a Funes registry."""
+def verify_funes_registry(
+    registry: dict[str, Any],
+    *,
+    public_only: bool = False,
+) -> dict[str, Any]:
+    """Fail-closed verification of schema, digest, uniqueness, tags, and sanitization of a Funes registry."""
     validate_funes_def(registry, "FunesLessonRegistry")
     FUNES_VALIDATOR.validate(registry)
     parse_utc(registry["updated_utc"])
+    if not SHA256_HEX_RE.fullmatch(registry["registry_sha256"]):
+        raise ValueError("invalid_registry_sha256")
 
     expected_reg_sha = _compute_registry_sha256(registry)
     if registry["registry_sha256"] != expected_reg_sha:
@@ -180,7 +183,12 @@ def verify_funes_registry(registry: dict[str, Any]) -> dict[str, Any]:
         if lid in seen_ids:
             raise ValueError(f"duplicate_lesson_id:{lid}")
         seen_ids.add(lid)
+        if public_only and entry["confinement_class"] != "public_repo":
+            raise ValueError(f"non_public_confinement_class:{lid}:{entry['confinement_class']}")
         parse_utc(entry["ingested_utc"])
+        if not SHA256_HEX_RE.fullmatch(entry["handoff_sha256"]):
+            raise ValueError(f"invalid_lesson_handoff_sha:{lid}")
+        _normalize_tags(entry["tags"])
         _assert_values_blind(entry)
         expected_handoff_sha = _compute_handoff_sha256_from_entry(entry)
         if entry["handoff_sha256"] != expected_handoff_sha:
@@ -220,15 +228,19 @@ def ingest_lesson_handoff(
     *,
     tags: Sequence[str] | None = None,
     ingested_utc: str | None = None,
+    public_only: bool = False,
 ) -> dict[str, Any]:
     """Verify and ingest a values-blind elench.lesson_handoff.v1 into the interim Funes registry."""
-    verify_funes_registry(registry)
+    verify_funes_registry(registry, public_only=public_only)
     validate_def(handoff, "LessonHandoff")
     if handoff.get("target_module") != "Funes":
         raise ValueError("invalid_target_module")
     if handoff.get("sanitization_verified") is not True:
         raise ValueError("unsanitized_handoff_rejected")
-    if handoff.get("confinement_class") not in ("public_repo", "sanitized_interop"):
+    allowed_confinement = ("public_repo",) if public_only else ("public_repo", "sanitized_interop")
+    if handoff.get("confinement_class") not in allowed_confinement:
+        if public_only and handoff.get("confinement_class") == "sanitized_interop":
+            raise ValueError("non_public_confinement_class:sanitized_interop")
         raise ValueError("forbidden_confinement_class")
     _assert_values_blind(handoff)
 
@@ -271,7 +283,7 @@ def ingest_lesson_handoff(
     nxt["lessons"].sort(key=lambda item: item["lesson_id"])
     nxt["updated_utc"] = ts
     nxt["registry_sha256"] = _compute_registry_sha256(nxt)
-    verify_funes_registry(nxt)
+    verify_funes_registry(nxt, public_only=public_only)
     return nxt
 
 
@@ -283,6 +295,10 @@ def build_pre_reveal_injection(
 ) -> dict[str, Any]:
     """Build a verified, blindness-safe pre-reveal lesson injection bundle for shadow runs."""
     verify_funes_registry(registry)
+    if task_class is not None and (
+        not isinstance(task_class, str) or not SINGLE_LINE_ID_RE.fullmatch(task_class)
+    ):
+        raise ValueError("funes_invalid_identifier:filter_task_class")
     filter_tags = _normalize_tags(tags)
     filter_tag_set = set(filter_tags)
 
@@ -330,17 +346,58 @@ def build_pre_reveal_injection(
     return injection
 
 
+def verify_pre_reveal_injection(injection: dict[str, Any]) -> dict[str, Any]:
+    """Fail-closed verification of a funes.lesson_injection.v1 bundle (schema, digest, blindness, values-blind)."""
+    validate_funes_def(injection, "FunesLessonInjection")
+    FUNES_VALIDATOR.validate(injection)
+    if injection.get("pre_reveal_only") is not True or injection.get("substitutes_for_tier1_review") is not False:
+        raise ValueError("funes_injection_blinding_invariant_violation")
+    if not SHA256_HEX_RE.fullmatch(injection["registry_sha256"]):
+        raise ValueError("invalid_injection_registry_sha256")
+    if not SHA256_HEX_RE.fullmatch(injection["injection_digest_sha256"]):
+        raise ValueError("invalid_injection_digest_sha256")
+    filter_tc = injection.get("filter_task_class")
+    if filter_tc is not None and not SINGLE_LINE_ID_RE.fullmatch(filter_tc):
+        raise ValueError("funes_invalid_identifier:filter_task_class")
+    _normalize_tags(injection["filter_tags"])
+    for item in injection["lessons"]:
+        _normalize_tags(item["tags"])
+        if not SHA256_HEX_RE.fullmatch(item["handoff_sha256"]):
+            raise ValueError(f"invalid_lesson_handoff_sha:{item['lesson_id']}")
+        _assert_values_blind(item)
+    expected_ids = [item["lesson_id"] for item in injection["lessons"]]
+    if injection["injected_lesson_ids"] != expected_ids:
+        raise ValueError("funes_injection_lesson_ids_mismatch")
+    digest_payload = {
+        "schema_version": "funes.lesson_injection.v1",
+        "registry_sha256": injection["registry_sha256"],
+        "filter_task_class": filter_tc,
+        "filter_tags": injection["filter_tags"],
+        "lessons": injection["lessons"],
+    }
+    expected_digest = sha256_canonical(digest_payload)
+    if injection["injection_digest_sha256"] != expected_digest:
+        raise ValueError("tampered_funes_injection")
+    return {
+        "verified": True,
+        "registry_sha256": injection["registry_sha256"],
+        "injection_digest_sha256": expected_digest,
+        "lesson_count": len(injection["lessons"]),
+    }
+
+
 def _escape_md_inline(text: str) -> str:
-    """Collapse newlines/control chars and neutralize backticks so lesson fields cannot forge Markdown structure."""
-    collapsed = re.sub(r"[\r\n\t]+", " ", text).strip()
+    """Collapse line/control separators and escape Markdown control characters in lesson fields."""
+    collapsed = re.sub(r"[\r\n\t\v\f\x85\u2028\u2029]+", " ", text).strip()
     collapsed = collapsed.replace("\\", "\\\\").replace("`", "\\`")
+    collapsed = collapsed.replace("[", "\\[").replace("]", "\\]")
     collapsed = collapsed.replace("<", "&lt;").replace(">", "&gt;")
     return collapsed
 
 
 def format_pre_reveal_injection_markdown(injection: dict[str, Any]) -> str:
     """Render a deterministic Markdown pre-reveal review checklist from FunesLessonInjection."""
-    validate_funes_def(injection, "FunesLessonInjection")
+    verify_pre_reveal_injection(injection)
     lines = [
         "# Funes Pre-Reveal Shadow Checklist (`funes.lesson_injection.v1`)",
         "",
@@ -369,29 +426,8 @@ def format_pre_reveal_injection_markdown(injection: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, val in pairs:
-        if key in out:
-            raise ValueError(f"duplicate_json_key:{key}")
-        out[key] = val
-    return out
-
-
 def _load_json(path_str: str) -> Any:
-    raw_bytes = read_regular_file_bytes(path_str, label="funes_file")
-    try:
-        text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"cannot_decode_funes_file:{path_str}:{exc}") from exc
-    try:
-        return json.loads(
-            text,
-            parse_constant=_reject_nonfinite,
-            object_pairs_hook=_reject_duplicate_keys,
-        )
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"invalid_json:{path_str}:{exc}") from exc
+    return load_regular_json_file(path_str, label="funes_file")
 
 
 def _dump_json(obj: Any) -> str:
@@ -428,9 +464,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional lowercase tag attached to ingested lessons (repeatable).",
     )
     p_ingest.add_argument("--ingested-utc", default=None, help="Optional Z-terminated UTC timestamp.")
+    p_ingest.add_argument(
+        "--public-only",
+        action="store_true",
+        help="Reject any non-public confinement_class (e.g. sanitized_interop) fail-closed.",
+    )
 
     p_verify = sub.add_parser("verify", help="Verify Funes registry integrity fail-closed.", allow_abbrev=False)
     p_verify.add_argument("--registry", required=True, help="Path to funes.lesson_registry.v1 JSON.")
+    p_verify.add_argument(
+        "--public-only",
+        action="store_true",
+        help="Require every lesson in the registry to have confinement_class == public_repo.",
+    )
 
     p_list = sub.add_parser("list", help="List verified lessons in a Funes registry.", allow_abbrev=False)
     p_list.add_argument("--registry", required=True, help="Path to funes.lesson_registry.v1 JSON.")
@@ -464,7 +510,7 @@ def run_funes_cli(argv: Sequence[str]) -> int:
             return 0
         if ns.funes_command == "verify":
             reg = _load_json(ns.registry)
-            print(_dump_json(verify_funes_registry(reg)))
+            print(_dump_json(verify_funes_registry(reg, public_only=ns.public_only)))
             return 0
         if ns.funes_command == "list":
             reg = _load_json(ns.registry)
@@ -494,6 +540,7 @@ def run_funes_cli(argv: Sequence[str]) -> int:
                     handoff,
                     tags=ns.tag,
                     ingested_utc=ns.ingested_utc,
+                    public_only=ns.public_only,
                 )
             print(_dump_json(reg))
             return 0
