@@ -76,6 +76,6 @@ Never push without passing tests (`trunk-land`/`pr-full-stop`). Never close a be
 
 ---
 
-*For detailed integration points or common mistakes, read SKILL.md and `references/pr-follow-up.md`.*
+*For detailed checklists, worktree/canary scripts, full-stop review commands, and PR triage, read SKILL.md and `references/` (`verification-and-worktree.md`, `pr-follow-up.md`, `pr-full-stop-protocol.md`).*
 
 Report code-ready, deployed and behavior-verified as separate facts; deployed needs `scripts/check-version-endpoint.sh` to match the commit, and a capability marked off (`agents/development.md`) is unavailable.
