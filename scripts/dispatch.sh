@@ -347,23 +347,17 @@ _elench_is_flag_token() {
 _elench_verify_and_bind() {
   local arg=""
   # Refuse misplaced Elench flags in leftover positionals (after prompt or '--')
-  # or consumed as another option's value, so a binding can never be silently dropped.
+  # or in any non-Elench '--flag=--elench-*' / '--flag=--neon-scan-receipt*' form.
+  # Space-separated option swallowing is refused centrally in require_arg().
   for arg in "$@"; do
     if _elench_is_flag_token "$arg"; then
       echo "Error: elench_misplaced_flag: '$arg' must precede the prompt and cannot follow '--'" >&2
       exit 2
     fi
   done
-  for arg in \
-    "$NAME" "$WORKDIR" "$OUTPUT" "$PROMPT_FILE" "$TEMPLATE_FILE" "$PLAN_FILE" \
-    "$REVIEW_INPUT" "$REVIEW_PACKET" "$PHASE" "$TASK_CLASS" "$HOLD_PROMPT" "$SUBMIT_HELD" \
-    "$RR_REPO" "$RR_REPO_ID" "$RR_PR" "$RR_HEAD" "$RR_BASE" "$TIER" "$MODEL" \
-    "$REASONING_EFFORT" "$SERVICE_TIER" "$ROLE" "$VIA" \
-    "$DISPATCH_BEAD_FLAG" "$EXPERIMENT_TASK_TYPE" \
-    "${CLAVAIN_ROUTING_POLICY:-}" "${CLAVAIN_DECISION_CONTEXT:-}" "${CLAVAIN_POLICY_PROFILE:-}" \
-    "${IMAGES[@]+"${IMAGES[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"; do
-    if _elench_is_flag_token "$arg" || _elench_is_flag_token "${arg#*=}"; then
-      echo "Error: elench_misplaced_flag: '$arg' cannot be consumed as another option's value" >&2
+  for arg in "${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}"; do
+    if [[ "$arg" == -*=* ]] && ! _elench_is_flag_token "$arg" && _elench_is_flag_token "${arg#*=}"; then
+      echo "Error: elench_misplaced_flag: '${arg#*=}' cannot be consumed as value in '$arg'" >&2
       exit 2
     fi
   done
@@ -387,6 +381,14 @@ _elench_verify_and_bind() {
   if [[ -n "$TIER" ]]; then
     echo "Error: --elench-decision cannot be combined with --tier" >&2
     exit 2
+  fi
+  if [[ -n "$VIA" ]]; then
+    echo "Error: elench_via_unsupported: --elench-decision cannot be combined with --via '$VIA'" >&2
+    exit 2
+  fi
+  if [[ -n "$NEON_SCAN_RECEIPT" && "$CONTEXT_GATEWAY_MODE" == required ]]; then
+    echo "Error: scanner_stop: --neon-scan-receipt cannot be combined with --context-gateway required" >&2
+    exit 3
   fi
   # Strict passthrough allowlist for codex exec: block config/profile/provider/feature/attached overrides.
   local ei=0 ea=""
@@ -416,16 +418,8 @@ _elench_verify_and_bind() {
 
   local policy_path="${ELENCH_POLICY:-$DISPATCH_SCRIPT_DIR/../config/fleet-policy.yaml}"
   local prompt_sha=""
-  if [[ -n "$NEON_SCAN_RECEIPT" ]]; then
-    if [[ -n "$PROMPT_FILE" ]]; then
-      if [[ -L "$PROMPT_FILE" || ! -f "$PROMPT_FILE" ]]; then
-        echo "Error: scanner_stop: --prompt-file must be a regular non-symlink file when --neon-scan-receipt is set" >&2
-        exit 3
-      fi
-      prompt_sha="$(sha256sum "$PROMPT_FILE" | awk '{print $1}')"
-    elif [[ -n "$positional_prompt" ]]; then
-      prompt_sha="$(printf '%s' "$positional_prompt" | sha256sum | awk '{print $1}')"
-    fi
+  if [[ -n "$NEON_SCAN_RECEIPT" && -z "$PROMPT_FILE" && -n "$positional_prompt" ]]; then
+    prompt_sha="$(printf '%s' "$positional_prompt" | sha256sum | awk '{print $1}')"
   fi
   local -a verify_cmd=(
     python3 -IB "$DISPATCH_SCRIPT_DIR/elench-route.py" launch verify
@@ -437,6 +431,7 @@ _elench_verify_and_bind() {
   [[ -z "$ELENCH_SHADOW_FUNES" ]] || verify_cmd+=(--shadow-funes "$ELENCH_SHADOW_FUNES")
   [[ -z "$ELENCH_CONFINEMENT" ]] || verify_cmd+=(--confinement "$ELENCH_CONFINEMENT")
   [[ -z "$NEON_SCAN_RECEIPT" ]] || verify_cmd+=(--neon-scan-receipt "$NEON_SCAN_RECEIPT")
+  [[ -z "$NEON_SCAN_RECEIPT" || -z "$PROMPT_FILE" ]] || verify_cmd+=(--prompt-file "$PROMPT_FILE")
   [[ -z "$prompt_sha" ]] || verify_cmd+=(--prompt-sha256 "$prompt_sha")
   [[ -z "$ELENCH_FILES_SHA256" ]] || verify_cmd+=(--files-sha256 "$ELENCH_FILES_SHA256")
   [[ -z "$MODEL" ]] || verify_cmd+=(--explicit-model "$MODEL")
@@ -1863,6 +1858,7 @@ Options:
   --elench-decision <FILE>      Opt-in verified elench.routing_decision.v1 JSON file.
                                   With --role, fails closed unless the resolved role profile matches
                                   the bound provider/model/effort; budgets are advisory in receipts.
+                                  Incompatible with --via and --tier.
                                   Passthrough allowlist: --json, --skip-git-repo-check, --add-dir,
                                   --output-schema, --color (refuses config/profile/provider flags)
   --elench-digest <SHA256>      Required 64-hex decision_digest_sha256 pinned by caller
@@ -1871,8 +1867,10 @@ Options:
   --elench-shadow-funes <FILE>  Optional funes.lesson_injection.v1 JSON (shadow lane only)
   --elench-confinement <CLASS>  Confinement class (required for Neon scanner_stop checks)
   --elench-files-sha256 <SHA>   Optional 64-hex files digest bound to --neon-scan-receipt
-  --neon-scan-receipt <FILE>    Optional NeonInputScanReceipt JSON verified against the final
-                                  assembled prompt (dispatch.sh itself has no native Neon engine)
+  --neon-scan-receipt <FILE>    Optional NeonInputScanReceipt JSON verified against the exact
+                                  final assembled prompt bytes (fails closed with exit 3 if
+                                  template/docs/plan/role-contract/gateway alters the prompt;
+                                  dispatch.sh itself has no native Neon engine)
   --help                        Show this help
 
 Examples:
@@ -1892,6 +1890,10 @@ require_arg() {
   if [[ $# -lt 2 || -z "${2:-}" ]]; then
     echo "Error: $1 requires a value" >&2
     exit 1
+  fi
+  if _elench_is_flag_token "$2"; then
+    echo "Error: elench_misplaced_flag: '$2' cannot be consumed as value of '$1'" >&2
+    exit 2
   fi
 }
 
@@ -4061,7 +4063,7 @@ if [[ -n "$PROMPT_FILE" ]]; then
     echo "Error: Prompt file not found: $PROMPT_FILE" >&2
     exit 1
   fi
-  if [[ -n "$HOLD_PROMPT" ]]; then
+  if [[ -n "$HOLD_PROMPT" || -n "$NEON_SCAN_RECEIPT" ]]; then
     PROMPT="$(cat "$PROMPT_FILE"; printf x)"; PROMPT="${PROMPT%x}"
   else
     PROMPT="$(cat "$PROMPT_FILE")"
@@ -4340,11 +4342,11 @@ _apply_context_gateway() {
   return "$gateway_status"
 }
 
-# A verified review packet is exact evidence bytes the packet builder already
-# hashed and bound to a producer receipt; the context gateway's enrichment/
-# compaction would silently expand or alter that evidence, defeating the
-# packet's whole purpose. Never route packet-mode prompts through it.
-if [[ -z "$SUBMIT_HELD" && !( -n "$HOLD_PROMPT" && "$CONTEXT_GATEWAY_MODE" == off ) && "$REVIEW_PACKET_MODE" != true && ( "$ENGINE" != "auto" || "$VIA" == "zaka" ) ]]; then
+# A verified review packet or scanned Neon prompt carries exact evidence bytes
+# already hashed and bound to a receipt; the context gateway's enrichment/
+# compaction (or command-substitution newline stripping) would silently expand
+# or alter those bytes, defeating verification. Never route them through it.
+if [[ -z "$SUBMIT_HELD" && !( -n "$HOLD_PROMPT" && "$CONTEXT_GATEWAY_MODE" == off ) && "$REVIEW_PACKET_MODE" != true && -z "$NEON_SCAN_RECEIPT" && ( "$ENGINE" != "auto" || "$VIA" == "zaka" ) ]]; then
   _apply_context_gateway
 fi
 

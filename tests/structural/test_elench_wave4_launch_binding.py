@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -355,7 +356,6 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
             lane="primary",
             explicit_role="unlisted-custom-role",
         )
-
     dec_t1 = _make_verified_decision(
         role="tier1_reviewer",
         verified_producer_lab="anthropic",
@@ -373,6 +373,25 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
     )
     assert bound_t1["bound_model_id"] == "gpt-6.3-astra"
     assert bound_t1["resolved_dispatch_engine"] == "codex"
+
+    # Planning and frontier-planning are mapped execution roles (allowed on specialist, refused on tier1_reviewer)
+    for exec_role in ("planning", "frontier-planning"):
+        bound_exec = verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="primary",
+            explicit_role=exec_role,
+        )
+        assert bound_exec["verified"] is True
+        with pytest.raises(ValueError, match="role_mismatch"):
+            verify_launch_binding(
+                decision_path=dec_t1_path,
+                expected_digest=dec_t1["decision_digest_sha256"],
+                policy_path=POLICY_FILE,
+                lane="primary",
+                explicit_role=exec_role,
+            )
 
     with pytest.raises(ValueError, match="role_mismatch"):
         verify_launch_binding(
@@ -910,11 +929,16 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
     assert res_opt_prompt.returncode == 2
     assert "elench_option_like_prompt_forbidden" in res_opt_prompt.stderr
 
-    # Misplaced Elench flags after prompt, after '--', or as another flag's value fail closed (R2-1)
+    # Misplaced Elench / neon-scan-receipt flags after prompt, after '--', as any option value, or '=' form fail closed
     for misplaced_args in (
         ["--dry-run", "do the task", "--elench-decision", str(dec_path), "--elench-digest", digest],
+        ["--dry-run", "do the task", "--neon-scan-receipt", str(tmp_path / "r.json")],
         ["--dry-run", "--name", "--elench-decision", "hi"],
-        ["--dry-run", "--name", "--elench-decision", str(dec_path), "--elench-digest", digest, "hi"],
+        ["--dry-run", "--name", "--neon-scan-receipt", "hi"],
+        ["--dry-run", "-s", "--elench-decision=" + str(dec_path), "--fallback-reason", "--elench-digest=" + digest, "hi"],
+        ["--dry-run", "--validator-relationship", "--elench-decision=" + str(dec_path), "--capacity-substitute", "--elench-digest=" + digest, "hi"],
+        ["--dry-run", "--producer-identity", "--elench-lane=tier1_review", "hi"],
+        ["--dry-run", "--policy=--elench-decision=" + str(dec_path), "hi"],
         ["--dry-run", "--", "--elench-decision", str(dec_path), "--elench-digest", digest],
     ):
         res_mis = subprocess.run(
@@ -925,6 +949,28 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
         )
         assert res_mis.returncode == 2, f"{misplaced_args}: rc={res_mis.returncode} stderr={res_mis.stderr}"
         assert "elench_misplaced_flag" in res_mis.stderr
+
+    # --via zaka and --via bb are refused fail-closed under an Elench binding (R3-3)
+    for bad_via in ("zaka", "bb"):
+        res_via = subprocess.run(
+            [
+                "bash",
+                str(DISPATCH_SCRIPT),
+                "--dry-run",
+                "--via",
+                bad_via,
+                "--elench-decision",
+                str(dec_path),
+                "--elench-digest",
+                digest,
+                "Audit module invariants",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_via.returncode == 2, f"via={bad_via}: rc={res_via.returncode} stderr={res_via.stderr}"
+        assert "elench_via_unsupported" in res_via.stderr
 
     # Direct Neon shadow dispatch without a native dispatch.sh CLI engine exits 2 (--require-dispatch-engine)
     res_neon_engine = subprocess.run(
@@ -1036,6 +1082,32 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
         _make_scan_receipt(prompt_sha=pfile_sha, files_sha=files_sha_good),
     )
 
+    # Newline-terminated regular --prompt-file with matching receipt succeeds through final prompt check (R3-5)
+    res_pfile_ok = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "-C",
+            str(workdir),
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "--prompt-file",
+            str(pfile),
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_pfile_ok.returncode == 0, res_pfile_ok.stderr
+    assert "Elench bound:" in res_pfile_ok.stderr
+
     # Regular --prompt-file mismatching receipt exits 3
     res_pfile_bad = subprocess.run(
         [
@@ -1082,7 +1154,7 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
     assert res_files_bad.returncode == 3
     assert "files_sha256_mismatch" in res_files_bad.stderr
 
-    # Symlink --prompt-file with --neon-scan-receipt exits 3
+    # Symlink --prompt-file AND prompt file under a symlinked parent dir both exit 3 even when bytes match receipt
     sym_pfile = tmp_path / "sym-prompt.md"
     sym_pfile.symlink_to(pfile)
     res_sym_pfile = subprocess.run(
@@ -1104,7 +1176,34 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
         check=False,
     )
     assert res_sym_pfile.returncode == 3
-    assert "scanner_stop" in res_sym_pfile.stderr
+    assert "unsafe_prompt_file" in res_sym_pfile.stderr
+
+    real_pdir = tmp_path / "real-pdir"
+    real_pdir.mkdir()
+    nested_pfile = real_pdir / "prompt.md"
+    nested_pfile.write_bytes(pfile.read_bytes())
+    sym_pdir = tmp_path / "sym-pdir"
+    sym_pdir.symlink_to(real_pdir)
+    res_sym_pdir = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--prompt-file",
+            str(sym_pdir / "prompt.md"),
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_sym_pdir.returncode == 3
+    assert "unsafe_prompt_file" in res_sym_pdir.stderr
 
     # --template adding unscanned text fails final-assembled-prompt verification with exit 3
     tpl_file = tmp_path / "unscanned.tpl"
@@ -1131,6 +1230,76 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
     )
     assert res_tpl_bad.returncode == 3
     assert "prompt_sha256_mismatch" in res_tpl_bad.stderr
+
+    # --context-gateway required cannot be combined with --neon-scan-receipt (exit 3 scanner_stop)
+    res_gw_req = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "-C",
+            str(workdir),
+            "--context-gateway",
+            "required",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--prompt-file",
+            str(pfile),
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_gw_req.returncode == 3
+    assert "scanner_stop" in res_gw_req.stderr
+
+    # Governed --role-resolved launch injects the role contract into PROMPT, which
+    # intentionally fails closed with scanner_stop exit 3 because the final bytes diverge
+    # from the caller's scanned prompt (R3-5).
+    routing_policy_path = POLICY_FILE.parent / "routing.yaml"
+    routing_policy_sha = hashlib.sha256(routing_policy_path.read_bytes()).hexdigest()
+    res_role_contract_bad = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "-C",
+            str(workdir),
+            "--role-resolved",
+            "--role",
+            "routine-execution",
+            "--to",
+            "claude",
+            "--model",
+            "claude-opus-5-5",
+            "--reasoning-effort",
+            "high",
+            "--resolved-route-json",
+            json.dumps({
+                "policy_source": str(routing_policy_path),
+                "policy_hash": routing_policy_sha,
+            }),
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "--prompt-file",
+            str(pfile),
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_role_contract_bad.returncode == 3, res_role_contract_bad.stderr
+    assert "prompt_sha256_mismatch" in res_role_contract_bad.stderr
 
     # 4. Live fake-CLI execution writes verified 0600 JSONL receipt with unobserved binding_match=None
     fake_bin = tmp_path / "fakebin"
@@ -1438,7 +1607,7 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
         with pytest.raises(ValueError, match="routing overrides are prohibited"):
             td.prepare_dispatch([enr_dec], "e-launch", "cross-lab-review", smuggled)
 
-    # prepare_dispatch: refuse misplaced Elench flags after prompt, after '--', or as another flag's value (R2-1)
+    # prepare_dispatch: refuse misplaced Elench flags after prompt, after '--', or as any option's value
     dec_file = tmp_path / "dec.json"
     dec_file.write_text("{}", encoding="utf-8")
     for misplaced in (
@@ -1447,9 +1616,40 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
         ["--name", "--elench-decision", str(dec_file), "--elench-digest", "e" * 64, "hi"],
         ["--", "--elench-decision", str(dec_file), "--elench-digest", "e" * 64],
         ["--policy", "--elench-decision", "hi"],
+        ["--policy=--elench-decision=" + str(dec_file), "hi"],
+        ["--custom-flag=--elench-decision=" + str(dec_file), "hi"],
+        ["do the task", "--custom-flag=--elench-decision"],
+        ["--", "--custom-flag=--neon-scan-receipt=/tmp/r.json"],
+        ["-C", str(tmp_path), "--validator-relationship", "--elench-decision=" + str(dec_file), "--capacity-substitute", "--elench-digest=" + "e" * 64, "hi"],
+        ["--producer-identity", "--elench-lane=tier1_review", "hi"],
     ):
         with pytest.raises(ValueError, match="misplaced elench flag"):
             td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", misplaced)
+
+    # prepare_dispatch refuses --via combined with --elench-decision (parity with dispatch.sh R3-3)
+    with pytest.raises(ValueError, match="elench_via_unsupported"):
+        td.prepare_dispatch(
+            [enr_dec],
+            "e-launch",
+            "routine-execution",
+            ["--via", "zaka", "--elench-decision", str(dec_file), "--elench-digest", "e" * 64, "hi"],
+        )
+
+    # Valid review launch with --producer-identity VALUE preceding Elench flags succeeds cleanly (R3-4)
+    cmd_rev_ok, _, rcpt_rev_ok = td.prepare_dispatch(
+        [enr_dec],
+        "e-launch",
+        "cross-lab-review",
+        [
+            "--producer-identity",
+            "openai",
+            "--elench-decision=" + str(dec_file),
+            "--elench-digest=" + "e" * 64,
+            "Clean review prompt",
+        ],
+    )
+    assert rcpt_rev_ok["elench_decision_digest"] == "e" * 64
+    assert "--producer-identity" in cmd_rev_ok
 
     # prepare_dispatch: valid opt-in --elench-* flags record digest/lane in receipt
     cmd, _, rcpt = td.prepare_dispatch(
@@ -1527,6 +1727,12 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
         ["--template", str(tmp_path / "pre_reveal_tpl.md")],
         ["--plan", str(tmp_path / "pre-reveal" / "plan.md")],
         ["--add-dir", str(tmp_path / "pre_reveal_dir") + "/"],
+        ["--submit-held", str(tmp_path / "case-01.prediction.json")],
+        ["--hold-prompt", str(tmp_path / "case-01.sealed.json")],
+        ["--producer-identity", "openai", "--prompt-file", str(tmp_path / "pre-reveal" / "plan.md")],
+        ["--producer-identity", "openai", "--plan", str(tmp_path / "pre-reveal" / "plan.md")],
+        ["--producer-identity", "openai", "--add-dir", str(tmp_path / "pre_reveal_dir") + "/"],
+        ["--producer-identity", "openai", "--context-file", str(tmp_path / "case-01.prediction.json")],
         ["--name", "--", "--review-input", str(tmp_path / "case-01.sealed.json")],
     ):
         with pytest.raises(ValueError, match="blinding violation"):
@@ -1536,3 +1742,31 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
             td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", [opt_val_flag, "--dry-run"])
     with pytest.raises(ValueError, match="64-hex"):
         td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", ["--elench-decision", str(dec_file)])
+
+
+def test_task_delivery_value_flag_parity_with_dispatch_sh():
+    """Every value-taking flag parsed by scripts/dispatch.sh is classified in task-delivery.py."""
+    td = _load_task_delivery()
+    src = DISPATCH_SCRIPT.read_text(encoding="utf-8")
+    match = re.search(r"while \[\[ \$# -gt 0 \]\]; do\n(.*?)\ndone", src, re.S)
+    assert match is not None
+    arms = re.findall(r"^\s{4}(-[^\n\)]+)\)\n(.*?);;", match.group(1), re.M | re.S)
+    dispatch_val_flags: set[str] = set()
+    for pat, body in arms:
+        if pat in ("--", "-*"):
+            continue
+        is_val = ("require_arg" in body) or ("shift 2" in body)
+        if not is_val:
+            continue
+        for tok in pat.split("|"):
+            tok = tok.strip()
+            if not tok.endswith("=*"):
+                dispatch_val_flags.add(tok)
+    classified = (
+        td.PROHIBITED_ROUTING_FLAGS
+        | td.ELENCH_VALUE_FLAGS
+        | td.PATH_VALUE_FLAGS
+        | td.OTHER_DISPATCH_VALUE_FLAGS
+    )
+    missing = sorted(dispatch_val_flags - classified)
+    assert not missing, f"Unclassified dispatch.sh value flags in task-delivery.py: {missing}"

@@ -40,11 +40,13 @@ from .engine import (
     format_utc,
     load_regular_json_file,
     parse_utc,
+    read_regular_file_bytes,
     sha256_canonical,
     sha256_regular_policy_file,
     validate_def,
     validate_wire,
 )
+import hashlib
 from .funes import verify_pre_reveal_injection
 
 SHA256_HEX_RE = re.compile(r"\A[a-f0-9]{64}\Z")
@@ -133,6 +135,17 @@ def _verify_neon_scan_receipt(
     return sha256_canonical(receipt)
 
 
+def _hash_safe_prompt_file(prompt_file: str | Path) -> str:
+    """Hash a regular non-symlink prompt file whose ancestor directories contain no symlinks."""
+    p = Path(prompt_file)
+    try:
+        _assert_no_symlink_ancestors(p.parent)
+        raw = read_regular_file_bytes(p, label="prompt_file")
+    except (ReceiptWriteError, ValueError, OSError) as exc:
+        raise ScannerStopError(f"scanner_stop:unsafe_prompt_file:{exc}") from exc
+    return hashlib.sha256(raw).hexdigest()
+
+
 def verify_launch_binding(
     *,
     decision_path: str | Path,
@@ -143,6 +156,7 @@ def verify_launch_binding(
     confinement_class: str | None = None,
     neon_scan_receipt_path: str | Path | None = None,
     expected_prompt_sha256: str | None = None,
+    prompt_file_path: str | Path | None = None,
     expected_files_sha256: str | None = None,
     explicit_model: str | None = None,
     explicit_effort: str | None = None,
@@ -255,6 +269,16 @@ def verify_launch_binding(
             f"effort_override_mismatch:explicit={explicit_effort}:bound={bound_effort}"
         )
 
+    resolved_prompt_sha = expected_prompt_sha256
+    if prompt_file_path is not None and (
+        neon_scan_receipt_path is not None
+        or (bound_lab == "google" or bound_provider == "google_neon")
+    ):
+        file_sha = _hash_safe_prompt_file(prompt_file_path)
+        if resolved_prompt_sha is not None and resolved_prompt_sha != file_sha:
+            raise ScannerStopError("scanner_stop:prompt_sha256_mismatch")
+        resolved_prompt_sha = file_sha
+
     neon_scan_receipt_sha256: str | None = None
     if bound_lab == "google" or bound_provider == "google_neon":
         if confinement_class is None:
@@ -268,13 +292,13 @@ def verify_launch_binding(
                 raise ScannerStopError("scanner_stop:missing_neon_scan_receipt")
             neon_scan_receipt_sha256 = _verify_neon_scan_receipt(
                 neon_scan_receipt_path,
-                expected_prompt_sha256=expected_prompt_sha256,
+                expected_prompt_sha256=resolved_prompt_sha,
                 expected_files_sha256=expected_files_sha256,
             )
     elif neon_scan_receipt_path is not None:
         neon_scan_receipt_sha256 = _verify_neon_scan_receipt(
             neon_scan_receipt_path,
-            expected_prompt_sha256=expected_prompt_sha256,
+            expected_prompt_sha256=resolved_prompt_sha,
             expected_files_sha256=expected_files_sha256,
         )
 
@@ -567,6 +591,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--confinement", default=None, help="Optional confinement class.")
     p_verify.add_argument("--neon-scan-receipt", default=None, help="Optional NeonInputScanReceipt JSON for private Neon.")
     p_verify.add_argument("--prompt-sha256", default=None, help="Optional expected prompt SHA-256 for scan receipt binding.")
+    p_verify.add_argument("--prompt-file", default=None, help="Optional regular non-symlink prompt file hashed for scan receipt binding.")
     p_verify.add_argument("--files-sha256", default=None, help="Optional expected files SHA-256 for scan receipt binding.")
     p_verify.add_argument("--explicit-model", default=None, help="Optional caller --model override to verify against binding.")
     p_verify.add_argument("--explicit-effort", default=None, help="Optional caller --reasoning-effort override to verify.")
@@ -618,6 +643,7 @@ def run_launch_cli(argv: Sequence[str]) -> int:
                 confinement_class=ns.confinement,
                 neon_scan_receipt_path=ns.neon_scan_receipt,
                 expected_prompt_sha256=ns.prompt_sha256,
+                prompt_file_path=ns.prompt_file,
                 expected_files_sha256=ns.files_sha256,
                 explicit_model=ns.explicit_model or None,
                 explicit_effort=ns.explicit_effort or None,
