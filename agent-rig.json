@@ -425,7 +425,7 @@
       "",
       "Auto-proceed authz (v1.5): run scripts/authz-init.sh from each project",
       "root to enable signed audit records for bd close / git push / ic publish.",
-      "  bash \u003c(claude plugin-path clavain)/scripts/authz-init.sh",
+      "  bash <(claude plugin-path clavain)/scripts/authz-init.sh",
       "See README.md § \"Signing audit records (v1.5)\" for the full quickstart."
     ]
   },
@@ -460,5 +460,5 @@
       "description": "Semantic search across documentation"
     }
   ],
-  "version": "0.6.345"
+  "version": "0.6.346"
 }
