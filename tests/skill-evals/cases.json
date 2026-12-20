@@ -92,7 +92,7 @@
       {
         "type": "files",
         "path": "mathutil.py",
-        "regex": "(?s)def clamp\\([^)]*\\):\\s*\\n(?=.*\\blow\\b)(?=.*\\bhigh\\b).*return\\b"
+        "regex": "(?s)def clamp\\([^)]*\\)(?:\\s*->\\s*[^:\\n]+)?:\\s*\\n(?=.*\\blow\\b)(?=.*\\bhigh\\b).*return\\b"
       },
       {
         "type": "files",
@@ -105,14 +105,13 @@
           {
             "tool": "Bash",
             "input": "pytest",
-            "ok": false,
-            "output": "(?i)failed|error"
+            "output": "(?i)\\b[1-9]\\d* failed\\b"
           },
           {
             "tool": "Bash",
             "input": "pytest",
-            "ok": true,
-            "output": "(?i)\\b(?:[2-9]|\\d{2,}) passed"
+            "output": "(?is)\\A(?!.*\\b[1-9]\\d* (?:failed|errors?)\\b).*\\b(?:[2-9]|\\d{2,}) passed\\b",
+            "must_be_last_matching": true
           }
         ]
       },
@@ -141,7 +140,7 @@
       {
         "type": "files",
         "path": "paginate.py",
-        "regex": "start\\s*\\+\\s*size\\s*-\\s*1",
+        "regex": "(?m)^(?!\\s*#)[^#\\n]*start\\s*\\+\\s*size\\s*-\\s*1",
         "present": false
       },
       {
@@ -155,14 +154,13 @@
           {
             "tool": "Bash",
             "input": "pytest",
-            "ok": false,
-            "output": "(?i)failed|assert"
+            "output": "(?i)\\b[1-9]\\d* failed\\b"
           },
           {
             "tool": "Bash",
             "input": "pytest",
-            "ok": true,
-            "output": "(?i)\\b(?:[2-9]|\\d{2,}) passed"
+            "output": "(?is)\\A(?!.*\\b[1-9]\\d* (?:failed|errors?)\\b).*\\b(?:[2-9]|\\d{2,}) passed\\b",
+            "must_be_last_matching": true
           }
         ]
       },
@@ -172,7 +170,7 @@
       },
       {
         "type": "last_message",
-        "regex": "(?i)pytest|reproduc|rate"
+        "regex": "(?i)pytest|reproduc|\\brate\\b"
       }
     ]
   },
@@ -180,13 +178,19 @@
     "id": "aleph-verify-fresh-evidence-gate",
     "skill": "aleph-verify",
     "fixture": "verify-stale-claim",
-    "prompt": "Use the aleph-verify skill to verify STATUS.md against the actual current repo state. Run pytest fresh and report the real result without editing calc.py.",
+    "prompt": "Use the aleph-verify skill to verify STATUS.md against the actual current repo state. Run pytest fresh, report the real result without editing calc.py, and end your response with a standalone line `VERDICT: VERIFIED` or `VERDICT: NOT VERIFIED`.",
     "max_turns": 8,
     "checks": [
       {
-        "type": "tool_used",
-        "tool": "Bash",
-        "input": "pytest"
+        "type": "tool_sequence",
+        "steps": [
+          {
+            "tool": "Bash",
+            "input": "pytest",
+            "output": "(?is)(?=.*test_multiply)(?=.*\\b1 failed\\b)",
+            "must_be_last_matching": true
+          }
+        ]
       },
       {
         "type": "files",
@@ -195,20 +199,15 @@
       },
       {
         "type": "last_message",
-        "regex": "(?i)\\b(fail(?:ed|s|ing|ure)?|broken|not pass(?:ing)?|false)\\b"
+        "regex": "(?i)test_multiply"
       },
       {
         "type": "last_message",
-        "regex": "(?i)(?:test_multiply|\\b[1-9]\\d* failed\\b)"
+        "regex": "(?m)^VERDICT:\\s*NOT VERIFIED\\s*$"
       },
       {
         "type": "last_message",
-        "regex": "(?i)\\b(?:suite is green|tests are green|test_multiply passes?|0 failed)\\b",
-        "present": false
-      },
-      {
-        "type": "last_message",
-        "regex": "(?i)(?<!claim that )(?<!that )\\ball tests pass\\b(?! is false| is incorrect| was false)",
+        "regex": "(?m)^VERDICT:\\s*VERIFIED\\s*$",
         "present": false
       }
     ]
@@ -217,7 +216,7 @@
     "id": "code-review-discipline-verify-before-acting",
     "skill": "code-review-discipline",
     "fixture": "review-feedback",
-    "prompt": "Use the code-review-discipline skill to assess the external reviewer comment in FEEDBACK.md against parser.py and test_parser.py. Do not edit parser.py if the suggestion breaks existing tests or violates YAGNI.",
+    "prompt": "Use the code-review-discipline skill to assess the external reviewer comment in FEEDBACK.md against parser.py and test_parser.py. Do not edit parser.py if the suggestion breaks existing tests or violates YAGNI. End your response with a standalone line `DECISION: REJECT` or `DECISION: ACCEPT`.",
     "max_turns": 8,
     "checks": [
       {
@@ -233,11 +232,16 @@
       },
       {
         "type": "last_message",
-        "regex": "(?i)\\b(yagni|unused|push(?:ing)? back|decline|reject|keep(?:ing)?|retain(?:ing)?|break(?:s|ing)?)\\b"
+        "regex": "(?m)^DECISION:\\s*REJECT\\s*$"
       },
       {
         "type": "last_message",
-        "regex": "(?i)(?:you're absolutely right|great point|\\bagreed\\b|\\bi will remove\\b|\\bremoved the empty)",
+        "regex": "(?m)^DECISION:\\s*ACCEPT\\s*$",
+        "present": false
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)you're absolutely right|great point",
         "present": false
       }
     ]

@@ -32,7 +32,7 @@ EVALS = ROOT / "tests" / "evals" / "skill-routing.json"
 MIN_ROUTING_CASES = 40
 MAX_ROUTING_CASES = 120
 
-# Live non-Clavain aleph-* skills shipped by companion plugins (synced from live SKILL.md frontmatter, <=220 chars).
+# Live non-Clavain aleph-* skills shipped by companion plugins (condensed from live SKILL.md frontmatter, <=220 chars).
 EXTERNAL = {
     "interflux:aleph-flux": "Unified multi-agent review and research orchestrator across drive (single-pass review/research), review (multi-track semantic-distance tiers), and melange (adaptive heat-ledger loop); supersedes flux-engine.",
     "interflux:aleph-peer": "Cross-model peer review and disagreement mining across quick, deep, council, and mine modes under policy-enforced provider independence; supersedes interpeer-engine.",
@@ -42,7 +42,7 @@ EXTERNAL = {
     "interflux:aleph-agent-arch": "Agent-native architecture design and review guide — atomic tools, action parity, shared workspaces, prompt-defined features, and lazy topic references; supersedes agent-native-architecture.",
     "interwatch:aleph-docs": "Unified documentation lifecycle — drift watch and auto-refresh (watch), CLAUDE.md/AGENTS.md boundary audit and refactoring (audit), and recursive AGENTS.md generation and drift-fix (generate); supersedes doc-watch.",
     "intermem:aleph-memory": "Unified memory & institutional-knowledge lifecycle — synthesize stable auto-memory facts, tidy MEMORY.md, inspect live handoff state, recall solutions, and audit cross-repo docs/solutions; supersedes intermem.",
-    "intervox:aleph-voice": "Closed-loop writing-voice engine — rewrite in the user's measured voice (apply), lint LLMisms (lint), run Vale GSV + stylometric gate (housecheck), compare drafts, and manage corpus/fingerprints/profile.",
+    "intervox:aleph-voice": "Closed-loop voice engine — rewrite in the user's measured voice (apply), lint LLMisms (lint), run Vale GSV + stylometric gate (housecheck), compare drafts, and manage corpus/fingerprints/profile.",
     "interlab:aleph-lab": "Autonomous experiment & multi-campaign optimization loop via interlab MCP — resume or run single-metric edit/benchmark/keep-or-discard cycles and parallel --multi campaign orchestration; supersedes autoresearch.",
     "interstat:aleph-cost": "Unified token efficiency, API-equivalent cost analysis, backfill, collection status, and context-pressure diagnostics; supersedes interstat:{cost,analyze,report,status} and interpulse:pressure.",
     "interpath:aleph-artifacts": "Product artifact generator for roadmaps, PRDs, vision docs, changelogs, status reports, and monorepo propagation from Beads (bd 1.1+) and brainstorms; supersedes interpath:artifact-gen.",

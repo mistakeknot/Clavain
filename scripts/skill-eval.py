@@ -105,8 +105,8 @@ def validate_case(c, seen):
             raise ValueError("present must be a boolean")
         if ch["type"] == "tool_sequence":
             steps = ch.get("steps")
-            if not isinstance(steps, list) or len(steps) < 2:
-                raise ValueError("tool_sequence check needs steps (list of at least 2 objects)")
+            if not isinstance(steps, list) or not steps:
+                raise ValueError("tool_sequence check needs steps (non-empty list of objects)")
             for st in steps:
                 if not isinstance(st, dict):
                     raise ValueError("tool_sequence step must be an object")
@@ -115,8 +115,9 @@ def validate_case(c, seen):
                     raise ValueError("tool_sequence step needs tool")
                 for key in ("input", "output"):
                     _opt_str(st, key)
-                if "ok" in st and not isinstance(st["ok"], bool):
-                    raise ValueError("tool_sequence step ok must be a boolean")
+                for key in ("ok", "must_be_last_matching"):
+                    if key in st and not isinstance(st[key], bool):
+                        raise ValueError(f"tool_sequence step {key} must be a boolean")
             continue
         need = {"tool_used": "tool", "tool_ok": "tool", "trace": "regex",
                 "last_message": "regex", "files": "path"}[ch["type"]]
@@ -175,6 +176,21 @@ def check_session(final, returncode):
         raise NotRun(f"session ended in error (subtype={final.get('subtype')!r}, is_error={final.get('is_error')!r})")
 
 
+def _step_matches_call(st, n, i):
+    irx = re.compile(st["input"]) if st.get("input") else None
+    return n == st["tool"] and (irx is None or bool(irx.search(i)))
+
+
+def _step_matches_result(st, r):
+    if r is None:
+        return False
+    ok_want = st.get("ok")
+    if ok_want is not None and (not r[0]) != ok_want:
+        return False
+    orx = re.compile(st["output"]) if st.get("output") else None
+    return orx is None or bool(orx.search(r[1]))
+
+
 def run_check(ch, calls, results, raw, last, workdir):
     t = ch["type"]
     rx = re.compile(ch["regex"]) if ch.get("regex") else None
@@ -197,17 +213,17 @@ def run_check(ch, calls, results, raw, last, workdir):
     if t == "tool_sequence":
         steps = ch["steps"]
         pos = 0
-        for n, i, cid in calls:
+        for idx, (n, i, cid) in enumerate(calls):
             st = steps[pos]
-            r = results.get(cid)
-            irx = re.compile(st["input"]) if st.get("input") else None
-            orx = re.compile(st["output"]) if st.get("output") else None
-            ok_want = st.get("ok")
-            if n == st["tool"] and (irx is None or irx.search(i)) and r is not None:
-                if (ok_want is None or (not r[0]) == ok_want) and (orx is None or orx.search(r[1])):
-                    pos += 1
-                    if pos == len(steps):
-                        break
+            if not _step_matches_call(st, n, i):
+                continue
+            if st.get("must_be_last_matching"):
+                if any(_step_matches_call(st, n2, i2) for n2, i2, _ in calls[idx + 1:]):
+                    continue
+            if _step_matches_result(st, results.get(cid)):
+                pos += 1
+                if pos == len(steps):
+                    break
         hit = pos == len(steps)
         return hit == want, f"tool_sequence matched={pos}/{len(steps)}"
     if t == "trace":

@@ -84,7 +84,7 @@ def test_external_catalogue_covers_live_aleph_skills():
         "interflux:aleph-agent-arch": ("agent-native", "action parity"),
         "interwatch:aleph-docs": ("documentation lifecycle", "drift"),
         "intermem:aleph-memory": ("auto-memory", "memory.md"),
-        "intervox:aleph-voice": ("writing-voice", "llmism", "stylometric"),
+        "intervox:aleph-voice": ("measured voice", "llmism", "stylometric"),
         "interlab:aleph-lab": ("experiment", "benchmark"),
         "interstat:aleph-cost": ("token efficiency", "cost"),
         "interpath:aleph-artifacts": ("roadmaps", "prds"),

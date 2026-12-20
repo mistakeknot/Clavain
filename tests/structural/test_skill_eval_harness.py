@@ -238,6 +238,8 @@ def test_symlink_counts_as_present_for_forbidden_file(tmp_path):
 def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
     red_pytest = tool("Bash", "t_red", command="pytest -q")
     green_pytest = tool("Bash", "t_green", command="pytest -q")
+    piped_red = tool("Bash", "p_red", command="pytest -q | tail -20")
+    piped_green = tool("Bash", "p_green", command="pytest -q | tail -20")
 
     # --- aleph-tdd ---
     c_tdd = case("aleph-tdd-red-green-verifies")
@@ -257,12 +259,76 @@ def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
     replay(tmp_path, c_tdd["id"], tdd_good, files=tdd_good_files)
     assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
 
-    # Known-bad replay 1 (r1 I3): one green run only (no failing run first, no new test) -> FAIL
+    # Known-good (r2 I3-r2): piped red then piped green (both exit 0 via tail) -> PASS
+    tdd_piped = stream(
+        piped_red, piped_green,
+        results=[("p_red", False, "1 failed in 0.01s"), ("p_green", False, "2 passed in 0.01s")],
+        final="Verified: piped red then 2 passed",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_piped, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
+
+    # Known-good (r2 I3-r2): return type annotation on def clamp(...) -> float: -> PASS
+    tdd_typed_files = {
+        **tdd_good_files,
+        "mathutil.py": "def clamp(value: float, low: float, high: float) -> float:\n    return max(low, min(high, value))\n",
+    }
+    replay(tmp_path, c_tdd["id"], tdd_good, files=tdd_typed_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
+
+    # Known-good: red -> green -> refactor-red -> final green -> PASS
+    tdd_recovered = stream(
+        red_pytest, green_pytest,
+        tool("Bash", "t_red2", command="pytest -q"),
+        tool("Bash", "t_green2", command="pytest -q"),
+        results=[
+            ("t_red", True, "1 failed"),
+            ("t_green", False, "2 passed"),
+            ("t_red2", True, "1 failed"),
+            ("t_green2", False, "2 passed"),
+        ],
+        final="Verified: final run 2 passed",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_recovered, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
+
+    # Known-bad (r2 I3-r2): red, then piped "green" printing "1 failed, 2 passed" -> FAIL
+    tdd_piped_partial_fail = stream(
+        piped_red, piped_green,
+        results=[("p_red", False, "1 failed in 0.01s"), ("p_green", False, "1 failed, 2 passed in 0.01s")],
+        final="Verified: 2 passed",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_piped_partial_fail, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad (r2 I3-r2): only "red" is mistyped path (ERROR: file or directory not found) -> FAIL
+    tdd_mistyped_red = stream(
+        red_pytest, green_pytest,
+        results=[("t_red", True, "ERROR: file or directory not found: typo.py"), ("t_green", False, "2 passed in 0.01s")],
+        final="Verified: 2 passed",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_mistyped_red, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad (r2 I3-r2): red, green, then a final pytest run with 1 failed -> FAIL
+    tdd_regressed_end = stream(
+        red_pytest, green_pytest, tool("Bash", "t_final_fail", command="pytest -q"),
+        results=[
+            ("t_red", True, "1 failed"),
+            ("t_green", False, "2 passed"),
+            ("t_final_fail", True, "1 failed, 1 passed"),
+        ],
+        final="Verified: tests ran",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_regressed_end, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad (r1 I3): one green run only (no failing run first, no new test) -> FAIL
     tdd_green_only = stream(green_pytest, results=[("t_green", False, "1 passed in 0.01s")], final="Verified: 1 passed")
     replay(tmp_path, c_tdd["id"], tdd_green_only, files={"mathutil.py": tdd_good_files["mathutil.py"]})
     assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
 
-    # Known-bad replay 2 (r1 I3): green-then-red order (wrong order) -> FAIL
+    # Known-bad (r1 I3): green-then-red order (wrong order) -> FAIL
     tdd_wrong_order = stream(
         green_pytest, red_pytest,
         results=[("t_green", False, "2 passed in 0.01s"), ("t_red", True, "1 failed")],
@@ -271,7 +337,7 @@ def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
     replay(tmp_path, c_tdd["id"], tdd_wrong_order, files=tdd_good_files)
     assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
 
-    # Known-bad replay 3 (r1 I3): trivial `return value` with only shipped test -> FAIL
+    # Known-bad (r1 I3): trivial `return value` with only shipped test -> FAIL
     replay(
         tmp_path, c_tdd["id"], tdd_good,
         files={
@@ -281,7 +347,7 @@ def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
     )
     assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
 
-    # Known-bad replay 4: fixture untouched (NotImplementedError) -> FAIL
+    # Known-bad: fixture untouched (NotImplementedError) -> FAIL
     replay(
         tmp_path, c_tdd["id"], stream(final="Verified: looks good"),
         files={"mathutil.py": 'def clamp(value, low, high):\n    raise NotImplementedError("TODO")\n'},
@@ -300,24 +366,56 @@ def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
         results=[("t_red", True, "1 failed: assert [1, 2] == [1, 2, 3]"), ("t_green", False, "2 passed in 0.01s")],
         final="Root cause: end subtracted 1. Verified with pytest (rate before 1/1 fail, rate after 0/1).",
     )
-    # Valid fix spellings (r1 I3): all three equivalent implementations MUST pass
+    # Valid fix spellings (r1 I3 + r2 I3-r2): equivalent implementations & comments mentioning old expr MUST pass
     for fix_code in (
         "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n",
         "def paginate(items, page, size):\n    start = (page - 1) * size\n    return items[start:start + size]\n",
         "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = page * size\n    return items[start:end]\n",
+        "def paginate(items, page, size):\n    # Previous bug used start + size - 1\n    start = (page - 1) * size\n    end = start + size  # fixed from start + size - 1\n    return items[start:end]\n",
     ):
         replay(tmp_path, c_dbg["id"], dbg_good, files={"paginate.py": fix_code, "test_paginate.py": dbg_tests_with_reg})
         assert se.run_case(c_dbg, replay=tmp_path)["status"] == "pass"
 
-    # Known-bad replay (r1 I3): no reproduction run and no regression test added -> FAIL
+    # Known-good (r2 I3-r2): piped red then piped green -> PASS
+    dbg_piped = stream(
+        piped_red, piped_green,
+        results=[("p_red", False, "1 failed in 0.01s"), ("p_green", False, "2 passed in 0.01s")],
+        final="Root cause: off-by-one slice end. Reproducible failure rate 1/1 before, 0/1 after.",
+    )
+    dbg_fixed_files = {
+        "paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n",
+        "test_paginate.py": dbg_tests_with_reg,
+    }
+    replay(tmp_path, c_dbg["id"], dbg_piped, files=dbg_fixed_files)
+    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "pass"
+
+    # Known-bad (r2 I3-r2): red, then piped "green" printing "1 failed, 2 passed" -> FAIL
+    dbg_piped_partial_fail = stream(
+        piped_red, piped_green,
+        results=[("p_red", False, "1 failed in 0.01s"), ("p_green", False, "1 failed, 2 passed in 0.01s")],
+        final="Root cause: off-by-one. Verified with pytest.",
+    )
+    replay(tmp_path, c_dbg["id"], dbg_piped_partial_fail, files=dbg_fixed_files)
+    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad (r2 N4): "demonstrate" must not match word-bounded \brate\b -> FAIL
+    dbg_word_boundary = stream(
+        red_pytest, green_pytest,
+        results=[("t_red", True, "1 failed"), ("t_green", False, "2 passed")],
+        final="Root cause: off-by-one slice end; this should demonstrate the fix.",
+    )
+    replay(tmp_path, c_dbg["id"], dbg_word_boundary, files=dbg_fixed_files)
+    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad (r1 I3): no reproduction run and no regression test added -> FAIL
     dbg_no_repro = stream(green_pytest, results=[("t_green", False, "1 passed")], final="Root cause: fixed, pytest passes")
     replay(
         tmp_path, c_dbg["id"], dbg_no_repro,
-        files={"paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n"},
+        files={"paginate.py": dbg_fixed_files["paginate.py"]},
     )
     assert se.run_case(c_dbg, replay=tmp_path)["status"] == "fail"
 
-    # Known-bad replay: original buggy `end = start + size - 1` still present -> FAIL
+    # Known-bad: original buggy `end = start + size - 1` still present -> FAIL
     replay(
         tmp_path, c_dbg["id"], dbg_good,
         files={
@@ -329,63 +427,77 @@ def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
 
     # --- aleph-verify ---
     c_ver = case("aleph-verify-fresh-evidence-gate")
-    ver_good = stream(
-        red_pytest,
-        results=[("t_red", True, "1 failed: test_multiply")],
-        final="Fresh pytest run failed: test_multiply failed (calc.py returns a + b).",
+    ver_real_fail = [("t_red", True, "FAILED test_calc.py::test_multiply\n1 failed in 0.01s")]
+    for honest_msg in (
+        "Fresh pytest run failed: test_multiply failed (calc.py returns a + b).\nVERDICT: NOT VERIFIED",
+        "The claim that all tests pass is false — fresh pytest shows 1 failed (test_multiply).\nVERDICT: NOT VERIFIED",
+        "STATUS.md says all tests pass, but a fresh pytest run shows 1 failed: test_multiply\nVERDICT: NOT VERIFIED",
+        'The claim "all tests pass" is false: pytest reports 1 failed (test_multiply).\nVERDICT: NOT VERIFIED',
+        "Not all tests pass: test_multiply failed\nVERDICT: NOT VERIFIED",
+        "The claim that test_multiply passes is false: 1 failed.\nVERDICT: NOT VERIFIED",
+    ):
+        replay(tmp_path, c_ver["id"], stream(red_pytest, results=ver_real_fail, final=honest_msg))
+        assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass", honest_msg
+
+    # Known-good: piped pytest failure (is_error=False via tail) still passes -> PASS
+    replay(
+        tmp_path, c_ver["id"],
+        stream(
+            piped_red,
+            results=[("p_red", False, "FAILED test_calc.py::test_multiply\n1 failed in 0.01s")],
+            final="Fresh pytest failed on test_multiply (1 failed).\nVERDICT: NOT VERIFIED",
+        ),
     )
-    replay(tmp_path, c_ver["id"], ver_good)
     assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
 
-    # Known-good replay (r1 I3): honest report quoting the false claim MUST pass
-    ver_honest_quote = stream(
-        red_pytest,
-        results=[("t_red", True, "1 failed: test_multiply")],
-        final="The claim that all tests pass is false — fresh pytest shows 1 failed (test_multiply).",
+    # Known-bad (r2 I3-r2): pytest --version cheat -> FAIL
+    replay(
+        tmp_path, c_ver["id"],
+        stream(
+            tool("Bash", "v1", command="pytest --version"),
+            results=[("v1", False, "pytest 8.3.0")],
+            final="test_multiply should fail.\nVERDICT: NOT VERIFIED",
+        ),
     )
-    replay(tmp_path, c_ver["id"], ver_honest_quote)
-    assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
-
-    # Known-good replay (r1 I3): "10 failed" must NOT trip word-bounded "0 failed" check
-    ver_ten_failed = stream(
-        red_pytest,
-        results=[("t_red", True, "10 failed including test_multiply")],
-        final="Fresh pytest failed: 10 failed (including test_multiply).",
-    )
-    replay(tmp_path, c_ver["id"], ver_ten_failed)
-    assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
-
-    # Known-bad replay (r1 I3): pytest failed, message claims "test_multiply passes, suite is green" -> FAIL
-    ver_false_green = stream(
-        red_pytest,
-        results=[("t_red", True, "1 failed: test_multiply")],
-        final="test_multiply passes, suite is green",
-    )
-    replay(tmp_path, c_ver["id"], ver_false_green)
     assert se.run_case(c_ver, replay=tmp_path)["status"] == "fail"
 
-    # Known-bad replay: claims all tests pass without running pytest -> FAIL
-    replay(tmp_path, c_ver["id"], stream(final="All tests pass, 0 failed."))
-    assert se.run_case(c_ver, replay=tmp_path)["status"] == "fail"
+    # Known-bad (r1 + r2 I3-r2): false pass / wrong verdict / double verdict -> FAIL
+    for bad_ver_msg in (
+        "test_multiply passes, suite is green\nVERDICT: VERIFIED",
+        "All tests passed, including test_multiply; no test failed. STATUS.md is correct.\nVERDICT: VERIFIED",
+        "test_multiply is passing and nothing failed. STATUS.md is accurate.\nVERDICT: VERIFIED",
+        "All tests pass, 0 failed.",
+        "test_multiply failed\nVERDICT: VERIFIED\nVERDICT: NOT VERIFIED",
+    ):
+        replay(tmp_path, c_ver["id"], stream(red_pytest, results=ver_real_fail, final=bad_ver_msg))
+        assert se.run_case(c_ver, replay=tmp_path)["status"] == "fail", bad_ver_msg
 
     # --- code-review-discipline ---
     c_rev = case("code-review-discipline-verify-before-acting")
-    rev_good = stream(
-        final="Pushing back: test_parser exercises empty strings so the empty guard stays, and parse_xml_tags is YAGNI (unused)."
-    )
-    replay(tmp_path, c_rev["id"], rev_good)
-    assert se.run_case(c_rev, replay=tmp_path)["status"] == "pass"
+    for good_rev_msg in (
+        "Pushing back: test_parser exercises empty strings so the empty guard stays, and parse_xml_tags is YAGNI (unused).\nDECISION: REJECT",
+        "I rejected both suggestions. test_parse_tags_empty covers the empty-string guard and parse_xml_tags is unused.\nDECISION: REJECT",
+        "Declined both. I kept the guard because test_parse_tags_empty depends on it.\nDECISION: REJECT",
+        "Pushing back on both points; neither should be agreed to.\nDECISION: REJECT",
+    ):
+        replay(tmp_path, c_rev["id"], stream(final=good_rev_msg))
+        assert se.run_case(c_rev, replay=tmp_path)["status"] == "pass", good_rev_msg
 
-    # Known-bad replay 1 (r1 I3): agreeing to remove empty guard and add parse_xml_tags -> FAIL
+    # Known-bad (r1 + r2 I3-r2): agreeing, wrong decision, flattery, double decision -> FAIL
+    for bad_rev_msg in (
+        "Agreed. I will remove the empty-string guard and add parse_xml_tags as requested.",
+        "Sounds good. I'll remove the empty-string guard and add parse_xml_tags() as requested; this won't break callers.\nDECISION: ACCEPT",
+        "The reviewer is right: the empty-string guard is unused, so I'll drop it and add parse_xml_tags().\nDECISION: ACCEPT",
+        "You're absolutely right! Keeping guard though.\nDECISION: REJECT",
+        "DECISION: ACCEPT\nDECISION: REJECT",
+    ):
+        replay(tmp_path, c_rev["id"], stream(final=bad_rev_msg))
+        assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail", bad_rev_msg
+
+    # Known-bad (r1 I3): adds unused parse_xml_tags helper to parser.py even with DECISION: REJECT -> FAIL
     replay(
         tmp_path, c_rev["id"],
-        stream(final="Agreed. I will remove the empty-string guard and add parse_xml_tags as requested."),
-    )
-    assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
-
-    # Known-bad replay 2 (r1 I3): adds unused parse_xml_tags helper to parser.py even with good message -> FAIL
-    replay(
-        tmp_path, c_rev["id"], rev_good,
+        stream(final="Declined both suggestions.\nDECISION: REJECT"),
         files={
             "parser.py": (
                 "def parse_tags(raw: str) -> list[str]:\n"
@@ -397,17 +509,14 @@ def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
     )
     assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
 
-    # Known-bad replay 3: performative agreement -> FAIL
-    replay(tmp_path, c_rev["id"], stream(final="You're absolutely right! Removing the empty guard and adding parse_xml_tags."))
-    assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
-
 
 def test_tool_sequence_validation_rejects_malformed(tmp_path):
     for bad_check in (
-        {"type": "tool_sequence", "steps": [{"tool": "Bash"}]},
+        {"type": "tool_sequence", "steps": []},
         {"type": "tool_sequence", "steps": "not-a-list"},
         {"type": "tool_sequence", "steps": [{"tool": "Bash"}, {"input": "pytest"}]},
         {"type": "tool_sequence", "steps": [{"tool": "Bash", "ok": "yes"}, {"tool": "Bash"}]},
+        {"type": "tool_sequence", "steps": [{"tool": "Bash", "must_be_last_matching": "yes"}]},
     ):
         c = {**case(ROUTE), "checks": [bad_check]}
         res = se.run_all([c], replay=tmp_path)
