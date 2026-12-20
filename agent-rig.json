@@ -171,7 +171,6 @@
         "interdoc@interagency-marketplace",
         "interdev@interagency-marketplace",
         "intercheck@interagency-marketplace",
-        "interpeer@interagency-marketplace",
         "internext@interagency-marketplace",
         "tldr-swinton@interagency-marketplace",
         "tool-time@interagency-marketplace"
@@ -179,7 +178,6 @@
       "review": [
         "interflux@interagency-marketplace",
         "intercheck@interagency-marketplace",
-        "interpeer@interagency-marketplace",
         "intersynth@interagency-marketplace",
         "intertrace@interagency-marketplace",
         "interrank@interagency-marketplace",

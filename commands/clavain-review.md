@@ -58,7 +58,7 @@ Zero findings: empty index + verdict: safe.
 2. `interflux:review:fd-safety` — security scan
 3. `interflux:review:fd-quality` — naming, conventions, idioms
 4. `interflux:research:git-history-analyzer` — historical context
-5. `intercraft:review:agent-native-reviewer` — agent-native parity
+5. `interflux:agent-native-reviewer` — agent-native parity
 
 **Conditional:**
 - Async/concurrent/data changes → `interflux:review:fd-correctness`

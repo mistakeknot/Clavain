@@ -53,7 +53,6 @@ interdev
 interdoc
 interlock
 internext
-interpeer
 interphase
 intertest
 tldr-swinton
@@ -64,7 +63,6 @@ EOF
       cat <<'EOF'
 intercheck
 interflux
-interpeer
 interrank
 intersynth
 intertest
@@ -229,7 +227,6 @@ interdev|skills/working-with-claude-code|working-with-claude-code
 intertest|skills/systematic-debugging|systematic-debugging
 intertest|skills/test-driven-development|test-driven-development
 intertest|skills/verification-before-completion|verification-before-completion
-interpeer|skills/interpeer|interpeer
 internext|skills/next-work|next-work
 EOF
 }
@@ -828,6 +825,59 @@ cleanup_intercheck_legacy_status_link() {
   fi
 }
 
+cleanup_retired_interpeer_link() {
+  if [[ "$ACTION" != "uninstall" ]]; then
+    local selected_plugins=""
+    if ! selected_plugins="$(interverse_recommended_plugins 2>/dev/null)"; then
+      return 0
+    fi
+    if printf '%s\n' "$selected_plugins" | grep -Fxq "interpeer"; then
+      return 0
+    fi
+  fi
+
+  local clone_root="${CLONE_ROOT%/}"
+  local legacy_link="$SKILLS_DIR/interpeer"
+  local expected_target="$clone_root/interpeer/skills/interpeer"
+  local canon_clone_root=""
+  local canon_expected_target=""
+  local raw_target=""
+  local resolved_target=""
+
+  if [[ -d "$clone_root" ]]; then
+    canon_clone_root="$(cd "$clone_root" 2>/dev/null && pwd -P)" || canon_clone_root=""
+  fi
+  if [[ -n "$canon_clone_root" ]]; then
+    canon_expected_target="$canon_clone_root/interpeer/skills/interpeer"
+  fi
+
+  if [[ -L "$legacy_link" ]]; then
+    raw_target="$(readlink "$legacy_link" 2>/dev/null || true)"
+    raw_target="${raw_target%/}"
+    resolved_target="$(readlink -f "$legacy_link" 2>/dev/null || true)"
+    resolved_target="${resolved_target%/}"
+    if [[ "$raw_target" == "$expected_target" \
+      || "$resolved_target" == "$expected_target" \
+      || ( -n "$canon_expected_target" && ( "$raw_target" == "$canon_expected_target" || "$resolved_target" == "$canon_expected_target" ) ) ]]; then
+      backup_move_path "$legacy_link"
+      echo "Removed retired interpeer skill link: $legacy_link"
+    fi
+  fi
+
+  if [[ -d "$CODEX_PROMPTS_DIR" ]]; then
+    local prompt_file
+    for prompt_file in "$CODEX_PROMPTS_DIR"/interpeer-*.md "$CODEX_PROMPTS_DIR"/interpeer:*.md; do
+      [[ -f "$prompt_file" && ! -L "$prompt_file" ]] || continue
+      grep -Fq "Interverse prompt wrapper generated from companion command source." "$prompt_file" || continue
+      if grep -Fq -- "- Source: \`$clone_root/interpeer/commands/" "$prompt_file" \
+        || { [[ -n "$canon_clone_root" ]] && grep -Fq -- "- Source: \`$canon_clone_root/interpeer/commands/" "$prompt_file"; }; then
+        backup_move_path "$prompt_file"
+        echo "Removed retired interpeer prompt wrapper: $prompt_file"
+      fi
+    done
+  fi
+}
+
 cleanup_legacy_predecessors() {
   # Remove superpowers and compound-engineering artifacts that conflict with Clavain.
   # Clean-break mode removes known legacy targets using backup-first semantics.
@@ -894,6 +944,7 @@ cleanup_legacy_predecessors() {
   fi
 
   cleanup_intercheck_legacy_status_link
+  cleanup_retired_interpeer_link
 }
 
 ensure_repo() {
@@ -1516,6 +1567,7 @@ case "$ACTION" in
   uninstall)
     local_failed=0
     cleanup_intercheck_legacy_status_link || local_failed=1
+    cleanup_retired_interpeer_link || local_failed=1
     declare -A seen=()
     while IFS='|' read -r plugin skill_rel link_name; do
       [[ -n "$link_name" ]] || continue

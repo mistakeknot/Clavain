@@ -119,7 +119,7 @@
  "fleet_agents": {
   "agent-native-reviewer": [
    "review",
-   "intercraft",
+   "interflux",
    [
     "agent-native-reviewer"
    ],

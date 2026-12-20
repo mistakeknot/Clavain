@@ -18,7 +18,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:quality-gates` | Gate orchestrator — delegates to flux-drive, enforces pass/fail | `/quality-gates` |
 | `/clavain:resolve` | Fix findings from TODOs/PR comments | `/resolve` |
 | `/clavain:remontoire` | Operate the portfolio agency across hosts | `/remontoire status` |
-| `/interpeer:interpeer` | Cross-AI peer review (Claude ↔ Codex/Oracle) | `/interpeer` |
+| `/interflux:interpeer` | Cross-AI peer review (Claude ↔ Codex/Oracle; requires `--profile review` / `interflux`) | `/interpeer` |
 
 ## By Stage
 
@@ -52,7 +52,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:quality-gates` | Quick review from git diff |
 | `/clavain:clavain-review` | PR-focused multi-agent review |
 | `/clavain:review-doc` | Single-pass doc refinement |
-| `/interpeer:interpeer` | Cross-AI peer review |
+| `/interflux:interpeer` | Cross-AI peer review (requires `--profile review` / `interflux`) |
 | `/clavain:migration-safety` | DB migration safety checks |
 | `/clavain:pr-triage` | Batch PR triage with fd-* agents; `owner/repo#N` for one follow-up pass on your PR |
 | `/interflux:flux-gen` | Generate domain-specific review agents |

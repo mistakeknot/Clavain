@@ -14,6 +14,7 @@ setup() {
     SOURCE_DIR="$TEST_DIR/clavain"
     CLONE_ROOT="$TEST_DIR/clones"
     SKILLS_DIR="$TEST_DIR/skills"
+    export CODEX_SKILLS_DIR="$TEST_DIR/legacy-skills"
     BIN_DIR="$TEST_DIR/bin"
     SYSTEM_GIT="$(command -v git)"
 
@@ -320,4 +321,297 @@ EOF
     [ "$(echo "$output" | jq -r '.status')" = "fail" ]
     [ "$(echo "$output" | jq -r '.interverse_companions.prompts.status')" = "fail" ]
     [ "$(echo "$output" | jq -r '.interverse_companions.prompts.prompt_wrappers[0].converted_ok')" = "false" ]
+}
+
+_write_option_a_profiled_agent_rig() {
+    cat > "$SOURCE_DIR/agent-rig.json" <<'EOF'
+{
+  "plugins": {
+    "recommended": [
+      {"source": "intercheck@interagency-marketplace"},
+      {"source": "interflux@interagency-marketplace"},
+      {"source": "interpeer@interagency-marketplace"}
+    ],
+    "profiles": {
+      "default": [
+        "intercheck@interagency-marketplace"
+      ],
+      "review": [
+        "intercheck@interagency-marketplace",
+        "interflux@interagency-marketplace"
+      ]
+    }
+  }
+}
+EOF
+}
+
+@test "default profile upgrade removes retired interpeer link and managed wrappers while preserving custom artifacts" {
+    _write_option_a_profiled_agent_rig
+    _make_plugin_skill_repo intercheck skills/quality quality
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+    _make_plugin_command_repo interpeer interpeer
+
+    # Simulate pre-Option-A default layout: standalone interpeer skill link + managed wrappers.
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+    cat > "$CODEX_PROMPTS_DIR/interpeer:interpeer.md" <<EOF
+# Interverse Command Alias: /prompts:interpeer:interpeer
+
+Interverse prompt wrapper generated from companion command source.
+
+- Source: \`$CLONE_ROOT/interpeer/commands/interpeer.md\`
+- Source command: \`/interpeer:interpeer\`
+- Codex alias: \`/prompts:interpeer:interpeer\`
+EOF
+
+    # Negative controls: user-authored prompt (no managed marker) and unrelated-source wrapper.
+    cat > "$CODEX_PROMPTS_DIR/interpeer-custom.md" <<'EOF'
+# Custom user prompt
+Do not delete me.
+EOF
+    _write_prompt_wrapper interpeer other "$CLONE_ROOT/other/commands/other.md"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/quality" ]
+    [ ! -e "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer:interpeer.md" ]
+    [ -f "$CODEX_PROMPTS_DIR/interpeer-custom.md" ]
+    [ -f "$CODEX_PROMPTS_DIR/interpeer-other.md" ]
+}
+
+@test "review profile upgrade removes retired interpeer link and wrapper while installing interflux interpeer-engine" {
+    _write_option_a_profiled_agent_rig
+    _make_plugin_skill_repo intercheck skills/quality quality
+    _make_plugin_skill_repo interflux skills/interpeer-engine interpeer-engine
+    _make_plugin_command_repo interflux interpeer
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+    _make_plugin_command_repo interpeer interpeer
+
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+    cat > "$CODEX_PROMPTS_DIR/interpeer-custom.md" <<'EOF'
+# Custom user prompt
+EOF
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile review
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ -L "$SKILLS_DIR/interpeer-engine" ]
+    [ "$(readlink "$SKILLS_DIR/interpeer-engine")" = "$CLONE_ROOT/interflux/skills/interpeer-engine" ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+    [ -f "$CODEX_PROMPTS_DIR/interflux-interpeer.md" ]
+    [ -f "$CODEX_PROMPTS_DIR/interpeer-custom.md" ]
+}
+
+@test "upgrade preserves custom non-interpeer symlink and keeps interpeer when selected in profile all" {
+    _write_option_a_profiled_agent_rig
+    _make_plugin_skill_repo intercheck skills/quality quality
+    _make_plugin_skill_repo interflux skills/interpeer-engine interpeer-engine
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+
+    # Negative control: user's unrelated custom interpeer symlink must NEVER be deleted.
+    local custom_skill="$TEST_DIR/custom-skills/interpeer"
+    mkdir -p "$custom_skill"
+    printf -- '---\nname: interpeer\ndescription: custom\n---\n' > "$custom_skill/SKILL.md"
+    ln -s "$custom_skill" "$SKILLS_DIR/interpeer"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default \
+        --no-prompts
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/interpeer" ]
+    [ "$(readlink "$SKILLS_DIR/interpeer")" = "$custom_skill" ]
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile review \
+        --no-prompts
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/interpeer" ]
+    [ "$(readlink "$SKILLS_DIR/interpeer")" = "$custom_skill" ]
+
+    # Positive preservation: when interpeer IS selected (profile=all), keep its link and wrapper.
+    rm -f "$SKILLS_DIR/interpeer"
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile all \
+        --no-prompts
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/interpeer" ]
+    [ "$(readlink "$SKILLS_DIR/interpeer")" = "$CLONE_ROOT/interpeer/skills/interpeer" ]
+    [ -f "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+}
+
+@test "uninstall cleans retired interpeer link while preserving custom interpeer symlink" {
+    _write_option_a_profiled_agent_rig
+
+    # Dangling retired interpeer link (clone removed) + managed wrapper.
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" uninstall \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+
+    # Custom non-interpeer symlink must survive uninstall too.
+    local custom_skill="$TEST_DIR/custom-skills/interpeer"
+    mkdir -p "$custom_skill"
+    ln -s "$custom_skill" "$SKILLS_DIR/interpeer"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" uninstall \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/interpeer" ]
+    [ "$(readlink "$SKILLS_DIR/interpeer")" = "$custom_skill" ]
+}
+
+@test "cleanup preserves user interpeer prompt with matching Source line when managed marker is absent" {
+    _write_option_a_profiled_agent_rig
+    _make_plugin_skill_repo intercheck skills/quality quality
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+    _make_plugin_command_repo interpeer interpeer
+
+    # Positive control: genuine managed wrapper is removed.
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+
+    # Safeguard (a): user-authored prompt quoting - Source: ... WITHOUT the managed marker must survive.
+    cat > "$CODEX_PROMPTS_DIR/interpeer-custom.md" <<EOF
+# User notes referencing legacy interpeer command
+
+- Source: \`$CLONE_ROOT/interpeer/commands/interpeer.md\`
+Keep this custom prompt intact.
+EOF
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+    [ -f "$CODEX_PROMPTS_DIR/interpeer-custom.md" ]
+    grep -Fq "Keep this custom prompt intact." "$CODEX_PROMPTS_DIR/interpeer-custom.md"
+}
+
+@test "cleanup preserves removed legacy interpeer link and managed wrapper under CLAVAIN_BACKUP_ROOT" {
+    _write_option_a_profiled_agent_rig
+    _make_plugin_skill_repo intercheck skills/quality quality
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+    _make_plugin_command_repo interpeer interpeer
+
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+
+    # Safeguard (b): removed legacy interpeer link and managed wrapper must be backed up, not rm -f'd.
+    local backed_up_links=()
+    while IFS= read -r path; do
+        backed_up_links+=("$path")
+    done < <(find "$CLAVAIN_BACKUP_ROOT" -type l -path "*/${SKILLS_DIR#/}/interpeer")
+    [ "${#backed_up_links[@]}" -eq 1 ]
+    [ "$(readlink "${backed_up_links[0]}")" = "$CLONE_ROOT/interpeer/skills/interpeer" ]
+
+    local backed_up_prompts=()
+    while IFS= read -r path; do
+        backed_up_prompts+=("$path")
+    done < <(find "$CLAVAIN_BACKUP_ROOT" -type f -path "*/${CODEX_PROMPTS_DIR#/}/interpeer-interpeer.md")
+    [ "${#backed_up_prompts[@]}" -eq 1 ]
+}
+
+@test "cleanup preserves symlinked interpeer prompt wrapper even when target matches managed markers" {
+    _write_option_a_profiled_agent_rig
+    _make_plugin_skill_repo intercheck skills/quality quality
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+    _make_plugin_command_repo interpeer interpeer
+
+    # Positive control: regular managed wrapper is removed.
+    _write_prompt_wrapper interpeer interpeer "$CLONE_ROOT/interpeer/commands/interpeer.md"
+
+    # Safeguard (c): symlinked interpeer-linked.md prompt must survive the ! -L guard even when
+    # its target contains both the managed marker and the matching - Source: line.
+    local external_dir="$TEST_DIR/external-prompts"
+    local external_prompt="$external_dir/interpeer-linked.md"
+    mkdir -p "$external_dir"
+    cat > "$external_prompt" <<EOF
+# Interverse Command: /interpeer:linked
+
+Interverse prompt wrapper generated from companion command source.
+
+- Source: \`$CLONE_ROOT/interpeer/commands/interpeer.md\`
+External linked prompt body.
+EOF
+    ln -s "$external_prompt" "$CODEX_PROMPTS_DIR/interpeer-linked.md"
+
+    run --separate-stderr env CODEX_HOME="$CODEX_HOME" CODEX_PROMPTS_DIR="$CODEX_PROMPTS_DIR" \
+        "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile default
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$CODEX_PROMPTS_DIR/interpeer-interpeer.md" ]
+    [ -L "$CODEX_PROMPTS_DIR/interpeer-linked.md" ]
+    [ "$(readlink "$CODEX_PROMPTS_DIR/interpeer-linked.md")" = "$external_prompt" ]
+    [ -f "$external_prompt" ]
+    grep -Fq "External linked prompt body." "$external_prompt"
 }

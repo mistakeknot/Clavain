@@ -17,7 +17,7 @@ these routes do not restrict automatic selection of any other unique capability.
 | Migration safety | `clavain:data-migration-expert` |
 | Review findings | `clavain:pr-comment-resolver` |
 | Deep review | `interflux:flux-engine`, `interflux:flux-review-engine`, `interflux:flux-melange-engine` according to the requested review |
-| Cross-model opinion | `interpeer:interpeer-engine` |
+| Cross-model opinion | `interflux:interpeer-engine` (requires `--profile review` / `interflux`) |
 | UI design or polish | `clavain:ui-polish` |
 | Native runtime verification | `interhelm:runtime-diagnostics`, `interhelm:cuj-verification` |
 | Skill authoring/audit | `skill-creator` for Codex, `interskill:skill` for Claude, `interskill:audit` |
@@ -47,7 +47,7 @@ In **Claude Code**, these installed command entrypoints remain useful:
 | Execute a plan | `/clavain:work` |
 | Gate a finished diff | `/clavain:quality-gates` |
 | Deep review | `/interflux:flux-drive` |
-| Cross-model review | `/interpeer:interpeer` |
+| Cross-model review | `/interflux:interpeer` (requires `--profile review` / `interflux`) |
 | Land verified work | `/clavain:land` |
 
 Do not restart routing in an already active workflow. A command marked
