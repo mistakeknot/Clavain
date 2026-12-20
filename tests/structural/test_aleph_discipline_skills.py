@@ -109,6 +109,7 @@ ALEPH_WAVE_S1 = {
             "--actor",
             "--claim",
             "bd export",
+            "`bd backup sync` if configured",
             "work is not done until pushed",
             "do NOT edit the conflicted file",
             "Preserve overlapping holds",

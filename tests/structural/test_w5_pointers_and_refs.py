@@ -33,6 +33,19 @@ HYGIENE_PATTERNS = (
 )
 
 
+def _norm(text: str) -> str:
+    """Strip markdown bold markers and collapse whitespace for clause checks."""
+    return " ".join(text.replace("**", "").split())
+
+
+def _split_frontmatter(text: str) -> tuple[str, str]:
+    """Return (frontmatter, body) from a YAML-frontmatted markdown document."""
+    assert text.startswith("---\n"), "missing YAML frontmatter opening fence"
+    parts = text.split("---", 2)
+    assert len(parts) == 3, "missing YAML frontmatter closing fence"
+    return parts[1], parts[2]
+
+
 def _stale_pointer_violations(text: str) -> list[str]:
     lower = text.lower()
     return [needle for needle in RETIRED_POINTERS if needle in lower]
@@ -47,13 +60,44 @@ def _hygiene_violations(text: str) -> list[str]:
     return hits
 
 
+def _command_pointer_violations(
+    text: str,
+    *,
+    expected_skill: str,
+    require_allowed_tools: bool = True,
+) -> list[str]:
+    """Verify the expected skill is present in both frontmatter (when required) and body."""
+    frontmatter, body = _split_frontmatter(text)
+    violations: list[str] = []
+    if require_allowed_tools and f"allowed-tools: Skill({expected_skill})" not in frontmatter:
+        violations.append(f"frontmatter missing allowed-tools: Skill({expected_skill})")
+    if expected_skill not in body:
+        violations.append(f"command body missing {expected_skill}")
+    return violations
+
+
+def _router_gardener_opt_in_violations(router_text: str, tables_text: str) -> list[str]:
+    violations: list[str] = []
+    r_norm = _norm(router_text)
+    t_norm = _norm(tables_text)
+    if "opt-in fleet CVE remediation" not in r_norm or "opt-in CVE sweep with owner sign-off" not in r_norm:
+        violations.append("using-clavain/SKILL.md missing explicit gardener opt-in CVE wording")
+    if "opt-in only on explicit owner/operator request" not in t_norm:
+        violations.append("routing-tables.md missing 'opt-in only on explicit owner/operator request'")
+    return violations
+
+
 def _verify_execution_integrity_violations(text: str) -> list[str]:
     """Validate that aleph-verify enforces piped exit-code masking AND test-env isolation."""
-    lower = text.lower()
+    norm = _norm(text)
+    lower = norm.lower()
     violations: list[str] = []
 
+    if "non-negotiable" not in lower:
+        violations.append("missing Non-Negotiable rule label")
+
     if not re.search(
-        r"never\s+trust\s+exit\s+code\s+`?0`?\s+from\s+a\s+piped\s+command",
+        r"never trust exit code `?0`? from a piped command",
         lower,
     ):
         violations.append("missing prohibition against trusting exit 0 from a piped command")
@@ -61,20 +105,21 @@ def _verify_execution_integrity_violations(text: str) -> list[str]:
     if "set -o pipefail" not in lower or "pipestatus[0]" not in lower:
         violations.append("missing set -o pipefail / PIPESTATUS[0] requirement")
 
+    # Case-sensitive AND check so changing AND -> OR fails closed.
+    if "(or checking `PIPESTATUS[0]`) AND reading the runner's" not in norm:
+        violations.append("missing conjunction '(or checking `PIPESTATUS[0]`) AND reading the runner's'")
+
     if not re.search(
-        r"(?:reading|read)\s+the\s+runner'?s\s+(?:actual\s+)?printed\s+pass/fail\s+summary\s+line",
+        r"reading the runner's (?:actual )?printed pass/fail summary line",
         lower,
     ) or "0 failed" not in lower or "0 errors" not in lower:
         violations.append("missing printed pass/fail summary line (0 failed, 0 errors) requirement")
 
-    if not re.search(
-        r"declared\s+project\s+dependencies\s+and\s+isolated\s+temp\s+state",
-        lower,
-    ):
+    if "declared project dependencies and isolated temp state" not in lower:
         violations.append("missing declared project dependencies + isolated temp state requirement")
 
     if not re.search(
-        r"(?:never\s+rely\s+on|never|not)\s+leaked\s+user-site\s+packages",
+        r"(?:never rely on|never|not) leaked user-site packages",
         lower,
     ) or "shared fixture caches" not in lower or "leftover" not in lower:
         violations.append(
@@ -85,57 +130,80 @@ def _verify_execution_integrity_violations(text: str) -> list[str]:
 
 
 def _independent_ci_onboarding_violations(text: str) -> list[str]:
-    lower = text.lower()
+    norm = _norm(text)
+    lower = norm.lower()
     violations: list[str] = []
 
-    if "immutable" not in lower or "repository id" not in lower or not re.search(
-        r"never\s+by\s+a\s+mutable\s+local\s+directory\s+name", lower
+    if "immutable" not in lower or "repository id" not in lower or (
+        "never by a mutable local directory name" not in lower
     ):
         violations.append("missing immutable repository ID rule")
 
-    if "declared manifests" not in lower or not re.search(
-        r"never\s+rely\s+on\s+ambient\s+user-site\s+packages", lower
-    ):
+    if "declared manifests" not in lower or "never rely on ambient user-site packages" not in lower:
         violations.append("missing manifest-derived baseline checks / no ambient user-site packages rule")
 
     if not re.search(
-        r"require\s+\*\*two\*\*\s+independent\s+successful\s+executions[\s\S]{0,120}"
-        r"fresh\s+isolated\s+guests[\s\S]{0,80}exact\s+same\s+commit\s+sha",
+        r"require two independent successful executions[\s\S]{0,120}"
+        r"fresh isolated guests[\s\S]{0,80}exact same commit sha",
         lower,
     ) or "does not count" not in lower:
         violations.append("missing two independent fresh-guest passes at exact same commit SHA rule")
 
-    if not re.search(
-        r"preserve\s+all\s+ci/test\s+results\s+and\s+evidence\s+intact", lower
-    ) or "cleanup fails" not in lower:
+    if "preserve all ci/test results and evidence intact" not in lower or "cleanup fails" not in lower:
         violations.append("missing evidence preservation on cleanup failure rule")
 
     if "doc-only" not in lower or "no-applicable-automation" not in lower:
         violations.append("missing explicit doc-only (no-applicable-automation) disposition")
 
-    if not re.search(r"never\s+weaken\s+tests\s+to\s+get\s+green", lower):
+    if "never weaken tests to get green" not in lower:
         violations.append("missing prohibition on weakening tests to get green")
 
     return violations
 
 
 def _worktree_safety_violations(text: str) -> list[str]:
-    lower = text.lower()
+    norm = _norm(text)
+    lower = norm.lower()
     violations: list[str] = []
 
-    if "bd where" not in lower or "bd doctor" not in lower or not re.search(
-        r"never\s+silently\s+initialize\s+a\s+duplicate\s+nested\s+tracker", lower
-    ) or "schema skew" not in lower:
+    if (
+        "bd where" not in lower
+        or "bd doctor" not in lower
+        or "never silently initialize a duplicate nested tracker" not in lower
+        or "schema skew" not in lower
+    ):
         violations.append("missing explicit tracker binding/schema diagnosis & no duplicate nested tracker rule")
 
-    if "git ls-remote" not in lower or "branch.<name>.remote" not in lower or "branch.<name>.merge" not in lower:
-        violations.append("missing push success vs local tracking-config diagnosis")
+    if (
+        "git ls-remote" not in lower
+        or "branch.<name>.remote" not in lower
+        or "branch.<name>.merge" not in lower
+        or "without re-pushing or rewriting history" not in lower
+    ):
+        violations.append("missing push success vs local tracking-config diagnosis without rewriting history")
 
-    if "git status --porcelain" not in lower or "git log @{u}..head" not in lower or "origin/main" not in lower:
-        violations.append("missing clean working tree + unpushed commit/ancestry checks before worktree removal")
+    if "never remove, force-remove, or prune a worktree" not in lower:
+        violations.append("missing prohibition 'Never remove, force-remove, or prune a worktree'")
 
-    if "git stash list" not in lower or "preserve the worktree intact" not in lower:
-        violations.append("missing stash check or fail-safe preservation of dirty/unverified worktree")
+    if "until all three checks pass" not in lower:
+        violations.append("missing 'until all three checks pass' conjunction")
+
+    if "git status --porcelain --ignored" not in lower:
+        violations.append("missing 'git status --porcelain --ignored' ignored-file check")
+
+    if "deletes ignored files" not in lower:
+        violations.append("missing warning that git worktree remove deletes ignored files")
+
+    if "git log @{u}..head" not in lower or "origin/main" not in lower:
+        violations.append("missing unpushed commit/ancestry checks before worktree removal")
+
+    if (
+        "shares one stash list" not in lower
+        or "git stash list" not in lower
+        or "stop and report it" not in lower
+        or "preserve the worktree intact" not in lower
+    ):
+        violations.append("missing shared stash check or fail-safe preservation of dirty/unverified worktree")
 
     return violations
 
@@ -165,20 +233,29 @@ def test_stale_pointer_guard_catches_planted_regressions() -> None:
         assert retired in _stale_pointer_violations(f"Invoke {retired} here")
 
 
-def test_commands_point_to_aleph_discipline_skills() -> None:
+def test_commands_point_to_aleph_discipline_skills_in_frontmatter_and_body() -> None:
     tdd = (COMMANDS_DIR / "tdd.md").read_text(encoding="utf-8")
-    assert "allowed-tools: Skill(clavain:aleph-tdd)" in tdd
-    assert "clavain:aleph-tdd" in tdd
+    assert _command_pointer_violations(tdd, expected_skill="clavain:aleph-tdd") == []
 
     verify = (COMMANDS_DIR / "verify.md").read_text(encoding="utf-8")
-    assert "allowed-tools: Skill(clavain:aleph-verify)" in verify
-    assert "clavain:aleph-verify" in verify
+    assert _command_pointer_violations(verify, expected_skill="clavain:aleph-verify") == []
 
     debug = (COMMANDS_DIR / "repro-first-debugging.md").read_text(encoding="utf-8")
-    assert "clavain:aleph-debug" in debug
+    assert (
+        _command_pointer_violations(
+            debug, expected_skill="clavain:aleph-debug", require_allowed_tools=False
+        )
+        == []
+    )
+
+    # Planted inversion: frontmatter stays clavain:aleph-verify, body points at clavain:aleph-tdd.
+    fm, body = _split_frontmatter(verify)
+    mutated_verify = f"---{fm}---{body.replace('clavain:aleph-verify', 'clavain:aleph-tdd')}"
+    assert mutated_verify != verify
+    assert _command_pointer_violations(mutated_verify, expected_skill="clavain:aleph-verify")
 
 
-def test_using_clavain_router_and_tables_cover_updated_routes() -> None:
+def test_using_clavain_router_and_tables_cover_updated_routes_and_opt_in_guard() -> None:
     router = (SKILLS_DIR / "using-clavain" / "SKILL.md").read_text(encoding="utf-8")
     tables = (SKILLS_DIR / "using-clavain" / "references" / "routing-tables.md").read_text(
         encoding="utf-8"
@@ -196,6 +273,17 @@ def test_using_clavain_router_and_tables_cover_updated_routes() -> None:
             "interflux:aleph-flux",
         ):
             assert required in lower, f"{label} missing expected routing token {required!r}"
+
+    assert _router_gardener_opt_in_violations(router, tables) == []
+
+    # Planted inversion: reversing gardener opt-in to run automatically must fail.
+    auto_tables = tables.replace("opt-in only on explicit owner/operator request", "run automatically")
+    assert auto_tables != tables
+    assert _router_gardener_opt_in_violations(router, auto_tables)
+
+    auto_router = router.replace("opt-in fleet CVE remediation", "automatic fleet CVE remediation")
+    assert auto_router != router
+    assert _router_gardener_opt_in_violations(auto_router, tables)
 
 
 # --- 2. aleph-verify execution integrity + planted-inversion negative controls ---
@@ -215,7 +303,7 @@ def test_aleph_verify_enforces_pipefail_and_isolation(rel: str) -> None:
     ("skills/aleph-verify/SKILL.md", "skills/aleph-verify/SKILL-compact.md"),
 )
 def test_aleph_verify_planted_inversions_fail(rel: str) -> None:
-    """Negative controls: weakening piped-exit or isolation language on the real files must fail."""
+    """Negative controls: reversing or weakening piped-exit or isolation language must fail."""
     real = (REPO_ROOT / rel).read_text(encoding="utf-8")
     assert _verify_execution_integrity_violations(real) == []
 
@@ -224,17 +312,27 @@ def test_aleph_verify_planted_inversions_fail(rel: str) -> None:
     assert inv_pipe != real
     assert _verify_execution_integrity_violations(inv_pipe)
 
-    # Inversion 2: drop pipefail check
+    # Inversion 2: weaken AND -> OR between PIPESTATUS[0] and reading summary line
+    inv_or = real.replace("AND** reading", "OR** reading").replace("AND reading", "OR reading")
+    assert inv_or != real
+    assert _verify_execution_integrity_violations(inv_or)
+
+    # Inversion 3: weaken Non-Negotiable -> Optional
+    inv_opt = real.replace("Non-Negotiable", "Optional")
+    assert inv_opt != real
+    assert _verify_execution_integrity_violations(inv_opt)
+
+    # Inversion 4: drop pipefail check
     inv_pipefail = real.replace("set -o pipefail", "set -e")
     assert inv_pipefail != real
     assert _verify_execution_integrity_violations(inv_pipefail)
 
-    # Inversion 3: drop summary counts
+    # Inversion 5: drop summary counts
     inv_summary = real.replace("0 failed", "exit ok")
     assert inv_summary != real
     assert _verify_execution_integrity_violations(inv_summary)
 
-    # Inversion 4: weaken test-environment isolation to allow user-site packages
+    # Inversion 6: weaken test-environment isolation to allow user-site packages
     inv_iso = re.sub(
         r"(never rely on|never|not)\s+leaked user-site packages",
         "may use leaked user-site packages",
@@ -257,7 +355,6 @@ def test_independent_ci_onboarding_reference_and_planted_inversions() -> None:
     assert _independent_ci_onboarding_violations(text) == []
     assert _hygiene_violations(text) == []
 
-    # Planted inversions
     for mutated in (
         text.replace("**two** independent successful executions", "**one** successful execution"),
         text.replace("exact same commit SHA", "any recent commit SHA"),
@@ -280,11 +377,14 @@ def test_worktree_safety_reference_and_planted_inversions() -> None:
     assert _worktree_safety_violations(text) == []
     assert _hygiene_violations(text) == []
 
-    # Planted inversions
+    # Planted inversions covering both semantic reversals and dropped safeguards
     for mutated in (
         text.replace("Never silently initialize a duplicate nested tracker", "Run bd init automatically"),
+        text.replace("without re-pushing or rewriting history", "then force-push"),
         text.replace("git ls-remote", "git push --force"),
-        text.replace("git status --porcelain", "skip status check"),
+        text.replace("Never remove", "Freely remove"),
+        text.replace("all three", "any one"),
+        text.replace("git status --porcelain --ignored", "git status --porcelain"),
         text.replace("git stash list", "ignore stashes"),
         text.replace("preserve the worktree intact", "remove the worktree anyway"),
     ):
@@ -326,7 +426,13 @@ def test_aleph_verify_and_beads_size_budgets() -> None:
         )
 
 
-def test_public_hygiene_across_touched_and_new_files() -> None:
+def test_public_hygiene_across_new_and_clean_touched_files() -> None:
+    """Verify public-repo hygiene on all new files and clean touched files.
+
+    Note: skills/project-onboard/{SKILL.md,SKILL-compact.md} contain pre-existing
+    Phase 4 text from main; only their newly added pointer lines to
+    references/independent-ci-onboarding.md are checked below.
+    """
     targets = (
         *POINTER_CLEAN_FILES,
         SKILLS_DIR / "aleph-verify" / "SKILL.md",
@@ -335,10 +441,38 @@ def test_public_hygiene_across_touched_and_new_files() -> None:
         SKILLS_DIR / "aleph-beads" / "SKILL-compact.md",
         SKILLS_DIR / "aleph-beads" / "references" / "worktree-safety.md",
         SKILLS_DIR / "project-onboard" / "references" / "independent-ci-onboarding.md",
+        REPO_ROOT / "tests" / "structural" / "test_glossary_alignment.py",
     )
     for path in targets:
         hits = _hygiene_violations(path.read_text(encoding="utf-8"))
         assert not hits, f"{path.relative_to(REPO_ROOT)} failed public hygiene: {hits}"
+
+    # Regex-bearing test files still must contain zero literal private hostnames,
+    # concrete home paths, or internal tracker IDs.
+    concrete_patterns = (
+        HYGIENE_PATTERNS[0],
+        ("concrete_home_path", re.compile(r"/" + "ho" + r"me/[A-Za-z0-9._-]+/")),
+        HYGIENE_PATTERNS[2],
+    )
+    for test_path in (
+        REPO_ROOT / "tests" / "structural" / "test_aleph_discipline_skills.py",
+        Path(__file__),
+    ):
+        text = test_path.read_text(encoding="utf-8")
+        for label, pat in concrete_patterns:
+            m = pat.search(text)
+            assert m is None, f"{test_path.relative_to(REPO_ROOT)} leaked {label}: {m.group(0)!r}"
+
+    for rel in ("skills/project-onboard/SKILL.md", "skills/project-onboard/SKILL-compact.md"):
+        pointer_lines = [
+            line
+            for line in (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+            if "independent-ci-onboarding.md" in line
+        ]
+        assert pointer_lines, f"{rel} missing pointer line to independent-ci-onboarding.md"
+        for line in pointer_lines:
+            hits = _hygiene_violations(line)
+            assert not hits, f"{rel} pointer line failed public hygiene: {hits}"
 
     # Planted-hygiene negative controls
     assert _hygiene_violations("run on " + "zk" + "lw host")
