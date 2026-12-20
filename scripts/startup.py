@@ -311,6 +311,24 @@ def marker_state(data):
     return 'ok'
 
 
+def restated_by_block(args, *phrases):
+    """True when the Claude host file's one well-formed managed block says all of phrases.
+
+    Startup prose may be omitted only then. A stale block counts if it still says
+    them; an absent, broken or older block does not, so the session keeps the prose.
+    """
+    if args.host != 'claude':
+        return False
+    try:
+        data = read(args.instruction_file)
+    except (OSError, ValueError):
+        return False
+    if marker_state(data) != 'ok':
+        return False
+    block = data[data.index(MARKER.encode()):data.index(MARKER_END.encode())]
+    return all(phrase.encode() in block for phrase in phrases)
+
+
 def contract_report(args):
     """Compare the host instruction file with the selected rendered block.
 
@@ -559,7 +577,12 @@ def render(args, current, payload, started):
                 sections.insert(2, ('runtime-blocker', f'Runtime evidence finding ({freshness} snapshot; recheck live): '+
                                   clip(finding.get('bead_id'))+' '+clip(finding.get('message'))+' '+clip(finding.get('action'))))
     sections.extend(drift_sections(args))
-    sections.append(('diagnostics','Setup, repair, service startup, inventory refresh and cache maintenance are explicit operations. No passing-result caching or capability pruning.'))
+    explicit = 'Setup, repair, service startup, inventory refresh and cache maintenance are explicit operations.'
+    if not restated_by_block(args, 'cached green results', 'specialists remain eligible'):
+        explicit += ' No passing-result caching or capability pruning.'
+    sections.append(('diagnostics',explicit))
+    if restated_by_block(args, 'clavain:using-clavain', 'Reuse valid context'):
+        sections = [section for section in sections if section[0] != 'routing']
     bb_spec = importlib.util.spec_from_file_location('bb_host', args.source/'scripts/bb-host.py')
     bb_module = importlib.util.module_from_spec(bb_spec)
     bb_spec.loader.exec_module(bb_module)

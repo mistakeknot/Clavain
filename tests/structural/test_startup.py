@@ -732,3 +732,60 @@ def test_tests_and_their_subprocesses_run_with_the_minimal_environment(tmp_path,
         [sys.executable, '-c', 'import os,json; print(json.dumps({k: v.isdigit() for k, v in os.environ.items()}))'],
         capture_output=True, text=True, check=True).stdout)
     assert unlisted_env_names(seen) == []
+
+# Sentences the managed CLAUDE.md block restates (mk-dtb2x.5).
+ROUTING = ('Use clavain:using-clavain for substantive work, then task-relevant skills from the current catalog. '
+           'Reuse valid context on resume; refresh only changed or missing evidence.')
+EXPLICIT = 'Setup, repair, service startup, inventory refresh and cache maintenance are explicit operations.'
+NO_CACHE = 'No passing-result caching or capability pruning.'
+
+
+def _context(tmp_path, instruction, *extra):
+    r = invoke(tmp_path, tmp_path/'state', extra=('--instruction-file', str(instruction), *extra))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
+
+
+@pytest.mark.parametrize('kind', ['current', 'stale'])
+def test_restating_block_trims_redundant_prose_only(tmp_path, kind):
+    if kind == 'current':
+        instruction = tmp_path/'CLAUDE.md'
+        instruction.write_text(_rendered_block())
+    else:
+        instruction, _ = _stale_file(tmp_path)
+    context = _context(tmp_path, instruction)
+    assert ROUTING not in context
+    assert NO_CACHE not in context
+    # The block does not restate this rule, so startup still says it.
+    assert EXPLICIT in context
+    assert f'Instruction contract: {kind}' in context
+
+
+@pytest.mark.parametrize('kind', ['absent', 'no-managed-block', 'malformed', 'duplicate', 'older-wording',
+                                  'phrases-outside-block'])
+def test_prose_kept_verbatim_without_a_restating_block(tmp_path, kind):
+    block = _rendered_block()
+    old = f'{startup_marker(0)}\n## Sylveste operating contract\n\nOlder wording.\n{startup_marker(1)}\n'
+    text = {'no-managed-block': '# personal notes\n',
+            'malformed': block.replace(startup_marker(1), ''),
+            'duplicate': block + block,
+            'older-wording': old,
+            'phrases-outside-block': block.replace(startup_marker(0), '').replace(startup_marker(1), '') + old}
+    instruction = tmp_path/'CLAUDE.md'
+    if kind != 'absent':
+        instruction.write_text(text[kind])
+    context = _context(tmp_path, instruction)
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context
+
+
+def test_prose_kept_for_hosts_other_than_claude(tmp_path):
+    instruction = tmp_path/'AGENTS.md'
+    instruction.write_text(_rendered_block())
+    context = _context(tmp_path, instruction, '--host', 'codex')
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context
+
+
+def startup_marker(end):
+    return ('<!-- END CLAVAIN CODEX TOOL MAP -->' if end else '<!-- BEGIN CLAVAIN CODEX TOOL MAP -->')
