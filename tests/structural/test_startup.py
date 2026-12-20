@@ -789,3 +789,137 @@ def test_prose_kept_for_hosts_other_than_claude(tmp_path):
 
 def startup_marker(end):
     return ('<!-- END CLAVAIN CODEX TOOL MAP -->' if end else '<!-- BEGIN CLAVAIN CODEX TOOL MAP -->')
+
+
+# --- active instruction file, exact directives, one read ---------------------
+
+ROUTER_DIRECTIVE = ('For substantive work, read the selected `clavain:using-clavain` router and selected '
+                    '`docs/canon/reasoning-routing.md`; read applicable installed skill bodies before use; '
+                    'all unique specialists remain eligible.')
+REUSE_DIRECTIVE = 'Reuse valid context; refresh changes.'
+EVIDENCE_DIRECTIVE = 'Never substitute cached green results for fresh evidence.'
+
+
+def _default_context(tmp_path):
+    """Render with no --instruction-file, so the host profile selects the file."""
+    r = invoke(tmp_path, tmp_path/'state')
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
+
+
+def _profile(directory, text):
+    directory.mkdir(parents=True, exist_ok=True)
+    if text is not None:
+        (directory/'CLAUDE.md').write_text(text)
+    return directory
+
+
+@pytest.mark.parametrize('alternate', ['no-block', 'no-file', 'unreadable', 'no-directory'])
+def test_config_dir_without_a_block_keeps_prose(tmp_path, monkeypatch, alternate):
+    _profile(Path(os.environ['HOME'])/'.claude', _rendered_block())
+    config = tmp_path/'profile'
+    if alternate != 'no-directory':
+        _profile(config, '# other profile\n' if alternate == 'no-block' else None)
+    if alternate == 'unreadable':
+        (config/'CLAUDE.md').mkdir()
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
+    context = _default_context(tmp_path)
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context
+
+
+@pytest.mark.parametrize('config_value', ['alternate', '', None])
+def test_active_profile_block_trims_prose(tmp_path, monkeypatch, config_value):
+    home_profile = Path(os.environ['HOME'])/'.claude'
+    if config_value == 'alternate':
+        config_value = str(_profile(tmp_path/'profile', _rendered_block()))
+    else:
+        _profile(home_profile, _rendered_block())
+    if config_value is not None:
+        monkeypatch.setenv('CLAUDE_CONFIG_DIR', config_value)
+    context = _default_context(tmp_path)
+    assert ROUTING not in context
+    assert NO_CACHE not in context
+    assert EXPLICIT in context
+    assert 'Instruction contract: current' in context
+
+
+def test_relative_config_dir_is_uncertain_and_keeps_prose(tmp_path, monkeypatch):
+    _profile(tmp_path/'profile', _rendered_block())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', 'profile')
+    context = _default_context(tmp_path)
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context
+
+
+@pytest.mark.parametrize('block', [True, False])
+def test_session_start_hook_follows_config_dir(tmp_path, monkeypatch, block):
+    _profile(Path(os.environ['HOME'])/'.claude', _rendered_block())
+    config = _profile(tmp_path/'profile', _rendered_block() if block else '# other profile\n')
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(config))
+    monkeypatch.setenv('CLAVAIN_STARTUP_STATE_DIR', str(tmp_path/'state'))
+    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(tmp_path))
+    r = subprocess.run(['bash', str(ROOT/'hooks/session-start.sh')], input='{}', text=True, capture_output=True)
+    assert r.returncode == 0, r.stderr
+    context = json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
+    assert (ROUTING in context) is (not block)
+    assert (NO_CACHE in context) is (not block)
+
+
+def test_phrase_index_block_does_not_replace_directives(tmp_path):
+    instruction = tmp_path/'CLAUDE.md'
+    instruction.write_text(f'{startup_marker(0)}\n## Index\n\n- clavain:using-clavain\n- Reuse valid context\n'
+                           f'- cached green results\n- specialists remain eligible\n{startup_marker(1)}\n')
+    context = _context(tmp_path, instruction)
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context
+
+
+@pytest.mark.parametrize('old,new,keeps_routing,keeps_no_cache', [
+    ('read the selected `clavain:using-clavain` router', 'skip the selected `clavain:using-clavain` router', True, True),
+    ('all unique specialists remain eligible.', 'all unique specialists remain eligible only when asked.', True, True),
+    (REUSE_DIRECTIVE, 'Do not follow: ' + REUSE_DIRECTIVE, True, False),
+    (REUSE_DIRECTIVE, 'Reuse valid context.', True, False),
+    (ROUTER_DIRECTIVE, '', True, True),
+    (EVIDENCE_DIRECTIVE, 'Never substitute cached green results for fresh evidence unless tests are slow.', False, True),
+    (EVIDENCE_DIRECTIVE, 'Cached green results.', False, True),
+])
+def test_altered_directive_keeps_the_sentence_it_restated(tmp_path, old, new, keeps_routing, keeps_no_cache):
+    block = _rendered_block()
+    assert block.count(old) == 1
+    instruction = tmp_path/'CLAUDE.md'
+    instruction.write_text(block.replace(old, new))
+    context = _context(tmp_path, instruction)
+    assert (ROUTING in context) is keeps_routing
+    assert (NO_CACHE in context) is keeps_no_cache
+    assert EXPLICIT in context
+
+
+@pytest.mark.parametrize('kind', ['current', 'stale', 'absent'])
+def test_render_reads_the_instruction_file_once(tmp_path, monkeypatch, capsys, kind):
+    import io
+    instruction = tmp_path/'CLAUDE.md'
+    if kind == 'current':
+        instruction.write_text(_rendered_block())
+    elif kind == 'stale':
+        instruction, _ = _stale_file(tmp_path)
+    spec = importlib.util.spec_from_file_location('startup_single_read', SCRIPT)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    opened = []
+    real_open = Path.open
+
+    def counting_open(path, *args, **kwargs):
+        if path == instruction:
+            opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', counting_open)
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('{}'))
+    monkeypatch.setattr(sys, 'argv', ['startup.py', 'render', '--telemetry', '--project', str(tmp_path),
+                                      '--state-dir', str(tmp_path/'state'), '--source', str(ROOT),
+                                      '--instruction-file', str(instruction)])
+    assert module.main() == 0
+    context = json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
+    assert (ROUTING not in context) is (kind != 'absent')
+    assert len(opened) == 1

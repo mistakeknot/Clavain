@@ -30,6 +30,13 @@ RECEIPT = re.compile(r'package: ([^;]+); policy selection: ([^;]+); policy SHA25
 # 0 current, 1 stale, 2 absent; 3-5 mean the file cannot be classified or repaired safely.
 CONTRACT_EXIT = {'current': 0, 'stale': 1, 'absent': 2, 'duplicate': 3, 'malformed': 4, 'unreadable': 5}
 CONTRACT_BAD = ('duplicate', 'malformed', 'unreadable')
+# Managed-block sentences that restate startup prose. Each must appear whole, so a
+# topic index or reworded directive does not count.
+RESTATES_ROUTING = (
+    'For substantive work, read the selected `clavain:using-clavain` router and selected `docs/canon/reasoning-routing.md`; '
+    'read applicable installed skill bodies before use; all unique specialists remain eligible.',
+    'Reuse valid context; refresh changes.')
+RESTATES_NO_CACHE = (RESTATES_ROUTING[0], 'Never substitute cached green results for fresh evidence.')
 
 
 def packed(value):
@@ -114,13 +121,13 @@ def identity(args):
              'config/agent-instructions.md','config/host-adapters.json','config/codex-instructions.md']
     hashes = {p:digest(source/p) for p in paths}
     hashes.update({str(p.relative_to(source)):digest(p) for p in (source/'hooks').glob('*.sh')})
-    project_instructions = {str(p/name):digest(p/name)
+    project_instructions = {str(p/name):instruction_digest(args) if p/name == args.instruction_file else digest(p/name)
                             for p in [args.project.resolve(), *args.project.resolve().parents]
                             for name in ('AGENTS.md', 'CLAUDE.md') if (p/name).is_file()}
     skills = {str(p.relative_to(source)):digest(p) for p in sorted((source/'skills').glob('*/SKILL.md'))}
     return {'project_scope':str(args.project.resolve()), 'source':str(source), 'host':args.host,
             'selected_manifest_sha256':digest(args.installed_manifest),
-            'instruction_surface_sha256':digest(args.instruction_file),
+            'instruction_surface_sha256':instruction_digest(args),
             'host_settings_sha256':digest(Path.home()/'.claude/settings.json') if args.host == 'claude' else digest(Path.home()/'.codex/config.toml'),
             'inventory_version':INVENTORY_VERSION, 'hashes':hashes, 'skills':skills,
             'project_instruction_candidates':project_instructions}
@@ -311,22 +318,48 @@ def marker_state(data):
     return 'ok'
 
 
-def restated_by_block(args, *phrases):
-    """True when the Claude host file's one well-formed managed block says all of phrases.
+def instruction_surface(args):
+    """(bytes, marker state) of the host instruction file, read once per invocation.
 
-    Startup prose may be omitted only then. A stale block counts if it still says
-    them; an absent, broken or older block does not, so the session keeps the prose.
+    A failed read is remembered and raised again, so every caller sees one result.
     """
-    if args.host != 'claude':
-        return False
+    if getattr(args, 'surface', None) is None:
+        try:
+            data = read(args.instruction_file)
+            args.surface = (data, marker_state(data), None)
+        except (OSError, ValueError, RuntimeError) as error:
+            args.surface = (None, None, error)
+    data, state, error = args.surface
+    if error is not None:
+        raise error
+    return data, state
+
+
+def instruction_digest(args):
     try:
-        data = read(args.instruction_file)
-    except (OSError, ValueError):
-        return False
-    if marker_state(data) != 'ok':
-        return False
-    block = data[data.index(MARKER.encode()):data.index(MARKER_END.encode())]
-    return all(phrase.encode() in block for phrase in phrases)
+        return hashlib.sha256(instruction_surface(args)[0]).hexdigest()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def restated_sentences(args):
+    """Whole sentences of the Claude host file's one well-formed managed block.
+
+    Startup prose may be omitted only when these restate it. A stale block counts
+    if it still does; an absent, broken or older block, an unreadable file or a
+    path that depends on the working directory yields none, so the prose stays.
+    """
+    if args.host != 'claude' or not args.instruction_file.is_absolute():
+        return frozenset()
+    try:
+        data, state = instruction_surface(args)
+    except (OSError, ValueError, RuntimeError):
+        return frozenset()
+    if state != 'ok':
+        return frozenset()
+    block = data[data.index(MARKER.encode()):data.index(MARKER_END.encode())].decode(errors='replace')
+    return frozenset(sentence.strip() for line in block.splitlines()
+                     for sentence in re.split(r'(?<=\.)\s+', line))
 
 
 def contract_report(args):
@@ -347,13 +380,12 @@ def contract_report(args):
               'policy_hash': metadata['policy_hash'], 'file_version': None, 'file_policy_hash': None,
               'selection': None, 'drift': [], 'error': None}
     try:
-        existing = read(args.instruction_file)
+        existing, state = instruction_surface(args)
     except FileNotFoundError:
-        existing = b''
+        existing, state = b'', 'absent'
     except (OSError, ValueError) as error:
         report.update(status='unreadable', error=type(error).__name__ + ': ' + clip(error, 120))
         return report, body, metadata
-    state = marker_state(existing)
     if state in ('duplicate', 'malformed'):
         report.update(status=state, drift=[state + '-markers'])
         return report, body, metadata
@@ -426,6 +458,7 @@ def sync_instruction_block(args, report):
     if report['selection'] != 'explicit-installation':
         command.append('--portable-policy')
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    args.surface = None  # sync rewrote the file
     after, _, _ = contract_report(args)
     return {'status': after['status'], 'changed': result.returncode == 0 and after['status'] == 'current',
             'exit_status': result.returncode, 'drift_before': report['drift'], 'drift_after': after['drift'],
@@ -578,10 +611,11 @@ def render(args, current, payload, started):
                                   clip(finding.get('bead_id'))+' '+clip(finding.get('message'))+' '+clip(finding.get('action'))))
     sections.extend(drift_sections(args))
     explicit = 'Setup, repair, service startup, inventory refresh and cache maintenance are explicit operations.'
-    if not restated_by_block(args, 'cached green results', 'specialists remain eligible'):
+    restated = restated_sentences(args)
+    if not restated.issuperset(RESTATES_NO_CACHE):
         explicit += ' No passing-result caching or capability pruning.'
     sections.append(('diagnostics',explicit))
-    if restated_by_block(args, 'clavain:using-clavain', 'Reuse valid context'):
+    if restated.issuperset(RESTATES_ROUTING):
         sections = [section for section in sections if section[0] != 'routing']
     bb_spec = importlib.util.spec_from_file_location('bb_host', args.source/'scripts/bb-host.py')
     bb_module = importlib.util.module_from_spec(bb_spec)
@@ -635,7 +669,11 @@ def main():
     if args.instruction_file is None:
         if args.host not in ('claude', 'codex'):
             parser.error('--instruction-file is required for this host; select its actual native surface')
-        args.instruction_file = Path.home()/('.codex/AGENTS.md' if args.host == 'codex' else '.claude/CLAUDE.md')
+        if args.host == 'codex':
+            args.instruction_file = Path.home()/'.codex/AGENTS.md'
+        else:
+            # A set CLAUDE_CONFIG_DIR is the active profile; never fall back past it.
+            args.instruction_file = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')/'CLAUDE.md'
     try:
         if args.operation == 'contract-check':
             report, _, _ = contract_report(args)
