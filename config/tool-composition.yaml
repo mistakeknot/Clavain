@@ -39,7 +39,7 @@ domains:
     plugins: [intersight]
   research:
     description: "Cross-AI peer review, external web search"
-    plugins: [interpeer]
+    plugins: [interflux]
 
 curation_groups:
   sprint-core:
@@ -91,6 +91,3 @@ disambiguation_hints:
   - plugins: [interlock, intermux]
     domain: coordination
     hint: "interlock reserves files for editing; intermux monitors active agent sessions"
-  - plugins: [interflux, interpeer]
-    domain: quality
-    hint: "interflux uses Claude-native fd-* agents; interpeer uses cross-AI review"

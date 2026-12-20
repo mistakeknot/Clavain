@@ -305,6 +305,7 @@ def test_claude_modpack_uses_default_profile_with_optional_packs(project_root, t
     default_data = json.loads(default_result.stdout)
     assert "interphase@interagency-marketplace" in default_data["would_install"]
     assert "interflux@interagency-marketplace" not in default_data["would_install"]
+    assert "interpeer@interagency-marketplace" not in default_data["would_install"]
 
     review_result = subprocess.run(
         ["bash", str(script), "--dry-run", "--quiet", "--profile=review"],
@@ -318,6 +319,7 @@ def test_claude_modpack_uses_default_profile_with_optional_packs(project_root, t
     assert review_result.returncode == 0, review_result.stderr
     review_data = json.loads(review_result.stdout)
     assert "interflux@interagency-marketplace" in review_data["would_install"]
+    assert "interpeer@interagency-marketplace" not in review_data["would_install"]
 
 
 def test_codex_update_checker_fallback_excludes_archived_intersense(project_root):

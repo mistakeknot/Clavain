@@ -243,6 +243,7 @@ companions:
       - multi_perspective
       - artifact_generation
       - domain_review
+      - cross_ai_review
   interlock:
     source: central
     provides:
@@ -254,6 +255,8 @@ companions:
     provides:
       - phase_tracking
       - gate_validation
+  # Compatibility shim until Wave 3a+3b retirement gate (mk-f313.18) passes;
+  # canonical cross_ai_review capability is now provided by interflux above.
   interpeer:
     source: central
     provides:

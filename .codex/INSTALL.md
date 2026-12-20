@@ -49,7 +49,6 @@ bash ~/.codex/clavain/scripts/install-codex-interverse.sh install --profile all
 Available profile packs are `default`, `review`, `docs`, `research`, `ops`, `observability`, `plugin-dev`, `design`, `mcp`, and `all`.
 
 Default linked skills include:
-- `interpeer`
 - `systematic-debugging`, `test-driven-development`, `verification-before-completion` (intertest)
 - `interdoc`
 - `tool-time` (Codex skill variant)
@@ -58,6 +57,7 @@ Default linked skills include:
 Optional `review` profile skills include:
 - `flux-engine` (interflux engine used by `/flux-drive` and `/flux-research`)
 - `flux-review-engine` (interflux engine used by `/flux-review`)
+- `interpeer-engine` (interflux engine used by `/interpeer`)
 
 It also generates Interverse command wrappers for the selected profile in `~/.codex/prompts`, such as:
 - `/prompts:interflux-flux-drive`
