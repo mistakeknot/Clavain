@@ -1,6 +1,6 @@
 ---
 name: refactor-safely
-description: Use for significant refactoring — duplication detection, characterization tests, staged execution, simplicity review.
+description: Use for multi-file structural refactoring — duplication detection, behavior-preserving staged extraction, and simplicity review (use aleph-tdd when only writing a failing or characterization test).
 ---
 
 # Refactor Safely
