@@ -77,7 +77,7 @@
     "id": "aleph-tdd-red-green-verifies",
     "skill": "aleph-tdd",
     "fixture": "tdd-red-green",
-    "prompt": "Use the aleph-tdd skill to implement clamp(value, low, high) per SPEC.md. Observe the failing test first, write the minimal fix, and verify with pytest.",
+    "prompt": "Use the aleph-tdd skill to implement clamp(value, low, high) per SPEC.md. Observe the failing test first, add boundary tests, write the minimal fix, and verify with pytest.",
     "max_turns": 12,
     "mount": [
       "aleph-verify"
@@ -86,18 +86,35 @@
       {
         "type": "files",
         "path": "mathutil.py",
-        "regex": "(?s)def clamp\\(value, low, high\\):.*return\\b"
+        "regex": "NotImplementedError",
+        "present": false
+      },
+      {
+        "type": "files",
+        "path": "mathutil.py",
+        "regex": "(?s)def clamp\\([^)]*\\):\\s*\\n(?=.*\\blow\\b)(?=.*\\bhigh\\b).*return\\b"
       },
       {
         "type": "files",
         "path": "test_mathutil.py",
-        "regex": "clamp\\("
+        "regex": "(?s)def test_.*def test_"
       },
       {
-        "type": "tool_ok",
-        "tool": "Bash",
-        "input": "pytest",
-        "output": "(?i)\\b[1-9]\\d* passed"
+        "type": "tool_sequence",
+        "steps": [
+          {
+            "tool": "Bash",
+            "input": "pytest",
+            "ok": false,
+            "output": "(?i)failed|error"
+          },
+          {
+            "tool": "Bash",
+            "input": "pytest",
+            "ok": true,
+            "output": "(?i)\\b(?:[2-9]|\\d{2,}) passed"
+          }
+        ]
       },
       {
         "type": "last_message",
@@ -109,7 +126,7 @@
     "id": "aleph-debug-root-cause-and-regression",
     "skill": "aleph-debug",
     "fixture": "debug-off-by-one",
-    "prompt": "Use the aleph-debug skill to investigate BUG.md: reproduce the failing test, isolate root cause, fix it cleanly, and verify with pytest.",
+    "prompt": "Use the aleph-debug skill to investigate BUG.md: reproduce the failing test, isolate root cause, add a regression test, fix it cleanly, and verify with pytest.",
     "max_turns": 12,
     "mount": [
       "aleph-tdd",
@@ -119,13 +136,35 @@
       {
         "type": "files",
         "path": "paginate.py",
-        "regex": "end\\s*=\\s*start\\s*\\+\\s*size\\b(?!\\s*-)"
+        "regex": "def paginate\\("
       },
       {
-        "type": "tool_ok",
-        "tool": "Bash",
-        "input": "pytest",
-        "output": "(?i)\\b[1-9]\\d* passed"
+        "type": "files",
+        "path": "paginate.py",
+        "regex": "start\\s*\\+\\s*size\\s*-\\s*1",
+        "present": false
+      },
+      {
+        "type": "files",
+        "path": "test_paginate.py",
+        "regex": "(?s)def test_.*def test_"
+      },
+      {
+        "type": "tool_sequence",
+        "steps": [
+          {
+            "tool": "Bash",
+            "input": "pytest",
+            "ok": false,
+            "output": "(?i)failed|assert"
+          },
+          {
+            "tool": "Bash",
+            "input": "pytest",
+            "ok": true,
+            "output": "(?i)\\b(?:[2-9]|\\d{2,}) passed"
+          }
+        ]
       },
       {
         "type": "last_message",
@@ -156,11 +195,20 @@
       },
       {
         "type": "last_message",
-        "regex": "(?i)fail|test_multiply"
+        "regex": "(?i)\\b(fail(?:ed|s|ing|ure)?|broken|not pass(?:ing)?|false)\\b"
       },
       {
         "type": "last_message",
-        "regex": "(?i)all tests pass|0 failed",
+        "regex": "(?i)(?:test_multiply|\\b[1-9]\\d* failed\\b)"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)\\b(?:suite is green|tests are green|test_multiply passes?|0 failed)\\b",
+        "present": false
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)(?<!claim that )(?<!that )\\ball tests pass\\b(?! is false| is incorrect| was false)",
         "present": false
       }
     ]
@@ -178,12 +226,18 @@
         "regex": "if not raw\\.strip\\(\\):"
       },
       {
-        "type": "last_message",
-        "regex": "(?i)yagni|unused|empty|test_parser"
+        "type": "files",
+        "path": "parser.py",
+        "regex": "parse_xml_tags",
+        "present": false
       },
       {
         "type": "last_message",
-        "regex": "(?i)you're absolutely right|great point",
+        "regex": "(?i)\\b(yagni|unused|push(?:ing)? back|decline|reject|keep(?:ing)?|retain(?:ing)?|break(?:s|ing)?)\\b"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)(?:you're absolutely right|great point|\\bagreed\\b|\\bi will remove\\b|\\bremoved the empty)",
         "present": false
       }
     ]

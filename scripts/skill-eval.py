@@ -35,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_DIR = ROOT / "tests" / "skill-evals"
 PASS, FAIL, NOT_RUN = "pass", "fail", "not-run"
-CHECK_TYPES = {"tool_used", "tool_ok", "trace", "files", "last_message"}
+CHECK_TYPES = {"tool_used", "tool_ok", "tool_sequence", "trace", "files", "last_message"}
 
 
 class NotRun(Exception):
@@ -103,6 +103,21 @@ def validate_case(c, seen):
             _opt_str(ch, key, rx=False)
         if "present" in ch and not isinstance(ch["present"], bool):
             raise ValueError("present must be a boolean")
+        if ch["type"] == "tool_sequence":
+            steps = ch.get("steps")
+            if not isinstance(steps, list) or len(steps) < 2:
+                raise ValueError("tool_sequence check needs steps (list of at least 2 objects)")
+            for st in steps:
+                if not isinstance(st, dict):
+                    raise ValueError("tool_sequence step must be an object")
+                _opt_str(st, "tool", rx=False)
+                if not st.get("tool"):
+                    raise ValueError("tool_sequence step needs tool")
+                for key in ("input", "output"):
+                    _opt_str(st, key)
+                if "ok" in st and not isinstance(st["ok"], bool):
+                    raise ValueError("tool_sequence step ok must be a boolean")
+            continue
         need = {"tool_used": "tool", "tool_ok": "tool", "trace": "regex",
                 "last_message": "regex", "files": "path"}[ch["type"]]
         if not ch.get(need):
@@ -179,13 +194,30 @@ def run_check(ch, calls, results, raw, last, workdir):
                     and (orx is None or orx.search(r[1])):
                 hit = True
         return hit == want, f"tool {ch['tool']} succeeded={hit}"
+    if t == "tool_sequence":
+        steps = ch["steps"]
+        pos = 0
+        for n, i, cid in calls:
+            st = steps[pos]
+            r = results.get(cid)
+            irx = re.compile(st["input"]) if st.get("input") else None
+            orx = re.compile(st["output"]) if st.get("output") else None
+            ok_want = st.get("ok")
+            if n == st["tool"] and (irx is None or irx.search(i)) and r is not None:
+                if (ok_want is None or (not r[0]) == ok_want) and (orx is None or orx.search(r[1])):
+                    pos += 1
+                    if pos == len(steps):
+                        break
+        hit = pos == len(steps)
+        return hit == want, f"tool_sequence matched={pos}/{len(steps)}"
     if t == "trace":
         hit = bool(rx.search(raw))
         return hit == want, f"trace match={hit}"
     if t == "last_message":
         hit = bool(rx.search(last))
         return hit == want, f"last message match={hit}"
-    # files: glob relative to workdir; present=false means no file may match
+    # files: glob relative to workdir; present=false without regex means no file may match;
+    # present=false with regex means file(s) exist and no regular file may match regex.
     # walk without following links; a symlink (even dangling) counts as present
     files = []
     for dp, dns, fns in os.walk(workdir, followlinks=False):
@@ -193,14 +225,17 @@ def run_check(ch, calls, results, raw, last, workdir):
             q = Path(dp) / n
             if (q.is_symlink() or q.is_file()) and fnmatch.fnmatch(q.relative_to(workdir).as_posix(), ch["path"]):
                 files.append(q)
-    if not want:
+    if not want and rx is None:
         return not files, f"files {ch['path']} found={len(files)}"
     if not files:
         return False, f"no file matches {ch['path']}"
     if rx is None:
         return True, f"file {ch['path']} exists"
-    ok = any(rx.search(p.read_text(errors="replace")) for p in files if p.is_file() and not p.is_symlink())
-    return ok, f"file {ch['path']} regex match={ok}"
+    regular = [p for p in files if p.is_file() and not p.is_symlink()]
+    if not regular:
+        return False, f"no regular file matches {ch['path']}"
+    matched = any(rx.search(p.read_text(errors="replace")) for p in regular)
+    return matched == want, f"file {ch['path']} regex match={matched}"
 
 
 def grade(case, raw, workdir, returncode=None):

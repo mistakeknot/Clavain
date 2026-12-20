@@ -440,9 +440,29 @@
     "why": "searching past session transcripts belongs to intersearch:aleph-session rather than curated docs recall"
   },
   {
-    "prompt": "Audit this web app's visual hierarchy, contrast accessibility, and design-system consistency",
+    "prompt": "Extract W3C DTCG design tokens, component inventory, and layout analysis from our staging app URL",
     "expected": "intersight:aleph-design-audit",
-    "why": "systematic UI accessibility and design-system audit belongs to intersight:aleph-design-audit"
+    "why": "extracting W3C DTCG tokens, component inventory, and layout analysis from a URL belongs to intersight:aleph-design-audit"
+  },
+  {
+    "prompt": "Given this git range, trace event-bus, contract, and companion-graph edges across modules to surface unverified consumers",
+    "expected": "interflux:aleph-trace",
+    "why": "cross-module integration gap tracing across event-bus and contract edges belongs to interflux:aleph-trace"
+  },
+  {
+    "prompt": "Run an Electric Monks dialectic where two subagents argue opposing architecture positions to synthesize a resolution",
+    "expected": "interflux:aleph-dialectic",
+    "why": "adversarial opposing-position dialectic and Aufhebung synthesis belongs to interflux:aleph-dialectic"
+  },
+  {
+    "prompt": "Review our agent-native architecture for atomic tools, action parity, shared workspaces, and prompt-defined features",
+    "expected": "interflux:aleph-agent-arch",
+    "why": "agent-native architecture design and action-parity review belongs to interflux:aleph-agent-arch"
+  },
+  {
+    "prompt": "Rewrite this draft in my measured writing voice, lint LLMisms, and run the stylometric housecheck gate",
+    "expected": "intervox:aleph-voice",
+    "why": "rewriting prose in the user's measured writing voice and linting LLMisms belongs to intervox:aleph-voice"
   },
   {
     "prompt": "What does pytest's -k flag do?",

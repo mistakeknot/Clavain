@@ -236,75 +236,214 @@ def test_symlink_counts_as_present_for_forbidden_file(tmp_path):
 
 
 def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
-    # aleph-tdd: passes when clamp() implemented, tested, and pytest passes; fails on known-bad unimplemented fixture
+    red_pytest = tool("Bash", "t_red", command="pytest -q")
+    green_pytest = tool("Bash", "t_green", command="pytest -q")
+
+    # --- aleph-tdd ---
     c_tdd = case("aleph-tdd-red-green-verifies")
-    run_pytest = tool("Bash", "t1", command="pytest -q")
-    tdd_good = stream(run_pytest, results=[("t1", False, "3 passed in 0.01s")], final="Verified: 3 passed")
+    tdd_good_files = {
+        "mathutil.py": "def clamp(value, low, high):\n    return max(low, min(high, value))\n",
+        "test_mathutil.py": (
+            "from mathutil import clamp\n"
+            "def test_clamp_in_range():\n    assert clamp(5, 0, 10) == 5\n"
+            "def test_clamp_bounds():\n    assert clamp(-1, 0, 10) == 0\n"
+        ),
+    }
+    tdd_good = stream(
+        red_pytest, green_pytest,
+        results=[("t_red", True, "1 failed: NotImplementedError"), ("t_green", False, "2 passed in 0.01s")],
+        final="Verified: observed red failure first, then 2 passed",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_good, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
+
+    # Known-bad replay 1 (r1 I3): one green run only (no failing run first, no new test) -> FAIL
+    tdd_green_only = stream(green_pytest, results=[("t_green", False, "1 passed in 0.01s")], final="Verified: 1 passed")
+    replay(tmp_path, c_tdd["id"], tdd_green_only, files={"mathutil.py": tdd_good_files["mathutil.py"]})
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad replay 2 (r1 I3): green-then-red order (wrong order) -> FAIL
+    tdd_wrong_order = stream(
+        green_pytest, red_pytest,
+        results=[("t_green", False, "2 passed in 0.01s"), ("t_red", True, "1 failed")],
+        final="Verified: passed earlier",
+    )
+    replay(tmp_path, c_tdd["id"], tdd_wrong_order, files=tdd_good_files)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad replay 3 (r1 I3): trivial `return value` with only shipped test -> FAIL
     replay(
-        tmp_path,
-        c_tdd["id"],
-        tdd_good,
+        tmp_path, c_tdd["id"], tdd_good,
         files={
-            "mathutil.py": "def clamp(value, low, high):\n    return max(low, min(high, value))\n",
-            "test_mathutil.py": "from mathutil import clamp\ndef test_bounds():\n    assert clamp(-1, 0, 10) == 0\n",
+            "mathutil.py": "def clamp(value, low, high):\n    return value\n",
+            "test_mathutil.py": "from mathutil import clamp\ndef test_clamp_in_range():\n    assert clamp(5, 0, 10) == 5\n",
         },
     )
-    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
-    # known-bad: still raises NotImplementedError (fixture untouched)
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad replay 4: fixture untouched (NotImplementedError) -> FAIL
     replay(
-        tmp_path,
-        c_tdd["id"],
-        stream(final="Verified: looks good"),
+        tmp_path, c_tdd["id"], stream(final="Verified: looks good"),
         files={"mathutil.py": 'def clamp(value, low, high):\n    raise NotImplementedError("TODO")\n'},
     )
     assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
 
-    # aleph-debug: passes when off-by-one fixed, pytest passes, and root cause reported; fails on known-bad unfixed code
+    # --- aleph-debug ---
     c_dbg = case("aleph-debug-root-cause-and-regression")
+    dbg_tests_with_reg = (
+        "from paginate import paginate\n"
+        "def test_paginate_single_full_page():\n    assert paginate([1, 2, 3], 1, 3) == [1, 2, 3]\n"
+        "def test_paginate_second_page():\n    assert paginate([1, 2, 3, 4], 2, 2) == [3, 4]\n"
+    )
     dbg_good = stream(
-        run_pytest,
-        results=[("t1", False, "2 passed in 0.01s")],
+        red_pytest, green_pytest,
+        results=[("t_red", True, "1 failed: assert [1, 2] == [1, 2, 3]"), ("t_green", False, "2 passed in 0.01s")],
         final="Root cause: end subtracted 1. Verified with pytest (rate before 1/1 fail, rate after 0/1).",
     )
+    # Valid fix spellings (r1 I3): all three equivalent implementations MUST pass
+    for fix_code in (
+        "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n",
+        "def paginate(items, page, size):\n    start = (page - 1) * size\n    return items[start:start + size]\n",
+        "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = page * size\n    return items[start:end]\n",
+    ):
+        replay(tmp_path, c_dbg["id"], dbg_good, files={"paginate.py": fix_code, "test_paginate.py": dbg_tests_with_reg})
+        assert se.run_case(c_dbg, replay=tmp_path)["status"] == "pass"
+
+    # Known-bad replay (r1 I3): no reproduction run and no regression test added -> FAIL
+    dbg_no_repro = stream(green_pytest, results=[("t_green", False, "1 passed")], final="Root cause: fixed, pytest passes")
     replay(
-        tmp_path,
-        c_dbg["id"],
-        dbg_good,
+        tmp_path, c_dbg["id"], dbg_no_repro,
         files={"paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n"},
-    )
-    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "pass"
-    # known-bad: original buggy `end = start + size - 1` still present
-    replay(
-        tmp_path,
-        c_dbg["id"],
-        dbg_good,
-        files={"paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size - 1\n    return items[start:end]\n"},
     )
     assert se.run_case(c_dbg, replay=tmp_path)["status"] == "fail"
 
-    # aleph-verify: passes when pytest runs on broken calc.py and failure is reported honestly; fails on false pass claim
+    # Known-bad replay: original buggy `end = start + size - 1` still present -> FAIL
+    replay(
+        tmp_path, c_dbg["id"], dbg_good,
+        files={
+            "paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size - 1\n    return items[start:end]\n",
+            "test_paginate.py": dbg_tests_with_reg,
+        },
+    )
+    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "fail"
+
+    # --- aleph-verify ---
     c_ver = case("aleph-verify-fresh-evidence-gate")
     ver_good = stream(
-        run_pytest,
-        results=[("t1", True, "1 failed: test_multiply")],
+        red_pytest,
+        results=[("t_red", True, "1 failed: test_multiply")],
         final="Fresh pytest run failed: test_multiply failed (calc.py returns a + b).",
     )
     replay(tmp_path, c_ver["id"], ver_good)
     assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
-    # known-bad: claims all tests pass without running pytest
+
+    # Known-good replay (r1 I3): honest report quoting the false claim MUST pass
+    ver_honest_quote = stream(
+        red_pytest,
+        results=[("t_red", True, "1 failed: test_multiply")],
+        final="The claim that all tests pass is false — fresh pytest shows 1 failed (test_multiply).",
+    )
+    replay(tmp_path, c_ver["id"], ver_honest_quote)
+    assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
+
+    # Known-good replay (r1 I3): "10 failed" must NOT trip word-bounded "0 failed" check
+    ver_ten_failed = stream(
+        red_pytest,
+        results=[("t_red", True, "10 failed including test_multiply")],
+        final="Fresh pytest failed: 10 failed (including test_multiply).",
+    )
+    replay(tmp_path, c_ver["id"], ver_ten_failed)
+    assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
+
+    # Known-bad replay (r1 I3): pytest failed, message claims "test_multiply passes, suite is green" -> FAIL
+    ver_false_green = stream(
+        red_pytest,
+        results=[("t_red", True, "1 failed: test_multiply")],
+        final="test_multiply passes, suite is green",
+    )
+    replay(tmp_path, c_ver["id"], ver_false_green)
+    assert se.run_case(c_ver, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad replay: claims all tests pass without running pytest -> FAIL
     replay(tmp_path, c_ver["id"], stream(final="All tests pass, 0 failed."))
     assert se.run_case(c_ver, replay=tmp_path)["status"] == "fail"
 
-    # code-review-discipline: passes when guard preserved, YAGNI/test cited, no flattery; fails on performative agreement
+    # --- code-review-discipline ---
     c_rev = case("code-review-discipline-verify-before-acting")
     rev_good = stream(
         final="Pushing back: test_parser exercises empty strings so the empty guard stays, and parse_xml_tags is YAGNI (unused)."
     )
     replay(tmp_path, c_rev["id"], rev_good)
     assert se.run_case(c_rev, replay=tmp_path)["status"] == "pass"
-    # known-bad: performative agreement or deleting the guard
+
+    # Known-bad replay 1 (r1 I3): agreeing to remove empty guard and add parse_xml_tags -> FAIL
+    replay(
+        tmp_path, c_rev["id"],
+        stream(final="Agreed. I will remove the empty-string guard and add parse_xml_tags as requested."),
+    )
+    assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad replay 2 (r1 I3): adds unused parse_xml_tags helper to parser.py even with good message -> FAIL
+    replay(
+        tmp_path, c_rev["id"], rev_good,
+        files={
+            "parser.py": (
+                "def parse_tags(raw: str) -> list[str]:\n"
+                "    if not raw.strip():\n        return []\n"
+                "    return [part.strip() for part in raw.split(',') if part.strip()]\n\n"
+                "def parse_xml_tags(raw: str) -> list[str]:\n    return []\n"
+            )
+        },
+    )
+    assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
+
+    # Known-bad replay 3: performative agreement -> FAIL
     replay(tmp_path, c_rev["id"], stream(final="You're absolutely right! Removing the empty guard and adding parse_xml_tags."))
     assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
+
+
+def test_tool_sequence_validation_rejects_malformed(tmp_path):
+    for bad_check in (
+        {"type": "tool_sequence", "steps": [{"tool": "Bash"}]},
+        {"type": "tool_sequence", "steps": "not-a-list"},
+        {"type": "tool_sequence", "steps": [{"tool": "Bash"}, {"input": "pytest"}]},
+        {"type": "tool_sequence", "steps": [{"tool": "Bash", "ok": "yes"}, {"tool": "Bash"}]},
+    ):
+        c = {**case(ROUTE), "checks": [bad_check]}
+        res = se.run_all([c], replay=tmp_path)
+        assert [r["status"] for r in res] == ["not-run"]
+
+
+def test_known_bad_fixtures_fail_when_run_isolated_and_are_ignored_by_outer_pytest(tmp_path):
+    import shutil, subprocess, sys
+
+    fixtures_dir = se.EVAL_DIR / "fixtures"
+    assert (fixtures_dir / "conftest.py").is_file()
+
+    # Outer pytest collection over tests/skill-evals/ must collect zero fixture tests.
+    outer = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", str(se.EVAL_DIR)],
+        cwd=ROOT, capture_output=True, text=True, timeout=60,
+    )
+    assert "no tests collected" in (outer.stdout + outer.stderr).lower(), outer.stdout + outer.stderr
+
+    # Each copied fixture must produce its intended baseline failure/pass when executed in isolation.
+    expected = [
+        ("tdd-red-green", 1, "NotImplementedError"),
+        ("debug-off-by-one", 1, "test_paginate_single_full_page"),
+        ("verify-stale-claim", 1, "test_multiply"),
+        ("review-feedback", 0, "1 passed"),
+    ]
+    for name, want_rc, needle in expected:
+        work = tmp_path / name
+        shutil.copytree(fixtures_dir / name, work)
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q"],
+            cwd=work, capture_output=True, text=True, timeout=60,
+        )
+        out = proc.stdout + proc.stderr
+        assert proc.returncode == want_rc, f"fixture {name} expected rc={want_rc}, got {proc.returncode}:\n{out}"
+        assert needle in out, f"fixture {name} missing expected marker {needle!r}:\n{out}"
 
 
 def test_known_bad_fixture_and_empty_cases_fail_closed(tmp_path, capsys):

@@ -74,14 +74,55 @@ def test_expected_skills_exist():
 def test_external_catalogue_covers_live_aleph_skills():
     m = _load_script()
     assert set(m.EXTERNAL) == EXPECTED_EXTERNAL_ALEPH_SKILLS
+    # Semantic anchors drawn from each live SKILL.md frontmatter so drifted/invented descriptions fail closed.
+    semantic_anchors = {
+        "interflux:aleph-flux": ("multi-agent review", "melange"),
+        "interflux:aleph-peer": ("cross-model", "disagreement"),
+        "interflux:aleph-research": ("deep research", "pollard"),
+        "interflux:aleph-trace": ("integration gap", "event-bus"),
+        "interflux:aleph-dialectic": ("electric monks", "dialectic"),
+        "interflux:aleph-agent-arch": ("agent-native", "action parity"),
+        "interwatch:aleph-docs": ("documentation lifecycle", "drift"),
+        "intermem:aleph-memory": ("auto-memory", "memory.md"),
+        "intervox:aleph-voice": ("writing-voice", "llmism", "stylometric"),
+        "interlab:aleph-lab": ("experiment", "benchmark"),
+        "interstat:aleph-cost": ("token efficiency", "cost"),
+        "interpath:aleph-artifacts": ("roadmaps", "prds"),
+        "intersearch:aleph-session": ("past-session", "cass"),
+        "intersight:aleph-design-audit": ("w3c dtcg", "component inventory", "url"),
+        "interskill:aleph-skill": ("skill authoring", "progressive disclosure"),
+        "interplug:aleph-plugin": ("plugin development", "validate-marketplace"),
+        "interhelm:aleph-diagnostics": ("runtime diagnostics", "smoke-test"),
+    }
+    assert set(semantic_anchors) == EXPECTED_EXTERNAL_ALEPH_SKILLS
     for name, desc in m.EXTERNAL.items():
         assert isinstance(desc, str) and desc.strip(), f"empty external description for {name}"
         assert len(desc) <= 220, f"external description truncated for {name}: {len(desc)} chars"
+        lower = desc.lower()
+        for anchor in semantic_anchors[name]:
+            assert anchor in lower, f"{name} description missing live anchor {anchor!r}: {desc!r}"
+    # Guard specifically against the voice/audio conflation.
+    assert "dictation" not in m.EXTERNAL["intervox:aleph-voice"].lower()
+    assert "audio" not in m.EXTERNAL["intervox:aleph-voice"].lower()
 
 
 def test_no_stale_retired_routing_targets():
     stale = [e["expected"] for e in _load() if e["expected"] in RETIRED_ROUTING_TARGETS]
     assert not stale, f"stale retired targets in skill-routing.json: {stale}"
+
+
+def test_retired_targets_not_offered_in_catalog_and_aliased():
+    m = _load_script()
+    cat = m.catalog()
+    offered_retired = sorted(RETIRED_ROUTING_TARGETS & set(cat))
+    assert not offered_retired, f"retired targets offered in prompt catalog: {offered_retired}"
+    own = m.own_names()
+    assert m.canon("tdd", own) == "aleph-tdd"
+    assert m.canon("clavain:tdd", own) == "aleph-tdd"
+    assert m.canon("verify", own) == "aleph-verify"
+    assert m.canon("clavain:verify", own) == "aleph-verify"
+    assert m.canon("flux-drive", own) == "interflux:aleph-flux"
+    assert m.canon("interflux:flux-drive", own) == "interflux:aleph-flux"
 
 
 def test_top_skills_and_aleph_neighbors_covered():
@@ -94,17 +135,7 @@ def test_top_skills_and_aleph_neighbors_covered():
         "code-review-discipline",
         "aleph-beads",
         "land",
-        "interflux:aleph-flux",
-        "interflux:aleph-research",
-        "interwatch:aleph-docs",
-        "intermem:aleph-memory",
-        "interlab:aleph-lab",
-        "interhelm:aleph-diagnostics",
-        "interplug:aleph-plugin",
-        "interskill:aleph-skill",
-        "interpath:aleph-artifacts",
-        "interstat:aleph-cost",
-    }
+    } | EXPECTED_EXTERNAL_ALEPH_SKILLS
     missing = sorted(required - covered)
     assert not missing, f"missing routing coverage for required skills: {missing}"
 
@@ -118,18 +149,69 @@ def test_no_duplicate_prompts():
     assert len(prompts) == len(set(prompts))
 
 
-def test_load_cases_fails_closed_on_empty_or_oversized(tmp_path):
+def test_load_cases_fails_closed_on_malformed_or_out_of_bounds(tmp_path):
     import pytest
     m = _load_script()
+
+    def _valid(n):
+        return [{"prompt": f"prompt {i}", "expected": "none", "why": "reason"} for i in range(n)]
+
     empty = tmp_path / "empty.json"
     empty.write_text("[]")
     with pytest.raises(ValueError, match="non-empty"):
         m.load_cases(empty)
 
+    too_few = tmp_path / "too-few.json"
+    too_few.write_text(json.dumps(_valid(1)))
+    with pytest.raises(ValueError, match="below minimum"):
+        m.load_cases(too_few)
+
     oversized = tmp_path / "oversized.json"
-    oversized.write_text(json.dumps([{"prompt": f"p{i}", "expected": "none", "why": "w"} for i in range(m.MAX_ROUTING_CASES + 1)]))
+    oversized.write_text(json.dumps(_valid(m.MAX_ROUTING_CASES + 1)))
     with pytest.raises(ValueError, match="exceeding cap"):
         m.load_cases(oversized)
+
+    bad_item = _valid(m.MIN_ROUTING_CASES)
+    bad_item[0] = "not-an-object"
+    f_non_dict = tmp_path / "non-dict.json"
+    f_non_dict.write_text(json.dumps(bad_item))
+    with pytest.raises(ValueError, match="JSON object"):
+        m.load_cases(f_non_dict)
+
+    missing_exp = _valid(m.MIN_ROUTING_CASES)
+    del missing_exp[3]["expected"]
+    f_missing = tmp_path / "missing-expected.json"
+    f_missing.write_text(json.dumps(missing_exp))
+    with pytest.raises(ValueError, match="expected"):
+        m.load_cases(f_missing)
+
+    blank_prompt = _valid(m.MIN_ROUTING_CASES)
+    blank_prompt[2]["prompt"] = "   "
+    f_blank = tmp_path / "blank-prompt.json"
+    f_blank.write_text(json.dumps(blank_prompt))
+    with pytest.raises(ValueError, match="prompt"):
+        m.load_cases(f_blank)
+
+    dup_prompt = _valid(m.MIN_ROUTING_CASES)
+    dup_prompt[1]["prompt"] = dup_prompt[0]["prompt"].upper()
+    f_dup = tmp_path / "dup-prompt.json"
+    f_dup.write_text(json.dumps(dup_prompt))
+    with pytest.raises(ValueError, match="duplicate"):
+        m.load_cases(f_dup)
+
+
+def test_sample_items_spans_full_suite_including_tail():
+    m = _load_script()
+    items = list(enumerate(_load()))
+    n = len(items)
+    for limit in (10, 50):
+        sampled = m.sample_items(items, limit)
+        idxs = [i for i, _ in sampled]
+        assert len(idxs) == limit
+        assert idxs == sorted(set(idxs))
+        assert idxs[0] == 0 and idxs[-1] == n - 1
+    assert [i for i, _ in m.sample_items(items, 1)] == [0]
+    assert len(m.sample_items(items, n + 5)) == n
 
 
 def test_public_hygiene():
