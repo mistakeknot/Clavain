@@ -148,8 +148,16 @@ _load() {
 }
 
 _role_stub() {
-    ic() { echo 'json: unknown field "round"' >&2; return 1; }
+    ic() {
+        if [[ "$*" == *"route capabilities"* ]]; then
+            echo '{"capabilities":["dispatch_models"]}'
+            return 0
+        fi
+        echo 'json: unknown field "round"' >&2
+        return 1
+    }
     _dispatch_routing_precheck() { return 0; }
+    _dispatch_check_ic_capabilities() { return 0; }
     PRODUCER_IDENTITY=""
     DISPATCH_SCRIPT_DIR="$BATS_TEST_DIRNAME/../../scripts"
 }

@@ -25,7 +25,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-COPY = ["scripts", "config", ".claude-plugin", "tests/orchcompat", "tests/fixtures/roster"]
+COPY = ["scripts", "config", ".claude-plugin", "tests/orchcompat", "tests/fixtures/roster",
+        "tests/structural/test_routing_contracts.py"]
 
 # (file, old, new, tests it must break, why it matters)
 MUTANTS = [
@@ -43,8 +44,8 @@ MUTANTS = [
      "tests/orchcompat/test_contract_generator.py", "drift checker usage exit code"),
     ("config/roster-slugs.yaml", "slug: claude-opus-5-high\n", "slug: claude-opus-5-hxgh\n", "tests/orchcompat/test_roster_config.py",
      "a slug-table entry"),
-    ("config/routing.yaml", "      role: main-integrator\n      backend: main\n      model: opus\n      reasoning_effort: high", "      role: main-integrator\n      backend: main\n      model: opus\n      reasoning_effort: low",
-     "tests/orchcompat/test_role_resolution.py tests/orchcompat/test_dispatch_args.py",
+    ("config/routing.yaml", "      role: main-integrator\n      backend: main\n      model: anthropic_frontier\n      reasoning_effort: high", "      role: main-integrator\n      backend: main\n      model: anthropic_frontier\n      reasoning_effort: low",
+     "tests/structural/test_routing_contracts.py tests/orchcompat/test_role_resolution.py",
      "pilot-opus profile effort"),
     # Main only (the behavior they break does not exist at the baseline):
     ("scripts/lib-dispatch-audit.sh",
@@ -54,7 +55,7 @@ MUTANTS = [
     ("scripts/lib-dispatch-audit.sh", "{usage_status, usage_basis, usage_note, tokens_in,",
      "{usage_basis, tokens_in,", "tests/orchcompat/test_dispatch_args.py",
      "receipt loses usage_status/usage_note (main only)"),
-    ("scripts/dispatch.sh", "if _review_receipt_requested; then", "if false && _review_receipt_requested; then",
+    ("scripts/dispatch.sh", 'if _review_receipt_requested && [[ "$ROLE" != cross-lab-review ]]; then', 'if false && _review_receipt_requested && [[ "$ROLE" != cross-lab-review ]]; then',
      "tests/orchcompat/test_dispatch_args.py",
      "scope refusal gone: --repo on a non-review role is accepted again (main only)"),
 ]
@@ -89,8 +90,9 @@ def dispatch_generation():
 def run_tests(root, tests):
     env = dict(os.environ, ORCHCOMPAT_DISPATCH_GEN=os.environ.get("ORCHCOMPAT_DISPATCH_GEN")
                or dispatch_generation())
+    extra_flags = ["--orchcompat-require-ic"] if any("orchcompat" in str(t) for t in tests) else []
     cmd = ["nice", "-n", "19", sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
-           "--orchcompat-require-ic", *tests]
+           *extra_flags, *tests]
     return subprocess.run(cmd, cwd=root, capture_output=True, text=True, env=env)
 
 

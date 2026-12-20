@@ -1,9 +1,21 @@
 """Wait for native completion; an RPC acknowledgment is never compaction evidence."""
+import importlib.util
 import json
+from pathlib import Path
 import queue
 import subprocess
 import threading
 import time
+
+
+def _default_codex_model():
+    catalog_path = Path(__file__).resolve().parents[1] / 'model_catalog.py'
+    spec = importlib.util.spec_from_file_location('model_catalog', catalog_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('model_catalog.py unavailable')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.resolve_slot('openai_frontier')
 
 
 def codex_completed(event, session):
@@ -17,7 +29,8 @@ def claude_completed(events, session):
             and any(e.get('type')=='result' and e.get('subtype')=='success' and e.get('session_id')==session for e in events))
 
 
-def codex(binary, session, folder, fixture, env):
+def codex(binary, session, folder, fixture, env, model=None):
+    codex_model = model or _default_codex_model()
     start = time.monotonic(); deadline = start+180; inbox=queue.Queue(); completed=False
     with (folder/'compaction.stdout').open('w') as out, (folder/'compaction.stderr').open('w') as err:
         process=subprocess.Popen([binary,'app-server'],cwd=fixture,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,text=True)
@@ -48,7 +61,7 @@ def codex(binary, session, folder, fixture, env):
         try:
             rpc(1,'initialize',{'clientInfo':{'name':'lean-startup-correctness','version':'1'},'capabilities':{'experimentalApi':True}})
             send({'method':'initialized','params':{}})
-            resumed=rpc(2,'thread/resume',{'threadId':session,'cwd':str(fixture),'model':'gpt-6.2-astra',
+            resumed=rpc(2,'thread/resume',{'threadId':session,'cwd':str(fixture),'model':codex_model,
                 'approvalPolicy':'never','sandbox':'workspace-write'})
             if resumed.get('thread',{}).get('id') != session: raise ValueError('resumed wrong native session')
             # Completion may arrive before the acknowledgment; observe every event.

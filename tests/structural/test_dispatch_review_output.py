@@ -16,7 +16,14 @@ def dispatch(tmp_path):
     failure = tmp_path / 'failure'
     for name in ('ic', 'codex', 'bb'):
         shim = bins / name
-        shim.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\nexit 97\n')
+        if name == 'ic':
+            shim.write_text(
+                f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n'
+                'case "$*" in *"route capabilities"*) echo \'{"capabilities":["dispatch_models"]}\'; exit 0 ;; esac\n'
+                'exit 97\n'
+            )
+        else:
+            shim.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\nexit 97\n')
         shim.chmod(0o755)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('CLAVAIN_', 'BB_'))}

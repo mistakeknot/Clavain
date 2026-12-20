@@ -35,7 +35,7 @@ if a[:1]==['status']: value={'thread':{'id':'thr_parent','environment':{'hostId'
 elif a[:2]==['pool','status']: value={'accounts':[{'id':'fixture-'+p,'provider':p,'enabled':True,'sevenDayUtilization':v,'fiveHourUtilization':.1} for p,v in [('codex',.8),('claude',.2)]]}
 elif a[:2]==['project','list']: value=[{'id':'proj_fixture','sources':[{'hostId':'host_pda34naxgq','path':str(root/'work')}]}]
 elif a[:2]==['provider','list']: value=[{'id':p,'available':True,'capabilities':{'permissionModes':['auto']},'serviceTiers':[{'id':'default'}]} for p in ('codex','claude-code')]
-elif a[:2]==['provider','models']: value=[{'id':m,'supportedReasoningEfforts':[{'reasoningEffort':e} for e in es]} for m,es in [('gpt-6.2-astra',['xhigh']),('claude-sonnet-5-5',['medium','high','max']),('claude-opus-5-5',['medium','high'])]]
+elif a[:2]==['provider','models']: value=[{'id':m,'supportedReasoningEfforts':[{'reasoningEffort':e} for e in es]} for m,es in [('gpt-6.3-astra',['xhigh']),('gpt-6.1-sol',['medium','high']),('claude-sonnet-5-5',['medium','high','max']),('claude-opus-5-5',['medium','high'])]]
 elif a[:2]==['thread','spawn']:
  sys.stdin.read()
  if '--plan' in a: (root/'plan-mode').touch()
@@ -89,8 +89,8 @@ print(json.dumps(value))
     env=dict(os.environ,BB_CLI=str(cli),BB_THREAD_ID='thr_parent',BB_SERVER_URL='https://bb.example',
              FIXTURE=str(tmp_path),CLAVAIN_INTERCORE_DB=str(database),CLAVAIN_BB_STATE_DIR=str(tmp_path/'state'),CLAVAIN_REQUIRE_USAGE='0')
     def run(mode='completed',role='deep-execution',attempt='attempt_one',extra_env=None,
-            backend='codex',model='gpt-6.2-astra',effort='xhigh',extra_args=(),via_dispatch=False,
-            sandbox=None,producer_identity='gpt-6.2-astra'):
+            backend='codex',model='gpt-6.3-astra',effort='xhigh',extra_args=(),via_dispatch=False,
+            sandbox=None,producer_identity='gpt-6.3-astra'):
         if via_dispatch:
             context=tmp_path/'decision.json'
             context.write_text(json.dumps({'reasons':[], 'rationale':'fixture'}))
@@ -157,6 +157,25 @@ def test_headroom_resolved_claude_seat(seat):
 def test_sonnet_55_max_effort_is_refused_even_when_bb_advertises_it(seat):
     root,run=seat
     p=run(role='deep-execution',backend='claude',model='claude-sonnet-5-5',effort='max')
+    assert p.returncode!=0
+    assert 'capped at xhigh' in p.stderr
+    calls=(root/'calls').read_text() if (root/'calls').exists() else ''
+    assert '"thread", "spawn"' not in calls
+
+
+@pytest.mark.requires_ic
+def test_sonnet_55_max_effort_still_refused_when_anthropic_fast_slot_moves(seat):
+    import yaml
+    root,run=seat
+    cfg=yaml.safe_load((ROOT/'config/routing.yaml').read_text(encoding='utf-8'))
+    cfg['dispatch']['models']['claude-sonnet-6']={
+        'lab':'anthropic','backend':'claude','efforts':['medium','high'],'status':'active'
+    }
+    cfg['dispatch']['model_aliases']['anthropic_fast']='claude-sonnet-6'
+    moved=root/'moved-routing.yaml'
+    moved.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
+    p=run(role='deep-execution',backend='claude',model='claude-sonnet-5-5',effort='max',
+          extra_env={'CLAVAIN_ROUTING_POLICY':str(moved)})
     assert p.returncode!=0
     assert 'capped at xhigh' in p.stderr
     calls=(root/'calls').read_text() if (root/'calls').exists() else ''

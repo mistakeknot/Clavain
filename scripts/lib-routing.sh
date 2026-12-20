@@ -36,6 +36,8 @@ declare -gA _ROUTING_SA_OVERRIDE=()       # [agent]=model
 declare -gA _ROUTING_DISPATCH_TIER=()     # [tier]=model
 declare -gA _ROUTING_DISPATCH_DESC=()     # [tier]=description
 declare -gA _ROUTING_DISPATCH_FALLBACK=() # [tier]=fallback_tier
+declare -gA _ROUTING_DISPATCH_ALIAS=()    # [alias]=target_model
+declare -gA _ROUTING_DISPATCH_FORBIDDEN=() # [lowercase_model]=1
 declare -g _ROUTING_CONFIG_PATH=""
 declare -g _ROUTING_CONFIG_SHA256=""
 declare -g _ROUTING_CACHE_POPULATED=""
@@ -327,6 +329,7 @@ _routing_load_cache() {
   local current_phase=""
   local in_categories=""  # true when inside a categories: block
   local current_tier=""
+  local current_model=""
   local current_cx_tier=""  # B2: current complexity tier being parsed
 
   while IFS= read -r line; do
@@ -340,7 +343,7 @@ _routing_load_cache() {
       continue
     fi
     if [[ "$line" =~ ^dispatch: ]]; then
-      section="dispatch"; subsection=""; current_phase=""; in_categories=""; current_tier=""
+      section="dispatch"; subsection=""; current_phase=""; in_categories=""; current_tier=""; current_model=""
       continue
     fi
     if [[ "$line" =~ ^complexity: ]]; then
@@ -453,22 +456,62 @@ _routing_load_cache() {
 
     # --- dispatch section ---
     if [[ "$section" == "dispatch" ]]; then
+      if [[ "$line" =~ ^[[:space:]]{2}models: ]]; then
+        subsection="models"; current_tier=""; current_model=""
+        continue
+      fi
+      if [[ "$line" =~ ^[[:space:]]{2}model_aliases: ]]; then
+        subsection="model_aliases"; current_tier=""; current_model=""
+        continue
+      fi
       if [[ "$line" =~ ^[[:space:]]{2}tiers: ]]; then
-        subsection="tiers"; current_tier=""
+        subsection="tiers"; current_tier=""; current_model=""
         continue
       fi
       if [[ "$line" =~ ^[[:space:]]{2}fallback: ]]; then
-        subsection="fallback"; current_tier=""
+        subsection="fallback"; current_tier=""; current_model=""
         continue
       fi
       if [[ "$line" =~ ^[[:space:]]{2}[a-z] && ! "$line" =~ ^[[:space:]]{4} ]]; then
-        subsection=""; current_tier=""
+        subsection=""; current_tier=""; current_model=""
+      fi
+
+      # --- models (forbidden status enforcement for no-PyYAML fallback) ---
+      if [[ "$subsection" == "models" ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}[\"\']?([a-zA-Z0-9_./:-]+)[\"\']?:[[:space:]]*(.*)$ ]]; then
+          current_model="${BASH_REMATCH[1],,}"
+          local _model_rest="${BASH_REMATCH[2]}"
+          if [[ "$_model_rest" =~ status:[[:space:]]*[\"\']?forbidden[\"\']?([[:space:],\}\#]|$) ]]; then
+            _ROUTING_DISPATCH_FORBIDDEN["$current_model"]=1
+          fi
+          continue
+        fi
+        if [[ -n "$current_model" && "$line" =~ ^[[:space:]]{6}status:[[:space:]]*[\"\']?([^\"\'#[:space:]]+)[\"\']? ]]; then
+          if [[ "${BASH_REMATCH[1],,}" == "forbidden" ]]; then
+            _ROUTING_DISPATCH_FORBIDDEN["$current_model"]=1
+          fi
+          continue
+        fi
+      fi
+
+      # --- model_aliases ---
+      if [[ "$subsection" == "model_aliases" ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}([a-zA-Z0-9_./-]+):[[:space:]]*(.+) ]]; then
+          local alias_key="${BASH_REMATCH[1]}"
+          local alias_val="${BASH_REMATCH[2]%%[[:space:]#]*}"
+          alias_val="${alias_val#\"}"
+          alias_val="${alias_val%\"}"
+          alias_val="${alias_val#\'}"
+          alias_val="${alias_val%\'}"
+          [[ -n "$alias_val" ]] && _ROUTING_DISPATCH_ALIAS["$alias_key"]="$alias_val"
+          continue
+        fi
       fi
 
       # --- tiers ---
       if [[ "$subsection" == "tiers" ]]; then
         # Tier name (4-space indent)
-        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_-]*):[[:space:]]*$ ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_.-]*):[[:space:]]*$ ]]; then
           current_tier="${BASH_REMATCH[1]}"
           continue
         fi
@@ -486,7 +529,7 @@ _routing_load_cache() {
 
       # --- fallback ---
       if [[ "$subsection" == "fallback" ]]; then
-        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_-]*):[[:space:]]*(.+) ]]; then
+        if [[ "$line" =~ ^[[:space:]]{4}([a-z][a-z0-9_.-]*):[[:space:]]*(.+) ]]; then
           local fb_tier="${BASH_REMATCH[1]}"
           local fb_val="${BASH_REMATCH[2]%%[[:space:]#]*}"
           _ROUTING_DISPATCH_FALLBACK["$fb_tier"]="$fb_val"
@@ -1278,6 +1321,11 @@ routing_resolve_model() {
     result=$(_routing_apply_safety_floor "$agent" "$result" "routing_resolve_model")
   fi
 
+  if [[ -n "$result" ]] && _routing_is_forbidden_model "$result"; then
+    echo "Error: subagent route resolves to forbidden model '$result'" >&2
+    return 1
+  fi
+
   [[ -n "$result" ]] && echo "$result"
   return 0
 }
@@ -1457,14 +1505,66 @@ routing_resolve_dispatch_tier_complex() {
   return $?
 }
 
+# --- Internal: expand dispatch.model_aliases transitively with cycle detection ---
+_routing_expand_model_alias() {
+  local current="$1"
+  local seen=$'\n'
+  local hops=0
+  local next=""
+
+  while [[ $hops -lt 8 ]]; do
+    if [[ "$seen" == *$'\n'"$current"$'\n'* ]]; then
+      return 1
+    fi
+    seen+="${current}"$'\n'
+    next="${_ROUTING_DISPATCH_ALIAS[$current]:-}"
+    if [[ -z "$next" ]]; then
+      next="${_ROUTING_DISPATCH_ALIAS[${current,,}]:-}"
+    fi
+    if [[ -z "$next" ]]; then
+      echo "$current"
+      return 0
+    fi
+    current="$next"
+    hops=$(( hops + 1 ))
+  done
+  return 1
+}
+
+# --- Internal: check whether a model or alias resolves to a forbidden dispatch.models entry ---
+_routing_is_forbidden_model() {
+  local raw="${1:-}" expanded="" candidate="" norm=""
+  [[ -n "$raw" ]] || return 1
+  expanded="$(_routing_expand_model_alias "$raw" 2>/dev/null)" || expanded="$raw"
+  for candidate in "$raw" "$expanded"; do
+    norm="${candidate,,}"
+    norm="${norm#openai/}"
+    norm="${norm#anthropic/}"
+    norm="${norm#codex:}"
+    norm="${norm#claude:}"
+    norm="${norm%%\[*}"
+    [[ -n "${_ROUTING_DISPATCH_FORBIDDEN[$norm]:-}" ]] && return 0
+    if [[ "$norm" =~ ^(.+)-[0-9]{8}$ ]] && [[ -n "${_ROUTING_DISPATCH_FORBIDDEN[${BASH_REMATCH[1]}]:-}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # --- Public: resolve dispatch tier to model ---
 routing_resolve_dispatch_tier() {
   # Fast path: delegate to compiled Go router when available.
   # Skip fast path when CLAVAIN_ROUTING_CONFIG is set — explicit config override (tests/fixtures) the Go router doesn't read.
   if [[ -z "${CLAVAIN_ROUTING_CONFIG:-}" ]] && command -v ic >/dev/null 2>&1; then
-    local _ic_result
+    local _ic_result _ic_expanded
     _ic_result=$(ic route dispatch --tier="$1" 2>/dev/null) && {
-      echo "$_ic_result"
+      _routing_load_cache
+      _ic_expanded="$(_routing_expand_model_alias "$_ic_result")" || return 1
+      if _routing_is_forbidden_model "$_ic_expanded"; then
+        echo "Error: dispatch tier '$1' resolves to forbidden model '$_ic_expanded'" >&2
+        return 1
+      fi
+      echo "$_ic_expanded"
       return 0
     }
   fi
@@ -1472,10 +1572,16 @@ routing_resolve_dispatch_tier() {
   _routing_load_cache
   local tier="$1"
   local hops=0
+  local resolved=""
 
   while [[ $hops -lt 3 ]]; do
     if [[ -n "${_ROUTING_DISPATCH_TIER[$tier]:-}" ]]; then
-      echo "${_ROUTING_DISPATCH_TIER[$tier]}"
+      resolved="$(_routing_expand_model_alias "${_ROUTING_DISPATCH_TIER[$tier]}")" || return 1
+      if _routing_is_forbidden_model "$resolved"; then
+        echo "Error: dispatch tier '$1' resolves to forbidden model '$resolved'" >&2
+        return 1
+      fi
+      echo "$resolved"
       return 0
     fi
     # Try fallback

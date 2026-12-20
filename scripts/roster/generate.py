@@ -80,9 +80,24 @@ RULE5_CLASSES = ("evidence", "authority", "review")
 RELAY_ALLOWED_FAMILIES = ("sonnet", "sol")
 RULE6_BARRED_CLASSES = ("authority", "judgment")
 
-# Opus is a capacity substitute (mk ruling 2026-09-10); claude-opus-5 is the
-# only Opus version admitted to frontier_models.
-OPUS_FRONTIER_ADMITTED = ("claude-opus-5",)
+# Admitted frontier Opus versions loaded from config/routing.yaml dispatch.models
+# (with per-world derivation inside opus_last_violations for synthetic fixtures).
+def _load_opus_frontier_admitted():
+    import importlib.util
+    catalog_path = Path(__file__).resolve().parents[1] / "model_catalog.py"
+    spec = importlib.util.spec_from_file_location("model_catalog", catalog_path)
+    if spec is None or spec.loader is None:
+        return ()
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    active_opus = tuple(sorted(
+        mid for mid, info in mod.active_models().items()
+        if info.get("lab") == "anthropic" and "opus" in mid
+    ))
+    return active_opus or (mod.resolve_slot("anthropic_frontier"),)
+
+
+OPUS_FRONTIER_ADMITTED = _load_opus_frontier_admitted()
 
 # Availability scenarios for effective heads. `sol-unavailable` is the
 # CHECK-M1-r3 case (Sol operationally failed, cross_lab_first falls through);
@@ -385,7 +400,12 @@ class World:
             }
 
     def expand(self, model):
-        return self.aliases.get(model, model)
+        seen = set()
+        current = model
+        while current in self.aliases and current not in seen:
+            seen.add(current)
+            current = self.aliases[current]
+        return current
 
     def family(self, model):
         return (self.families.get("models") or {}).get(model)
@@ -779,9 +799,27 @@ def opus_last_violations(world, chains):
                 s = world.seats[later]
                 if s["model"] in world.frontier_ids and s["family"] != "opus":
                     out.add(f"{context}|{role}: {name} ({world.seats[name]['model']}) ahead of frontier seat {later} ({s['model']})")
+    dispatch = world.routing.get("dispatch") or {}
+    models_section = dispatch.get("models")
+    if isinstance(models_section, dict) and models_section:
+        admitted_opus = tuple(sorted(
+            mid for mid, spec in models_section.items()
+            if isinstance(spec, dict) and spec.get("status") == "active"
+            and (world.family(mid) or {}).get("family") == "opus"
+        ))
+    elif world.aliases.get("anthropic_frontier") or world.aliases.get("opus"):
+        admitted_opus = tuple(sorted({
+            world.expand(v)
+            for k in ("anthropic_frontier", "opus")
+            if (v := world.aliases.get(k))
+            and (world.family(world.expand(v)) or {}).get("family") == "opus"
+        }))
+    else:
+        admitted_opus = OPUS_FRONTIER_ADMITTED
+
     for m in world.frontier_ids:
-        if (world.family(m) or {}).get("family") == "opus" and m not in OPUS_FRONTIER_ADMITTED:
-            out.add(f"frontier_models: Opus version {m} added (only {', '.join(OPUS_FRONTIER_ADMITTED)} is admitted)")
+        if (world.family(m) or {}).get("family") == "opus" and m not in admitted_opus:
+            out.add(f"frontier_models: Opus version {m} added (only {', '.join(admitted_opus)} is admitted)")
     return sorted(out)
 
 

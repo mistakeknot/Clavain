@@ -4,7 +4,7 @@ Enforces strict separation of duties:
   - Zero credentials, tokens, cookies, or secrets accepted anywhere.
   - Zero network calls, zero reservations, zero workspace mutations.
   - Rejects caller-supplied net headroom shortcuts, invalid Balveda balances, unknown fields,
-    forbidden gpt-6.2* models, and unapproved or blocked routing aliases fail-closed.
+    catalog-forbidden models, and unapproved or blocked routing aliases fail-closed.
 """
 
 from __future__ import annotations
@@ -84,13 +84,8 @@ ROUTE_ID_RE = re.compile(r"^agmodb:model:[a-z0-9][a-z0-9-]*$")
 FORBIDDEN_ROUTE_GPT62_RE = re.compile(r"^(?:agmodb:model:)?gpt-6[._-]2(?:$|[-._])", re.IGNORECASE)
 
 DEFAULT_APPROVED_MODELS: dict[str, str] = {
-    "agmodb:model:claude-opus-5-5": "claude-opus-5-5",
-    "agmodb:model:claude-sonnet-5-5": "claude-sonnet-5-5",
-    "agmodb:model:claude-fable-5-2": "claude-fable-5-2",
-    "agmodb:model:gpt-6-3-astra": "gpt-6.3-astra",
-    "agmodb:model:gpt-6-1-sol": "gpt-6.1-sol",
-    "agmodb:model:gemini-4-neon": "gemini-4-neon",
-    "agmodb:model:kimi-code-k3": "kimi-code/k3",
+    f"agmodb:model:{re.sub(r'[./]', '-', model_id)}": model_id
+    for model_id in MODEL_REGISTRY
 }
 
 MODEL_TO_DEFAULT_ROUTE: dict[str, str] = {v: k for k, v in DEFAULT_APPROVED_MODELS.items()}

@@ -1245,3 +1245,46 @@ STUB
     [ -s "$TEST_DIR/curl-probes.log" ]
     unset INTERFERE_ROUTING_MODE
 }
+
+@test "resolve_dispatch_tier expands dispatch.model_aliases slots without PyYAML" {
+    cat > "$TEST_DIR/config/slots.yaml" << 'YAML'
+subagents:
+  defaults:
+    model: sonnet
+dispatch:
+  model_aliases:
+    openai_frontier: gpt-6.3-astra
+    openai_fast: gpt-6.1-sol
+    chained_slot: openai_frontier
+  tiers:
+    planning-astra:
+      model: openai_frontier
+    fast:
+      model: openai_fast
+    chained:
+      model: chained_slot
+YAML
+    _source_routing "$TEST_DIR/config/slots.yaml"
+    [[ "$(routing_resolve_dispatch_tier planning-astra)" == "gpt-6.3-astra" ]]
+    [[ "$(routing_resolve_dispatch_tier fast)" == "gpt-6.1-sol" ]]
+    [[ "$(routing_resolve_dispatch_tier chained)" == "gpt-6.3-astra" ]]
+}
+
+@test "resolve_dispatch_tier rejects cyclic dispatch.model_aliases" {
+    cat > "$TEST_DIR/config/cycle.yaml" << 'YAML'
+subagents:
+  defaults:
+    model: sonnet
+dispatch:
+  model_aliases:
+    slot_a: slot_b
+    slot_b: slot_a
+  tiers:
+    loop:
+      model: slot_a
+YAML
+    _source_routing "$TEST_DIR/config/cycle.yaml"
+    run routing_resolve_dispatch_tier loop
+    [[ "$status" -ne 0 ]]
+    [[ -z "$output" ]]
+}

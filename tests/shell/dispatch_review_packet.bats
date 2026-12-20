@@ -58,6 +58,8 @@ elif [[ "$*" == *"route identity"* ]]; then
     else
         printf '{"model_identity":"gpt-6.2-astra"}\n'
     fi
+elif [[ "$*" == *"route capabilities"* ]]; then
+    echo '{"capabilities":["dispatch_models"]}'
 elif [[ "$*" == *"route dispatch"* ]]; then
     cat "$IC_ROUTE_DISPATCH_JSON"
 elif [[ "$*" == *"route record"* ]]; then

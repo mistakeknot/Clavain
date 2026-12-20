@@ -40,12 +40,23 @@ EXTERNAL = {
 ALIASES = {"flux-drive": "interflux:flux-drive"}
 
 # Short alias map for native T3 `claudeAgent` model slugs.
-T3_CLAUDE_MODELS = {
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
-    "haiku": "claude-haiku-5-5",
-    "fable": "claude-fable-5-2",
-}
+def _load_t3_claude_models() -> dict[str, str]:
+    import importlib.util
+    catalog_path = Path(__file__).resolve().with_name("model_catalog.py")
+    spec = importlib.util.spec_from_file_location("model_catalog", catalog_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("model_catalog.py unavailable")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return {
+        "sonnet": mod.resolve_slot("anthropic_fast"),
+        "opus": mod.resolve_slot("anthropic_frontier"),
+        "haiku": "claude-haiku-5-5",
+        "fable": mod.resolve_slot("anthropic_oneshot"),
+    }
+
+
+T3_CLAUDE_MODELS = _load_t3_claude_models()
 
 ALLOWED_T3_PROVIDERS = ("claudeAgent",)
 

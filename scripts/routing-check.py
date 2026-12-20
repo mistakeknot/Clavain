@@ -18,8 +18,13 @@ import sys
 
 import yaml
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+import model_catalog  # noqa: E402
+
 EFFORTS = {name: rank for rank, name in enumerate(
-    ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"))}
+    ("none", "minimal", "low", "medium", "high", "xhigh", "persistent", "max", "ultra"))}
 DEFAULT_RETIRED = ["gpt-6", "gpt-6-sol", "gpt-5.6-sol", "claude-sonnet-5", "sonnet-5"]
 
 
@@ -56,6 +61,8 @@ class Policy:
         raw = mapping(yaml.safe_load(Path(path).read_text(encoding="utf-8")), "routing")
         self.raw = raw
         dispatch = mapping(raw.get("dispatch"), "dispatch")
+        self.catalog = model_catalog.ModelCatalog.from_dict(raw, policy_path=Path(path))
+        self.forbidden = self.catalog.forbidden_models()
         self.aliases = mapping(dispatch.get("model_aliases", {}), "model_aliases")
         self.roles = mapping(dispatch.get("roles"), "dispatch.roles")
         self.tiers = mapping(dispatch.get("tiers"), "dispatch.tiers")
@@ -144,6 +151,9 @@ class Policy:
         model_id = re.compile(r"(?:gpt-|claude-)[A-Za-z0-9_.-]+|(?:sonnet|opus|haiku)(?:-[A-Za-z0-9_.-]+)?")
 
         def walk(node, path):
+            if path == ["dispatch", "models"]:
+                # Catalog declarations intentionally record forbidden/deprecated models.
+                return
             if isinstance(node, dict):
                 for key, value in node.items():
                     walk(value, path + [str(key)])
@@ -241,6 +251,12 @@ def audit(policy, models, records, retired, role=None, execution=None):
         findings.append({"kind": kind, "severity": "consider" if kind == "consider" else "error",
                          "subject": subject, "detail": detail})
 
+    effective_retired = list(retired)
+    for forbidden_id in sorted(policy.forbidden):
+        if forbidden_id not in effective_retired:
+            effective_retired.append(forbidden_id)
+    retired = effective_retired
+
     selected = set(policy.tiers) if role is None else policy.candidates(role)
     if role is not None:
         # Include configured role overrides in the cheap role-specific scan.
@@ -298,6 +314,17 @@ def audit(policy, models, records, retired, role=None, execution=None):
         model = policy.canonical(tier["model"])
         check_model(model, f"tier:{name}")
         check_alias(tier["model"], model, f"tier:{name}")
+        catalog_efforts = policy.catalog.efforts(model)
+        if (
+            catalog_efforts
+            and tier.get("backend") != "main"
+            and tier.get("reasoning_effort") not in catalog_efforts
+        ):
+            add(
+                "unsupported-effort",
+                f"tier:{name}",
+                f"{model} effort {tier.get('reasoning_effort')!r} not in catalog efforts {list(catalog_efforts)}",
+            )
 
     for source, seat in records:
         if role is not None and seat["role"] != role:

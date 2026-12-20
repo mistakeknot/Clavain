@@ -28,7 +28,7 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 # Fake codex: usage-limit error unless FAKE_CODEX_MODE=success.
 cat > "$TMP_ROOT/bin/codex" <<'FAKE_CODEX'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "--version" ]]; then echo "codex-cli 0.154.0"; exit 0; fi
+if [[ "${1:-}" == "--version" ]]; then echo "codex-cli 0.177.1"; exit 0; fi
 model="" outfile=""
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
@@ -128,8 +128,8 @@ for role in validation cross-lab-review; do
 
   # Codex-lab producer, Claude out of quota: the walk must not review with the
   # producer's own model even though nothing else is left.
-  FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5 claude-sonnet-5-5" run_review "$role" gpt-6.2-sol
-  never_reviewed_by "$role, Sol producer, Claude out" gpt-6.2-sol
+  FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5 claude-sonnet-5-5" run_review "$role" gpt-6.1-sol
+  never_reviewed_by "$role, Sol producer, Claude out" gpt-6.1-sol
 done
 
 echo "PASS: validation and cross-lab-review keep reviewer independence and record capacity_substitute under quota failover"

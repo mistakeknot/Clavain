@@ -1849,6 +1849,61 @@ CLAVAIN_LAST_FAILURE_CLASS=""
 DISPATCH_INTERCEPT_EVIDENCE=null
 DISPATCH_INTERCEPT_EVIDENCE_ERROR=""
 
+# Resolve a capability slot or alias from config/routing.yaml via model_catalog.py.
+_dispatch_resolve_model_slot() {
+  local slot="$1" policy="${2:-${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}}"
+  if command -v python3 >/dev/null 2>&1 && [[ -f "$DISPATCH_SCRIPT_DIR/model_catalog.py" && -f "$policy" ]]; then
+    python3 "$DISPATCH_SCRIPT_DIR/model_catalog.py" resolve-slot "$slot" --policy "$policy" 2>/dev/null || return 1
+    return 0
+  fi
+  return 1
+}
+
+# Pre-flight capability handshake: when dispatch.required_capabilities is non-empty
+# in the selected policy, verify `ic route capabilities --json` advertises every
+# required capability. Fails closed on stale or incompatible `ic` binaries.
+_dispatch_check_ic_capabilities() {
+  local policy_source="$1" req_json="" caps_json="" missing="" ic_rc=0 req_list=""
+  [[ -f "$policy_source" ]] || return 0
+  if command -v python3 >/dev/null 2>&1 && [[ -f "$DISPATCH_SCRIPT_DIR/model_catalog.py" ]]; then
+    req_json="$(python3 "$DISPATCH_SCRIPT_DIR/model_catalog.py" required-capabilities --policy "$policy_source" --json 2>/dev/null)" || {
+      echo "Error: failed to read dispatch.required_capabilities from policy '$policy_source'" >&2
+      return 1
+    }
+  else
+    req_json='[]'
+  fi
+  [[ -n "$req_json" && "$req_json" != "[]" ]] || return 0
+  req_list="$(jq -r 'join(", ")' <<< "$req_json" 2>/dev/null || printf '%s' "$req_json")"
+  command -v ic >/dev/null 2>&1 || {
+    echo "Error: ic is required to verify routing policy capabilities ($req_list)" >&2
+    return 1
+  }
+  _routing_call caps_json ic route capabilities --json || ic_rc=$?
+  if [[ "$ic_rc" -eq 97 ]]; then
+    return 1
+  fi
+  if [[ "$ic_rc" -ne 0 || -z "$caps_json" ]]; then
+    echo "Error: installed ic does not support 'ic route capabilities --json' required by policy '$policy_source' (required: $req_list); upgrade/redeploy ic before dispatching" >&2
+    return 1
+  fi
+  missing="$(jq -r --argjson req "$req_json" '
+    (if type == "array" then .
+     elif (type == "object" and (.capabilities | type == "array")) then .capabilities
+     else error("invalid") end) as $have
+    | [$req[] | select(. as $r | ($have | index($r)) == null)]
+    | join(", ")
+  ' <<< "$caps_json" 2>/dev/null)" || {
+    echo "Error: installed ic returned invalid JSON from 'ic route capabilities --json' (required: $req_list); upgrade/redeploy ic before dispatching" >&2
+    return 1
+  }
+  if [[ -n "$missing" ]]; then
+    echo "Error: installed ic lacks required routing policy capabilities ($missing) demanded by policy '$policy_source'; upgrade/redeploy ic before dispatching" >&2
+    return 1
+  fi
+  return 0
+}
+
 # mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 is capped at xhigh. Anthropic
 # reports that at max its review subagents time out or make out-of-scope
 # edits, so max is refused for the model and for the `sonnet` alias, which
@@ -1856,14 +1911,44 @@ DISPATCH_INTERCEPT_EVIDENCE_ERROR=""
 # Sonnet 5.5, so max also needs an explicit non-Sonnet model.
 _claude_sonnet55_effort_cap() {
   [[ "$2" == max ]] || return 0
-  case "$1" in
-    claude-sonnet-5-5*|sonnet|sonnet\[*|anthropic/claude-sonnet-5-5*)
-      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-      return 1 ;;
+  local raw="$1" lower="" norm="" resolved=""
+  case "$raw" in
     "")
       echo "Error: effort 'max' requires an explicit --model; the host default may be Claude Sonnet 5.5, capped at xhigh (mk-hpwq)" >&2
       return 1 ;;
   esac
+  lower="${raw,,}"
+  norm="${lower#anthropic/}"
+  norm="${norm#claude:}"
+  norm="${norm%%\[*}"
+  # Concrete model ID cap (mk-hpwq): refuse Claude Sonnet 5.5 at max even if
+  # anthropic_fast moves to a newer model or a legacy policy has no slots.
+  case "$norm" in
+    claude-sonnet-5-5*) # mk-hpwq
+      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+      return 1 ;;
+  esac
+  resolved="$(_dispatch_resolve_model_slot "$norm" 2>/dev/null || true)"
+  if [[ -n "$resolved" ]]; then
+    resolved="${resolved,,}"
+    resolved="${resolved#anthropic/}"
+    resolved="${resolved#claude:}"
+    resolved="${resolved%%\[*}"
+    case "$resolved" in
+      claude-sonnet-5-5*) # mk-hpwq
+        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+        return 1 ;;
+    esac
+  fi
+  # Fail closed when sonnet/anthropic_fast cannot be resolved away from Sonnet 5.5
+  # (e.g. pre-catalog policy file or environment without python3).
+  if [[ -z "$resolved" || "$resolved" == "$norm" ]]; then
+    case "$norm" in
+      sonnet|anthropic_fast)
+        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+        return 1 ;;
+    esac
+  fi
 }
 
 _dispatch_write_failure_class() {
@@ -2040,6 +2125,7 @@ _dispatch_role_profile() {
   fi
   local policy_source="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
   _dispatch_routing_precheck "$role" "$policy_source" || return 1
+  _dispatch_check_ic_capabilities "$policy_source" || return 1
   local headroom='{"status":"unknown"}' advice exclusions='[]' evidence derived base_context
   # Probe before resolving, but only execution roles may even read a forecast.
   case "$role" in
@@ -2485,6 +2571,11 @@ _dispatch_tier_profile() {
       return 1
     fi
     local alias_target="$tier" alias_hops=0
+    _ROUTING_CACHE_POPULATED=""
+    _ROUTING_DISPATCH_TIER=()
+    _ROUTING_DISPATCH_FALLBACK=()
+    _ROUTING_DISPATCH_ALIAS=()
+    _ROUTING_DISPATCH_FORBIDDEN=()
     CLAVAIN_ROUTING_CONFIG="$policy" _routing_load_cache
     while [[ $alias_hops -lt 3 ]]; do
       _experiment_tier_guard "$alias_target"
@@ -2493,8 +2584,15 @@ _dispatch_tier_profile() {
       [[ -n "$alias_target" ]] || break
       alias_hops=$((alias_hops+1))
     done
-    model="$(CLAVAIN_ROUTING_CONFIG="$policy" routing_resolve_dispatch_tier "$tier" 2>/dev/null)" || model=""
+    model="$(CLAVAIN_ROUTING_CONFIG="$policy" routing_resolve_dispatch_tier "$tier")" || {
+      echo "Error: could not resolve tier '$tier' from routing.yaml (legacy resolver)" >&2
+      return 1
+    }
     [[ -n "$model" ]] || { echo "Error: could not resolve tier '$tier' from routing.yaml (legacy resolver)" >&2; return 1; }
+    if declare -f _routing_is_forbidden_model >/dev/null 2>&1 && _routing_is_forbidden_model "$model"; then
+      echo "Error: tier '$tier' resolves to forbidden model '$model'" >&2
+      return 1
+    fi
     _experiment_tier_guard "$model"
     resolved_args=(bash "${BASH_SOURCE[0]}" --to codex --model "$model")
     resolved_args+=("${TIER_PASSTHROUGH[@]}")
@@ -2595,10 +2693,15 @@ _experiment_refuse() { echo "Error: $*" >&2; exit 2; }
 _experiment_registry() { jq -ce 'if type=="object" and length>0 and all(.[]; type=="object" and (.tier|type=="string") and (.tier|length>0)) then . else error("invalid") end' "$DISPATCH_SCRIPT_DIR/../config/experiment-profiles.json" 2>/dev/null; }
 _experiment_producer_check() {
   [[ -n "$EXPERIMENT_ENTRY" ]] || return 0
-  [[ "$(jq -r .producer_model <<< "$EXPERIMENT_ENTRY")" == gpt-6.2-astra ]] ||
+  local exp_policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
+  local canonical_astra="" raw_entry_producer="" resolved_entry_producer=""
+  canonical_astra="$(_dispatch_resolve_model_slot openai_frontier "$exp_policy" 2>/dev/null || true)"
+  raw_entry_producer="$(jq -r .producer_model <<< "$EXPERIMENT_ENTRY")"
+  resolved_entry_producer="$(_dispatch_resolve_model_slot "$raw_entry_producer" "$exp_policy" 2>/dev/null || printf '%s' "$raw_entry_producer")"
+  [[ -n "$canonical_astra" && "$resolved_entry_producer" == "$canonical_astra" ]] ||
     _experiment_refuse 'experiment registry must require canonical Astra'
-  jq -e '.producer_model=="gpt-6.2-astra"' <<< "$1" >/dev/null ||
-    _experiment_refuse 'experiment producer refused: requires canonical gpt-6.2-astra'
+  jq -e --arg m "$canonical_astra" '.producer_model==$m' <<< "$1" >/dev/null ||
+    _experiment_refuse "experiment producer refused: requires canonical $canonical_astra"
 }
 _experiment_tier_guard() {
   local profile
@@ -2694,21 +2797,26 @@ _experiment_entry() {
     _experiment_refuse 'experiment context scope or reasons mismatch'
   EXPERIMENT_CONTEXT_SHA256="$(sha256sum "$CLAVAIN_DECISION_CONTEXT" | awk '{print $1}')"
   [[ "$ROLE_RESOLVED" == true ]] || return 0
-  local flag count fresh candidate expected semantics producer_model arm_lab
+  local flag count fresh candidate expected expected_model semantics producer_model arm_lab
+  local exp_policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
+  local canonical_astra="" canonical_sol="" raw_expected_model=""
   for flag in --to --model --reasoning-effort --service-tier --resolved-profile-ref --resolved-profile-json --resolved-route-json --experiment-task-type; do
     count="${EXPERIMENT_FLAG_COUNTS[$flag]:-0}"
     [[ "$count" == 1 ]] || _experiment_refuse "experiment requires exactly one $flag"
   done
   expected="$(jq -c '.assert' <<< "$EXPERIMENT_ENTRY")"
+  raw_expected_model="$(jq -r '.model // empty' <<< "$expected")"
+  expected_model="$(_dispatch_resolve_model_slot "$raw_expected_model" "$exp_policy" 2>/dev/null || printf '%s' "$raw_expected_model")"
   jq -e --arg ref "$RESOLVED_PROFILE_REF" --arg backend "$ENGINE" --arg model "$MODEL" --arg effort "$REASONING_EFFORT" --arg service "$SERVICE_TIER" \
-    --argjson expected "$expected" --argjson entry "$EXPERIMENT_ENTRY" '
+    --arg exp_model "$expected_model" --argjson expected "$expected" --argjson entry "$EXPERIMENT_ENTRY" '
     .profile_ref==$ref and $ref==$entry.tier and .profile.backend==$backend and .profile.model==$model and
     .profile.reasoning_effort==$effort and .profile.service_tier==$service and
-    $backend==$expected.backend and $model==$expected.model and $effort==$expected.effort and $service==$expected.service_tier
+    $backend==$expected.backend and $model==$exp_model and $effort==$expected.effort and $service==$expected.service_tier
     ' <<< "$RESOLVED_PROFILE_JSON" >/dev/null || _experiment_refuse 'experiment candidate mismatch'
   jq -e --argjson c "$RESOLVED_PROFILE_JSON" '.fallback_chain==[] and {profile_ref,profile}==$c' <<< "$RESOLVED_ROUTE_JSON" >/dev/null ||
     _experiment_refuse 'experiment requires one matching candidate'
-  local -a cmd=(ic --json route dispatch --policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
+  _dispatch_check_ic_capabilities "$exp_policy" || _experiment_refuse 'experiment ic capability check failed'
+  local -a cmd=(ic --json route dispatch --policy="$exp_policy"
     --role="$ROLE" --context-file="$CLAVAIN_DECISION_CONTEXT" --policy-profile="$CLAVAIN_POLICY_PROFILE" --producer-identity="$PRODUCER_IDENTITY")
   [[ -z "$VALIDATOR_RELATIONSHIP" ]] || cmd+=(--validator-relationship="$VALIDATOR_RELATIONSHIP")
   fresh="$("${cmd[@]}")" || _experiment_refuse 'experiment fresh resolution failed'
@@ -2726,9 +2834,12 @@ _experiment_entry() {
   EXPERIMENT_PRODUCER_LAB="$(_dispatch_model_lab "$producer_model")"
   [[ -n "$EXPERIMENT_PRODUCER_LAB" ]] || _experiment_refuse 'experiment producer lab unknown'
   arm_lab="$(_dispatch_model_lab "$MODEL")"
+  canonical_astra="$(_dispatch_resolve_model_slot openai_frontier "$exp_policy" 2>/dev/null || true)"
+  canonical_sol="$(_dispatch_resolve_model_slot openai_fast "$exp_policy" 2>/dev/null || true)"
   if [[ "$CLAVAIN_POLICY_PROFILE" == experiment-mk-d0h1j.1-sol-medium &&
         "$CLAVAIN_BEAD_ID" == mk-d0h1j.1 && "$EXPERIMENT_TASK_TYPE" == advisory-support-grouping &&
-        "$producer_model" == gpt-6.2-astra && "$MODEL" == gpt-6.2-sol ]]; then
+        -n "$canonical_astra" && -n "$canonical_sol" &&
+        "$producer_model" == "$canonical_astra" && "$MODEL" == "$canonical_sol" ]]; then
     : # Task-scoped advisory exception (mk-47vtm.10); never gate review evidence.
   else
     [[ -n "$arm_lab" && "$arm_lab" != "$EXPERIMENT_PRODUCER_LAB" ]] || _experiment_refuse 'experiment same-lab producer refused'

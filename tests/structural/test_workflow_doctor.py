@@ -367,3 +367,65 @@ def test_diagnostic_runs_only_git_and_does_not_open_sqlite(tmp_path, monkeypatch
     monkeypatch.chdir(tmp_path)
     doctor['report']('shell', None, tmp_path / 'absent', 41)
     assert set(seen) == {'git'}
+
+
+def test_ic_capability_handshake_reports_match_mismatch_and_absent(tmp_path):
+    policy = tmp_path / 'policy.yaml'
+    policy.write_text('dispatch:\n  required_capabilities: [dispatch_models]\n')
+
+    def run_check(bin_dir):
+        env = dict(PATH=f"{bin_dir}:{os.environ['PATH']}", HOME=str(tmp_path / 'home'))
+        res = subprocess.run(
+            [sys.executable, '-I', str(SCRIPT), '--policy', str(policy), '--check-ic-capabilities'],
+            cwd=tmp_path, env=env, timeout=10, text=True, capture_output=True,
+        )
+        assert res.returncode == 0, res.stderr
+        return json.loads(res.stdout)['ic_capabilities']
+
+    # Capable ic returning object shape
+    b_ok = tmp_path / 'ok_bin'
+    b_ok.mkdir()
+    (b_ok / 'ic').write_text('#!/bin/sh\necho \'{"capabilities":["dispatch_models"]}\'\n')
+    (b_ok / 'ic').chmod(0o755)
+    assert run_check(b_ok) == dict(
+        status='match', required=['dispatch_models'], supported=['dispatch_models'], missing=[]
+    )
+
+    # Stale ic returning unknown subcommand (exit 3)
+    b_old = tmp_path / 'old_bin'
+    b_old.mkdir()
+    (b_old / 'ic').write_text('#!/bin/sh\necho "unknown subcommand" >&2; exit 3\n')
+    (b_old / 'ic').chmod(0o755)
+    stale = run_check(b_old)
+    assert stale['status'] == 'mismatch'
+    assert stale['reason'] == 'capabilities-unsupported'
+    assert stale['missing'] == ['dispatch_models']
+
+    # Partial ic missing dispatch_models
+    b_part = tmp_path / 'part_bin'
+    b_part.mkdir()
+    (b_part / 'ic').write_text('#!/bin/sh\necho \'{"capabilities":["other"]}\'\n')
+    (b_part / 'ic').chmod(0o755)
+    partial = run_check(b_part)
+    assert partial['status'] == 'mismatch'
+    assert partial['reason'] == 'missing-capabilities'
+    assert partial['missing'] == ['dispatch_models']
+
+    # Absent ic
+    env_absent = dict(PATH=str(tmp_path / 'empty'), HOME=str(tmp_path / 'home'))
+    res_absent = subprocess.run(
+        [sys.executable, '-I', str(SCRIPT), '--policy', str(policy), '--check-ic-capabilities'],
+        cwd=tmp_path, env=env_absent, timeout=10, text=True, capture_output=True,
+    )
+    assert res_absent.returncode == 0
+    assert json.loads(res_absent.stdout)['ic_capabilities']['status'] == 'absent'
+
+    # Policy without required_capabilities -> not-required
+    no_req = tmp_path / 'no-req.yaml'
+    no_req.write_text('dispatch:\n  tiers: {}\n')
+    res_noreq = subprocess.run(
+        [sys.executable, '-I', str(SCRIPT), '--policy', str(no_req), '--check-ic-capabilities'],
+        cwd=tmp_path, env=env_absent, timeout=10, text=True, capture_output=True,
+    )
+    assert res_noreq.returncode == 0
+    assert json.loads(res_noreq.stdout)['ic_capabilities']['status'] == 'not-required'

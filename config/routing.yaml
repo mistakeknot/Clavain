@@ -108,23 +108,24 @@ subagents:
       model: sonnet
 
 reasoning:
-  # gpt-6.2-astra and claude-opus-5-5 are the two frontier authors. mk ruled on
-  # 2026-09-25 (mk-3b8z) that Opus 5.5 outperforms Fable 5.1 and replaces it,
-  # and that every Opus seat runs Opus 5.5; claude-fable-5-1 and claude-opus-5
-  # are no longer selectable. Listing a model here is the eligibility half of the
-  # two-gate contract; the selection half is the ordered `fallbacks:` on each
-  # tier below. Both are required — a chain entry that is not frontier-eligible
-  # is dropped with reason `frontier_required`. The structural
-  # producer_model_conflict check is unchanged: when an Opus-produced artifact
-  # has no reachable reviewer from another model, routing fails closed and the
-  # agent applies mk's adversarial orthogonal same-model Opus review by hand,
-  # declared as such (routable seat tracked in mk-2e1e).
-  # claude-fable-5-2 (Fable 5.2, the latest frontier model) is listed for the
+  # openai_frontier (gpt-6.3-astra) and anthropic_frontier (claude-opus-5-5) are
+  # the two frontier authors. mk ruled on 2026-09-25 (mk-3b8z) that Opus 5.5
+  # outperforms Fable 5.1 and replaces it, and that every Opus seat runs
+  # Opus 5.5; claude-fable-5-1 and claude-opus-5 are no longer selectable.
+  # Listing a slot here is the eligibility half of the two-gate contract; the
+  # selection half is the ordered `fallbacks:` on each tier below. Both are
+  # required — a chain entry that is not frontier-eligible is dropped with
+  # reason `frontier_required`. The structural producer_model_conflict check is
+  # unchanged: when an Opus-produced artifact has no reachable reviewer from
+  # another model, routing fails closed and the agent applies mk's adversarial
+  # orthogonal same-model Opus review by hand, declared as such (routable seat
+  # tracked in mk-2e1e).
+  # anthropic_oneshot (claude-fable-5-2, Fable 5.2) is listed for the
   # one-shot-author seat only (bead mk-f0z9d). Eligibility is not selection: no
   # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
   # every other seat stays as it was. Fable-authored work is reviewed by another
   # lab through cross_lab_first (see the note above `cross_lab_first`).
-  frontier_models: [gpt-6.2-astra, claude-opus-5-5, claude-fable-5-2]
+  frontier_models: [openai_frontier, anthropic_frontier, anthropic_oneshot]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
   strikes: 2
@@ -223,8 +224,68 @@ reasoning:
     proj_g4vgbq6jst: linsenkasten
 
 dispatch:
-  # Canonical endpoints, not UI aliases, define producer/validator separation.
+  # Policy features required from `ic route capabilities --json` before dispatch.
+  # Fails closed on stale `ic` binaries that would silently ignore `dispatch.models`.
+  required_capabilities: [dispatch_models]
+
+  # Single authoritative catalog of model facts (lab, backend, dispatch-verified
+  # effort ladder, minimum CLI version, and lifecycle status). Forbidden entries
+  # mirror config/fleet-policy.yaml (which remains the ratified governance source).
+  models:
+    gpt-6.3-astra:
+      lab: openai
+      backend: codex
+      efforts: [low, medium, high, xhigh, persistent]
+      min_cli: "0.177.1"
+      status: active
+    gpt-6.1-sol:
+      lab: openai
+      backend: codex
+      efforts: [low, medium, high, xhigh]
+      status: active
+    claude-opus-5-5:
+      lab: anthropic
+      backend: claude
+      efforts: [medium, high]
+      status: active
+    claude-sonnet-5-5:
+      lab: anthropic
+      backend: claude
+      efforts: [medium, high]
+      status: active
+    claude-fable-5-2:
+      lab: anthropic
+      backend: claude
+      efforts: [medium, high]
+      status: active
+    kimi-code/k3:
+      lab: moonshot
+      backend: kimi
+      efforts: [high]
+      status: active
+    gemini-4-neon:
+      lab: google
+      backend: google_neon
+      efforts: []
+      status: active
+    gpt-6.2-astra:
+      lab: openai
+      backend: codex
+      status: forbidden
+    gpt-6.2-sol:
+      lab: openai
+      backend: codex
+      status: forbidden
+
+  # Capability slots and canonical short aliases. Tiers and frontier_models
+  # reference capability slots so model upgrades happen in one place.
   model_aliases:
+    openai_frontier: gpt-6.3-astra
+    openai_fast: gpt-6.1-sol
+    anthropic_frontier: claude-opus-5-5
+    anthropic_fast: claude-sonnet-5-5
+    anthropic_oneshot: claude-fable-5-2
+    # Legacy short aliases preserved for existing CLI callers (--producer-identity, kimi).
     opus: claude-opus-5-5
     # mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 replaces Sonnet 5 in every seat.
     # claude-sonnet-5 is deliberately not a seat: Anthropic falls higher-risk
@@ -262,14 +323,12 @@ dispatch:
     routine-execution: routine-exec-sol
     deep-execution: deep-exec-sol
     # mk ruling 2026-09-08: Opus validates, Sonnet 5.5 is the fallback (mk ruling 2026-09-28). The
-    # producer is normally gpt-6.2-sol, so any Claude model keeps independence.
+    # producer is normally openai_fast (gpt-6.1-sol), so any Claude model keeps independence.
     validation: validation-opus
     release-preparation: release-sol
     release-authority: release-authority-main
-    # mk ruling 2026-09-26: cross-lab review runs on GPT-6 Sol at medium, and
-    # GPT-6 Sol at medium replaces GPT-5.6 Sol in every seat that used it,
-    # Sol seats use gpt-6.2-sol at the
-    # same effort; see the note above `tiers`.
+    # mk ruling 2026-09-26 / fleet-policy v1.3: cross-lab review runs on
+    # openai_fast (gpt-6.1-sol; gpt-6.2-sol is forbidden) at medium,
     # except the authority seats (main-sol, release-authority-sol), the
     # planning seat (planning-sol) and the deep-execution seats (deep,
     # deep-clavain, deep-sol), which all run at high (roster Rule 6 bars
@@ -322,10 +381,13 @@ dispatch:
   effort_floor_exemptions:
     cross-lab-review: [difficult-verification]
 
-  # Astra and Sol seats use GPT-6.2, keeping efforts and fallback order.
+  # Astra seats use openai_frontier (gpt-6.3-astra, min_cli 0.177.1 inherited
+  # from dispatch.models) and Sol seats use openai_fast (gpt-6.1-sol). All
+  # forbidden gpt-6.2-* models are removed from active seats, fallbacks, and
+  # frontier_models per config/fleet-policy.yaml.
   # Cross-lab independence, frontier floors and authority boundaries are unchanged.
-  # Floored resolution requires the GPT-6.2 effort ladder from Intercore PR #72;
-  # older installations may exclude these seats as unsupported_adapter.
+  # Floored resolution reads effort ladders from dispatch.models (requires
+  # ic with capability `dispatch_models`).
   # Seats and effort (14): medium = fast, fast-clavain, scout-sol,
   # coordination-sol, routine-sol, validation-sol, release-sol, crosslab-sol;
   # high = deep, deep-clavain, deep-sol, main-sol, planning-sol,
@@ -349,17 +411,16 @@ dispatch:
     exp-mk-d0h1j.1-sol-medium:
       role: cross-lab-review
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: []
     planning-astra:
       role: frontier-planning
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: medium
       service_tier: standard
-      minimum_codex_version: 0.153.1
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
       # xhigh -> medium, overriding "calibration cannot relax quality floors" by
       # mk's own authority — models, reviewer independence and role routing are
@@ -384,7 +445,7 @@ dispatch:
     planning-opus:
       role: frontier-planning
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
@@ -396,10 +457,9 @@ dispatch:
     review-astra:
       role: plan-review
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: medium
       service_tier: standard
-      minimum_codex_version: 0.153.1
       # The review lane's own Astra seat: same model and effort planning-astra
       # supplied here before mk-9yyt, without re-entering the authoring chain.
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
@@ -410,7 +470,7 @@ dispatch:
     review-opus:
       role: plan-review
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
       # Declared plan-review head (was review-fable).
@@ -436,7 +496,7 @@ dispatch:
     one-shot-fable:
       role: one-shot-author
       backend: claude
-      model: claude-fable-5-2
+      model: anthropic_oneshot
       reasoning_effort: high
       service_tier: standard
       fallbacks: [one-shot-opus, one-shot-astra]
@@ -444,7 +504,7 @@ dispatch:
     one-shot-opus:
       role: one-shot-author
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: high
       service_tier: standard
       fallbacks: [one-shot-astra]
@@ -452,15 +512,14 @@ dispatch:
     one-shot-astra:
       role: one-shot-author
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: high
       service_tier: standard
-      minimum_codex_version: 0.153.1
       description: One-shot author fallback when the Claude lane is out of usage
     pilot-opus:
       role: main-integrator
       backend: main
-      model: opus
+      model: anthropic_frontier
       reasoning_effort: high
       service_tier: standard
       # mk ruling 2026-09-27 (mk-42j9.28 effort-floor conflict, option 3):
@@ -478,7 +537,7 @@ dispatch:
     main-opus:
       role: main-integrator
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: high
       service_tier: standard
       description: >-
@@ -488,13 +547,13 @@ dispatch:
     pilot-sonnet:
       role: routine-execution
       backend: claude
-      model: sonnet
+      model: anthropic_fast
       reasoning_effort: high
       service_tier: standard
     fast:
       role: routine-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       # mk ruling 2026-09-25: Codex exhaustion must never block development.
@@ -505,7 +564,7 @@ dispatch:
     fast-clavain:
       role: scout
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       # mk ruling 2026-09-25: same seat scout-sol already falls back to.
@@ -514,7 +573,7 @@ dispatch:
     deep:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: high
       # mk-42j9.26 verdict item 2: the deep-execution Sol seats stay at or above high.
       service_tier: standard
@@ -526,7 +585,7 @@ dispatch:
     deep-clavain:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: high
       # mk-42j9.26 verdict item 2: the deep-execution Sol seats stay at or above high.
       service_tier: standard
@@ -536,16 +595,15 @@ dispatch:
     main-astra:
       role: main-integrator
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: xhigh
       service_tier: standard
-      minimum_codex_version: 0.153.1
       fallbacks: [main-sol]
       description: Interactive orchestration and integration under the main session authority
     main-sol:
       role: main-integrator
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       # mk ruling 2026-09-26 (mk-rpnv.17): authority seat, high not medium —
       # roster Rule 6 bars Sol-medium from authority roles.
       reasoning_effort: high
@@ -560,7 +618,7 @@ dispatch:
     scout-sol:
       role: scout
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [scout-sonnet]
@@ -568,7 +626,7 @@ dispatch:
     scout-sonnet:
       role: scout
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: medium
       service_tier: standard
       # token-efficiency cut (bead mk-42j9.20): read-only/exploration
@@ -580,14 +638,14 @@ dispatch:
     main-sonnet:
       role: main-session
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [main-session-astra]
     main-session-astra:
       role: main-session
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: medium
       service_tier: standard
     lane-status-quo:
@@ -596,7 +654,7 @@ dispatch:
       # Opus exhaustion degrades to Sonnet, then Astra medium if Claude is out.
       role: lane
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [main-sonnet]
@@ -608,14 +666,14 @@ dispatch:
       # for an operator who explicitly wants it.
       role: coordinator-seat
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [coordinator-seat-sonnet]
     coordinator-seat-sonnet:
       role: coordinator-seat
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: medium
       service_tier: standard
       # mk 2026-09-27: spawn roles fall back to Astra medium, never Sol.
@@ -623,7 +681,7 @@ dispatch:
     coordination-sonnet:
       role: coordination
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [coordination-sol]
@@ -631,7 +689,7 @@ dispatch:
     coordination-sol:
       role: coordination
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       # Codex coordinates through the bb CLI in its shell; it has no in-session
@@ -640,7 +698,7 @@ dispatch:
     routine-sol:
       role: routine-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [routine-sonnet]
@@ -648,7 +706,7 @@ dispatch:
     planning-sol:
       role: planning
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: high
       service_tier: standard
       # Same chain routine-sol gave planning before mk-42j9.27. An elevated context
@@ -658,7 +716,7 @@ dispatch:
     routine-exec-sol:
       role: routine-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: high
       service_tier: standard
       # Default routine-execution seat (bead mk-mhuo2.1). High, not routine-sol's
@@ -669,14 +727,14 @@ dispatch:
     routine-exec-sonnet:
       role: routine-execution
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: high
       service_tier: standard
       description: Routine-execution fallback when the Codex lane is out, Sonnet 5.5 at high (mk-hpwq, mk-hpwq.1; fallback position since mk-mhuo2.1)
     deep-exec-sol:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: high
       service_tier: standard
       # Default deep-execution seat when the context is not elevated (bead
@@ -688,7 +746,7 @@ dispatch:
     deep-sonnet:
       role: deep-execution
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: high
       service_tier: standard
       fallbacks: [deep-astra]
@@ -696,7 +754,7 @@ dispatch:
     routine-sonnet:
       role: routine-execution
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: high
       service_tier: standard
       # Same seat the ci-campaign-pilot profile already declares for this role
@@ -707,16 +765,15 @@ dispatch:
     deep-astra:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: high
       service_tier: standard
-      minimum_codex_version: 0.153.1
       fallbacks: [deep-sol]
       description: Complex implementation and long-running execution
     deep-sol:
       role: deep-execution
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: high
       # mk-42j9.26 verdict item 2: the deep-execution Sol seats stay at or above high.
       service_tier: standard
@@ -727,7 +784,7 @@ dispatch:
     deep-opus:
       role: deep-execution
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: high
       service_tier: standard
       # Frontier-eligible, so it survives the frontier_required filter that removes
@@ -737,7 +794,7 @@ dispatch:
     validation-opus:
       role: validation
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
       # sonnet before sol before kimi: kimi stays the third provider. Its
@@ -759,7 +816,7 @@ dispatch:
     validation-sonnet:
       role: validation
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: medium
       service_tier: standard
       # token-efficiency cut (bead mk-42j9.20): validation seat,
@@ -778,7 +835,7 @@ dispatch:
     validation-sol:
       role: validation
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [validation-opus, validation-sonnet]
@@ -786,7 +843,7 @@ dispatch:
     release-sol:
       role: release-preparation
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [release-sonnet]
@@ -794,7 +851,7 @@ dispatch:
     release-sonnet:
       role: release-preparation
       backend: claude
-      model: claude-sonnet-5-5
+      model: anthropic_fast
       reasoning_effort: high
       service_tier: standard
       # Preparation only. release-authority is a separate role and is unchanged:
@@ -803,16 +860,17 @@ dispatch:
     release-authority-main:
       role: release-authority
       backend: main
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: xhigh
       service_tier: standard
-      minimum_codex_version: 0.153.1
+      # Explicit pin: backend: main does not inherit codex's catalog min_cli.
+      minimum_codex_version: 0.177.1
       fallbacks: [release-authority-sol]
       description: Commit, push, and deploy authority retained by the main integrator
     release-authority-sol:
       role: release-authority
       backend: main
-      model: gpt-6.2-sol
+      model: openai_fast
       # mk ruling 2026-09-26 (mk-rpnv.17): authority seat, high not medium.
       reasoning_effort: high
       service_tier: standard
@@ -820,7 +878,7 @@ dispatch:
     crosslab-sol:
       role: cross-lab-review
       backend: codex
-      model: gpt-6.2-sol
+      model: openai_fast
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [crosslab-astra, crosslab-opus]
@@ -828,10 +886,9 @@ dispatch:
     crosslab-astra:
       role: cross-lab-review
       backend: codex
-      model: gpt-6.2-astra
+      model: openai_frontier
       reasoning_effort: xhigh
       service_tier: standard
-      minimum_codex_version: 0.153.1
       # Astra seat between Sol and Opus (mk-xlio), mirroring review-astra's
       # model, reached when Sol is unavailable. It stays at xhigh; review-astra
       # now defaults to medium (raised to high by effort floors).
@@ -839,7 +896,7 @@ dispatch:
     crosslab-opus:
       role: cross-lab-review
       backend: claude
-      model: claude-opus-5-5
+      model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
       fallbacks: [validation-kimi]

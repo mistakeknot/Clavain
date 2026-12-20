@@ -46,16 +46,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import clavain_review_gate as gate
     import clavain_verify_tier as classifier
+    import model_catalog as _model_catalog
 finally:
     sys.path.pop(0)
 
 
+def _load_routes():
+    google_models = _model_catalog.active_models_for_lab("google")
+    if not google_models:
+        raise RuntimeError("routing catalog missing active google model for review routing")
+    return {
+        "anthropic": ("claude", "claude", _model_catalog.resolve_slot("anthropic_frontier")),
+        "openai": ("codex", "codex", _model_catalog.resolve_slot("openai_frontier")),
+        "google": ("google", "neon-executor", google_models[0]),
+    }
+
+
 # Each route has one canonical quota provider and one production launcher.
-ROUTES = {
-    "anthropic": ("claude", "claude", "claude-opus-5-5"),
-    "openai": ("codex", "codex", "gpt-6.3-astra"),
-    "google": ("google", "neon-executor", "gemini-4-neon"),
-}
+ROUTES = _load_routes()
 LIMIT = 1024 * 1024
 INSTRUCTIONS = (
     'Review only the pinned changes for correctness, regressions and safety. '

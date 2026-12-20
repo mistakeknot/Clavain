@@ -21,7 +21,13 @@ def invoke(tmp_path, rows, role="cross-lab-review", bead="test-1", child=False, 
     ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
-    (bindir / "ic").write_text("#!/bin/sh\nexit 99\n")
+    (bindir / "ic").write_text(
+        '#!/bin/sh\n'
+        'case " $* " in\n'
+        '  *" route capabilities "*) printf \'%s\\n\' \'{"capabilities":["dispatch_models","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}\'; exit 0 ;;\n'
+        'esac\n'
+        'exit 99\n'
+    )
     (bindir / "ic").chmod(0o755)
     env = dict(os.environ, CLAVAIN_DISPATCH_RECEIPT_FILE=str(ledger),
                PATH=str(bindir) + os.pathsep + os.environ["PATH"],

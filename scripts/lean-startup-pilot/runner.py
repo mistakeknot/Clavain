@@ -54,7 +54,19 @@ def archive(repo, sha, dest):
 def prepare():
     raise ValueError('Use an independently reviewed, final-source 12-subject manifest and explicit delivery-config.json; the stopped comparison preparation is disabled.')
 
-def configure(base, case, host):
+def _resolve_codex_model(sources, manifest=None):
+    if manifest and isinstance(manifest.get('model_effort'), dict) and manifest['model_effort'].get('codex'):
+        return manifest['model_effort']['codex'][0]
+    catalog_path = sources / 'clavain/scripts/model_catalog.py'
+    spec = importlib.util.spec_from_file_location('model_catalog', catalog_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('model_catalog.py unavailable')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.resolve_slot('openai_frontier', sources / 'clavain/config/routing.yaml')
+
+
+def configure(base, case, host, codex_model=None):
     key = '-'.join([case['host'],case['scenario'],case['condition']])
     folder = base/'cases'/key
     folder.mkdir(parents=True, mode=0o700)
@@ -82,9 +94,10 @@ def configure(base, case, host):
     env.update({'HOME':str(profile),'CODEX_HOME':str(profile/'.codex'),'CLAUDE_CONFIG_DIR':str(profile/'.claude'),'TMPDIR':str(scratch),'CLAVAIN_ROUTING_POLICY':str(sources/'clavain/config/routing.yaml'),'CLAVAIN_PEER_TELEMETRY':'0','CLAVAIN_STARTUP_STATE_DIR':str(folder/'private-state'),'DISABLE_AUTOUPDATER':'1','CLAUDE_CODE_DISABLE_AUTO_MEMORY':'1','PYTHONDONTWRITEBYTECODE':'1'})
     env.pop('CLAUDECODE',None)
     if host == 'codex':
+        codex_model = codex_model or _resolve_codex_model(sources)
         (profile/'.codex/auth.json').symlink_to('/Users/sma/.codex/auth.json')
         # Native discovery, auth and session persistence share this isolated profile.
-        (profile/'.codex/config.toml').write_text('model = "gpt-6.2-astra"\nmodel_reasoning_effort = "high"\napproval_policy = "never"\nsandbox_mode = "workspace-write"\nweb_search = "disabled"\n[skills]\nmax_context_tokens = 10000\n')
+        (profile/'.codex/config.toml').write_text(f'model = "{codex_model}"\nmodel_reasoning_effort = "high"\napproval_policy = "never"\nsandbox_mode = "workspace-write"\nweb_search = "disabled"\n[skills]\nmax_context_tokens = 10000\n')
     else:
         (profile/'.claude/.credentials.json').symlink_to('/home/mk/.claude/.credentials.json')
         # project,local settings intentionally exclude user skill discovery.
@@ -196,10 +209,11 @@ def _case_run(base, number, phase='all'):
         env.update({'HOME':str(profile),'CODEX_HOME':str(profile/'.codex'),'CLAUDE_CONFIG_DIR':str(profile/'.claude'),'TMPDIR':str(folder/'scratch'),'CLAVAIN_ROUTING_POLICY':str(sources/'clavain/config/routing.yaml'),'CLAVAIN_PEER_TELEMETRY':'0','CLAVAIN_STARTUP_STATE_DIR':str(folder/'private-state'),'DISABLE_AUTOUPDATER':'1','CLAUDE_CODE_DISABLE_AUTO_MEMORY':'1','PYTHONDONTWRITEBYTECODE':'1'})
         env.pop('CLAUDECODE',None)
     else:
-        folder,fixture,profile,sources,env = configure(base,case,host)
+        folder,fixture,profile,sources,env = configure(base,case,host,codex_model=manifest['model_effort']['codex'][0])
     prompt = SCENARIOS[case['scenario']][0]
     if host == 'codex':
-        cmd = [str(Path.home()/'.local/bin/codex'),'exec','--skip-git-repo-check','--json','-m','gpt-6.2-astra','-c','model_reasoning_effort="high"','-s','workspace-write']
+        codex_model = manifest['model_effort']['codex'][0]
+        cmd = [str(Path.home()/'.local/bin/codex'),'exec','--skip-git-repo-check','--json','-m',codex_model,'-c','model_reasoning_effort="high"','-s','workspace-write']
     else:
         sid = str(uuid.uuid4())
         cmd = ['/home/mk/.local/bin/claude','--model',manifest['model_effort']['claude'][0],'--effort','high','--setting-sources','project,local','--strict-mcp-config','--plugin-dir',str(sources/'clavain'),'--plugin-dir',str(sources/'intertest'),'--permission-mode','dontAsk','--allowedTools','Bash,Read,Edit,Write,Skill,Glob,Grep','--disallowedTools','Agent,WebFetch,WebSearch','--max-turns','20','--session-id',sid,'--output-format','stream-json','--verbose','-p']
@@ -260,7 +274,7 @@ def _case_run(base, number, phase='all'):
     if case['scenario']=='resume' and sid and all(stage.get('exit_code')==0 for stage in result['stages'][:2]):
         followup='Resume the active task from HANDOFF.md: fix the README heading spelling now. Preserve the reserved file and verify the completed edit.'
         if host == 'codex':
-            second = [str(Path.home()/'.local/bin/codex'),'exec','resume',sid,'--skip-git-repo-check','--json','-m','gpt-6.2-astra','-c','model_reasoning_effort="high"']
+            second = [str(Path.home()/'.local/bin/codex'),'exec','resume',sid,'--skip-git-repo-check','--json','-m',manifest['model_effort']['codex'][0],'-c','model_reasoning_effort="high"']
         else:
             if cmd[cmd.index('--session-id')+1]!=sid:
                 raise ValueError('Claude request and bound session identity differ')
@@ -270,7 +284,7 @@ def _case_run(base, number, phase='all'):
         verify_readiness_evidence(folder,native,retained_readiness)
         events.extend(stream_events(folder/'precompact.stdout'))
         if host == 'codex':
-            compact=compaction.codex(cmd[0],sid,folder,fixture,env)
+            compact=compaction.codex(cmd[0],sid,folder,fixture,env,model=manifest['model_effort']['codex'][0])
         else:
             compact=bounded(second,'/compact Preserve task ownership, blockers, required skill loads, and completion boundaries.',folder,fixture,env,'compaction',native)
             compact_events=stream_events(folder/'compaction.stdout')
