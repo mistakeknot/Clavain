@@ -49,14 +49,17 @@ ELENCH_VALUE_FLAGS = frozenset({
 PATH_VALUE_FLAGS = frozenset({
     "--prompt-file", "--review-input", "--review-packet", "--template",
     "--plan", "--add-dir", "-C", "--cd", "-i", "--image", "--context-file",
-    "--hold-prompt", "--submit-held",
+    "--hold-prompt", "--submit-held", "--output-schema",
+})
+ROLE_OWNED_VALUE_FLAGS = frozenset({
+    "--producer-identity", "--validator-relationship", "--capacity-substitute",
 })
 OTHER_DISPATCH_VALUE_FLAGS = frozenset({
     "-o", "--output-last-message", "-s", "--sandbox", "--via", "--timeout",
     "--policy", "--policy-profile", "--bead", "--round-head", "--review-head",
     "--repo", "--repo-id", "--pr", "--head", "--base", "--phase", "--class",
     "--name", "--held-manifest-sha256", "--held-max-age", "--context-gateway",
-    "--output-schema", "--color", "-a", "--ask-for-approval", "--experiment-task-type",
+    "--color", "-a", "--ask-for-approval", "--experiment-task-type",
     "--producer-identity", "--validator-relationship", "--capacity-substitute",
 })
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -618,8 +621,16 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                 raise ValueError(f"{flag} requires a value")
             if _is_elench_token(val):
                 raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
+            val_flag = val.split("=", 1)[0]
+            if val_flag in PATH_VALUE_FLAGS or val_flag in ROLE_OWNED_VALUE_FLAGS:
+                raise ValueError(f"misplaced flag cannot be consumed as value of {flag}: {val}")
             if flag == "--via":
                 via_seen = True
+        elif len(argument) > 2 and argument[:2] in ("-i", "-C"):
+            attached_val = argument[2:]
+            if _is_elench_token(attached_val):
+                raise ValueError(f"misplaced elench flag cannot be consumed as value of {argument[:2]}: {attached_val}")
+            input_paths.append(attached_val)
         elif has_eq and _is_elench_token(eq_val):
             raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {eq_val}")
         idx += 1

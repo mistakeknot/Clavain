@@ -336,6 +336,20 @@ ELENCH_LANE="primary"; ELENCH_LANE_SET=false
 ELENCH_SHADOW_FUNES=""; ELENCH_CONFINEMENT=""; ELENCH_FILES_SHA256=""; NEON_SCAN_RECEIPT=""
 ELENCH_BOUND_JSON=""; ELENCH_BOUND_TIME_BUDGET_S=""; ELENCH_BOUND_TOKEN_BUDGET=""
 ELENCH_LAUNCH_LOG_TARGET=""
+ELENCH_PARENT_DIGEST="${CLAVAIN_ELENCH_PARENT_DIGEST:-}"
+ELENCH_PARENT_LANE="${CLAVAIN_ELENCH_PARENT_LANE:-}"
+ELENCH_PARENT_SCAN_RECEIPT="${CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT:-}"
+unset CLAVAIN_ELENCH_PARENT_DIGEST CLAVAIN_ELENCH_PARENT_LANE CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT
+declare -A ELENCH_FLAG_COUNTS=()
+
+_elench_mark_flag() {
+  local f="$1"
+  ELENCH_FLAG_COUNTS[$f]=$(( ${ELENCH_FLAG_COUNTS[$f]:-0} + 1 ))
+  if (( ELENCH_FLAG_COUNTS[$f] > 1 )); then
+    echo "Error: elench_duplicate_flag: duplicate '$f' flag is prohibited" >&2
+    exit 2
+  fi
+}
 
 _elench_is_flag_token() {
   case "${1:-}" in
@@ -346,6 +360,20 @@ _elench_is_flag_token() {
 
 _elench_verify_and_bind() {
   local arg=""
+  # Enforce parent-to-child binding continuity across --role-resolved / --to auto re-execs
+  # so a child can never run unbound or drop a parent scan receipt.
+  if [[ -n "$ELENCH_PARENT_DIGEST" || -n "$ELENCH_PARENT_LANE" || -n "$ELENCH_PARENT_SCAN_RECEIPT" ]]; then
+    if [[ "$ROLE_RESOLVED" == true || "${CLAVAIN_AUTO_DISPATCH:-}" == 1 ]]; then
+      if [[ "$ELENCH_DECISION_SET" != true || "$ELENCH_DIGEST" != "$ELENCH_PARENT_DIGEST" || "$ELENCH_LANE" != "$ELENCH_PARENT_LANE" ]]; then
+        echo "Error: elench_parent_binding_dropped: child lost parent Elench binding" >&2
+        exit 2
+      fi
+      if [[ -n "$ELENCH_PARENT_SCAN_RECEIPT" && "$NEON_SCAN_RECEIPT" != "$ELENCH_PARENT_SCAN_RECEIPT" ]]; then
+        echo "Error: scanner_stop:elench_parent_scan_receipt_dropped: child lost parent --neon-scan-receipt" >&2
+        exit 3
+      fi
+    fi
+  fi
   # Refuse misplaced Elench flags in leftover positionals (after prompt or '--')
   # or in any non-Elench '--flag=--elench-*' / '--flag=--neon-scan-receipt*' form.
   # Space-separated option swallowing is refused centrally in require_arg().
@@ -2042,65 +2070,13 @@ resolve_tier_model_kimi() {
   echo "$alias"
 }
 
-# Preserve the original invocation for --to auto recursive backend dispatch.
-# Filter only the routing controls so every other argument is passed through
-# exactly, including prompt files, templates, and positional prompts.
+# Preserve the original invocation. PASSTHROUGH, ROLE_PASSTHROUGH, and
+# TIER_PASSTHROUGH are populated inside the main option parser below so option
+# values are never misinterpreted as flags to strip across self-exec boundaries.
 ORIGINAL_ARGS=("$@")
 PASSTHROUGH=()
-for ((i = 0; i < ${#ORIGINAL_ARGS[@]}; i++)); do
-  case "${ORIGINAL_ARGS[$i]}" in
-    --to|--engine)
-      if [[ "${ORIGINAL_ARGS[$((i + 1))]:-}" == "auto" ]]; then
-        i=$((i + 1))
-        continue
-      fi
-      ;;
-    --class)
-      i=$((i + 1))
-      continue
-      ;;
-  esac
-  PASSTHROUGH+=("${ORIGINAL_ARGS[$i]}")
-done
-
-# Arguments retained when a role dispatch invokes this script for a resolved
-# primary or fallback profile. Role-owned routing controls are replaced by the
-# exact profile returned from Intercore; all task and execution arguments stay.
 ROLE_PASSTHROUGH=()
-for ((i = 0; i < ${#ORIGINAL_ARGS[@]}; i++)); do
-  case "${ORIGINAL_ARGS[$i]}" in
-    --role|--to|--engine|-m|--model|--tier|--reasoning-effort|--service-tier|--minimum-codex-version|--resolved-profile-ref|--resolved-route-json|--resolved-profile-json|--fallback-reason|--producer-identity|--validator-relationship|--capacity-substitute|--review-input|--review-packet)
-      i=$((i + 1))
-      ;;
-    --role=*|--to=*|--engine=*|--model=*|--tier=*|--reasoning-effort=*|--service-tier=*|--minimum-codex-version=*|--resolved-profile-ref=*|--fallback-reason=*|--producer-identity=*|--validator-relationship=*|--capacity-substitute=*|--review-input=*|--review-packet=*)
-      ;;
-    --role-resolved|--neon-code-slice)
-      ;;
-    *)
-      ROLE_PASSTHROUGH+=("${ORIGINAL_ARGS[$i]}")
-      ;;
-  esac
-done
-
-# Arguments retained when a bare --tier (not --role) dispatch invokes this
-# script for a resolved primary or fallback tier candidate. Mirrors
-# ROLE_PASSTHROUGH; --tier itself and any explicit model/engine/effort/service
-# selection are replaced by the exact candidate chosen from the tier's
-# declared `fallbacks:` chain (mk ruling 2026-09-25: Codex exhaustion must
-# never block development).
 TIER_PASSTHROUGH=()
-for ((i = 0; i < ${#ORIGINAL_ARGS[@]}; i++)); do
-  case "${ORIGINAL_ARGS[$i]}" in
-    --tier|--to|--engine|-m|--model|--reasoning-effort|--service-tier)
-      i=$((i + 1))
-      ;;
-    --tier=*|--to=*|--engine=*|--model=*|--reasoning-effort=*|--service-tier=*)
-      ;;
-    *)
-      TIER_PASSTHROUGH+=("${ORIGINAL_ARGS[$i]}")
-      ;;
-  esac
-done
 
 CLAVAIN_LAST_FAILURE_CLASS=""
 DISPATCH_INTERCEPT_EVIDENCE=null
@@ -2607,10 +2583,19 @@ _dispatch_role_profile() {
       capacity_substitute="$(jq -c .capacity_substitute_json <<< "$HELD_MANIFEST_JSON")"
       HELD_SKIPPED_CANDIDATES="$(jq -c .skipped_candidates <<< "$HELD_MANIFEST_JSON")"
     fi
+    local parent_elench_digest="" parent_elench_lane="" parent_elench_scan=""
+    if [[ "$ELENCH_DECISION_SET" == true ]]; then
+      parent_elench_digest="$ELENCH_DIGEST"
+      parent_elench_lane="$ELENCH_LANE"
+      parent_elench_scan="$NEON_SCAN_RECEIPT"
+    fi
     resolved_args=(
       env "CLAVAIN_HELD_CAPACITY_FAILURE_CLASS=$capacity_failure_class" "CLAVAIN_HELD_SKIPPED_CANDIDATES=$HELD_SKIPPED_CANDIDATES" "CLAVAIN_BEAD_ID=$CLAVAIN_BEAD_ID" "CLAVAIN_BEAD_SOURCE=$CLAVAIN_BEAD_SOURCE"
       CLAVAIN_BEAD_CONTEXT_RESOLVED=1
       "DISPATCH_BEAD_ID_CALLER_EXPORTED=$DISPATCH_BEAD_ID_CALLER_EXPORTED"
+      "CLAVAIN_ELENCH_PARENT_DIGEST=$parent_elench_digest"
+      "CLAVAIN_ELENCH_PARENT_LANE=$parent_elench_lane"
+      "CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT=$parent_elench_scan"
       bash "${BASH_SOURCE[0]}"
       --role-resolved
       --role "$role"
@@ -3129,10 +3114,72 @@ _experiment_flags() {
 }
 _experiment_flags
 
+# Record each parsed option (and its value, if any) into the passthrough arrays
+# using the main parser's exact boundaries so option values can never be stripped
+# as flags across --role / --tier / --to auto self-exec boundaries.
+_record_passthrough_opt() {
+  local opt="$1"
+  local has_val=false val=""
+  if (( $# >= 2 )); then
+    has_val=true
+    val="$2"
+  fi
+  case "$opt" in
+    --to|--engine)
+      if [[ "$has_val" == true && "$val" == "auto" ]]; then
+        :
+      elif [[ "$has_val" == true ]]; then
+        PASSTHROUGH+=("$opt" "$val")
+      else
+        PASSTHROUGH+=("$opt")
+      fi
+      ;;
+    --class) ;;
+    *)
+      if [[ "$has_val" == true ]]; then
+        PASSTHROUGH+=("$opt" "$val")
+      else
+        PASSTHROUGH+=("$opt")
+      fi
+      ;;
+  esac
+  case "$opt" in
+    --role|--to|--engine|-m|--model|--tier|--reasoning-effort|--service-tier|--minimum-codex-version|--resolved-profile-ref|--resolved-route-json|--resolved-profile-json|--fallback-reason|--producer-identity|--validator-relationship|--capacity-substitute|--review-input|--review-packet)
+      ;;
+    --role=*|--to=*|--engine=*|--model=*|--tier=*|--reasoning-effort=*|--service-tier=*|--minimum-codex-version=*|--resolved-profile-ref=*|--fallback-reason=*|--producer-identity=*|--validator-relationship=*|--capacity-substitute=*|--review-input=*|--review-packet=*)
+      ;;
+    --role-resolved|--neon-code-slice)
+      ;;
+    *)
+      if [[ "$has_val" == true ]]; then
+        ROLE_PASSTHROUGH+=("$opt" "$val")
+      else
+        ROLE_PASSTHROUGH+=("$opt")
+      fi
+      ;;
+  esac
+  case "$opt" in
+    --tier|--to|--engine|-m|--model|--reasoning-effort|--service-tier)
+      ;;
+    --tier=*|--to=*|--engine=*|--model=*|--reasoning-effort=*|--service-tier=*)
+      ;;
+    *)
+      if [[ "$has_val" == true ]]; then
+        TIER_PASSTHROUGH+=("$opt" "$val")
+      else
+        TIER_PASSTHROUGH+=("$opt")
+      fi
+      ;;
+  esac
+}
+
 # Count consumed execution controls, including their parser aliases.
 declare -A EXPERIMENT_FLAG_COUNTS=()
 # Parse arguments
 while [[ $# -gt 0 ]]; do
+  _pt_prev_argc=$#
+  _pt_arg1="$1"
+  _pt_arg2="${2:-}"
   experiment_flag="$1"
   case "$experiment_flag" in --engine) experiment_flag=--to ;; -m) experiment_flag=--model ;; esac
   case "$experiment_flag" in
@@ -3260,6 +3307,9 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
+    --producer-identity=*) PRODUCER_IDENTITY="${1#*=}"; shift ;;
+    --validator-relationship=*) VALIDATOR_RELATIONSHIP="${1#*=}"; shift ;;
+    --capacity-substitute=*) CAPACITY_SUBSTITUTE_JSON="${1#*=}"; shift ;;
     --round-head)
       require_arg "$1" "${2:-}"
       ROUND_HEAD="$2"
@@ -3374,6 +3424,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --elench-decision|--elench-digest|--elench-policy|--elench-lane|--elench-shadow-funes|--elench-confinement|--elench-files-sha256|--neon-scan-receipt)
       require_arg "$1" "${2:-}"
+      _elench_mark_flag "$1"
       case "$1" in
         --elench-decision) ELENCH_DECISION="$2"; ELENCH_DECISION_SET=true ;;
         --elench-digest) ELENCH_DIGEST="$2" ;;
@@ -3386,14 +3437,14 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
-    --elench-decision=*) ELENCH_DECISION="${1#*=}"; ELENCH_DECISION_SET=true; shift ;;
-    --elench-digest=*) ELENCH_DIGEST="${1#*=}"; shift ;;
-    --elench-policy=*) ELENCH_POLICY="${1#*=}"; shift ;;
-    --elench-lane=*) ELENCH_LANE="${1#*=}"; ELENCH_LANE_SET=true; shift ;;
-    --elench-shadow-funes=*) ELENCH_SHADOW_FUNES="${1#*=}"; shift ;;
-    --elench-confinement=*) ELENCH_CONFINEMENT="${1#*=}"; shift ;;
-    --elench-files-sha256=*) ELENCH_FILES_SHA256="${1#*=}"; shift ;;
-    --neon-scan-receipt=*) NEON_SCAN_RECEIPT="${1#*=}"; shift ;;
+    --elench-decision=*) _elench_mark_flag "--elench-decision"; ELENCH_DECISION="${1#*=}"; ELENCH_DECISION_SET=true; shift ;;
+    --elench-digest=*) _elench_mark_flag "--elench-digest"; ELENCH_DIGEST="${1#*=}"; shift ;;
+    --elench-policy=*) _elench_mark_flag "--elench-policy"; ELENCH_POLICY="${1#*=}"; shift ;;
+    --elench-lane=*) _elench_mark_flag "--elench-lane"; ELENCH_LANE="${1#*=}"; ELENCH_LANE_SET=true; shift ;;
+    --elench-shadow-funes=*) _elench_mark_flag "--elench-shadow-funes"; ELENCH_SHADOW_FUNES="${1#*=}"; shift ;;
+    --elench-confinement=*) _elench_mark_flag "--elench-confinement"; ELENCH_CONFINEMENT="${1#*=}"; shift ;;
+    --elench-files-sha256=*) _elench_mark_flag "--elench-files-sha256"; ELENCH_FILES_SHA256="${1#*=}"; shift ;;
+    --neon-scan-receipt=*) _elench_mark_flag "--neon-scan-receipt"; NEON_SCAN_RECEIPT="${1#*=}"; shift ;;
     --dry-run)
       DRY_RUN=true
       shift
@@ -3428,6 +3479,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --)
       # End of options — next arg is the prompt even if it starts with -
+      PASSTHROUGH+=("--")
+      ROLE_PASSTHROUGH+=("--")
+      TIER_PASSTHROUGH+=("--")
       shift
       break
       ;;
@@ -3466,7 +3520,17 @@ while [[ $# -gt 0 ]]; do
       break
       ;;
   esac
+  if (( _pt_prev_argc - $# == 2 )); then
+    _record_passthrough_opt "$_pt_arg1" "$_pt_arg2"
+  elif (( _pt_prev_argc - $# == 1 )); then
+    _record_passthrough_opt "$_pt_arg1"
+  fi
 done
+if (( $# > 0 )); then
+  PASSTHROUGH+=("$@")
+  ROLE_PASSTHROUGH+=("$@")
+  TIER_PASSTHROUGH+=("$@")
+fi
 
 if [[ "$NEON_CODE_SLICE" == true ]]; then
   case "$ROLE" in
@@ -4725,8 +4789,20 @@ if [[ "$ENGINE" == "auto" ]]; then
   fi
   rc=1
   chosen=""
+  auto_elench_digest=""
+  auto_elench_lane=""
+  auto_elench_scan=""
+  if [[ "$ELENCH_DECISION_SET" == true ]]; then
+    auto_elench_digest="$ELENCH_DIGEST"
+    auto_elench_lane="$ELENCH_LANE"
+    auto_elench_scan="$NEON_SCAN_RECEIPT"
+  fi
   for backend in "${filtered_order[@]}"; do
-    if CLAVAIN_AUTO_DISPATCH=1 _run_candidate_with_policy bash "${BASH_SOURCE[0]}" --to "$backend" "${PASSTHROUGH[@]}"; then
+    if CLAVAIN_AUTO_DISPATCH=1 \
+       CLAVAIN_ELENCH_PARENT_DIGEST="$auto_elench_digest" \
+       CLAVAIN_ELENCH_PARENT_LANE="$auto_elench_lane" \
+       CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT="$auto_elench_scan" \
+       _run_candidate_with_policy bash "${BASH_SOURCE[0]}" --to "$backend" "${PASSTHROUGH[@]}"; then
       rc=0
       chosen="$backend"
       break

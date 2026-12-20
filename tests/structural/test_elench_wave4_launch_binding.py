@@ -593,6 +593,21 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
             expected_prompt_sha256="1" * 64,
         )
 
+    # Conflicting prompt_file_path and expected_prompt_sha256 triggers scanner_stop (R4-3):
+    # pf_conflict matches good_rcpt so only the file-vs-supplied-hash check can reject it.
+    pf_conflict = tmp_path / "conflict-prompt.md"
+    pf_conflict.write_bytes(b"bounded task prompt")
+    with pytest.raises(ScannerStopError, match="prompt_sha256_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="primary",
+            neon_scan_receipt_path=good_rcpt,
+            prompt_file_path=pf_conflict,
+            expected_prompt_sha256="0" * 64,
+        )
+
     # Prompt or files SHA mismatch after scan triggers scanner_stop
     with pytest.raises(ScannerStopError, match="prompt_sha256_mismatch"):
         verify_launch_binding(
@@ -1082,6 +1097,63 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
         _make_scan_receipt(prompt_sha=pfile_sha, files_sha=files_sha_good),
     )
 
+    # Misplaced --neon-scan-receipt=<file> (= form) as another flag's value fails closed with exit 2 (R4-3)
+    res_neon_eq_swallowed = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "-C",
+            str(workdir),
+            "--name",
+            f"--neon-scan-receipt={pfile_scan}",
+            "Audit module invariants",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_neon_eq_swallowed.returncode == 2
+    assert "elench_misplaced_flag" in res_neon_eq_swallowed.stderr
+
+    # --producer-identity=VALUE (= form) is parsed directly by dispatch.sh (parity with task-delivery.py, R4-N1)
+    res_prod_eq = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "-C",
+            str(workdir),
+            "--producer-identity=openai",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "Audit module invariants",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_prod_eq.returncode == 0, res_prod_eq.stderr
+
+    # Duplicate Elench flags (space or = form) fail closed with exit 2 in dispatch.sh (parity with task-delivery.py, R4-N1)
+    for dup_args in (
+        ["--elench-decision", str(dec_path), f"--elench-decision={dec_path}", "--elench-digest", digest],
+        ["--elench-decision", str(dec_path), "--elench-digest", digest, "--elench-digest", digest],
+        ["--elench-decision", str(dec_path), "--elench-digest", digest, f"--neon-scan-receipt={pfile_scan}", "--neon-scan-receipt", str(pfile_scan)],
+    ):
+        res_dup = subprocess.run(
+            ["bash", str(DISPATCH_SCRIPT), "--dry-run", "-C", str(workdir), *dup_args, "Audit"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_dup.returncode == 2, f"{dup_args}: rc={res_dup.returncode} stderr={res_dup.stderr}"
+        assert "elench_duplicate_flag" in res_dup.stderr
+
     # Newline-terminated regular --prompt-file with matching receipt succeeds through final prompt check (R3-5)
     res_pfile_ok = subprocess.run(
         [
@@ -1451,6 +1523,325 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
     assert outside.read_text(encoding="utf-8") == ""
 
 
+def test_dispatch_sh_role_reexec_preserves_elench_scan_and_blinding(tmp_path: Path):
+    """End-to-end --role re-exec preserves Elench binding, scan receipt, and blinding even with crafted values (R4-1)."""
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    routing_policy_path = POLICY_FILE.parent / "routing.yaml"
+    routing_policy_sha = hashlib.sha256(routing_policy_path.read_bytes()).hexdigest()
+
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    claude_calls_log = tmp_path / "claude-calls.log"
+    claude_stdin_log = tmp_path / "claude-stdin.log"
+    parent_env_log = tmp_path / "parent-env.log"
+    claude_env_log = tmp_path / "claude-env.log"
+
+    # Transparent env wrapper recording CLAVAIN_ELENCH_PARENT_* handed to --role-resolved children
+    fake_env = fake_bin / "env"
+    fake_env.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "log = os.environ.get('STUB_PARENT_ENV_LOG')\n"
+        "if log:\n"
+        "    hits = [a for a in sys.argv[1:] if a.startswith('CLAVAIN_ELENCH_PARENT_')]\n"
+        "    if hits:\n"
+        "        with open(log, 'a', encoding='utf-8') as f:\n"
+        "            f.write(' '.join(hits) + '\\n')\n"
+        "os.execv('/usr/bin/env', ['/usr/bin/env', *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    fake_env.chmod(0o755)
+
+    # Stub ic answering capabilities, version, and route dispatch
+    fake_ic = fake_bin / "ic"
+    fake_ic.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if 'capabilities' in args:\n"
+        "    print(json.dumps({'capabilities': ['dispatch_models']}))\n"
+        "    sys.exit(0)\n"
+        "if 'version' in args:\n"
+        "    print('ic-stub 1.0.0')\n"
+        "    sys.exit(0)\n"
+        "if 'record' in args:\n"
+        "    print(json.dumps({'id': 1}))\n"
+        "    sys.exit(0)\n"
+        "if 'dispatch' in args:\n"
+        "    model = os.environ['STUB_IC_MODEL']\n"
+        "    role = 'routine-execution'\n"
+        "    for a in args:\n"
+        "        if a.startswith('--role='):\n"
+        "            role = a.split('=', 1)[1]\n"
+        "    print(json.dumps({\n"
+        "        'requested_role': role,\n"
+        "        'policy_source': os.environ['STUB_ROUTING_POLICY'],\n"
+        "        'policy_hash': os.environ['STUB_ROUTING_HASH'],\n"
+        "        'profile_ref': f'stub-{model}',\n"
+        "        'profile': {\n"
+        "            'backend': 'claude',\n"
+        "            'model': model,\n"
+        "            'reasoning_effort': 'high',\n"
+        "        },\n"
+        "        'fallback_chain': [],\n"
+        "        'validator_relationship': 'cross-lab',\n"
+        "    }))\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    fake_ic.chmod(0o755)
+
+    # Stub claude recording invocation count and stdin bytes
+    fake_claude = fake_bin / "claude"
+    fake_claude.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "with open(os.environ['STUB_CLAUDE_CALLS'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "with open(os.environ['STUB_CLAUDE_ENV'], 'a', encoding='utf-8') as f:\n"
+        "    leaked = [k for k in os.environ if k.startswith('CLAVAIN_ELENCH_PARENT_')]\n"
+        "    f.write(','.join(sorted(leaked)) + '\\n')\n"
+        "data = sys.stdin.read()\n"
+        "with open(os.environ['STUB_CLAUDE_STDIN'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(data + '\\n---EOF---\\n')\n"
+        "print('stub ok')\n",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+
+    dec_opus = _make_verified_decision(select_model="claude-opus-5-5", shadow_mode="off")
+    dec_opus_path = _write_json(tmp_path / "decision-opus.json", dec_opus)
+    digest_opus = dec_opus["decision_digest_sha256"]
+
+    base_env = dict(os.environ)
+    for key in list(base_env):
+        if key.startswith(("ANTHROPIC_", "OPENAI_", "CODEX_", "CLAUDE_", "CLAVAIN_", "KIMI_")):
+            base_env.pop(key, None)
+    base_env["PATH"] = f"{fake_bin}:{base_env['PATH']}"
+    base_env["CLAVAIN_POOL_HEADROOM"] = "0"
+    base_env["CLAVAIN_CONTEXT_GATEWAY_MODE"] = "off"
+    base_env["STUB_ROUTING_POLICY"] = str(routing_policy_path)
+    base_env["STUB_ROUTING_HASH"] = routing_policy_sha
+    base_env["STUB_CLAUDE_CALLS"] = str(claude_calls_log)
+    base_env["STUB_CLAUDE_STDIN"] = str(claude_stdin_log)
+    base_env["STUB_PARENT_ENV_LOG"] = str(parent_env_log)
+    base_env["STUB_CLAUDE_ENV"] = str(claude_env_log)
+
+    # Variant 1a (R4-1 binding mismatch): --name --producer-identity --elench-decision=D --phase --producer-identity --elench-digest=H
+    # With ic resolving claude-sonnet-5-5 vs decision bound to claude-opus-5-5, child MUST fail closed with exit 2 and zero claude calls.
+    env_mismatch = dict(base_env)
+    env_mismatch["STUB_IC_MODEL"] = "claude-sonnet-5-5"
+    res_mismatch = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--role",
+            "routine-execution",
+            "-C",
+            str(workdir),
+            "-o",
+            str(tmp_path / "out-mismatch.md"),
+            "--name",
+            "--producer-identity",
+            f"--elench-decision={dec_opus_path}",
+            "--phase",
+            "--producer-identity",
+            f"--elench-digest={digest_opus}",
+            "--elench-policy",
+            str(POLICY_FILE),
+            "Bounded task",
+        ],
+        env=env_mismatch,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_mismatch.returncode == 2, f"rc={res_mismatch.returncode} stderr={res_mismatch.stderr}"
+    assert "model_override_mismatch" in res_mismatch.stderr
+    assert not claude_calls_log.exists()
+
+    # Variant 1b (R4-1 binding match): Same crafted flags with matching ic route (claude-opus-5-5) binds and writes 1 launch receipt.
+    launch_log = tmp_path / "role-state" / "elench-launches.jsonl"
+    env_match = dict(base_env)
+    env_match["STUB_IC_MODEL"] = "claude-opus-5-5"
+    env_match["CLAVAIN_ELENCH_LAUNCH_LOG"] = str(launch_log)
+    res_match = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--role",
+            "routine-execution",
+            "-C",
+            str(workdir),
+            "-o",
+            str(tmp_path / "out-match.md"),
+            "--name",
+            "--producer-identity",
+            f"--elench-decision={dec_opus_path}",
+            "--phase",
+            "--producer-identity",
+            f"--elench-digest={digest_opus}",
+            "--elench-policy",
+            str(POLICY_FILE),
+            "Bounded task",
+        ],
+        env=env_match,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_match.returncode == 0, f"rc={res_match.returncode} stderr={res_match.stderr}"
+    assert launch_log.is_file()
+    entries = [json.loads(line) for line in launch_log.read_text(encoding="utf-8").splitlines()]
+    assert len(entries) == 1
+    assert entries[0]["decision_digest_sha256"] == digest_opus
+    assert entries[0]["bound_model_id"] == "claude-opus-5-5"
+    # Verify parent handed CLAVAIN_ELENCH_PARENT_DIGEST to --role-resolved child AND child unset it before launching claude
+    assert parent_env_log.is_file()
+    assert f"CLAVAIN_ELENCH_PARENT_DIGEST={digest_opus}" in parent_env_log.read_text(encoding="utf-8")
+    assert claude_env_log.read_text(encoding="utf-8").strip() == ""
+
+    # Variant 2 (R4-1 scan stop): --name --producer-identity --neon-scan-receipt=R --json must NOT drop scan receipt;
+    # governed role contract mutates prompt so child MUST fail closed with exit 3 and zero new claude calls.
+    calls_before_scan = len(claude_calls_log.read_text(encoding="utf-8").splitlines())
+    pfile = tmp_path / "role-scanned.md"
+    pfile.write_text("Bounded scanned task\n", encoding="utf-8")
+    pfile_scan = _write_json(
+        tmp_path / "role-scan.json",
+        _make_scan_receipt(prompt_sha=hashlib.sha256(pfile.read_bytes()).hexdigest()),
+    )
+    res_scan_drop = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--role",
+            "routine-execution",
+            "-C",
+            str(workdir),
+            "-o",
+            str(tmp_path / "out-scan.md"),
+            "--name",
+            "--producer-identity",
+            f"--neon-scan-receipt={pfile_scan}",
+            "--json",
+            f"--elench-decision={dec_opus_path}",
+            f"--elench-digest={digest_opus}",
+            "--elench-policy",
+            str(POLICY_FILE),
+            "--prompt-file",
+            str(pfile),
+        ],
+        env=env_match,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_scan_drop.returncode == 3, f"rc={res_scan_drop.returncode} stderr={res_scan_drop.stderr}"
+    assert "prompt_sha256_mismatch" in res_scan_drop.stderr
+    assert len(claude_calls_log.read_text(encoding="utf-8").splitlines()) == calls_before_scan
+
+    # Variant 3 (R4-1 blinding without Elench): --name --producer-identity --json --phase --prompt-file pre-reveal/plan.md
+    # must keep --prompt-file as --phase's value in the child so the pre-reveal file is NEVER opened or passed to engine stdin.
+    pre_dir = tmp_path / "pre-reveal"
+    pre_dir.mkdir()
+    pre_file = pre_dir / "plan.md"
+    pre_marker = "PREREVEAL_SENTINEL_9911"
+    pre_file.write_text(pre_marker + "\n", encoding="utf-8")
+    res_blind = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--role",
+            "cross-lab-review",
+            "--producer-identity",
+            "openai",
+            "-C",
+            str(workdir),
+            "-o",
+            str(tmp_path / "out-blind.md"),
+            "--name",
+            "--producer-identity",
+            "--json",
+            "--phase",
+            "--prompt-file",
+            str(pre_file),
+        ],
+        env=env_match,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # Regardless of rc, pre_file's contents must NEVER reach the engine
+    if claude_stdin_log.exists():
+        assert pre_marker not in claude_stdin_log.read_text(encoding="utf-8")
+
+    # Layer B independent check: --role-resolved child fails closed if parent digest or scan receipt was dropped.
+    env_parent_drop = dict(base_env)
+    env_parent_drop["CLAVAIN_ELENCH_PARENT_DIGEST"] = digest_opus
+    env_parent_drop["CLAVAIN_ELENCH_PARENT_LANE"] = "primary"
+    res_parent_drop = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--role-resolved",
+            "--role",
+            "routine-execution",
+            "--to",
+            "claude",
+            "--model",
+            "claude-opus-5-5",
+            "--reasoning-effort",
+            "high",
+            "-C",
+            str(workdir),
+            "Audit",
+        ],
+        env=env_parent_drop,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_parent_drop.returncode == 2
+    assert "elench_parent_binding_dropped" in res_parent_drop.stderr
+
+    env_parent_scan_drop = dict(env_parent_drop)
+    env_parent_scan_drop["CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT"] = str(pfile_scan)
+    res_parent_scan_drop = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--role-resolved",
+            "--role",
+            "routine-execution",
+            "--to",
+            "claude",
+            "--model",
+            "claude-opus-5-5",
+            "--reasoning-effort",
+            "high",
+            "-C",
+            str(workdir),
+            "--elench-decision",
+            str(dec_opus_path),
+            "--elench-digest",
+            digest_opus,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "Audit",
+        ],
+        env=env_parent_scan_drop,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_parent_scan_drop.returncode == 3
+    assert "elench_parent_scan_receipt_dropped" in res_parent_scan_drop.stderr
+
+
 # ---------------------------------------------------------------------------
 # 4. scripts/task-delivery.py Additive Envelope, Blinding & Smuggling Tests
 # ---------------------------------------------------------------------------
@@ -1622,9 +2013,21 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
         ["--", "--custom-flag=--neon-scan-receipt=/tmp/r.json"],
         ["-C", str(tmp_path), "--validator-relationship", "--elench-decision=" + str(dec_file), "--capacity-substitute", "--elench-digest=" + "e" * 64, "hi"],
         ["--producer-identity", "--elench-lane=tier1_review", "hi"],
+        ["-i--elench-decision", "hi"],
     ):
         with pytest.raises(ValueError, match="misplaced elench flag"):
             td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", misplaced)
+
+    # prepare_dispatch refuses role-owned or path flag names consumed as values of other flags (R4-1)
+    for smuggled_val in (
+        ["--name", "--producer-identity", "--elench-decision=" + str(dec_file), "--elench-digest=" + "e" * 64, "hi"],
+        ["--name=--producer-identity", "hi"],
+        ["--phase", "--prompt-file", str(tmp_path / "pre-reveal" / "plan.md")],
+        ["--name", "--validator-relationship", "hi"],
+        ["--name", "--capacity-substitute", "hi"],
+    ):
+        with pytest.raises(ValueError, match="misplaced flag"):
+            td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", smuggled_val)
 
     # prepare_dispatch refuses --via combined with --elench-decision (parity with dispatch.sh R3-3)
     with pytest.raises(ValueError, match="elench_via_unsupported"):
@@ -1729,6 +2132,10 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
         ["--add-dir", str(tmp_path / "pre_reveal_dir") + "/"],
         ["--submit-held", str(tmp_path / "case-01.prediction.json")],
         ["--hold-prompt", str(tmp_path / "case-01.sealed.json")],
+        ["--output-schema", str(tmp_path / "pre-reveal" / "schema.json")],
+        ["--output-schema=" + str(tmp_path / "case-01.prediction.json")],
+        ["-i" + str(tmp_path / "pre-reveal" / "plan.md")],
+        ["-C" + str(tmp_path / "pre-reveal")],
         ["--producer-identity", "openai", "--prompt-file", str(tmp_path / "pre-reveal" / "plan.md")],
         ["--producer-identity", "openai", "--plan", str(tmp_path / "pre-reveal" / "plan.md")],
         ["--producer-identity", "openai", "--add-dir", str(tmp_path / "pre_reveal_dir") + "/"],
