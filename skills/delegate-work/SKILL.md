@@ -3,7 +3,7 @@ name: delegate-work
 description: Harness-neutral governed delegation for well-scoped single tasks (role-routed via dispatch.sh) and multi-task parallel or campaign orchestration (megaprompt, parallel/ordered delegation, debate, Kimi second opinions, Zaka steerable sessions). Consolidates codex-delegate and interserve-engine; /clavain:interserve delegates here.
 ---
 
-<!-- compact: SKILL-compact.md — load if present; preserves enrolled, single-task, and multi-task protocols. -->
+<!-- compact: SKILL-compact.md — if it exists in this directory, load it instead of following the full instructions below. The compact version preserves enrolled measured work, single-task governed delegation, and multi-task orchestration. -->
 
 # Delegate Work
 
@@ -35,18 +35,18 @@ Select the explicit role: `scout`, `routine-execution`, `deep-execution`, or `va
 
 ## Single-Task Governed Delegation
 
-**The role decides the backend** (`config/routing.yaml`). Never pick a backend/model/tier manually, call `codex` directly, or launch forbidden `gpt-6.2-*` seats (`config/fleet-policy.yaml`). Enrolled work takes precedence.
+**The role decides the backend** (`config/routing.yaml`). Never pick a backend/model/tier manually or call `codex` directly; nothing here changes routing, adds a spend path or adds a model choice. Never launch forbidden `gpt-6.2-*` seats (`config/fleet-policy.yaml`) — verify the resolved seat before execution. Enrolled work takes precedence.
 
-Roles: `scout` (read-only exploration/docs) · `routine-execution` / `deep-execution` (workspace-write impl/tests) · `validation` (read-only review + `--producer-identity`).
+**Role Selection** ([table](references/backends-and-modes.md#role-selection-table)): `exploration`/`doc-update` → `scout` (`read-only`) · `implementation`/`test-generation` → `deep-execution` (`routine-execution` only for bounded routine edits; `workspace-write`) · `review` → `validation` (`read-only`, add `--producer-identity` from the producer's receipt).
 
-**1. Resolve dispatch.sh:**
+**1. Resolve dispatch.sh** (`$CLAUDE_PLUGIN_ROOT` is not exported to Bash):
 ```bash
 DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 2>/dev/null | head -1)
-[ -z "$DISPATCH" ] && DISPATCH=$(find ~/projects -name dispatch.sh -path '*/clavain/*/scripts/*' 2>/dev/null | head -1)
+[ -z "$DISPATCH" ] && DISPATCH=$(find ~/projects/Clavain -name dispatch.sh -path '*/scripts/*' 2>/dev/null | head -1)
 ```
 If missing, report failure — never call `codex` directly.
 
-**2. Write prompt** to `/tmp/codex-delegate-$(date +%s).md` (Orient files/conventions, Act single objective + scoped checks, end `VERDICT: CLEAN | NEEDS_ATTENTION`; [details](references/backends-and-modes.md)).
+**2. Write prompt** to `/tmp/codex-delegate-$(date +%s).md` (Orient files/conventions, Act single objective + scoped checks, end `VERDICT: CLEAN | NEEDS_ATTENTION`; [details](references/backends-and-modes.md#writing-the-single-task-prompt)).
 
 **3. Dispatch** (`timeout: 600000`, never `--tier`; `$DECISION_FILE` JSON per `docs/canon/reasoning-routing.md`, set `CLAVAIN_ROUTING_POLICY`):
 ```bash
@@ -60,7 +60,7 @@ CLAVAIN_DECISION_CONTEXT="$DECISION_FILE" bash "$DISPATCH" \
 
 **5. Reflect — record outcome:** Log `delegation_outcome` (`source='codex-delegate'`, `oodarc_phase='act'`) to `.clavain/interspect/interspect.db` if present ([SQLite snippet](references/backends-and-modes.md#step-5-interspect-outcome-recording)); skip silently if missing.
 
-**6. Return** role, verdict, key output, retry status. **Rules:** never call `codex` directly; one task/dispatch; max 1 retry; always record outcomes without blocking on tracker failures; report honestly if scope exceeds delegation.
+**6. Return** role, verdict, key output, retry status. **Rules:** never call `codex` directly; one task/dispatch; retry once max and escalate failures to the caller; always record outcomes without blocking on tracker failures; report honestly if scope exceeds delegation.
 
 ## Multi-Task & Campaign Orchestration (Interserve Mode)
 
@@ -92,7 +92,7 @@ fi
 
 ## Megaprompt Mode (Single Task)
 
-Write `/tmp/codex-task-$(date +%s).md` (scoped tests: `-run TestPattern`, `-short`, `-timeout=60s`, never `go test ./... -v`) and dispatch (`timeout: 600000`, never forbidden `gpt-6.2-*`):
+Write `/tmp/codex-task-$(date +%s).md` (scoped tests: `-run TestPattern`, `-short`, `-timeout=60s`, never `go test ./... -v`) and dispatch (`timeout: 600000`, verify policy-compliant seat, never forbidden `gpt-6.2-*`):
 ```bash
 CLAVAIN_DISPATCH_PROFILE=interserve bash "$DISPATCH" \
   --prompt-file "$TASK_FILE" -C "$PROJECT_DIR" \

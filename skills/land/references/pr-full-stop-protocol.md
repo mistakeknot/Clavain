@@ -4,7 +4,7 @@ On-demand cross-lab review, escalation, CI, and footer details for `skills/land/
 
 ## 1. Cross-Lab Review Command & Receipts
 
-Run the packaged reviewer against the exact head and base after opening the PR ready (not draft) and registering with `sonnerie register owner/repo#N`:
+Open the PR **ready for review, not draft** (`gh pr create`, body via `/describe-pr`), then register with `sonnerie register owner/repo#N`. The PR exists before review because the review receipt is keyed to the PR number and head SHA. Run the packaged reviewer against the exact head and base:
 
 ```bash
 dispatch.sh --role cross-lab-review -s read-only --producer-identity <model that authored the change, from its receipt> \

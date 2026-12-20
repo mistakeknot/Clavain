@@ -1,4 +1,4 @@
-"""Structural budget, reference-link, and compact-manifest integrity tests for skills."""
+"""Structural budget, reference-link, anchor, and compact-manifest integrity tests."""
 
 from __future__ import annotations
 
@@ -21,8 +21,11 @@ HARD_SKILL_BUDGET_BYTES = 16_384
 TRIMMED_SKILL_BUDGET_BYTES = 10_240
 TRIMMED_SKILLS = ("delegate-work", "executing-plans", "land")
 
-_REF_LINK_RE = re.compile(r"\]\(\s*(?:\./)?(references/[^)\s#]+)(?:#[^)]*)?\s*\)")
-_REL_MD_LINK_RE = re.compile(r"\]\(\s*(?!https?://|mailto:|#)([^)\s#]+\.md)(?:#[^)]*)?\s*\)")
+_FENCE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\]\(\s*(?!https?://|mailto:)([^)\s]+)\s*\)")
+_REF_PATH_RE = re.compile(r"(?:^|[\s(`\"'])(?:\./)?(references/[A-Za-z0-9._/-]+\.md)(?:#[A-Za-z0-9._-]+)?")
+_COMPACT_REF_LIST_RE = re.compile(r"`references/`\s*\(([^)]+)\)")
 
 
 def _all_skill_dirs() -> list[Path]:
@@ -33,6 +36,73 @@ def _all_skill_dirs() -> list[Path]:
 
 
 ALL_SKILL_DIRS = _all_skill_dirs()
+
+
+def _gfm_slug(heading: str) -> str:
+    """GitHub-flavored Markdown heading slug."""
+    text = re.sub(r"`([^`]*)`", r"\1", heading)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = text.strip().lower()
+    # Strip punctuation except ASCII letters, digits, spaces, hyphens, underscores.
+    text = re.sub(r"[^\w\s-]", "", text)
+    return text.replace(" ", "-")
+
+
+def _heading_anchors(path: Path) -> set[str]:
+    """Return all valid GFM heading anchors in a markdown file, skipping code fences."""
+    stripped = _FENCE_BLOCK_RE.sub("", path.read_text(encoding="utf-8"))
+    counts: dict[str, int] = {}
+    anchors: set[str] = set()
+    for raw in _HEADING_RE.findall(stripped):
+        base = _gfm_slug(raw)
+        if not base:
+            continue
+        idx = counts.get(base, 0)
+        anchors.add(base if idx == 0 else f"{base}-{idx}")
+        counts[base] = idx + 1
+    return anchors
+
+
+def _broken_links_and_anchors(doc: Path) -> list[str]:
+    """Check all relative links and #anchors in a markdown file (outside code fences)."""
+    stripped = _FENCE_BLOCK_RE.sub("", doc.read_text(encoding="utf-8"))
+    broken: list[str] = []
+    anchor_cache: dict[Path, set[str]] = {}
+
+    for raw_target in _MD_LINK_RE.findall(stripped):
+        if raw_target.startswith("#"):
+            target_path = doc.resolve()
+            anchor = raw_target[1:]
+        else:
+            file_part, _, anchor = raw_target.partition("#")
+            target_path = (doc.parent / file_part).resolve()
+            if not target_path.is_file():
+                broken.append(f"{doc.name}: missing target {raw_target!r}")
+                continue
+        if anchor:
+            if target_path not in anchor_cache:
+                anchor_cache[target_path] = _heading_anchors(target_path)
+            if anchor not in anchor_cache[target_path]:
+                broken.append(f"{doc.name}: missing anchor {raw_target!r}")
+    return broken
+
+
+def _broken_compact_references(skill_dir: Path) -> list[str]:
+    """Verify every reference filename named in SKILL-compact.md exists on disk."""
+    compact = skill_dir / "SKILL-compact.md"
+    if not compact.is_file():
+        return [f"{skill_dir.name}: missing SKILL-compact.md"]
+    text = compact.read_text(encoding="utf-8")
+    broken: list[str] = []
+    for rel in _REF_PATH_RE.findall(text):
+        if not (skill_dir / rel).is_file():
+            broken.append(f"SKILL-compact.md: missing {rel!r}")
+    for group in _COMPACT_REF_LIST_RE.findall(text):
+        for fname in re.findall(r"`([A-Za-z0-9._-]+\.md)`", group):
+            if not (skill_dir / "references" / fname).is_file():
+                broken.append(f"SKILL-compact.md: missing 'references/{fname}'")
+    broken.extend(_broken_links_and_anchors(compact))
+    return broken
 
 
 @pytest.mark.parametrize("skill_dir", ALL_SKILL_DIRS, ids=lambda p: p.name)
@@ -59,26 +129,52 @@ def test_trimmed_skills_are_within_10k_budget(skill_name: str) -> None:
 
 
 @pytest.mark.parametrize("skill_name", TRIMMED_SKILLS)
-def test_trimmed_skill_reference_links_resolve(skill_name: str) -> None:
-    """All markdown links to references/ from SKILL.md and relative .md links inside references/ resolve."""
+def test_trimmed_skill_links_anchors_and_compact_refs_resolve(skill_name: str) -> None:
+    """All relative markdown links, #anchors, and compact references resolve cleanly."""
     skill_dir = SKILLS_DIR / skill_name
     skill_md = skill_dir / "SKILL.md"
-    ref_links = _REF_LINK_RE.findall(skill_md.read_text(encoding="utf-8"))
-    assert ref_links, f"{skill_name}/SKILL.md must link to extracted references/"
-
-    missing = [rel for rel in ref_links if not (skill_dir / rel).is_file()]
-    assert not missing, f"{skill_name}/SKILL.md has broken references/ links: {missing}"
-
     refs_dir = skill_dir / "references"
     assert refs_dir.is_dir(), f"{skill_name}/references/ directory missing"
-    broken_internal = []
+
+    ref_links = _REF_PATH_RE.findall(skill_md.read_text(encoding="utf-8"))
+    assert ref_links, f"{skill_name}/SKILL.md must link to extracted references/"
+
+    broken: list[str] = []
+    broken.extend(_broken_links_and_anchors(skill_md))
     for ref_file in sorted(refs_dir.glob("*.md")):
-        for target in _REL_MD_LINK_RE.findall(ref_file.read_text(encoding="utf-8")):
-            if not (ref_file.parent / target).resolve().is_file():
-                broken_internal.append(f"{ref_file.name} -> {target}")
-    assert not broken_internal, (
-        f"{skill_name}/references/ has broken relative markdown links: {broken_internal}"
+        broken.extend(_broken_links_and_anchors(ref_file))
+    broken.extend(_broken_compact_references(skill_dir))
+
+    assert not broken, f"{skill_name} has broken links/anchors/refs:\n" + "\n".join(broken)
+
+
+def test_link_and_anchor_checks_catch_planted_mutations(tmp_path: Path) -> None:
+    """Rejection controls: broken #anchor, non-references link, and missing compact ref are caught."""
+    skill_dir = tmp_path / "demo"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "references" / "ok.md").write_text("# Real Heading\n\nBody.\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "# Top\n\n"
+        "[good](references/ok.md#real-heading)\n"
+        "[bad-anchor](references/ok.md#nonexistent-anchor)\n"
+        "[bad-self](#missing-local)\n"
+        "[bad-sibling](implementer-prompt.md)\n",
+        encoding="utf-8",
     )
+    (skill_dir / "SKILL-compact.md").write_text(
+        "Read `references/missing.md` and `references/` (`ghost.md`).\n",
+        encoding="utf-8",
+    )
+
+    skill_errors = _broken_links_and_anchors(skill_dir / "SKILL.md")
+    assert any("nonexistent-anchor" in e for e in skill_errors), skill_errors
+    assert any("missing-local" in e for e in skill_errors), skill_errors
+    assert any("implementer-prompt.md" in e for e in skill_errors), skill_errors
+    assert not any("real-heading" in e for e in skill_errors), skill_errors
+
+    compact_errors = _broken_compact_references(skill_dir)
+    assert any("references/missing.md" in e for e in compact_errors), compact_errors
+    assert any("references/ghost.md" in e for e in compact_errors), compact_errors
 
 
 @pytest.mark.parametrize("skill_name", TRIMMED_SKILLS)
@@ -111,4 +207,4 @@ def test_doctor_skill_check_budget_reports_zero_over_16k() -> None:
     )
     assert proc.returncode == 0, f"skill_check_budget exited {proc.returncode}:\n{proc.stdout}\n{proc.stderr}"
     offenders = [line for line in proc.stdout.splitlines() if line.startswith(("WARN", "ERROR"))]
-    assert not offenders, f"Skills over 16K budget:\n" + "\n".join(offenders)
+    assert not offenders, "Skills over 16K budget:\n" + "\n".join(offenders)

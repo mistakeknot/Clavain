@@ -2,7 +2,26 @@
 
 On-demand prompt templates, backend matrices (`--to`, `--via zaka`, `--class`), verdict rules, and Interspect telemetry snippet for `skills/delegate-work/SKILL.md`.
 
-## Single-Task OODARC Prompt, Reflect Telemetry & Memory
+## Single-Task Role Selection, OODARC Prompt, Reflect Telemetry & Memory
+
+### Role Selection Table
+
+| Category (`CATEGORY`) | Role | Sandbox |
+|-----------------------|------|---------|
+| `exploration`, `doc-update` | `scout` | `read-only` |
+| `implementation`, `test-generation` | `deep-execution` (`routine-execution` only for bounded routine edits) | `workspace-write` |
+| `review` | `validation` (add `--producer-identity` from the producer's receipt) | `read-only` |
+
+### Resolving `dispatch.sh`
+
+`$CLAUDE_PLUGIN_ROOT` is not exported to Bash. Resolve `dispatch.sh` with:
+
+```bash
+DISPATCH=$(find ~/.claude/plugins/cache -path '*/clavain/*/scripts/dispatch.sh' 2>/dev/null | head -1)
+[ -z "$DISPATCH" ] && DISPATCH=$(find ~/projects/Clavain -name dispatch.sh -path '*/scripts/*' 2>/dev/null | head -1)
+```
+
+If not found, report failure — do not call `codex` directly.
 
 ### Writing the Single-Task Prompt
 
