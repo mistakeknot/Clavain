@@ -14,7 +14,7 @@ Skills are workflow disciplines: they guide **how** you work, not what tools to 
 | `land` | Unified finish/handoff workflow (`trunk-land`, `quick-ship`, `pr-full-stop`) |
 | **Code Discipline** | |
 | `refactor-safely` | Disciplined refactoring with duplication detection |
-| `gardener` | Repository upkeep: lint rule before cleanup, shrink-only baselines, docs-pins drift check |
+| `gardener` | Repository upkeep: lint rule before cleanup, shrink-only baselines, docs-pins drift check, opt-in fleet CVE remediation |
 | **Multi-Agent** | |
 | `code-review-discipline` | Request reviews and handle feedback with technical rigor |
 | `delegate-work` | Harness-neutral governed delegation (single-task role dispatch + multi-task/interserve orchestration) |
@@ -238,7 +238,7 @@ The following tables enumerate the source tree for this revision.
 | [engineering-docs](../skills/engineering-docs/SKILL.md) | Document a solved problem as a searchable solution with YAML frontmatter. |
 | [executing-plans](../skills/executing-plans/SKILL.md) | Execute written implementation plans or parallel independent tasks across three modes — Native (default, in-session with ledger and final independent review), Subagent-Driven (fresh implementer + per-task review + 5-round fix loop + final review), and Parallel Agents (2+ independent domains with no shared state, plus coordinator burn discipline). This is the execution engine; /execute-plan is the gated entry that wraps it. |
 | [galiana](../skills/galiana/SKILL.md) | Inspect engineering discipline metrics, defect escapes, overrides, cost, and agent scorecards. |
-| [gardener](../skills/gardener/SKILL.md) | Use for repository upkeep — turning a recurring bad pattern into a lint rule before cleaning it up, shrink-only baselines, one-dependency-family commits, and a docs-pins check for versions quoted in AGENTS.md and READMEs. |
+| [gardener](../skills/gardener/SKILL.md) | Use for repository upkeep — lint-first cleanup, shrink-only baselines, one-dependency-family commits, docs-pins checks, and opt-in fleet CVE / dependency remediation campaigns. |
 | [land](../skills/land/SKILL.md) | Finish verified work across three modes — trunk-land (verify, evidence checklist, commit/push or finish branch/worktree), quick-ship (one-shot commit, push, close beads, sync when already verified), and pr-full-stop ("full stop" — own a change end to end to a merge-ready pull request, then stop; never merges). |
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |

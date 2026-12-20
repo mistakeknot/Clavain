@@ -28,7 +28,7 @@ Fall back to prose only when none of the stronger options can catch the pattern.
 1. **Add the lint rule before the cleanup.** When you see a bad pattern or tech debt, write the rule or test that fails on it first, and watch it fail (break it once on purpose). Then fix every existing instance so the rule starts at zero findings. If the cleanup is too big for one commit, land the rule with a baseline equal to today's count and lower the baseline in the same commit as each cleanup. The rule is what keeps the cleanup from decaying.
 2. **Baselines only shrink.** If some findings must stay for now, record them as a baseline: a count or a list checked into the repo. A check fails when the live count is above the baseline and also when the baseline is above the live count (so the file is lowered in the same change). Never raise a baseline, never loosen a rule or add an ignore to make a gate pass.
 3. **One dependency family per commit.** Packages that move together (a runtime and its adapters, a framework and its plugins) change in one commit, separate from every other dependency and from cleanup. A regression then traces to one library. Let the package manager write lockfiles; never edit one by hand.
-4. **Routine dependency bumps use manual `upstreams.json` cherry-picks with owner sign-off.** During ordinary upkeep, this skill does not decide to bump; it only keeps documented text in step once a bump is approved. Explicit opt-in security/CVE campaigns instead follow [references/cve-remediation.md](references/cve-remediation.md).
+4. **Routine dependency bumps use manual `upstreams.json` cherry-picks with owner sign-off.** During ordinary upkeep, this skill does not decide to bump; it only keeps documented text in step once approved. Explicit owner/operator-requested security/CVE campaigns follow [references/cve-remediation.md](references/cve-remediation.md).
 5. **Documented versions must match manifests.** Run the docs-pins check (below) on every pass and in the same commit as any pin change.
 6. **Delete what nothing uses.** Git keeps history. Remove unused exports, duplicate implementations of a supported pattern, and tests that assert nothing.
 7. **One reason per commit, one gap per PR.** A gap's PR may hold its rule, its cleanup and its baseline reductions as separate commits, in that order. A dependency family, an unrelated cleanup or a second gap never rides along.
@@ -99,7 +99,7 @@ A documented `1.25` matches a pinned `1.25.3` (whole-component prefix, either di
 
 ## Fleet CVE / dependency remediation mode
 
-For explicit opt-in security/CVE campaigns across one or more repos (including repos outside Dependabot), follow [references/cve-remediation.md](references/cve-remediation.md): pin exact advisory ranges, enumerate lockfiles + installed paths + running listeners (listing unreachable hosts/repos), apply minimal same-major bumps or targeted overrides with no forced major upgrades without owner approval, verify at exact HEAD while preserving all gates (zero extra merge/deploy/auto-merge authority), fail closed as `INCOMPLETE` (never `PASS`) on missing/unreachable scans, and emit a residual ledger with named owners.
+Opt in only on explicit owner/operator request or authorized security campaign (never self-opt-in). For cross-repo CVE sweeps (including repos outside Dependabot), follow [references/cve-remediation.md](references/cve-remediation.md): pin advisory ranges, enumerate lockfiles + installed paths + running processes/listeners, apply minimal same-major fixes with no forced major upgrades without owner approval, verify at exact HEAD keeping all gates (zero extra merge/deploy/auto-merge authority), report `PASS` only with full surface coverage and zero residual rows (else `INCOMPLETE`), and keep operational residual ledgers private.
 
 ## Report
 
@@ -109,6 +109,7 @@ End a gardening pass with:
 - docs-pins warnings found and resolved;
 - lint rules or tests added, and the findings each one removed;
 - baselines before and after (numbers from commands you ran);
+- for CVE campaigns: verdict (`PASS`/`INCOMPLETE`) and private residual ledger pointer (no host/path/port exposure in public PRs);
 - anything left undone.
 
 For a measured, scorecard-driven round (every number from a command, one gap per PR), see [references/scorecard.md](references/scorecard.md).
