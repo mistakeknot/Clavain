@@ -35,11 +35,11 @@ KINDS = {"enrollment", "binding", "execution", "acceptance", "intervention", "re
 ROLES = {"main-integrator", "scout", "routine-execution", "deep-execution", "validation",
          "release-preparation", "cross-lab-review"}
 ELENCH_LANES = frozenset({"primary", "shadow", "tier1_review"})
-REVIEW_ROLES = frozenset({"cross-lab-review", "validation"})
+REVIEW_ROLES = frozenset({"cross-lab-review", "validation", "plan-review"})
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 COMMIT_SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 PRE_REVEAL_ARTIFACT_RE = re.compile(
-    r"(?:^|[\\/])(?:[^\\/]*\.(?:prediction|sealed)\.json|[^\\/]*pre_reveal[^\\/]*)\Z",
+    r"(?:^|[\\/])(?:[^\\/]*\.(?:prediction|sealed)\.json|[^\\/]*pre[_-]reveal[^\\/]*)\Z",
     re.IGNORECASE,
 )
 CANONICAL_ROOT = Path(__file__).resolve().parent.parent
@@ -158,6 +158,8 @@ def _valid_pos_int(val, field):
 
 def validate_specialist_manifest_blinding(lane, input_paths=(), *, funes_injection_digest=None, role=None):
     """Fail closed if shadow-only Funes payloads or pre-reveal predictions reach a review/specialist lane."""
+    if role in REVIEW_ROLES and lane == "shadow":
+        raise ValueError("blinding violation: review roles cannot use the shadow lane")
     if funes_injection_digest is not None:
         if lane != "shadow" or role in REVIEW_ROLES:
             raise ValueError("blinding violation: funes_injection_digest is permitted only on the shadow lane")
@@ -508,6 +510,19 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
     if role not in ROLES:
         raise ValueError("dispatch requires an explicit governed role")
     env = dispatch_environment()
+    prohibited_flags = {
+        "--role", "--tier", "--to", "--engine", "-m", "--model", "--reasoning-effort", "--service-tier",
+        "-c", "--config", "--resolved-profile-ref", "--resolved-profile-json", "--resolved-route-json",
+        "--role-resolved", "--minimum-codex-version", "--fallback-reason",
+        "-p", "--profile", "--oss", "--local-provider", "--enable", "--disable",
+    }
+    # First pass: inspect EVERY argument unconditionally (never break at '--' or skip flag values)
+    # so option smuggling through value-taking flags or '--' cannot bypass canonical role routing.
+    for argument in arguments:
+        flag = argument.split("=", 1)[0]
+        if flag in prohibited_flags or argument.startswith(("-m", "-c", "-p")):
+            raise ValueError("enrolled dispatch uses only its explicit role; routing overrides are prohibited")
+
     elench_decision = None
     elench_digest = None
     elench_lane = None
@@ -515,20 +530,16 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
     elench_companions_seen = False
     seen_elench_flags = set()
     input_paths = []
+    elench_value_flags = {
+        "--elench-decision", "--elench-digest", "--elench-lane", "--elench-shadow-funes",
+        "--elench-policy", "--elench-confinement", "--elench-files-sha256", "--neon-scan-receipt",
+    }
+    input_value_flags = {"--prompt-file", "--review-input", "--review-packet", "--template"}
     idx = 0
     while idx < len(arguments):
         argument = arguments[idx]
-        if argument == "--":
-            break
         flag, has_eq, eq_val = argument.partition("=")
-        if flag in {"--role", "--tier", "--to", "--engine", "-m", "--model", "--reasoning-effort", "--service-tier",
-                    "-c", "--config", "--resolved-profile-ref", "--resolved-profile-json", "--resolved-route-json",
-                    "--role-resolved", "--minimum-codex-version", "--fallback-reason",
-                    "-p", "--profile", "--oss", "--local-provider", "--enable", "--disable"} or argument.startswith(("-m", "-c", "-p")):
-            raise ValueError("enrolled dispatch uses only its explicit role; routing overrides are prohibited")
-        if flag in {"--elench-decision", "--elench-digest", "--elench-lane", "--elench-shadow-funes",
-                    "--elench-policy", "--elench-confinement", "--neon-scan-receipt",
-                    "--prompt-file", "--review-input", "--review-packet"}:
+        if flag in elench_value_flags or flag in input_value_flags:
             if has_eq:
                 val = eq_val
             elif idx + 1 < len(arguments):
@@ -536,23 +547,33 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                 idx += 1
             else:
                 raise ValueError(f"{flag} requires a value")
-            if flag.startswith("--elench-") or flag == "--neon-scan-receipt":
+            if not val or val == "--" or val.startswith("-"):
+                raise ValueError(f"{flag} requires a non-option value")
+            if flag in elench_value_flags:
                 if flag in seen_elench_flags:
                     raise ValueError(f"duplicate {flag} flag is prohibited")
                 seen_elench_flags.add(flag)
-            if flag == "--elench-decision":
-                elench_decision = val
-            elif flag == "--elench-digest":
-                elench_digest = val
-            elif flag == "--elench-lane":
-                elench_lane = val
-            elif flag == "--elench-shadow-funes":
-                elench_shadow_funes = val
-            elif flag in {"--elench-policy", "--elench-confinement", "--neon-scan-receipt"}:
-                elench_companions_seen = True
+                if flag == "--elench-decision":
+                    elench_decision = val
+                elif flag == "--elench-digest":
+                    elench_digest = val
+                elif flag == "--elench-lane":
+                    elench_lane = val
+                elif flag == "--elench-shadow-funes":
+                    elench_shadow_funes = val
+                else:
+                    elench_companions_seen = True
             else:
                 input_paths.append(val)
+        elif not argument.startswith("-"):
+            input_paths.append(argument)
         idx += 1
+    # Also scan every raw argument (including after '--' or any other flag) for pre-reveal artifacts.
+    all_candidate_paths = list(
+        dict.fromkeys(
+            p for p in [*input_paths, *(arg.split("=", 1)[-1] for arg in arguments)] if isinstance(p, str) and p.strip()
+        )
+    )
     if elench_decision is not None:
         if not elench_digest or not SHA256_RE.fullmatch(elench_digest):
             raise ValueError("elench dispatch requires a valid 64-hex --elench-digest")
@@ -562,7 +583,7 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
         raise ValueError("elench_lane must be primary, shadow, or tier1_review")
     validate_specialist_manifest_blinding(
         elench_lane,
-        input_paths,
+        all_candidate_paths,
         funes_injection_digest=("0" * 64 if elench_shadow_funes is not None else None),
         role=role,
     )

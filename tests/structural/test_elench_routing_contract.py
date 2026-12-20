@@ -1657,10 +1657,37 @@ def test_r2_minor_n1_n2_n3_candidate_metric_invalid_policy_helper_and_immutable_
     assert dec_bound["policy_digest_sha256"] == expected_sha
     assert dec_bound["decision_digest_sha256"] == compute_decision_digest(dec_bound)
 
-    # Decision digest covers execution budget and shadow binding fields
-    tampered_budget = copy.deepcopy(dec_bound)
-    tampered_budget["execution_budget"]["time_budget_seconds"] += 60
-    assert compute_decision_digest(tampered_budget) != dec_bound["decision_digest_sha256"]
+    # Decision digest covers execution budget (time & tokens) and shadow binding fields (effort & budget)
+    tampered_time = copy.deepcopy(dec_bound)
+    tampered_time["execution_budget"]["time_budget_seconds"] += 60
+    assert compute_decision_digest(tampered_time) != dec_bound["decision_digest_sha256"]
+    tampered_tokens = copy.deepcopy(dec_bound)
+    tampered_tokens["execution_budget"]["token_budget_max"] += 1024
+    assert compute_decision_digest(tampered_tokens) != dec_bound["decision_digest_sha256"]
+
+    neon = make_candidate(
+        model_id="gemini-4-neon",
+        effort="xhigh",
+        lab="google",
+        provider="google_neon",
+        execution_surface="native_t3_antigravity_neon",
+        score=82.0,
+        raw_free=95.0,
+        deductions=20.0,
+        secondary_raw_free=95.0,
+        secondary_deductions=20.0,
+        accounting_mode="dual_window_headroom_points",
+    )
+    req_shadow = make_base_request(candidates=[opus, neon], shadow_mode="auto")
+    req_shadow["policy_digest_sha256"] = expected_sha
+    dec_shadow = route_request_with_policy_file(req_shadow, policy_path)
+    assert dec_shadow["shadow_decision"] == "run_shadow"
+    tampered_shadow_effort = copy.deepcopy(dec_shadow)
+    tampered_shadow_effort["shadow_effort"] = "low"
+    assert compute_decision_digest(tampered_shadow_effort) != dec_shadow["decision_digest_sha256"]
+    tampered_shadow_budget = copy.deepcopy(dec_shadow)
+    tampered_shadow_budget["shadow_budget"]["timeout_seconds"] = 360
+    assert compute_decision_digest(tampered_shadow_budget) != dec_shadow["decision_digest_sha256"]
 
     # Strict UTC timestamp parsing rejects trailing newlines
     with pytest.raises(ValueError, match="invalid_utc_timestamp"):

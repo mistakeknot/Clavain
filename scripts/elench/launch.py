@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fail-closed Elench Wave 4 launch binding verification and atomic launch receipt emitter.
+"""Fail-closed Elench launch binding verification and atomic launch receipt emitter.
 
 Used by scripts/dispatch.sh (--elench-decision / --elench-digest) to cryptographically bind
 an opt-in dispatch to a verified elench.routing_decision.v1, enforce policy-v1.5 hard invariants
-(zero gpt-6.2*, pinned regular policy file, scanner_stop on unscanned private Neon, and strict
-shadow-only Funes blinding), and emit flock-locked JSONL receipts for mk-dtb2x.2 / mk-dtb2x.4.
+(zero forbidden models, pinned regular policy file, scanner_stop on unscanned private Neon, and
+strict shadow-only Funes blinding), and emit flock-locked 0600 JSONL receipts with advisory
+time/token budget accounting and review-reform join keys.
 
 Exit codes:
   0 - Verification succeeded / receipt appended
@@ -50,6 +51,14 @@ SHA256_HEX_RE = re.compile(r"\A[a-f0-9]{64}\Z")
 COMMIT_SHA_RE = re.compile(r"\A[a-f0-9]{40}\Z")
 
 ALLOWED_LANES = frozenset({"primary", "shadow", "tier1_review"})
+REVIEW_DISPATCH_ROLES = frozenset({"cross-lab-review", "plan-review", "validation"})
+EXECUTION_DISPATCH_ROLES = frozenset({
+    "routine-execution",
+    "deep-execution",
+    "main-integrator",
+    "scout",
+    "release-preparation",
+})
 ALLOWED_CONFINEMENT_CLASSES = frozenset({
     "public_repo",
     "private_repo_scanned",
@@ -134,6 +143,7 @@ def verify_launch_binding(
     expected_files_sha256: str | None = None,
     explicit_model: str | None = None,
     explicit_effort: str | None = None,
+    explicit_role: str | None = None,
     dispatch_engine: str | None = None,
     require_dispatch_engine: bool = False,
 ) -> dict[str, Any]:
@@ -216,6 +226,18 @@ def verify_launch_binding(
     if bound_surface is not None and bound_surface not in spec["allowed_surfaces"]:
         raise ValueError(f"bound_surface_not_allowed:model={bound_model}:surface={bound_surface}")
 
+    if explicit_role:
+        if explicit_role in REVIEW_DISPATCH_ROLES:
+            if decision["role"] != "tier1_reviewer":
+                raise ValueError(
+                    f"role_mismatch:dispatch_role={explicit_role}:decision_role={decision['role']}"
+                )
+        elif explicit_role in EXECUTION_DISPATCH_ROLES:
+            if decision["role"] == "tier1_reviewer":
+                raise ValueError(
+                    f"role_mismatch:dispatch_role={explicit_role}:decision_role={decision['role']}"
+                )
+
     if explicit_model:
         if _is_forbidden_model(explicit_model):
             raise ValueError(f"forbidden_model_override:{explicit_model}")
@@ -230,6 +252,8 @@ def verify_launch_binding(
 
     neon_scan_receipt_sha256: str | None = None
     if bound_lab == "google" or bound_provider == "google_neon":
+        if confinement_class is None:
+            raise ScannerStopError("scanner_stop:missing_neon_confinement_class")
         if confinement_class == "private_non_repo":
             raise ScannerStopError("scanner_stop:confinement_non_repo_private_forbidden")
         if confinement_class == "private_repo_unscanned":
@@ -297,26 +321,36 @@ def verify_launch_binding(
     }
 
 
-def _assert_not_symlink_dir(dir_path: Path) -> None:
-    try:
-        st = os.lstat(dir_path)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise ReceiptWriteError(f"cannot_stat_launch_log_dir:{dir_path}:{exc}") from exc
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise ReceiptWriteError(f"launch_log_dir_not_real_directory:{dir_path}")
+def _assert_no_symlink_ancestors(dir_path: Path) -> None:
+    """Refuse symlinked parent or ancestor directories along the launch log path."""
+    abs_dir = dir_path if dir_path.is_absolute() else (Path.cwd() / dir_path)
+    candidates = [abs_dir, *abs_dir.parents]
+    # On macOS top-level /var, /tmp, /etc are OS symlinks into /private; check everything below.
+    darwin_roots = frozenset({Path("/"), Path("/var"), Path("/tmp"), Path("/etc")})
+    for comp in candidates:
+        if comp == Path("/"):
+            continue
+        if sys.platform == "darwin" and comp in darwin_roots:
+            continue
+        try:
+            st = os.lstat(comp)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ReceiptWriteError(f"cannot_stat_launch_log_dir:{comp}:{exc}") from exc
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise ReceiptWriteError(f"launch_log_dir_not_real_directory:{comp}")
 
 
 def _ensure_private_dir(dir_path: Path) -> None:
-    # Refuse symlinked final parent directory and create missing directories with 0700.
-    _assert_not_symlink_dir(dir_path)
+    # Refuse symlinked parent or ancestor directories and create missing directories with 0700.
+    _assert_no_symlink_ancestors(dir_path)
     if not dir_path.exists():
         try:
             dir_path.mkdir(parents=True, mode=0o700, exist_ok=True)
         except OSError as exc:
             raise ReceiptWriteError(f"cannot_create_launch_log_dir:{dir_path}:{exc}") from exc
-        _assert_not_symlink_dir(dir_path)
+        _assert_no_symlink_ancestors(dir_path)
 
 
 def emit_launch_receipt(
@@ -395,9 +429,12 @@ def emit_launch_receipt(
     obs_model = observed_model_id.strip() if isinstance(observed_model_id, str) and observed_model_id.strip() else "unknown"
     obs_effort = observed_effort.strip() if isinstance(observed_effort, str) and observed_effort.strip() else "unknown"
 
-    model_match = obs_model != "unknown" and obs_model == bound_model_id
-    effort_match: bool | None = None if obs_effort == "unknown" else (obs_effort == bound_effort)
-    binding_match = bool(model_match and (effort_match is not False))
+    if obs_model == "unknown":
+        binding_match: bool | None = None
+    else:
+        model_match = obs_model == bound_model_id
+        effort_match: bool | None = None if obs_effort == "unknown" else (obs_effort == bound_effort)
+        binding_match = bool(model_match and (effort_match is not False))
     budget_exceeded = bool(elapsed_val > time_budget_s or (obs_tokens is not None and obs_tokens > token_budget))
 
     ts = recorded_utc if recorded_utc is not None else format_utc(datetime.now(timezone.utc))
@@ -425,6 +462,7 @@ def emit_launch_receipt(
         "observed_tokens": obs_tokens,
         "time_budget_s": time_budget_s,
         "token_budget": token_budget,
+        "budget_enforcement": "advisory",
         "budget_exceeded": budget_exceeded,
         "exit_code": exit_code,
         "funes_injection_digest_sha256": funes_digest,
@@ -446,8 +484,11 @@ def emit_launch_receipt(
             lock_fd = os.open(str(lock_target), open_flags, 0o600)
         except OSError as exc:
             raise ReceiptWriteError(f"cannot_open_launch_lock:{lock_target}:{exc}") from exc
-        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+        lock_st = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_st.st_mode):
             raise ReceiptWriteError(f"launch_lock_not_regular:{lock_target}")
+        if stat.S_IMODE(lock_st.st_mode) & 0o077:
+            os.fchmod(lock_fd, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
         try:
@@ -457,6 +498,8 @@ def emit_launch_receipt(
         st = os.fstat(data_fd)
         if not stat.S_ISREG(st.st_mode):
             raise ReceiptWriteError(f"launch_log_not_regular:{target}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.fchmod(data_fd, 0o600)
         if st.st_size > 0:
             os.lseek(data_fd, -1, os.SEEK_END)
             if os.read(data_fd, 1) != b"\n":
@@ -520,6 +563,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--files-sha256", default=None, help="Optional expected files SHA-256 for scan receipt binding.")
     p_verify.add_argument("--explicit-model", default=None, help="Optional caller --model override to verify against binding.")
     p_verify.add_argument("--explicit-effort", default=None, help="Optional caller --reasoning-effort override to verify.")
+    p_verify.add_argument("--explicit-role", default=None, help="Optional caller --role to verify against decision role.")
     p_verify.add_argument("--dispatch-engine", default=None, help="Optional caller --to/--engine to verify.")
     p_verify.add_argument(
         "--require-dispatch-engine",
@@ -570,6 +614,7 @@ def run_launch_cli(argv: Sequence[str]) -> int:
                 expected_files_sha256=ns.files_sha256,
                 explicit_model=ns.explicit_model or None,
                 explicit_effort=ns.explicit_effort or None,
+                explicit_role=ns.explicit_role or None,
                 dispatch_engine=ns.dispatch_engine or None,
                 require_dispatch_engine=ns.require_dispatch_engine,
             )

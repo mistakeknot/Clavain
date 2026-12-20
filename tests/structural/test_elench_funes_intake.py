@@ -38,6 +38,7 @@ from elench.funes import (
     ingest_lesson_handoff,
     init_funes_registry,
     verify_funes_registry,
+    verify_pre_reveal_injection,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -319,6 +320,13 @@ def test_markdown_escaping_deterministic_sorting_and_safe_cli_loader(tmp_path: P
     assert inj_all["pre_reveal_only"] is True
     assert inj_all["substitutes_for_tier1_review"] is False
     assert len(inj_all["lessons"]) == 6
+    assert verify_pre_reveal_injection(inj_all)["verified"] is True
+
+    # Tampered injection_digest_sha256 fails closed
+    tampered_inj = copy.deepcopy(inj_all)
+    tampered_inj["injection_digest_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="tampered_funes_injection"):
+        verify_pre_reveal_injection(tampered_inj)
 
     # Unsorted registry still produces deterministically sorted injected_lesson_ids
     unsorted_reg = copy.deepcopy(reg)

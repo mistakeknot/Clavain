@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Deterministic offline tests for Wave 4 Elench launch binding (dispatch.sh + task-delivery.py + CLI).
+"""Deterministic offline tests for Elench launch binding (dispatch.sh + task-delivery.py + CLI).
 
 Covers:
   - CLI `elench route --preview --policy-file` cryptographic binding and mismatch rejection
   - CLI regular-file loader parity (symlinks, FIFOs, duplicate JSON keys) on `elench route`
   - `elench launch verify` and `elench launch receipt` across primary, shadow, and tier1_review lanes
-  - Failure-mode matrix: missing/mismatched digest, tampered budgets, unverified/mismatched policy,
-    gpt-6.2* refusal, provider/engine mismatch, scanner_stop (exit 3) on private Neon without valid
-    scan receipt, blinding violation on Funes outside shadow lane, and symlink/torn-tail launch logs (exit 4)
-  - Real `bash scripts/dispatch.sh` dry-run, fail-closed exits, fake-CLI execution writing
-    `elench-launches.jsonl` + isolated token leak scan, and symlink log rejection
+  - Failure-mode matrix: hold status, unverified policy, missing/mismatched digest, tampered budgets,
+    same-lab shadow, forged model lab, forbidden model overrides, explicit effort/role/engine mismatch,
+    Neon scanner_stop (exit 3) including missing confinement, prompt/files hash mismatch, shadow-only
+    Funes blinding, and symlink ancestor / 0644 tightening / torn-tail launch log guards (exit 4)
+  - Real `bash scripts/dispatch.sh` dry-run, passthrough allowlist blocking config/profile/provider
+    overrides, empty `--elench-decision=`, live receipt emission, and isolated token leak scan
   - `scripts/task-delivery.py` optional Elench envelope, budget, scorecard join keys, blinding guard,
-    and `prepare_dispatch` enforcement
+    and option-smuggling refusal in `prepare_dispatch`
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from elench.engine import (  # noqa: E402
     compute_decision_digest,
+    route_request,
     route_request_with_policy_file,
     sha256_regular_policy_file,
 )
@@ -56,7 +58,7 @@ SAMPLE_REQUEST = REPO_ROOT / "tests" / "fixtures" / "elench" / "sample_routing_r
 
 
 def _load_task_delivery():
-    spec = importlib.util.spec_from_file_location("task_delivery_wave4", TASK_DELIVERY_SCRIPT)
+    spec = importlib.util.spec_from_file_location("task_delivery_launch_binding", TASK_DELIVERY_SCRIPT)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -155,7 +157,6 @@ def test_cli_route_policy_file_binds_verified_digest_and_rejects_mismatch_and_un
     assert dec["policy_digest_sha256"] == policy_sha
     assert dec["decision_digest_sha256"] == compute_decision_digest(dec)
 
-    # Mismatched policy_digest_sha256 fails closed with exit 2
     req_bad = copy.deepcopy(req)
     req_bad["policy_digest_sha256"] = "0" * 64
     req_bad_path = _write_json(tmp_path / "req-bad.json", req_bad)
@@ -170,7 +171,6 @@ def test_cli_route_policy_file_binds_verified_digest_and_rejects_mismatch_and_un
     assert proc_bad.returncode == 2
     assert "policy_digest_mismatch" in proc_bad.stderr
 
-    # CLI _load_json refuses symlinks, FIFOs, and duplicate JSON keys
     sym_req = tmp_path / "req-sym.json"
     sym_req.symlink_to(req_match_path)
     p_sym = _run_elench("route", "--preview", "--request", str(sym_req))
@@ -191,7 +191,7 @@ def test_cli_route_policy_file_binds_verified_digest_and_rejects_mismatch_and_un
 
 
 # ---------------------------------------------------------------------------
-# 2. Launch Binding Verification & Failure-Mode Matrix
+# 2. Launch Binding Verification & Full Security Matrix
 # ---------------------------------------------------------------------------
 
 
@@ -207,6 +207,7 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
         expected_digest=digest,
         policy_path=POLICY_FILE,
         lane="primary",
+        explicit_role="routine-execution",
         require_dispatch_engine=True,
     )
     assert bound_primary["verified"] is True
@@ -229,7 +230,99 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
     assert bound_shadow["time_budget_seconds"] == 180
     assert bound_shadow["token_budget_max"] == 4096
 
-    # Tier 1 review lane requires role == "tier1_reviewer"
+    # require_dispatch_engine=True rejects providers without a native dispatch.sh CLI engine
+    with pytest.raises(ValueError, match="unsupported_dispatch_provider:google_neon"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="shadow",
+            confinement_class="public_repo",
+            require_dispatch_engine=True,
+        )
+
+    # Tampered Funes injection fails closed even on shadow lane
+    tampered_inj = json.loads(inj_path.read_text(encoding="utf-8"))
+    tampered_inj["injection_digest_sha256"] = "0" * 64
+    tampered_inj_path = _write_json(tmp_path / "tampered-inj.json", tampered_inj)
+    with pytest.raises(ValueError, match="tampered_funes_injection"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="shadow",
+            funes_injection_path=tampered_inj_path,
+            confinement_class="public_repo",
+        )
+
+    # Hold decision fails closed
+    req_hold = json.loads(SAMPLE_REQUEST.read_text(encoding="utf-8"))
+    req_hold["role"] = "tier1_reviewer"
+    req_hold["verified_producer_lab"] = None
+    req_hold.pop("policy_digest_sha256", None)
+    dec_hold = route_request_with_policy_file(req_hold, POLICY_FILE)
+    assert dec_hold["decision_status"] == "hold"
+    dec_hold_path = _write_json(tmp_path / "decision-hold.json", dec_hold)
+    with pytest.raises(ValueError, match="decision_not_selected"):
+        verify_launch_binding(
+            decision_path=dec_hold_path,
+            expected_digest=dec_hold["decision_digest_sha256"],
+            policy_path=POLICY_FILE,
+        )
+
+    # Unverified policy_digest_verified=False fails closed even when policy SHA matches
+    req_unver = json.loads(SAMPLE_REQUEST.read_text(encoding="utf-8"))
+    req_unver["policy_digest_sha256"] = sha256_regular_policy_file(POLICY_FILE)
+    req_unver["shadow_mode"] = "off"
+    req_unver["pre_review_trial_arm"] = "off"
+    dec_unver = route_request(req_unver, policy_digest_verified=False)
+    dec_unver_path = _write_json(tmp_path / "decision-unver.json", dec_unver)
+    with pytest.raises(ValueError, match="unverified_policy_digest_in_decision"):
+        verify_launch_binding(
+            decision_path=dec_unver_path,
+            expected_digest=dec_unver["decision_digest_sha256"],
+            policy_path=POLICY_FILE,
+        )
+
+    # Shadow lane refused when decision skipped shadow
+    dec_no_shadow = _make_verified_decision(select_model="claude-opus-5-5", shadow_mode="off")
+    dec_no_shadow_path = _write_json(tmp_path / "decision-noshadow.json", dec_no_shadow)
+    with pytest.raises(ValueError, match="shadow_lane_not_selected"):
+        verify_launch_binding(
+            decision_path=dec_no_shadow_path,
+            expected_digest=dec_no_shadow["decision_digest_sha256"],
+            policy_path=POLICY_FILE,
+            lane="shadow",
+        )
+
+    # Forged same-lab shadow with recomputed digest fails closed
+    same_lab = copy.deepcopy(dec)
+    same_lab["shadow_lab"] = same_lab["selected_lab"]
+    same_lab["decision_digest_sha256"] = compute_decision_digest(same_lab)
+    same_lab_path = _write_json(tmp_path / "decision-samelab.json", same_lab)
+    with pytest.raises(ValueError, match="same_lab_shadow_forbidden"):
+        verify_launch_binding(
+            decision_path=same_lab_path,
+            expected_digest=same_lab["decision_digest_sha256"],
+            policy_path=POLICY_FILE,
+            lane="shadow",
+            confinement_class="public_repo",
+        )
+
+    # Forged selected_lab mismatch against canonical model registry fails closed
+    wrong_lab = copy.deepcopy(dec)
+    wrong_lab["selected_lab"] = "openai"
+    wrong_lab["decision_digest_sha256"] = compute_decision_digest(wrong_lab)
+    wrong_lab_path = _write_json(tmp_path / "decision-wronglab.json", wrong_lab)
+    with pytest.raises(ValueError, match="bound_model_lab_mismatch"):
+        verify_launch_binding(
+            decision_path=wrong_lab_path,
+            expected_digest=wrong_lab["decision_digest_sha256"],
+            policy_path=POLICY_FILE,
+            lane="primary",
+        )
+
+    # Tier 1 review lane requires role == "tier1_reviewer" and explicit_role matches
     with pytest.raises(ValueError, match="tier1_review_lane_requires_tier1_reviewer_decision"):
         verify_launch_binding(
             decision_path=dec_path,
@@ -237,6 +330,15 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
             policy_path=POLICY_FILE,
             lane="tier1_review",
         )
+    with pytest.raises(ValueError, match="role_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="primary",
+            explicit_role="cross-lab-review",
+        )
+
     dec_t1 = _make_verified_decision(
         role="tier1_reviewer",
         verified_producer_lab="anthropic",
@@ -249,10 +351,20 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
         expected_digest=dec_t1["decision_digest_sha256"],
         policy_path=POLICY_FILE,
         lane="tier1_review",
+        explicit_role="cross-lab-review",
         require_dispatch_engine=True,
     )
     assert bound_t1["bound_model_id"] == "gpt-6.3-astra"
     assert bound_t1["resolved_dispatch_engine"] == "codex"
+
+    with pytest.raises(ValueError, match="role_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_t1_path,
+            expected_digest=dec_t1["decision_digest_sha256"],
+            policy_path=POLICY_FILE,
+            lane="primary",
+            explicit_role="routine-execution",
+        )
 
     # Blinding violation: Funes pre-reveal injection forbidden on primary or tier1_review
     with pytest.raises(ValueError, match="blinding_violation"):
@@ -272,7 +384,7 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
             funes_injection_path=inj_path,
         )
 
-    # Digest mismatch, budget tampering, unverified policy, policy mismatch, gpt-6.2 override, engine mismatch
+    # Digest mismatch, budget tampering, policy mismatch, forbidden/mismatched model, effort, engine
     with pytest.raises(ValueError, match="decision_digest_mismatch"):
         verify_launch_binding(decision_path=dec_path, expected_digest="a" * 64, policy_path=POLICY_FILE)
 
@@ -301,6 +413,13 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
             policy_path=POLICY_FILE,
             explicit_model="gpt-6.3-astra",
         )
+    with pytest.raises(ValueError, match="effort_override_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            explicit_effort="low",
+        )
     with pytest.raises(ValueError, match="provider_engine_mismatch"):
         verify_launch_binding(
             decision_path=dec_path,
@@ -314,6 +433,15 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
     dec = _make_verified_decision(select_model="claude-opus-5-5", shadow_model="gemini-4-neon")
     dec_path = _write_json(tmp_path / "decision.json", dec)
     digest = dec["decision_digest_sha256"]
+
+    # Omitting confinement_class on a Neon launch fails closed with scanner_stop
+    with pytest.raises(ScannerStopError, match="missing_neon_confinement_class"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="shadow",
+        )
 
     # private_non_repo and private_repo_unscanned trigger scanner_stop (exit 3)
     for bad_conf in ("private_non_repo", "private_repo_unscanned"):
@@ -393,7 +521,7 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
     )
     assert bound["neon_scan_receipt_sha256"] is not None
 
-    # Prompt SHA mismatch after scan triggers scanner_stop
+    # Prompt or files SHA mismatch after scan triggers scanner_stop
     with pytest.raises(ScannerStopError, match="prompt_sha256_mismatch"):
         verify_launch_binding(
             decision_path=dec_path,
@@ -404,9 +532,19 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
             neon_scan_receipt_path=good_rcpt,
             expected_prompt_sha256="f" * 64,
         )
+    with pytest.raises(ScannerStopError, match="files_sha256_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="shadow",
+            confinement_class="private_repo_scanned",
+            neon_scan_receipt_path=good_rcpt,
+            expected_files_sha256="e" * 64,
+        )
 
 
-def test_emit_launch_receipt_atomic_honest_matching_and_symlink_torn_tail_guards(tmp_path: Path):
+def test_emit_launch_receipt_atomic_honest_matching_mode_and_symlink_guards(tmp_path: Path):
     dec = _make_verified_decision(select_model="claude-opus-5-5", shadow_model="gemini-4-neon")
     dec_path = _write_json(tmp_path / "decision.json", dec)
     binding = verify_launch_binding(
@@ -432,14 +570,13 @@ def test_emit_launch_receipt_atomic_honest_matching_and_symlink_torn_tail_guards
         recorded_utc="2026-12-20T01:20:00Z",
     )
     assert rec1["binding_match"] is True
+    assert rec1["budget_enforcement"] == "advisory"
     assert rec1["budget_exceeded"] is False
     assert rec1["relaxes_tier1_review"] is False
-    assert rec1["repo_id"] == 1151593132
-    assert rec1["pr_number"] == 318
     assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
 
-    # Unknown observed model stays honestly binding_match=False; exceeding budget sets budget_exceeded=True
-    rec2 = emit_launch_receipt(
+    # Unobserved model records binding_match=None (distinct from mismatch=False)
+    rec_unobs = emit_launch_receipt(
         binding=binding,
         log_path=log_file,
         exit_code=0,
@@ -449,12 +586,36 @@ def test_emit_launch_receipt_atomic_honest_matching_and_symlink_torn_tail_guards
         observed_tokens=99999,
         recorded_utc="2026-12-20T01:21:00Z",
     )
-    assert rec2["binding_match"] is False
-    assert rec2["budget_exceeded"] is True
-    lines = log_file.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 2
+    assert rec_unobs["binding_match"] is None
+    assert rec_unobs["budget_exceeded"] is True
 
-    # Symlink target fails closed with ReceiptWriteError / CLI exit 4
+    # Observed matching model with mismatched effort records binding_match=False
+    rec_effort_mismatch = emit_launch_receipt(
+        binding=binding,
+        log_path=log_file,
+        exit_code=0,
+        elapsed_s=5.0,
+        observed_model_id="claude-opus-5-5",
+        observed_effort="low",
+        recorded_utc="2026-12-20T01:22:00Z",
+    )
+    assert rec_effort_mismatch["binding_match"] is False
+    assert len(log_file.read_text(encoding="utf-8").splitlines()) == 3
+
+    # Existing 0644 log is tightened to 0600 on append
+    loose_log = tmp_path / "state" / "loose.jsonl"
+    loose_log.write_text("", encoding="utf-8")
+    os.chmod(loose_log, 0o644)
+    emit_launch_receipt(binding=binding, log_path=loose_log, exit_code=0, elapsed_s=1.0)
+    assert stat.S_IMODE(loose_log.stat().st_mode) == 0o600
+
+    # Receipt blinding guard rejects funes_injection_digest on non-shadow lane
+    bad_binding = copy.deepcopy(binding)
+    bad_binding["funes_injection_digest_sha256"] = "b" * 64
+    with pytest.raises(ValueError, match="blinding_violation"):
+        emit_launch_receipt(binding=bad_binding, log_path=log_file, exit_code=0, elapsed_s=1.0)
+
+    # Symlink file target, symlink parent dir, and symlink ancestor dir fail closed (exit 4)
     real_outside = tmp_path / "outside.jsonl"
     real_outside.write_text("", encoding="utf-8")
     sym_log = tmp_path / "state" / "sym.jsonl"
@@ -475,6 +636,20 @@ def test_emit_launch_receipt_atomic_honest_matching_and_symlink_torn_tail_guards
     )
     assert proc_sym.returncode == 4
 
+    real_dir = tmp_path / "real-dir"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym-dir"
+    sym_dir.symlink_to(real_dir)
+    with pytest.raises(ReceiptWriteError, match="launch_log_dir_not_real_directory"):
+        emit_launch_receipt(binding=binding, log_path=sym_dir / "launches.jsonl", exit_code=0, elapsed_s=1.0)
+    with pytest.raises(ReceiptWriteError, match="launch_log_dir_not_real_directory"):
+        emit_launch_receipt(
+            binding=binding,
+            log_path=sym_dir / "nested" / "launches.jsonl",
+            exit_code=0,
+            elapsed_s=1.0,
+        )
+
     # Torn tail (missing trailing newline) fails closed
     torn = tmp_path / "state" / "torn.jsonl"
     torn.write_bytes(b'{"partial":true}')
@@ -483,19 +658,24 @@ def test_emit_launch_receipt_atomic_honest_matching_and_symlink_torn_tail_guards
 
 
 # ---------------------------------------------------------------------------
-# 3. End-to-End scripts/dispatch.sh Integration Tests
+# 3. End-to-End scripts/dispatch.sh Integration & Security Tests
 # ---------------------------------------------------------------------------
 
 
-def test_dispatch_sh_elench_dry_run_fail_closed_and_live_receipt_emission(tmp_path: Path):
+def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_scan(tmp_path: Path):
     dec = _make_verified_decision(select_model="claude-opus-5-5", shadow_model="gemini-4-neon")
     dec_path = _write_json(tmp_path / "decision.json", dec)
     digest = dec["decision_digest_sha256"]
+
+    dec_codex = _make_verified_decision(select_model="gpt-6.3-astra", shadow_mode="off")
+    dec_codex_path = _write_json(tmp_path / "decision-codex.json", dec_codex)
+    digest_codex = dec_codex["decision_digest_sha256"]
+
     inj_path = _make_funes_injection(tmp_path)
     workdir = tmp_path / "work"
     workdir.mkdir()
 
-    # 1. Dry-run binds exact model, effort, and engine cleanly
+    # 1. Dry-run binds model, effort, and engine cleanly for both claude and codex
     dry = subprocess.run(
         [
             "bash",
@@ -518,59 +698,125 @@ def test_dispatch_sh_elench_dry_run_fail_closed_and_live_receipt_emission(tmp_pa
     assert dry.returncode == 0, dry.stderr
     assert "Elench bound:" in dry.stderr
     assert "model=claude-opus-5-5" in dry.stderr
+    assert "effort=high" in dry.stderr
     assert "relaxes_tier1_review=false" in dry.stderr
     assert "claude" in dry.stdout
 
-    # 2. Fail-closed CLI rejections before launch: missing digest, gpt-6.2*, blinding violation, scanner_stop
-    missing_dig = subprocess.run(
-        ["bash", str(DISPATCH_SCRIPT), "--dry-run", "--elench-decision", str(dec_path), "hi"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert missing_dig.returncode == 2
-
-    bad_model = subprocess.run(
+    dry_codex = subprocess.run(
         [
             "bash",
             str(DISPATCH_SCRIPT),
             "--dry-run",
+            "-s",
+            "read-only",
+            "-C",
+            str(workdir),
             "--elench-decision",
-            str(dec_path),
+            str(dec_codex_path),
             "--elench-digest",
-            digest,
-            "--model",
-            "gpt-6.2-astra",
-            "hi",
+            digest_codex,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "--json",
+            "Audit codex invariants",
         ],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert bad_model.returncode == 2
-    assert "forbidden_model_override" in bad_model.stderr
+    assert dry_codex.returncode == 0, dry_codex.stderr
+    assert "model_reasoning_effort=high" in dry_codex.stdout
 
-    blinding_err = subprocess.run(
-        [
-            "bash",
-            str(DISPATCH_SCRIPT),
-            "--dry-run",
-            "--elench-decision",
-            str(dec_path),
-            "--elench-digest",
-            digest,
-            "--elench-shadow-funes",
-            str(inj_path),
-            "hi",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert blinding_err.returncode == 2
-    assert "blinding_violation" in blinding_err.stderr
+    # 2. Codex config/profile/provider/feature/attached passthrough overrides are blocked fail-closed (F2)
+    for bad_extra in (
+        ["-c", "model_reasoning_effort=low"],
+        ["-c", "model_provider=ollama"],
+        ["--config", "model_reasoning_effort=low"],
+        ["-p", "alt-profile"],
+        ["--profile", "alt-profile"],
+        ["--oss"],
+        ["--local-provider", "ollama"],
+        ["--enable", "experimental"],
+        ["--disable", "guard"],
+        ["-m" + "other-model"],
+    ):
+        res_extra = subprocess.run(
+            [
+                "bash",
+                str(DISPATCH_SCRIPT),
+                "--dry-run",
+                "-C",
+                str(workdir),
+                "--elench-decision",
+                str(dec_codex_path),
+                "--elench-digest",
+                digest_codex,
+                "--elench-policy",
+                str(POLICY_FILE),
+                *bad_extra,
+                "Audit codex invariants",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_extra.returncode == 2, f"expected exit 2 for {bad_extra}, got {res_extra.returncode}"
+        assert "elench_passthrough_forbidden" in res_extra.stderr
 
-    scanner_stop = subprocess.run(
+    # 3. Fail-closed CLI rejections: missing/empty decision, companion without decision,
+    #    explicit effort/engine/role/model mismatch, blinding violation, scanner_stop + prompt binding
+    for args, expected_rc, expected_err in (
+        (["--dry-run", "--elench-decision", str(dec_path), "hi"], 2, "--elench-digest"),
+        (["--dry-run", "--elench-decision=", "hi"], 2, "non-empty"),
+        (["--dry-run", "--elench-digest", digest, "hi"], 2, "require --elench-decision"),
+        (
+            ["--dry-run", "--elench-decision", str(dec_path), "--elench-digest", digest, "--model", "gpt-6.2-astra", "hi"],
+            2,
+            "forbidden_model_override",
+        ),
+        (
+            ["--dry-run", "--elench-decision", str(dec_path), "--elench-digest", digest, "--reasoning-effort", "low", "hi"],
+            2,
+            "effort_override_mismatch",
+        ),
+        (
+            ["--dry-run", "--elench-decision", str(dec_path), "--elench-digest", digest, "--to", "codex", "hi"],
+            2,
+            "provider_engine_mismatch",
+        ),
+        (
+            ["--dry-run", "--role", "cross-lab-review", "-o", str(tmp_path / "r.md"), "--elench-decision", str(dec_path), "--elench-digest", digest, "--elench-lane", "shadow", "hi"],
+            2,
+            "blinding_violation",
+        ),
+        (
+            ["--dry-run", "--role", "cross-lab-review", "-o", str(tmp_path / "r.md"), "--elench-decision", str(dec_path), "--elench-digest", digest, "hi"],
+            2,
+            "role_mismatch",
+        ),
+        (
+            ["--dry-run", "--elench-decision", str(dec_path), "--elench-digest", digest, "--elench-shadow-funes", str(inj_path), "hi"],
+            2,
+            "blinding_violation",
+        ),
+        (
+            ["--dry-run", "--elench-decision", str(dec_path), "--elench-digest", digest, "--elench-lane", "shadow", "--elench-confinement", "private_repo_unscanned", "hi"],
+            3,
+            "scanner_stop",
+        ),
+    ):
+        res = subprocess.run(
+            ["bash", str(DISPATCH_SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == expected_rc, f"{args}: rc={res.returncode} stderr={res.stderr}"
+        assert expected_err in res.stderr, f"{args}: stderr={res.stderr}"
+
+    # Scan receipt forwarded by dispatch.sh is bound to the actual prompt SHA-256
+    mismatched_scan = _write_json(tmp_path / "scan-wrong-prompt.json", _make_scan_receipt())
+    res_scan = subprocess.run(
         [
             "bash",
             str(DISPATCH_SCRIPT),
@@ -582,17 +828,19 @@ def test_dispatch_sh_elench_dry_run_fail_closed_and_live_receipt_emission(tmp_pa
             "--elench-lane",
             "shadow",
             "--elench-confinement",
-            "private_repo_unscanned",
-            "hi",
+            "private_repo_scanned",
+            "--neon-scan-receipt",
+            str(mismatched_scan),
+            "different prompt bytes than scanned",
         ],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert scanner_stop.returncode == 3
-    assert "scanner_stop" in scanner_stop.stderr
+    assert res_scan.returncode == 3
+    assert "prompt_sha256_mismatch" in res_scan.stderr
 
-    # 3. Live fake-CLI execution writes verified JSONL receipt and passes isolated leak scan
+    # 4. Live fake-CLI execution writes verified 0600 JSONL receipt with unobserved binding_match=None
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
     fake_claude = fake_bin / "claude"
@@ -634,10 +882,80 @@ def test_dispatch_sh_elench_dry_run_fail_closed_and_live_receipt_emission(tmp_pa
     assert len(entries) == 1
     assert entries[0]["decision_digest_sha256"] == digest
     assert entries[0]["bound_model_id"] == "claude-opus-5-5"
+    assert entries[0]["binding_match"] is None
     assert entries[0]["relaxes_tier1_review"] is False
     assert entries[0]["exit_code"] == 0
 
-    # 4. Symlinked CLAVAIN_ELENCH_LAUNCH_LOG pointing outside fails closed (exit 1 or 4)
+    # 5. Token leak scan catches and redacts a bearer value present in CLAVAIN_ELENCH_LAUNCH_LOG
+    canary_val = "-".join(("synthetic", "elench", "canary", "value", "0001"))
+    leak_log = tmp_path / "leak-state" / "elench-launches.jsonl"
+    leak_log.parent.mkdir(mode=0o700)
+    leak_log.write_text(json.dumps({"note": canary_val}) + "\n", encoding="utf-8")
+    os.chmod(leak_log, 0o600)
+    env_leak = dict(env)
+    env_leak["ANTHROPIC_AUTH_TOKEN"] = canary_val
+    env_leak["CLAVAIN_ELENCH_LAUNCH_LOG"] = str(leak_log)
+    run_leak = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "-C",
+            str(workdir),
+            "-o",
+            str(tmp_path / "out-leak.md"),
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "Audit module invariants",
+        ],
+        env=env_leak,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run_leak.returncode != 0
+    assert canary_val not in leak_log.read_text(encoding="utf-8")
+
+    # 5b. Newly created launch log (absent during pre-receipt scan) carrying a bearer value
+    #     is caught and redacted by the post-receipt launch-log scan
+    dec_tok = copy.deepcopy(dec)
+    dec_tok["work_key"] = f"work-{canary_val}"
+    dec_tok["decision_digest_sha256"] = compute_decision_digest(dec_tok)
+    dec_tok_path = _write_json(tmp_path / "decision-tok.json", dec_tok)
+    fresh_leak_log = tmp_path / "fresh-leak-state" / "elench-launches.jsonl"
+    assert not fresh_leak_log.exists()
+    env_fresh_leak = dict(env)
+    env_fresh_leak["ANTHROPIC_AUTH_TOKEN"] = canary_val
+    env_fresh_leak["CLAVAIN_ELENCH_LAUNCH_LOG"] = str(fresh_leak_log)
+    run_fresh_leak = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "-C",
+            str(workdir),
+            "-o",
+            str(tmp_path / "out-fresh-leak.md"),
+            "--elench-decision",
+            str(dec_tok_path),
+            "--elench-digest",
+            dec_tok["decision_digest_sha256"],
+            "--elench-policy",
+            str(POLICY_FILE),
+            "Audit module invariants",
+        ],
+        env=env_fresh_leak,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run_fresh_leak.returncode != 0
+    assert fresh_leak_log.is_file()
+    assert canary_val not in fresh_leak_log.read_text(encoding="utf-8")
+
+    # 6. Symlinked CLAVAIN_ELENCH_LAUNCH_LOG pointing outside fails closed (exit 1 or 4)
     outside = tmp_path / "outside-target.jsonl"
     outside.write_text("", encoding="utf-8")
     sym_dir = tmp_path / "sym-state"
@@ -673,27 +991,29 @@ def test_dispatch_sh_elench_dry_run_fail_closed_and_live_receipt_emission(tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# 4. scripts/task-delivery.py Additive Envelope, Blinding & Join-Key Tests
+# 4. scripts/task-delivery.py Additive Envelope, Blinding & Smuggling Tests
 # ---------------------------------------------------------------------------
 
 
-def test_task_delivery_elench_envelope_join_keys_and_blinding_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     for key in list(os.environ):
         if key.startswith(("CODEX_", "OPENAI_", "ANTHROPIC_", "CLAUDE_", "CLAVAIN_", "KIMI_", "INTERSPECT_", "INTERFERE_")):
             monkeypatch.delenv(key, raising=False)
     td = _load_task_delivery()
     enr = dict(
         schema_version=1,
-        cohort_id="c-wave4",
+        cohort_id="c-launch",
         cohort_kind="internal-tooling",
-        enrollment_id="e-wave4",
-        bead_id="mk-vpkkc",
-        objective="Wave 4 launch binding verification",
+        enrollment_id="e-launch",
+        bead_id="b-launch",
+        objective="Launch binding verification",
         enrolled_at="2026-12-20T01:00:00Z",
         manifest_sha256="a" * 64,
         role="main-integrator",
         model="claude-opus-5-5",
-        parent_session_id="parent-w4",
+        parent_session_id="parent-l1",
         implementation_dispatched=False,
         evidence_kind="prospective_manual_enrollment",
         execution_status="enrolled",
@@ -705,15 +1025,15 @@ def test_task_delivery_elench_envelope_join_keys_and_blinding_guard(tmp_path: Pa
         context_json=json.dumps(enr),
         selected_model="claude-opus-5-5",
         agent="main-integrator",
-        session_id="parent-w4",
-        bead_id="mk-vpkkc",
+        session_id="parent-l1",
+        bead_id="b-launch",
         decided_at=1797728400,
     )
 
     # Valid shadow dispatch-request with budget, scorecard join keys, and funes_injection_digest
     shadow_req = dict(
-        cohort_id="c-wave4",
-        enrollment_id="e-wave4",
+        cohort_id="c-launch",
+        enrollment_id="e-launch",
         dispatch_id="d-shadow-1",
         role="routine-execution",
         elench_decision_digest="b" * 64,
@@ -723,30 +1043,87 @@ def test_task_delivery_elench_envelope_join_keys_and_blinding_guard(tmp_path: Pa
         repo_id=1151593132,
         pr_number=318,
         head_sha="d" * 40,
-        work_key="mk-vpkkc",
+        work_key="work-key-1",
         review_round=1,
     )
     assert td.validate_record("dispatch-request", shadow_req, [enr_dec]) == shadow_req
 
-    # Blinding violation: funes_injection_digest on tier1_review or primary rejected fail-closed
+    # Invalid elench_lane rejected on records
+    bad_lane_rec = copy.deepcopy(shadow_req)
+    bad_lane_rec["elench_lane"] = "bogus"
+    with pytest.raises(ValueError, match="elench_lane"):
+        td.validate_record("dispatch-request", bad_lane_rec, [enr_dec])
+
+    # Blinding violation: funes_injection_digest on tier1_review, primary, None, or acceptance rejected
     for bad_lane in ("tier1_review", "primary", None):
         bad = copy.deepcopy(shadow_req)
         bad["elench_lane"] = bad_lane
         with pytest.raises(ValueError, match="blinding violation"):
             td.validate_record("dispatch-request", bad, [enr_dec])
 
-    # Blinding violation: pre-reveal prediction artifact in tier1_review input_manifest rejected
-    bad_manifest = dict(
-        cohort_id="c-wave4",
-        enrollment_id="e-wave4",
-        dispatch_id="d-t1-1",
+    rev_binding = dict(
+        enrollment_id="e-launch",
+        cohort_id="c-launch",
+        manifest_sha256="a" * 64,
+        provider="codex",
+        session_id="rev-s1",
+        thread_id="rev-s1",
+        attempt_id="att-1",
         role="cross-lab-review",
+        model="gpt-6.3-astra",
+        configuration_sha256="1" * 64,
+        executable="/bin/codex",
+        executable_sha256="2" * 64,
+        evidence_path="/evidence/rev.jsonl",
+    )
+    rev_dec = dict(
+        id=2,
+        rule_matched="measured-delivery-binding",
+        context_json=json.dumps(rev_binding),
+        selected_model="gpt-6.3-astra",
+        agent="cross-lab-review",
+        session_id="rev-s1",
+        bead_id="b-launch",
+        decided_at=1797728500,
+    )
+    acc_with_funes = dict(
+        enrollment_id="e-launch",
+        cohort_id="c-launch",
+        status="accepted",
+        reviewer_identity="rev-s1",
+        producer_identity="parent-l1",
+        reviewer_model="gpt-6.3-astra",
+        producer_model="claude-opus-5-5",
+        reviewer_binding_decision_id=2,
+        evidence_refs=["review.json"],
+        elench_lane="shadow",
+        funes_injection_digest="c" * 64,
+    )
+    with pytest.raises(ValueError, match="blinding violation"):
+        td.validate_record("acceptance", acc_with_funes, [enr_dec, rev_dec], verify_native=False)
+
+    # Blinding violation on tier1_review lane even for routine-execution role, and on plan-review
+    bad_manifest_t1 = dict(
+        cohort_id="c-launch",
+        enrollment_id="e-launch",
+        dispatch_id="d-t1-1",
+        role="routine-execution",
         elench_decision_digest="b" * 64,
         elench_lane="tier1_review",
         input_manifest=["/work/diff.patch", "/shadow/case-01.prediction.json"],
     )
     with pytest.raises(ValueError, match="blinding violation"):
-        td.validate_record("dispatch-request", bad_manifest, [enr_dec])
+        td.validate_record("dispatch-request", bad_manifest_t1, [enr_dec])
+
+    bad_plan_shadow = dict(
+        cohort_id="c-launch",
+        enrollment_id="e-launch",
+        dispatch_id="d-plan-1",
+        role="plan-review",
+        elench_lane="shadow",
+    )
+    with pytest.raises(ValueError, match="blinding violation"):
+        td.validate_record("dispatch-request", bad_plan_shadow, [enr_dec])
 
     # Non-finite or negative budget rejected fail-closed
     bad_budget = copy.deepcopy(shadow_req)
@@ -754,12 +1131,22 @@ def test_task_delivery_elench_envelope_join_keys_and_blinding_guard(tmp_path: Pa
     with pytest.raises(ValueError, match="budget.time_budget_s"):
         td.validate_record("dispatch-request", bad_budget, [enr_dec])
 
-    # prepare_dispatch accepts valid opt-in --elench-* flags and records digest/lane in receipt
+    # prepare_dispatch: F1 regression — reject all smuggled routing overrides through '--' or flag values
+    for smuggled in (
+        ["--name", "--", "--role-resolved"],
+        ["--name", "--", "--role", "routine-execution"],
+        ["--name", "--", "--model", "other-model"],
+        ["--name", "--prompt-file", "--role-resolved"],
+    ):
+        with pytest.raises(ValueError, match="routing overrides are prohibited"):
+            td.prepare_dispatch([enr_dec], "e-launch", "cross-lab-review", smuggled)
+
+    # prepare_dispatch: valid opt-in --elench-* flags record digest/lane in receipt
     dec_file = tmp_path / "dec.json"
     dec_file.write_text("{}", encoding="utf-8")
     cmd, _, rcpt = td.prepare_dispatch(
         [enr_dec],
-        "e-wave4",
+        "e-launch",
         "routine-execution",
         [
             "--elench-decision",
@@ -778,11 +1165,34 @@ def test_task_delivery_elench_envelope_join_keys_and_blinding_guard(tmp_path: Pa
     assert rcpt["elench_decision_digest"] == "e" * 64
     assert rcpt["elench_lane"] == "shadow"
 
-    # prepare_dispatch refuses Funes shadow checklist on cross-lab-review and pre-reveal prompt files
+    # prepare_dispatch: duplicate flags, companion without decision, invalid lane, blinding via review/template flags
+    with pytest.raises(ValueError, match="duplicate --elench-digest"):
+        td.prepare_dispatch(
+            [enr_dec],
+            "e-launch",
+            "routine-execution",
+            [
+                "--elench-decision",
+                str(dec_file),
+                "--elench-digest",
+                "e" * 64,
+                "--elench-digest",
+                "f" * 64,
+            ],
+        )
+    with pytest.raises(ValueError, match="companion flags require --elench-decision"):
+        td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", ["--elench-policy", str(POLICY_FILE)])
+    with pytest.raises(ValueError, match="elench_lane"):
+        td.prepare_dispatch(
+            [enr_dec],
+            "e-launch",
+            "routine-execution",
+            ["--elench-decision", str(dec_file), "--elench-digest", "e" * 64, "--elench-lane", "bogus"],
+        )
     with pytest.raises(ValueError, match="blinding violation"):
         td.prepare_dispatch(
             [enr_dec],
-            "e-wave4",
+            "e-launch",
             "cross-lab-review",
             [
                 "--elench-decision",
@@ -791,16 +1201,19 @@ def test_task_delivery_elench_envelope_join_keys_and_blinding_guard(tmp_path: Pa
                 "e" * 64,
                 "--elench-lane",
                 "shadow",
-                "--elench-shadow-funes",
-                str(tmp_path / "inj.json"),
             ],
         )
-    with pytest.raises(ValueError, match="blinding violation"):
-        td.prepare_dispatch(
-            [enr_dec],
-            "e-wave4",
-            "cross-lab-review",
-            ["--prompt-file", str(tmp_path / "case-01.sealed.json")],
-        )
+    for bad_input_args in (
+        ["--prompt-file", str(tmp_path / "case-01.sealed.json")],
+        ["--review-input", str(tmp_path / "case-01.prediction.json")],
+        ["--review-packet", str(tmp_path / "pre-reveal-notes.md")],
+        ["--template", str(tmp_path / "pre_reveal_tpl.md")],
+        ["--name", "--", "--review-input", str(tmp_path / "case-01.sealed.json")],
+    ):
+        with pytest.raises(ValueError, match="blinding violation"):
+            td.prepare_dispatch([enr_dec], "e-launch", "cross-lab-review", bad_input_args)
+    for opt_val_flag in ("--review-input", "--review-packet", "--template"):
+        with pytest.raises(ValueError, match="non-option value"):
+            td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", [opt_val_flag, "--dry-run"])
     with pytest.raises(ValueError, match="64-hex"):
-        td.prepare_dispatch([enr_dec], "e-wave4", "routine-execution", ["--elench-decision", str(dec_file)])
+        td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", ["--elench-decision", str(dec_file)])
