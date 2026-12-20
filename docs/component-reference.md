@@ -229,7 +229,7 @@ The following tables enumerate the source tree for this revision.
 |---|---|
 | [aleph-beads](../skills/aleph-beads/SKILL.md) | Session lifecycle, Dolt/Beads issue tracking, structured cross-session holds, multi-agent file reservations, and conflict recovery; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery. |
 | [aleph-debug](../skills/aleph-debug/SKILL.md) | Systematic root-cause debugging before proposing any fix — use on bugs, test failures, build failures, or unexpected behavior; supersedes intertest:systematic-debugging. |
-| [aleph-tdd](../skills/aleph-tdd/SKILL.md) | Implement or fix behavior with a failing regression test first, then verify the minimal change against the full documented suite; supersedes intertest:test-driven-development. |
+| [aleph-tdd](../skills/aleph-tdd/SKILL.md) | Implement, fix, or lock existing behavior with a failing regression or characterization test first (confirming it fails on a planted bug), then verify the minimal change against the full suite; supersedes intertest:test-driven-development. |
 | [aleph-verify](../skills/aleph-verify/SKILL.md) | Use before claiming work is complete, fixed, or passing, or before committing, opening PRs, or handing off — requires running fresh verification commands and confirming output before any success claims; supersedes intertest:verification-before-completion. |
 | [code-review-discipline](../skills/code-review-discipline/SKILL.md) | Request code review, and assess received feedback from people, PR comments, or agent and cross-lab reviewers; verify findings before implementing and preserve required review gates. |
 | [comms-polish](../skills/comms-polish/SKILL.md) | Explicitly opt-in (user/operator-requested only; never self-invoke) bounded max-2-round zero-context blind-read and compression workflow for high-stakes or external communications. |
@@ -243,7 +243,7 @@ The following tables enumerate the source tree for this revision.
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |
 | [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed via interpath. |
-| [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for significant refactoring — duplication detection, characterization tests, staged execution, simplicity review. |
+| [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for multi-file structural refactoring — duplication detection, behavior-preserving staged extraction, and simplicity review (use aleph-tdd when only writing a failing or characterization test). |
 | [remontoire](../skills/remontoire/SKILL.md) | Operate the Remontoire portfolio agency — status, shadow/proposal cycles, approval decisions, resuming approved work, verifying receipts. |
 | [ui-polish](../skills/ui-polish/SKILL.md) | Targeted frontend polish — tooltips, labels, layout, spacing, mobile, chart styling — from a screenshot or URL plus a natural-language instruction. |
 | [using-clavain](../skills/using-clavain/SKILL.md) | Route substantive coding, research, planning, documentation, and review through Sylveste OODARCS. Skip trivial requests. |

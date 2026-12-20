@@ -32,7 +32,7 @@ EVALS = ROOT / "tests" / "evals" / "skill-routing.json"
 MIN_ROUTING_CASES = 40
 MAX_ROUTING_CASES = 120
 
-# Live non-Clavain aleph-* skills shipped by companion plugins (condensed from live SKILL.md frontmatter, <=220 chars).
+# Live non-Clavain aleph-* skills shipped by companion plugins (synced from live SKILL.md frontmatter, <=300 chars).
 EXTERNAL = {
     "interflux:aleph-flux": "Multi-agent review & research orchestrator — dispatch parallel specialist reviewers (security, correctness, architecture) on PR diffs, code, or design docs via drive, review, or melange modes; supersedes flux-engine.",
     "interflux:aleph-peer": "Cross-model peer review and disagreement mining across quick, deep, council, and mine modes under policy-enforced provider independence; supersedes interpeer-engine.",
@@ -43,7 +43,7 @@ EXTERNAL = {
     "interwatch:aleph-docs": "Unified documentation lifecycle — drift watch and auto-refresh (watch), CLAUDE.md/AGENTS.md boundary audit and refactoring (audit), and recursive AGENTS.md generation and drift-fix (generate); supersedes doc-watch.",
     "intermem:aleph-memory": "Unified memory & institutional-knowledge lifecycle — synthesize stable auto-memory facts, tidy MEMORY.md, inspect live handoff state, recall solutions, and audit cross-repo docs/solutions; supersedes intermem.",
     "intervox:aleph-voice": "Closed-loop voice engine — rewrite in the user's measured voice (apply), lint LLMisms (lint), run Vale GSV + stylometric gate (housecheck), compare drafts, and manage corpus/fingerprints/profile.",
-    "interlab:aleph-lab": "Measurement-first profiling (use when something is slow and you do not know why) and autonomous benchmark/experiment --multi loops via interlab MCP with mutation provenance; supersedes autoresearch.",
+    "interlab:aleph-lab": "Measurement-first profiling (profile mode, no MCP — use when something is slow and you do not know why) and autonomous experiment / --multi loop via interlab MCP with mutation provenance; supersedes autoresearch and autoresearch-multi.",
     "interstat:aleph-cost": "Unified token efficiency, API-equivalent cost analysis, backfill, collection status, and context-pressure diagnostics; supersedes interstat:{cost,analyze,report,status} and interpulse:pressure.",
     "interpath:aleph-artifacts": "Product artifact generator for roadmaps, PRDs, vision docs, changelogs, status reports, and monorepo propagation from Beads (bd 1.1+) and brainstorms; supersedes interpath:artifact-gen.",
     "intersearch:aleph-session": "Unified past-session search, timeline/export/analytics (via cass for Claude Code/Codex/Cursor), and cwd-scoped Claude Code session lookup/relocation; supersedes intersearch:{session-search,session-resume}.",
@@ -212,6 +212,9 @@ def catalog() -> dict:
 
 
 def build_prompt(cat, items, max_desc_chars: int | None = None):
+    if max_desc_chars is not None:
+        if isinstance(max_desc_chars, bool) or not isinstance(max_desc_chars, int) or max_desc_chars <= 0:
+            raise ValueError(f"max_desc_chars must be a positive integer or None, got {max_desc_chars!r}")
     lines = ["You route user requests to skills. Available skills (name: description):", ""]
     lines += [
         f"- {n}: {d if max_desc_chars is None else d[:max_desc_chars]}"
