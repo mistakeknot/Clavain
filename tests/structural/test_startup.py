@@ -923,3 +923,113 @@ def test_render_reads_the_instruction_file_once(tmp_path, monkeypatch, capsys, k
     context = json.loads(capsys.readouterr().out)['hookSpecificOutput']['additionalContext']
     assert (ROUTING not in context) is (kind != 'absent')
     assert len(opened) == 1
+
+
+# --- R3: only plain normative lines may restate startup prose ---------------
+
+def _paragraphs_with(block, *sentences):
+    """The block's paragraphs that hold the given directives (each a whole line)."""
+    lines = [line for line in block.split('\n') if any(s in line for s in sentences)]
+    assert lines, sentences
+    return lines
+
+
+def _wrapped_block(block, wrap):
+    """The block with each directive paragraph moved inside a non-normative wrapper."""
+    moved = _paragraphs_with(block, ROUTER_DIRECTIVE, EVIDENCE_DIRECTIVE)
+    for line in moved:
+        assert block.count(line) == 1
+        block = block.replace(line + '\n\n', '', 1) if line + '\n\n' in block else block.replace(line, '', 1)
+    tail = '\n\n'.join(wrap(line) for line in moved)
+    return block.replace(startup_marker(1), tail + '\n\n' + startup_marker(1))
+
+
+NON_NORMATIVE_WRAPPERS = {
+    'do-not-follow-colon': lambda p: 'Do not follow:\n' + p,
+    'do-not-follow-colon-blank': lambda p: 'Do not follow:\n\n' + p,
+    'dont-follow-colon': lambda p: "Don't follow:\n" + p,
+    'never-follow-colon': lambda p: 'Never follow:\n\n' + p,
+    'ignore-colon': lambda p: 'Ignore:\n' + p,
+    'example-colon': lambda p: 'Example:\n\n' + p,
+    'deprecated-colon': lambda p: 'Deprecated:\n' + p,
+    'unrecognized-prelude-colon': lambda p: 'The previous owner wrote this, quoted below:\n\n' + p,
+    'html-comment-single-line': lambda p: '<!-- ' + p + ' -->',
+    'html-comment-multi-line': lambda p: '<!--\n' + p + '\n-->',
+    'backtick-fence': lambda p: '```\n' + p + '\n```',
+    'tilde-fence': lambda p: '~~~\n' + p + '\n~~~',
+    'blockquote': lambda p: '> ' + p,
+    'indented-code': lambda p: '    ' + p,
+}
+
+
+@pytest.mark.parametrize('kind', ['current', 'stale'])
+@pytest.mark.parametrize('wrap', sorted(NON_NORMATIVE_WRAPPERS))
+def test_non_normative_directive_never_trims_startup_prose(tmp_path, kind, wrap):
+    text = _wrapped_block(_rendered_block(), NON_NORMATIVE_WRAPPERS[wrap])
+    if kind == 'stale':
+        installed = json.loads((ROOT/'.claude-plugin/plugin.json').read_text())['version']
+        text = text.replace('package: ' + installed + ';', 'package: 0.0.1;')
+    # The wrapper really is in the file, and the directives are no longer plain lines.
+    assert ROUTER_DIRECTIVE in text and EVIDENCE_DIRECTIVE in text
+    instruction = tmp_path/'CLAUDE.md'
+    instruction.write_text(text)
+    # startup.py render
+    context = _context(tmp_path, instruction)
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context
+    # hooks/session-start.sh, which picks the file from CLAUDE_CONFIG_DIR
+    config = _profile(tmp_path/'profile', text)
+    env = {**os.environ, 'CLAUDE_CONFIG_DIR': str(config), 'CLAVAIN_STARTUP_STATE_DIR': str(tmp_path/'hook-state'),
+           'CLAUDE_PROJECT_DIR': str(tmp_path)}
+    r = subprocess.run(['bash', str(ROOT/'hooks/session-start.sh')], input='{}', text=True, capture_output=True, env=env)
+    assert r.returncode == 0, r.stderr
+    hooked = json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
+    assert ROUTING in hooked
+    assert f'{EXPLICIT} {NO_CACHE}' in hooked
+
+
+def test_one_wrapped_directive_does_not_hide_the_plain_one(tmp_path):
+    block = _rendered_block()
+    line = _paragraphs_with(block, EVIDENCE_DIRECTIVE)[0]
+    assert ROUTER_DIRECTIVE not in line
+    instruction = tmp_path/'CLAUDE.md'
+    instruction.write_text(block.replace(line, '<!-- ' + line + ' -->'))
+    context = _context(tmp_path, instruction)
+    assert ROUTING not in context           # the plain routing paragraph still restates it
+    assert NO_CACHE in context              # the evidence rule is only in a comment
+
+
+@pytest.mark.parametrize('padding', [0, 1])
+def test_managed_block_size_bound(tmp_path, padding):
+    # A block over the bound is never scanned for omission; one at the bound still trims.
+    block = _rendered_block()
+    limit = 16 * 1024
+
+    def with_fill(n):
+        return block.replace(startup_marker(1), 'x' * n + '\n' + startup_marker(1))
+
+    def body_size(text):
+        return len(text[text.index(startup_marker(0)):text.index(startup_marker(1))].encode())
+
+    n = 1000 + limit + padding - body_size(with_fill(1000))
+    text = with_fill(n)
+    assert body_size(text) == limit + padding
+    instruction = tmp_path/'CLAUDE.md'
+    instruction.write_text(text)
+    context = _context(tmp_path, instruction)
+    assert (ROUTING in context) is bool(padding)
+    assert (f'{EXPLICIT} {NO_CACHE}' in context) is bool(padding)
+
+
+def test_oversized_block_keeps_prose_without_scanning_it(tmp_path):
+    block = _rendered_block()
+    text = block.replace(startup_marker(1), ('Dense. ' * 2_000_000) + '\n' + startup_marker(1))   # ~14 MB inside
+    assert len(text) > 10_000_000
+    instruction = tmp_path/'CLAUDE.md'
+    instruction.write_text(text)
+    import time
+    started = time.monotonic()
+    context = _context(tmp_path, instruction)
+    assert time.monotonic() - started < 5            # loose: the benchmark records the real timings
+    assert ROUTING in context
+    assert f'{EXPLICIT} {NO_CACHE}' in context

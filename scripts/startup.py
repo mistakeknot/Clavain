@@ -37,6 +37,15 @@ RESTATES_ROUTING = (
     'read applicable installed skill bodies before use; all unique specialists remain eligible.',
     'Reuse valid context; refresh changes.')
 RESTATES_NO_CACHE = (RESTATES_ROUTING[0], 'Never substitute cached green results for fresh evidence.')
+# A managed block is a heading and a few short paragraphs (about 4.5 KB). A block over
+# this bound is not read for omission at all: the prose stays, and no work grows with
+# the size of a file the host does not control.
+RESTATES_BLOCK_MAX = 16 * 1024
+# A line that frames what follows as something other than a rule to follow.
+FRAMING_LINE = re.compile(
+    r"^\W*(?:do\s+not|don'?t|never|ignore|disregard|avoid|examples?|e\.g|for\s+example|deprecated|obsolete|"
+    r"outdated|stale|legacy|old|wrong|bad|incorrect|sample|quote[ds]?|note)\b", re.IGNORECASE)
+LIST_MARKER = re.compile(r'^(?:[-*+]|\d+[.)])\s+')
 
 
 def packed(value):
@@ -357,9 +366,55 @@ def restated_sentences(args):
         return frozenset()
     if state != 'ok':
         return frozenset()
-    block = data[data.index(MARKER.encode()):data.index(MARKER_END.encode())].decode(errors='replace')
-    return frozenset(sentence.strip() for line in block.splitlines()
-                     for sentence in re.split(r'(?<=\.)\s+', line))
+    begin, end = data.index(MARKER.encode()), data.index(MARKER_END.encode())
+    if end - begin > RESTATES_BLOCK_MAX:
+        return frozenset()
+    return normative_sentences(data[begin:end].decode(errors='replace'))
+
+
+def normative_sentences(block):
+    """Whole sentences on plain normative lines of one managed block, else nothing.
+
+    A line counts only when it is a top-level paragraph or list item. Lines inside an
+    HTML comment, a code fence, an indented code block or a blockquote never count, and
+    neither does a line after a heading or line that frames what follows (it ends in a
+    colon or opens with "Do not", "Example", "Ignore" and the like), up to the next
+    heading. Every real block is one heading and single-line paragraphs, so this
+    drops nothing a real block says; a doubtful line only keeps the startup prose.
+    """
+    sentences = set()
+    in_comment, fence, framed, previous = False, None, False, ''
+    for raw in block.splitlines():
+        text = raw.strip()
+        if in_comment:
+            in_comment = '-->' not in raw
+            continue
+        if '<!--' in raw:
+            in_comment = '-->' not in raw.split('<!--', 1)[1]
+            continue
+        if fence:
+            if text.startswith(fence):
+                fence = None
+            continue
+        if text.startswith(('```', '~~~')):
+            fence = text[:3]
+            continue
+        if not text:
+            continue
+        if text.startswith('#'):
+            framed = bool(FRAMING_LINE.match(text.lstrip('# ')))
+            previous = ''
+            continue
+        if raw.startswith(('    ', '\t')) or text.startswith('>'):
+            continue
+        item = LIST_MARKER.sub('', text)
+        framed = framed or FRAMING_LINE.match(previous) is not None or previous.endswith(':')
+        previous = item
+        if framed or FRAMING_LINE.match(item) or item.endswith(':'):
+            framed = True
+            continue
+        sentences.update(sentence.strip() for sentence in re.split(r'(?<=\.)\s+', item))
+    return frozenset(sentences)
 
 
 def contract_report(args):
