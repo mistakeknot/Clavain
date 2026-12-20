@@ -39,7 +39,7 @@ def test_naming_workflows_read_glossary_first(project_root, relative):
     text = (project_root / relative).read_text()
     assert "Read the glossary" in text
     boundary = {
-        "commands/tdd.md": "Invoke the test-driven-development skill",
+        "commands/tdd.md": "Invoke the `clavain:aleph-tdd` skill",
         "skills/writing-plans/SKILL.md": "Write `docs/plans/",
         "commands/describe-pr.md": "## Step 2: Analyze",
     }[relative]

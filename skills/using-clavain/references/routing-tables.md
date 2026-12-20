@@ -10,13 +10,15 @@ these routes do not restrict automatic selection of any other unique capability.
 |------|---------------------------------------------------|
 | Unfamiliar multi-file code | `tldrs-agent-workflow` |
 | Previous agent decisions | `alwe` |
-| Research across sources | `interdeep:deep-research`, or an installed research skill whose depth matches the request |
-| Documentation health | `interscribe:interscribe`, `interwatch:doc-watch` |
+| Research across sources & scoped briefs | `interflux:pollard-brief`, `interdeep:deep-research`, or an installed research skill whose depth matches the request |
+| Documentation health & drift | `interwatch:aleph-docs` |
 | Solved-problem documentation | `clavain:engineering-docs` |
 | Roadmap or PRD | `interpath:artifact-gen` |
 | Migration safety | `clavain:data-migration-expert` |
 | Review findings | `clavain:pr-comment-resolver` |
-| Deep review | `interflux:flux-engine`, `interflux:flux-review-engine`, `interflux:flux-melange-engine` according to the requested review |
+| Deep review | `interflux:aleph-flux` (`interflux:flux-engine`, `interflux:flux-review-engine`, `interflux:flux-melange-engine` when host requires direct engine routing) |
+| Profiling & controlled experiments | `interlab:aleph-lab` (`profile` mode + metric-tracked experiment loop) |
+| Opt-in fleet CVE & dependency remediation | `clavain:gardener` (opt-in only on explicit owner/operator request) |
 | Cross-model opinion | `interpeer:interpeer-engine` |
 | UI design or polish | `clavain:ui-polish` |
 | Native runtime verification | `interhelm:runtime-diagnostics`, `interhelm:cuj-verification` |

@@ -81,6 +81,7 @@ claiming readiness. Use independently scheduled zklw automation; no Linux Action
 or Actions-controlled runners. Preserve macOS/Windows jobs, destinations, signing
 and publication gates. Documentation-only projects get an explicit disposition;
 unavailable service/authentication remains a prerequisite failure.
+Read [references/independent-ci-onboarding.md](references/independent-ci-onboarding.md) for the reproducible independent-CI onboarding checklist.
 
 1. Create `.interwatch/watchables.yaml` from template (AGENTS.md 14d, roadmap 30d, philosophy 90d)
 2. Create `.interwatch/project.yaml` from template (project name from Q1, scan_dirs from Q6)

@@ -11,7 +11,7 @@ Use Beads (`bd`) for work that spans sessions, has dependencies, or involves mul
 
 - **Workspace tracker root:** Run `bd` from the repository or workspace hub directory whose `.beads/` binds the active Dolt tracker (never from an archived/read-only submodule `.beads/` or a fenced legacy workspace). From remote hosts, use the configured operator adapter if present.
 - **Distinct actor & atomic claim:** Always pass a distinct `--actor <role-or-agent>` and claim work atomically (`bd update <id> --claim`) so concurrent agents cannot double-claim the same item.
-- **Dolt & JSONL backup/recovery (`bd` 1.1+):** `.beads/dolt/` holds the live Dolt database (gitignored). Use `bd export -o .beads/issues.jsonl` to refresh portable JSONL, `bd backup sync` when a Dolt backup destination is configured (`bd backup init <dest>`), and `bd dolt commit && bd dolt push` (or `bash .beads/push.sh` when present) to push tracker state. Only rebuild from JSONL (`bd init -p <prefix> --from-jsonl --skip-agents --skip-hooks`, or `bd init -p <prefix> --skip-agents --skip-hooks` then `bd import .beads/issues.jsonl`) when `.beads/issues.jsonl` is verified fresh — rebuilding from stale JSONL discards newer Dolt changes.
+- **Dolt & JSONL backup/recovery (`bd` 1.1+):** `.beads/dolt/` holds the live Dolt DB (gitignored). Run `bd export -o .beads/issues.jsonl`, `bd backup sync` (if configured), and `bd dolt commit && bd dolt push` (or `bash .beads/push.sh`). Rebuild via `bd init -p <prefix> --from-jsonl --skip-agents --skip-hooks` only when JSONL is verified fresh — stale JSONL discards newer Dolt commits.
 
 ## Essential Beads Commands
 
@@ -69,5 +69,6 @@ Read [references/file-coordination.md](references/file-coordination.md) for the 
 - [references/cli-reference.md](references/cli-reference.md) — full `bd` 1.1.2+ flags, Dolt export/backup/push, and maintenance commands
 - [references/file-coordination.md](references/file-coordination.md) — `interlock` MCP + `ic coordination` tool reference and conflict recovery ladder
 - [references/troubleshooting.md](references/troubleshooting.md) — Dolt recovery, sync conflicts, and cleanup fixes
+- [references/worktree-safety.md](references/worktree-safety.md) — fresh worktree tracker binding, push vs tracking-config diagnosis, and safe teardown
 
 Legacy compatibility: supersedes `interphase:beads-workflow`, `interlock:coordination-protocol`, and `interlock:conflict-recovery`. Pairs with `clavain:executing-plans`, `clavain:land`, and `clavain:aleph-verify`.

@@ -19,10 +19,20 @@ ALEPH_WAVE_S1 = {
         "must_mention_full": [
             "NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE",
             "fleet-policy.yaml",
+            "set -o pipefail",
+            "PIPESTATUS[0]",
+            "0 failed",
+            "isolated temp state",
+            "user-site packages",
         ],
         "must_mention_compact": [
             "fresh post-edit verification",
             "fleet-policy.yaml",
+            "set -o pipefail",
+            "PIPESTATUS[0]",
+            "0 failed",
+            "isolated temp state",
+            "user-site packages",
         ],
     },
     "aleph-tdd": {
@@ -81,6 +91,7 @@ ALEPH_WAVE_S1 = {
             "references/cli-reference.md",
             "references/file-coordination.md",
             "references/troubleshooting.md",
+            "references/worktree-safety.md",
         ],
         "must_mention_full": [
             "--actor",
@@ -92,6 +103,7 @@ ALEPH_WAVE_S1 = {
             "Preserve overlapping holds",
             "clavain:aleph-verify",
             "clavain:land",
+            "references/worktree-safety.md",
         ],
         "must_mention_compact": [
             "--actor",
@@ -100,6 +112,7 @@ ALEPH_WAVE_S1 = {
             "work is not done until pushed",
             "do NOT edit the conflicted file",
             "Preserve overlapping holds",
+            "references/worktree-safety.md",
         ],
     },
 }
@@ -111,6 +124,7 @@ TRACKER_ID_RE = re.compile(r"\bmk-[a-z0-9]{3,}\b", re.IGNORECASE)
 FORBIDDEN_PATTERNS = [
     HOME_PATH_RE,
     TRACKER_ID_RE,
+    re.compile(r"\b" + "zk" + r"lw\b", re.IGNORECASE),
     re.compile(r"\bgpt-6\.2\b|\bgpt-5(?:\.\d+)?\b", re.IGNORECASE),
     re.compile(r"\bfile-todos\b|\blanding-a-change\b|\bdispatching-parallel-agents\b"),
 ]

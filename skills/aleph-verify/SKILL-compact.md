@@ -15,6 +15,8 @@ description: Fresh verification gate before completion claims, commits, PRs, or 
 
 ## Non-Negotiable Rules
 - Never use "should pass", "looks correct", or "done" before running the check.
+- **Piped exit-code masking:** Never trust exit code `0` from a piped command (`pytest | tail`, `go test | grep`) without `set -o pipefail` (or checking `PIPESTATUS[0]`) AND reading the runner's printed pass/fail summary line (`0 failed`, `0 errors`).
+- **Test-environment isolation:** Verify tests run against declared project dependencies and isolated temp state (never leaked user-site packages, shared fixture caches, or leftover prior-run state).
 - A single passing test file does not prove the suite passes; run the project's documented suite.
 - Verify subagent/delegate changes via VCS diff and fresh checks; never trust self-reports alone.
 - Local tests never replace required independent review, CI, device/host evidence, or human merge/publish gates (`config/fleet-policy.yaml`). Report missing evidence explicitly.

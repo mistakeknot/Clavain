@@ -27,6 +27,11 @@ Before claiming any status, opening a PR, or expressing satisfaction:
    - If **YES**: State the claim WITH the command, exit status, and counts.
 5. **ONLY THEN:** Make the claim or hand off.
 
+## Execution Integrity Rules (Non-Negotiable)
+
+- **Piped exit-code masking:** Never trust exit code `0` from a piped command (`pytest | tail`, `go test | grep`) without `set -o pipefail` (or checking `PIPESTATUS[0]`) **AND** reading the runner's actual printed pass/fail summary line (`0 failed`, `0 errors`, exact passed/skipped counts).
+- **Test-environment isolation:** Verify tests run against declared project dependencies and isolated temp state — never rely on leaked user-site packages, shared fixture caches, or leftover state from a prior run.
+
 ## Verification Claims vs. Required Evidence
 
 | Claim | Requires | Not Sufficient |
@@ -52,6 +57,8 @@ Before claiming any status, opening a PR, or expressing satisfaction:
 - Committing, pushing, opening a PR, or handing off without fresh post-edit verification
 - Reporting only a passing subset while omitting unrelated failing tests in the same suite
 - Treating a subagent's summary as verified without checking the diff and command output
+- Reading exit `0` from a piped command (`cmd | tail` / `cmd | grep`) without `set -o pipefail` / `PIPESTATUS[0]` and the runner's printed summary line
+- Accepting a green test run that depended on user-site packages, shared caches, or leftover temp state from an earlier run
 
 ## Rationalization Prevention
 
@@ -63,6 +70,8 @@ Before claiming any status, opening a PR, or expressing satisfaction:
 | "Linter passed" | Linter does not prove compilation or runtime behavior. |
 | "Only edited one file" | A green file is not a green suite; run the project's documented suite. |
 | "The delegate said it passed" | Verify the diff and output independently. |
+| "The pipe exited 0" | Without `set -o pipefail` (or `PIPESTATUS[0]`), pipes return the last command's status; inspect both status and printed pass/fail counts. |
+| "It passed in my shell" | Verify against declared project dependencies and clean isolated temp state, not ambient user-site packages or leftover state. |
 
 ## Related Skills
 
