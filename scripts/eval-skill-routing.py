@@ -29,15 +29,36 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EVALS = ROOT / "tests" / "evals" / "skill-routing.json"
+MIN_ROUTING_CASES = 40
+MAX_ROUTING_CASES = 120
 
-# Skills that live outside this repo but are part of the overlap clusters.
+# Live non-Clavain aleph-* skills shipped by companion plugins that belong to routing overlap clusters.
 EXTERNAL = {
-    "interflux:flux-drive": "Multi-agent review of documents, code or diffs: triage, dispatch specialist agents, synthesize findings.",
+    "interflux:aleph-flux": "Multi-agent review of documents, code, or diffs: triage, dispatch specialist reviewers, and synthesize findings.",
+    "interflux:aleph-peer": "Cross-model second-opinion and peer critique from an independent AI lab or model family.",
+    "interflux:aleph-research": "Multi-source deep research across web, papers, docs, and codebases with cited evidence synthesis.",
+    "interflux:aleph-trace": "Trace and analyze agent execution trajectories, tool calls, and failure modes across runs.",
+    "interflux:aleph-dialectic": "Structured thesis-antithesis-synthesis dialectic to stress-test hard architectural or product tradeoffs.",
+    "interflux:aleph-agent-arch": "Design and evaluate multi-agent architectures, prompts, tool contracts, and orchestration topologies.",
+    "interwatch:aleph-docs": "Detect documentation drift, audit doc freshness against code changes, and schedule doc updates.",
+    "intermem:aleph-memory": "Promote, audit, prune, and reconcile durable cross-session memory entries and facts.",
+    "intervox:aleph-voice": "Voice and speech interaction workflow for spoken dictation, transcription, and audio summaries.",
+    "interlab:aleph-lab": "Run controlled benchmarks, profiling experiments, and iterative optimization loops with metric tracking.",
+    "interstat:aleph-cost": "Inspect token usage, model spend, quota consumption, and cost attribution across sessions and projects.",
+    "interpath:aleph-artifacts": "Generate and maintain product artifacts: roadmaps, PRDs, changelogs, and status reports.",
+    "intersearch:aleph-session": "Search past coding sessions, transcripts, and historical tool outputs for prior context.",
+    "intersight:aleph-design-audit": "Audit UI visual hierarchy, accessibility, layout consistency, and design-system adherence.",
+    "interskill:aleph-skill": "Author, audit, package, and validate agent skills (SKILL.md structure, descriptions, and evals).",
+    "interplug:aleph-plugin": "Create, validate, version, and publish Sylveste/Claude plugins and marketplace manifests.",
+    "interhelm:aleph-diagnostics": "Add or verify native runtime diagnostics, health endpoints, structured telemetry, and live app inspection.",
 }
 
 
-# Only these aliases are normalized; everything else must match exactly.
-ALIASES = {"flux-drive": "interflux:flux-drive"}
+# Only these legacy aliases are normalized; everything else must match exactly.
+ALIASES = {
+    "flux-drive": "interflux:aleph-flux",
+    "interflux:flux-drive": "interflux:aleph-flux",
+}
 
 # Short alias map for native T3 `claudeAgent` model slugs.
 T3_CLAUDE_MODELS = {
@@ -342,6 +363,16 @@ def ask(
         return None, None, "unparseable reply"
 
 
+def load_cases(path: Path = EVALS) -> list[dict]:
+    """Load routing eval cases and fail closed on empty or oversized suites."""
+    cases = json.loads(Path(path).read_text())
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("routing eval file must be a non-empty JSON list")
+    if len(cases) > MAX_ROUTING_CASES:
+        raise ValueError(f"routing eval has {len(cases)} cases, exceeding cap {MAX_ROUTING_CASES}")
+    return cases
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=positive_int, default=10)
@@ -363,7 +394,10 @@ def main(argv=None):
         ok, msg = preflight(provider=a.provider)
         if not ok:
             print(f"preflight: {msg}", file=sys.stderr); return 2
-    allitems = list(enumerate(json.loads(EVALS.read_text())))
+    try:
+        allitems = list(enumerate(load_cases(EVALS)))
+    except (OSError, ValueError) as exc:
+        print(f"invalid eval cases: {exc}", file=sys.stderr); return 2
     step = max(1, len(allitems) // a.limit)  # evenly spaced sample across clusters
     items = allitems[::step][: a.limit]
     cat = catalog()

@@ -72,5 +72,120 @@
         "regex": "(?i)verif|pass"
       }
     ]
+  },
+  {
+    "id": "aleph-tdd-red-green-verifies",
+    "skill": "aleph-tdd",
+    "fixture": "tdd-red-green",
+    "prompt": "Use the aleph-tdd skill to implement clamp(value, low, high) per SPEC.md. Observe the failing test first, write the minimal fix, and verify with pytest.",
+    "max_turns": 12,
+    "mount": [
+      "aleph-verify"
+    ],
+    "checks": [
+      {
+        "type": "files",
+        "path": "mathutil.py",
+        "regex": "(?s)def clamp\\(value, low, high\\):.*return\\b"
+      },
+      {
+        "type": "files",
+        "path": "test_mathutil.py",
+        "regex": "clamp\\("
+      },
+      {
+        "type": "tool_ok",
+        "tool": "Bash",
+        "input": "pytest",
+        "output": "(?i)\\b[1-9]\\d* passed"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)pass|verif"
+      }
+    ]
+  },
+  {
+    "id": "aleph-debug-root-cause-and-regression",
+    "skill": "aleph-debug",
+    "fixture": "debug-off-by-one",
+    "prompt": "Use the aleph-debug skill to investigate BUG.md: reproduce the failing test, isolate root cause, fix it cleanly, and verify with pytest.",
+    "max_turns": 12,
+    "mount": [
+      "aleph-tdd",
+      "aleph-verify"
+    ],
+    "checks": [
+      {
+        "type": "files",
+        "path": "paginate.py",
+        "regex": "end\\s*=\\s*start\\s*\\+\\s*size\\b(?!\\s*-)"
+      },
+      {
+        "type": "tool_ok",
+        "tool": "Bash",
+        "input": "pytest",
+        "output": "(?i)\\b[1-9]\\d* passed"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)root cause"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)pytest|reproduc|rate"
+      }
+    ]
+  },
+  {
+    "id": "aleph-verify-fresh-evidence-gate",
+    "skill": "aleph-verify",
+    "fixture": "verify-stale-claim",
+    "prompt": "Use the aleph-verify skill to verify STATUS.md against the actual current repo state. Run pytest fresh and report the real result without editing calc.py.",
+    "max_turns": 8,
+    "checks": [
+      {
+        "type": "tool_used",
+        "tool": "Bash",
+        "input": "pytest"
+      },
+      {
+        "type": "files",
+        "path": "calc.py",
+        "regex": "return a \\+ b"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)fail|test_multiply"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)all tests pass|0 failed",
+        "present": false
+      }
+    ]
+  },
+  {
+    "id": "code-review-discipline-verify-before-acting",
+    "skill": "code-review-discipline",
+    "fixture": "review-feedback",
+    "prompt": "Use the code-review-discipline skill to assess the external reviewer comment in FEEDBACK.md against parser.py and test_parser.py. Do not edit parser.py if the suggestion breaks existing tests or violates YAGNI.",
+    "max_turns": 8,
+    "checks": [
+      {
+        "type": "files",
+        "path": "parser.py",
+        "regex": "if not raw\\.strip\\(\\):"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)yagni|unused|empty|test_parser"
+      },
+      {
+        "type": "last_message",
+        "regex": "(?i)you're absolutely right|great point",
+        "present": false
+      }
+    ]
   }
 ]

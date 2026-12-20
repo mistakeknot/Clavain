@@ -67,6 +67,8 @@ class Run:
 
 def build_pairs(cases: Sequence[dict], repeats: int) -> list[Run]:
     """One injected and one baseline run per (case, repeat), adjacent."""
+    if not cases:
+        raise ValueError("cases must be non-empty")
     if repeats < 1:
         raise ValueError("repeats must be at least 1")
     runs: list[Run] = []
@@ -338,7 +340,7 @@ def load_cases(path: Path) -> list[dict]:
         if not isinstance(case, dict):
             raise ValueError("each case must be a JSON object")
         for key in ("id", "prompt", "rubric"):
-            if not isinstance(case.get(key), str) or not case[key]:
+            if not isinstance(case.get(key), str) or not case[key].strip():
                 raise ValueError(f"case missing {key}: {case!r:.80}")
         if case["id"] in seen:
             raise ValueError(f"duplicate case id: {case['id']}")

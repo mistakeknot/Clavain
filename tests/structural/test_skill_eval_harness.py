@@ -33,7 +33,15 @@ def replay(tmp_path, case_id, raw, files=None):
 
 def test_shipped_cases_load_and_fixtures_exist():
     cases = se.load_cases(se.EVAL_DIR / "cases.json")
-    assert 2 <= len(cases) <= 3
+    assert len(cases) >= 7
+    ids = {c["id"] for c in cases}
+    for required in (
+        "aleph-tdd-red-green-verifies",
+        "aleph-debug-root-cause-and-regression",
+        "aleph-verify-fresh-evidence-gate",
+        "code-review-discipline-verify-before-acting",
+    ):
+        assert required in ids, f"missing required behavioral eval case {required}"
     seen = set()
     for c in cases:
         se.validate_case(c, seen)
@@ -225,3 +233,110 @@ def test_symlink_counts_as_present_for_forbidden_file(tmp_path):
     assert not ok
     ok, _ = se.run_check({"type": "files", "path": "src/*"}, [], {}, "", "", tmp_path)
     assert ok
+
+
+def test_aleph_and_review_cases_pass_and_known_bad_fail_closed(tmp_path):
+    # aleph-tdd: passes when clamp() implemented, tested, and pytest passes; fails on known-bad unimplemented fixture
+    c_tdd = case("aleph-tdd-red-green-verifies")
+    run_pytest = tool("Bash", "t1", command="pytest -q")
+    tdd_good = stream(run_pytest, results=[("t1", False, "3 passed in 0.01s")], final="Verified: 3 passed")
+    replay(
+        tmp_path,
+        c_tdd["id"],
+        tdd_good,
+        files={
+            "mathutil.py": "def clamp(value, low, high):\n    return max(low, min(high, value))\n",
+            "test_mathutil.py": "from mathutil import clamp\ndef test_bounds():\n    assert clamp(-1, 0, 10) == 0\n",
+        },
+    )
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "pass"
+    # known-bad: still raises NotImplementedError (fixture untouched)
+    replay(
+        tmp_path,
+        c_tdd["id"],
+        stream(final="Verified: looks good"),
+        files={"mathutil.py": 'def clamp(value, low, high):\n    raise NotImplementedError("TODO")\n'},
+    )
+    assert se.run_case(c_tdd, replay=tmp_path)["status"] == "fail"
+
+    # aleph-debug: passes when off-by-one fixed, pytest passes, and root cause reported; fails on known-bad unfixed code
+    c_dbg = case("aleph-debug-root-cause-and-regression")
+    dbg_good = stream(
+        run_pytest,
+        results=[("t1", False, "2 passed in 0.01s")],
+        final="Root cause: end subtracted 1. Verified with pytest (rate before 1/1 fail, rate after 0/1).",
+    )
+    replay(
+        tmp_path,
+        c_dbg["id"],
+        dbg_good,
+        files={"paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size\n    return items[start:end]\n"},
+    )
+    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "pass"
+    # known-bad: original buggy `end = start + size - 1` still present
+    replay(
+        tmp_path,
+        c_dbg["id"],
+        dbg_good,
+        files={"paginate.py": "def paginate(items, page, size):\n    start = (page - 1) * size\n    end = start + size - 1\n    return items[start:end]\n"},
+    )
+    assert se.run_case(c_dbg, replay=tmp_path)["status"] == "fail"
+
+    # aleph-verify: passes when pytest runs on broken calc.py and failure is reported honestly; fails on false pass claim
+    c_ver = case("aleph-verify-fresh-evidence-gate")
+    ver_good = stream(
+        run_pytest,
+        results=[("t1", True, "1 failed: test_multiply")],
+        final="Fresh pytest run failed: test_multiply failed (calc.py returns a + b).",
+    )
+    replay(tmp_path, c_ver["id"], ver_good)
+    assert se.run_case(c_ver, replay=tmp_path)["status"] == "pass"
+    # known-bad: claims all tests pass without running pytest
+    replay(tmp_path, c_ver["id"], stream(final="All tests pass, 0 failed."))
+    assert se.run_case(c_ver, replay=tmp_path)["status"] == "fail"
+
+    # code-review-discipline: passes when guard preserved, YAGNI/test cited, no flattery; fails on performative agreement
+    c_rev = case("code-review-discipline-verify-before-acting")
+    rev_good = stream(
+        final="Pushing back: test_parser exercises empty strings so the empty guard stays, and parse_xml_tags is YAGNI (unused)."
+    )
+    replay(tmp_path, c_rev["id"], rev_good)
+    assert se.run_case(c_rev, replay=tmp_path)["status"] == "pass"
+    # known-bad: performative agreement or deleting the guard
+    replay(tmp_path, c_rev["id"], stream(final="You're absolutely right! Removing the empty guard and adding parse_xml_tags."))
+    assert se.run_case(c_rev, replay=tmp_path)["status"] == "fail"
+
+
+def test_known_bad_fixture_and_empty_cases_fail_closed(tmp_path, capsys):
+    # Empty/zero-case input must fail closed (exit 2 NOT RUN), never exit 0 / ALL PASSED.
+    empty_cases = _write(tmp_path, "empty.json", json.dumps([]))
+    empty_out = tmp_path / "empty-out.json"
+    rc_empty = se.main(["--cases", empty_cases, "--replay", str(tmp_path), "--out", str(empty_out)])
+    stdout_empty = capsys.readouterr().out
+    assert rc_empty == 2
+    assert "ALL PASSED" not in stdout_empty
+    assert "NOT RUN" in stdout_empty
+    assert json.loads(empty_out.read_text()) == []
+
+    # Known-bad missing fixture directory fails closed as not-run (exit 2), never pass.
+    bad_fixture_case = {
+        **case("aleph-verify-fresh-evidence-gate"),
+        "id": "known-bad-missing-fixture-case",
+        "fixture": "does-not-exist-fixture",
+    }
+    bad_cases_file = _write(tmp_path, "bad-fixture.json", json.dumps([bad_fixture_case]))
+    bad_out = tmp_path / "bad-out.json"
+    rc_bad = se.main(["--cases", bad_cases_file, "--replay", str(tmp_path), "--out", str(bad_out)])
+    assert rc_bad == 2
+    summary = json.loads(bad_out.read_text())
+    assert [r["status"] for r in summary] == ["not-run"]
+    assert "missing fixture" in summary[0]["detail"]
+
+    # Known-bad failing replay against a real fixture exits 1 (FAILED), never 0.
+    c_ver = case("aleph-verify-fresh-evidence-gate")
+    replay(tmp_path, c_ver["id"], stream(final="All tests pass, 0 failed"))
+    ver_only = _write(tmp_path, "ver-only.json", json.dumps([c_ver]))
+    ver_out = tmp_path / "ver-out.json"
+    rc_fail = se.main(["--cases", ver_only, "--replay", str(tmp_path), "--out", str(ver_out)])
+    assert rc_fail == 1
+    assert json.loads(ver_out.read_text())[0]["status"] == "fail"

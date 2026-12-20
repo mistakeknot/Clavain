@@ -4,7 +4,45 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EVALS = ROOT / "tests" / "evals" / "skill-routing.json"
-EXTERNAL = {"interflux:flux-drive"}  # skills shipped by other plugins
+
+EXPECTED_EXTERNAL_ALEPH_SKILLS = {
+    "interflux:aleph-flux",
+    "interflux:aleph-peer",
+    "interflux:aleph-research",
+    "interflux:aleph-trace",
+    "interflux:aleph-dialectic",
+    "interflux:aleph-agent-arch",
+    "interwatch:aleph-docs",
+    "intermem:aleph-memory",
+    "intervox:aleph-voice",
+    "interlab:aleph-lab",
+    "interstat:aleph-cost",
+    "interpath:aleph-artifacts",
+    "intersearch:aleph-session",
+    "intersight:aleph-design-audit",
+    "interskill:aleph-skill",
+    "interplug:aleph-plugin",
+    "interhelm:aleph-diagnostics",
+}
+
+RETIRED_ROUTING_TARGETS = {
+    "interflux:flux-drive",
+    "systematic-debugging",
+    "verification-before-completion",
+    "test-driven-development",
+    "tdd",
+    "verify",
+}
+
+
+def _load_script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("evalscript", ROOT / "scripts" / "eval-skill-routing.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+EXTERNAL = set(_load_script().EXTERNAL)  # single source of truth shared with eval-skill-routing.py
 
 
 def _known():
@@ -18,8 +56,10 @@ def _load():
 
 
 def test_size_and_schema():
+    m = _load_script()
     data = _load()
-    assert 40 <= len(data) <= 60
+    assert m.MIN_ROUTING_CASES <= len(data) <= m.MAX_ROUTING_CASES
+    assert m.MAX_ROUTING_CASES == 120
     for e in data:
         assert set(e) == {"prompt", "expected", "why"}
         assert all(isinstance(v, str) and v.strip() for v in e.values())
@@ -31,8 +71,46 @@ def test_expected_skills_exist():
     assert not bad, f"unknown expected skills: {bad}"
 
 
+def test_external_catalogue_covers_live_aleph_skills():
+    m = _load_script()
+    assert set(m.EXTERNAL) == EXPECTED_EXTERNAL_ALEPH_SKILLS
+    for name, desc in m.EXTERNAL.items():
+        assert isinstance(desc, str) and desc.strip(), f"empty external description for {name}"
+        assert len(desc) <= 220, f"external description truncated for {name}: {len(desc)} chars"
+
+
+def test_no_stale_retired_routing_targets():
+    stale = [e["expected"] for e in _load() if e["expected"] in RETIRED_ROUTING_TARGETS]
+    assert not stale, f"stale retired targets in skill-routing.json: {stale}"
+
+
+def test_top_skills_and_aleph_neighbors_covered():
+    covered = {e["expected"] for e in _load()}
+    required = {
+        "using-clavain",
+        "aleph-debug",
+        "aleph-tdd",
+        "aleph-verify",
+        "code-review-discipline",
+        "aleph-beads",
+        "land",
+        "interflux:aleph-flux",
+        "interflux:aleph-research",
+        "interwatch:aleph-docs",
+        "intermem:aleph-memory",
+        "interlab:aleph-lab",
+        "interhelm:aleph-diagnostics",
+        "interplug:aleph-plugin",
+        "interskill:aleph-skill",
+        "interpath:aleph-artifacts",
+        "interstat:aleph-cost",
+    }
+    missing = sorted(required - covered)
+    assert not missing, f"missing routing coverage for required skills: {missing}"
+
+
 def test_negatives_present():
-    assert sum(e["expected"] == "none" for e in _load()) >= 8
+    assert sum(e["expected"] == "none" for e in _load()) >= 12
 
 
 def test_no_duplicate_prompts():
@@ -40,11 +118,18 @@ def test_no_duplicate_prompts():
     assert len(prompts) == len(set(prompts))
 
 
-def _load_script():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("evalscript", ROOT / "scripts" / "eval-skill-routing.py")
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    return m
+def test_load_cases_fails_closed_on_empty_or_oversized(tmp_path):
+    import pytest
+    m = _load_script()
+    empty = tmp_path / "empty.json"
+    empty.write_text("[]")
+    with pytest.raises(ValueError, match="non-empty"):
+        m.load_cases(empty)
+
+    oversized = tmp_path / "oversized.json"
+    oversized.write_text(json.dumps([{"prompt": f"p{i}", "expected": "none", "why": "w"} for i in range(m.MAX_ROUTING_CASES + 1)]))
+    with pytest.raises(ValueError, match="exceeding cap"):
+        m.load_cases(oversized)
 
 
 def test_public_hygiene():
@@ -58,8 +143,10 @@ def test_public_hygiene():
 
 def test_canon_namespace():
     c = _load_script().canon
-    assert c("flux-drive") == c("interflux:flux-drive")
-    assert c("unrelated:flux-drive") != c("interflux:flux-drive")
+    assert c("flux-drive") == c("interflux:aleph-flux")
+    assert c("interflux:flux-drive") == c("interflux:aleph-flux")
+    assert c("unrelated:flux-drive") != c("interflux:aleph-flux")
+    assert c("unrelated:aleph-flux") != c("interflux:aleph-flux")
     assert c("anything:none") != c("none")
     assert c("/none") == "none"
 
@@ -237,7 +324,8 @@ def test_clavain_prefix_alias():
     assert m.canon("unrelated:route", own) != "route"
     assert m.canon("anything:none", own) != "none"
     assert m.canon("clavain:none", own) != "none"
-    assert m.canon("flux-drive", own) == "interflux:flux-drive"
+    assert m.canon("flux-drive", own) == "interflux:aleph-flux"
+    assert m.canon("interflux:flux-drive", own) == "interflux:aleph-flux"
 
 
 def test_strict_and_normalized_both_computed():

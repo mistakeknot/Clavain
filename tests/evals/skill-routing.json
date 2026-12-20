@@ -1,8 +1,8 @@
 [
   {
     "prompt": "Review this PR diff for correctness bugs and security issues using multiple specialist reviewers",
-    "expected": "interflux:flux-drive",
-    "why": "multi-agent review of a diff is flux-drive's job"
+    "expected": "interflux:aleph-flux",
+    "why": "multi-agent review of a diff is interflux:aleph-flux's job"
   },
   {
     "prompt": "Run the quality gates on my staged changes before I merge",
@@ -131,8 +131,8 @@
   },
   {
     "prompt": "Do red-green-refactor TDD for the new parser",
-    "expected": "tdd",
-    "why": "test-driven development"
+    "expected": "aleph-tdd",
+    "why": "red-green-refactor test-driven development belongs to aleph-tdd"
   },
   {
     "prompt": "Write a session handoff summary so the next agent can pick this up",
@@ -206,8 +206,8 @@
   },
   {
     "prompt": "Verify the work is actually done before I claim it",
-    "expected": "verify",
-    "why": "completion verification"
+    "expected": "aleph-verify",
+    "why": "fresh completion verification before claiming done belongs to aleph-verify"
   },
   {
     "prompt": "Generate a PR title and description from my branch commits",
@@ -278,5 +278,200 @@
     "prompt": "Write an internal fleet handoff with active holds, blockers, and open unknowns for the coordinator",
     "expected": "none",
     "why": "internal fleet handoff must never route to comms-polish"
+  },
+  {
+    "prompt": "Start a new substantive coding session and orient the workflow through Sylveste OODARCS before picking tools",
+    "expected": "using-clavain",
+    "why": "session-entry substantive workflow routing through Sylveste OODARCS"
+  },
+  {
+    "prompt": "I am starting a multi-step architecture and implementation task here; route it through Clavain's core OODARCS discipline",
+    "expected": "using-clavain",
+    "why": "substantive task entry routes through using-clavain"
+  },
+  {
+    "prompt": "This test fails every time on my branch",
+    "expected": "aleph-debug",
+    "why": "repeatable test failure needs systematic root-cause debugging before proposing fixes"
+  },
+  {
+    "prompt": "Webhook retries are duplicating database rows intermittently and I do not know the root cause yet",
+    "expected": "aleph-debug",
+    "why": "intermittent bug requiring root-cause investigation before any fix"
+  },
+  {
+    "prompt": "The build suddenly fails with a mysterious runtime panic after the dependency bump; diagnose the root cause first",
+    "expected": "aleph-debug",
+    "why": "root-cause diagnosis of unexpected failure belongs to aleph-debug rather than fixbuild"
+  },
+  {
+    "prompt": "Implement rate-limit bucket refill by writing a failing regression test first, then the minimal fix",
+    "expected": "aleph-tdd",
+    "why": "red-first regression test then minimal implementation is aleph-tdd"
+  },
+  {
+    "prompt": "Add a characterization test for the existing retry parser and confirm it fails when we plant a bug",
+    "expected": "aleph-tdd",
+    "why": "existing-behavior test with bug-plant guard belongs to aleph-tdd"
+  },
+  {
+    "prompt": "Is this fix actually done?",
+    "expected": "aleph-verify",
+    "why": "checking completion claims against fresh command evidence is aleph-verify"
+  },
+  {
+    "prompt": "Before I commit and open the PR, verify every test and check fresh after my last edit",
+    "expected": "aleph-verify",
+    "why": "pre-commit and pre-PR fresh verification gate is aleph-verify"
+  },
+  {
+    "prompt": "Request a scoped re-review on just the fix commits after round 1 findings and verify every finding before changing code",
+    "expected": "code-review-discipline",
+    "why": "scoped re-review and feedback verification discipline belongs to code-review-discipline"
+  },
+  {
+    "prompt": "Create a tracked multi-session bead with dependencies and reserve the files before parallel agents edit them",
+    "expected": "aleph-beads",
+    "why": "Beads issue tracking and multi-agent file reservations belong to aleph-beads"
+  },
+  {
+    "prompt": "Record a structured hold on this blocked work item and resolve a file reservation conflict with another agent",
+    "expected": "aleph-beads",
+    "why": "structured holds and file conflict recovery belong to aleph-beads"
+  },
+  {
+    "prompt": "Dispatch specialist security, correctness, and architecture reviewers in parallel to audit this design doc and diff",
+    "expected": "interflux:aleph-flux",
+    "why": "parallel multi-specialist diff and design review belongs to interflux:aleph-flux"
+  },
+  {
+    "prompt": "Get an independent cross-model second opinion from another AI lab on this concurrency design",
+    "expected": "interflux:aleph-peer",
+    "why": "cross-model peer critique belongs to interflux:aleph-peer"
+  },
+  {
+    "prompt": "Do deep multi-source research comparing SQLite WAL and embedded Dolt concurrency tradeoffs with citations",
+    "expected": "interflux:aleph-research",
+    "why": "multi-source cited research synthesis belongs to interflux:aleph-research"
+  },
+  {
+    "prompt": "Research external academic papers and upstream RFCs on agent sandboxing approaches",
+    "expected": "interflux:aleph-research",
+    "why": "external multi-source research belongs to interflux:aleph-research rather than internal recall"
+  },
+  {
+    "prompt": "Check whether our README and architecture docs have drifted out of date after this month's code changes",
+    "expected": "interwatch:aleph-docs",
+    "why": "detecting documentation drift against code changes is interwatch:aleph-docs"
+  },
+  {
+    "prompt": "Audit doc freshness across the repo and flag stale documentation sections needing updates",
+    "expected": "interwatch:aleph-docs",
+    "why": "doc freshness auditing belongs to interwatch:aleph-docs rather than single solution doc authoring"
+  },
+  {
+    "prompt": "Promote these recurring debugging lessons into durable cross-session memory and prune stale memory entries",
+    "expected": "intermem:aleph-memory",
+    "why": "promoting and pruning cross-session memory belongs to intermem:aleph-memory"
+  },
+  {
+    "prompt": "This page is slow and I don't know why",
+    "expected": "interlab:aleph-lab",
+    "why": "profiling and controlled performance experiments belong to interlab:aleph-lab"
+  },
+  {
+    "prompt": "Run a repeatable benchmark loop to optimize parser throughput and track the metric delta across iterations",
+    "expected": "interlab:aleph-lab",
+    "why": "metric-tracked benchmark and optimization loop is interlab:aleph-lab"
+  },
+  {
+    "prompt": "Add a health endpoint so agents can read app state",
+    "expected": "interhelm:aleph-diagnostics",
+    "why": "adding native runtime health and diagnostic endpoints belongs to interhelm:aleph-diagnostics"
+  },
+  {
+    "prompt": "Instrument the service with structured runtime diagnostics so agents can inspect live state",
+    "expected": "interhelm:aleph-diagnostics",
+    "why": "live runtime diagnostics instrumentation belongs to interhelm:aleph-diagnostics rather than smoke-test"
+  },
+  {
+    "prompt": "Open a PR for this branch",
+    "expected": "land",
+    "why": "branch finish and PR creation workflow belongs to land rather than describe-pr or interplug:aleph-plugin"
+  },
+  {
+    "prompt": "Publish the new plugin version",
+    "expected": "interplug:aleph-plugin",
+    "why": "plugin versioning and publishing belongs to interplug:aleph-plugin"
+  },
+  {
+    "prompt": "Validate the plugin manifest and bump the marketplace plugin package version",
+    "expected": "interplug:aleph-plugin",
+    "why": "plugin packaging and manifest validation belongs to interplug:aleph-plugin rather than land"
+  },
+  {
+    "prompt": "Create a new agent skill with a compliant SKILL.md description budget and routing eval cases",
+    "expected": "interskill:aleph-skill",
+    "why": "authoring and auditing agent skills belongs to interskill:aleph-skill"
+  },
+  {
+    "prompt": "Audit this SKILL.md for description cap compliance, trigger quality, and eval coverage",
+    "expected": "interskill:aleph-skill",
+    "why": "skill-level authoring and auditing belongs to interskill:aleph-skill rather than interplug:aleph-plugin"
+  },
+  {
+    "prompt": "Generate an updated product roadmap and release changelog artifact from our shipped milestones",
+    "expected": "interpath:aleph-artifacts",
+    "why": "generating roadmap and changelog product artifacts is interpath:aleph-artifacts"
+  },
+  {
+    "prompt": "Break down token usage and model spend across our recent coding sessions by project",
+    "expected": "interstat:aleph-cost",
+    "why": "token usage and cost attribution belongs to interstat:aleph-cost"
+  },
+  {
+    "prompt": "Show me our quota consumption and token cost per session this week",
+    "expected": "interstat:aleph-cost",
+    "why": "quota consumption and session spend inspection belongs to interstat:aleph-cost rather than galiana"
+  },
+  {
+    "prompt": "Search my previous coding session transcripts for the exact command that fixed the migration lock",
+    "expected": "intersearch:aleph-session",
+    "why": "searching past session transcripts belongs to intersearch:aleph-session rather than curated docs recall"
+  },
+  {
+    "prompt": "Audit this web app's visual hierarchy, contrast accessibility, and design-system consistency",
+    "expected": "intersight:aleph-design-audit",
+    "why": "systematic UI accessibility and design-system audit belongs to intersight:aleph-design-audit"
+  },
+  {
+    "prompt": "What does pytest's -k flag do?",
+    "expected": "none",
+    "why": "plain CLI usage question, not aleph-tdd or aleph-debug"
+  },
+  {
+    "prompt": "Format this JSON snippet with 2-space indentation",
+    "expected": "none",
+    "why": "trivial formatting task, no skill needed"
+  },
+  {
+    "prompt": "What HTTP status code should a liveness probe normally return?",
+    "expected": "none",
+    "why": "general knowledge question, not adding runtime diagnostics via interhelm:aleph-diagnostics"
+  },
+  {
+    "prompt": "How much is 150,000 tokens at $3 per million?",
+    "expected": "none",
+    "why": "simple arithmetic, not inspecting session spend with interstat:aleph-cost"
+  },
+  {
+    "prompt": "Print the last 5 git commit subjects on this branch",
+    "expected": "none",
+    "why": "trivial one-liner git query, not land or aleph-beads"
+  },
+  {
+    "prompt": "Does Python's dict preserve insertion order in 3.11?",
+    "expected": "none",
+    "why": "plain language trivia, no using-clavain or research skill needed"
   }
 ]
