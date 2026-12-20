@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.6.346
+
+### Added
+
+- Add 6-class defect and security-boundary test patterns reference (`skills/aleph-tdd/references/defect-and-boundary-patterns.md`) wired from `aleph-tdd` and `code-review-discipline` (PR #324).
+- Add fail-closed opt-in fleet dependency and CVE campaign remediation mode (`skills/gardener/references/cve-remediation.md`) to `gardener` (PR #325).
+- Expand skill routing evals to 99 cases covering all 17 live external `aleph-*` skills, add 4 behavioral and 12 paired `aleph-*` eval cases, and harden piped-`pytest` and structured-verdict graders (PR #326).
+- Add declarative model catalog, capability slots, and semantic contract tests (PR #323).
+- Add `spill_head_tail_lines` truncation helper in hooks (PR #328).
+
 ## 0.6.345
 
 ### Added
