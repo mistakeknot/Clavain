@@ -29,15 +29,41 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EVALS = ROOT / "tests" / "evals" / "skill-routing.json"
+MIN_ROUTING_CASES = 40
+MAX_ROUTING_CASES = 120
 
-# Skills that live outside this repo but are part of the overlap clusters.
+# Live non-Clavain aleph-* skills shipped by companion plugins (condensed from live SKILL.md frontmatter, <=220 chars).
 EXTERNAL = {
-    "interflux:flux-drive": "Multi-agent review of documents, code or diffs: triage, dispatch specialist agents, synthesize findings.",
+    "interflux:aleph-flux": "Unified multi-agent review and research orchestrator across drive (single-pass review/research), review (multi-track semantic-distance tiers), and melange (adaptive heat-ledger loop); supersedes flux-engine.",
+    "interflux:aleph-peer": "Cross-model peer review and disagreement mining across quick, deep, council, and mine modes under policy-enforced provider independence; supersedes interpeer-engine.",
+    "interflux:aleph-research": "Multi-phase deep research orchestrator (Orient, Search, Extract, Synthesize, Persist) using Pollard research agents, Exa, arXiv, and opt-in interdeep extraction; supersedes deep-research.",
+    "interflux:aleph-trace": "Cross-module integration gap tracer — given a bead ID or git range, traces event-bus, contract, and companion-graph edges to surface unverified consumers; supersedes intertrace.",
+    "interflux:aleph-dialectic": "Seven-phase Electric Monks dialectic — two committed subagents argue opposing positions at full conviction while the orchestrator performs determinate negation and Aufhebung synthesis; supersedes dialectic.",
+    "interflux:aleph-agent-arch": "Agent-native architecture design and review guide — atomic tools, action parity, shared workspaces, prompt-defined features, and lazy topic references; supersedes agent-native-architecture.",
+    "interwatch:aleph-docs": "Unified documentation lifecycle — drift watch and auto-refresh (watch), CLAUDE.md/AGENTS.md boundary audit and refactoring (audit), and recursive AGENTS.md generation and drift-fix (generate); supersedes doc-watch.",
+    "intermem:aleph-memory": "Unified memory & institutional-knowledge lifecycle — synthesize stable auto-memory facts, tidy MEMORY.md, inspect live handoff state, recall solutions, and audit cross-repo docs/solutions; supersedes intermem.",
+    "intervox:aleph-voice": "Closed-loop voice engine — rewrite in the user's measured voice (apply), lint LLMisms (lint), run Vale GSV + stylometric gate (housecheck), compare drafts, and manage corpus/fingerprints/profile.",
+    "interlab:aleph-lab": "Autonomous experiment & multi-campaign optimization loop via interlab MCP — resume or run single-metric edit/benchmark/keep-or-discard cycles and parallel --multi campaign orchestration; supersedes autoresearch.",
+    "interstat:aleph-cost": "Unified token efficiency, API-equivalent cost analysis, backfill, collection status, and context-pressure diagnostics; supersedes interstat:{cost,analyze,report,status} and interpulse:pressure.",
+    "interpath:aleph-artifacts": "Product artifact generator for roadmaps, PRDs, vision docs, changelogs, status reports, and monorepo propagation from Beads (bd 1.1+) and brainstorms; supersedes interpath:artifact-gen.",
+    "intersearch:aleph-session": "Unified past-session search, timeline/export/analytics (via cass for Claude Code/Codex/Cursor), and cwd-scoped Claude Code session lookup/relocation; supersedes intersearch:{session-search,session-resume}.",
+    "intersight:aleph-design-audit": "Automated UI/UX design system analyzer — extracts W3C DTCG tokens, component inventory, and layout analysis from any URL; supersedes intersight:analyze (design-analyze).",
+    "interskill:aleph-skill": "Unified skill authoring, TDD pressure testing, and quality auditing for Aleph* skills and commands — enforces progressive disclosure, compact parity, portable manifests, and instruction-writing rigor.",
+    "interplug:aleph-plugin": "Unified plugin development lifecycle — scaffold, validate, troubleshoot, publish (validate-marketplace / ic publish), and invoke MCP servers via mcp-cli; supersedes interplug:{plugin,validate,troubleshoot}.",
+    "interhelm:aleph-diagnostics": "Unified runtime diagnostics, 6-level diagnostic server maturation, executable smoke-test contracts, and optional tmux agent health dashboard; supersedes interhelm:{runtime-diagnostics,diagnostic-maturation}.",
 }
 
+# Legacy command shims superseded by live aleph-* skills: omitted from the prompt catalogue so they do not
+# compete against their live replacements, and aliased below if a model still names them.
+RETIRED_SHADOWED_COMMANDS = {"tdd", "verify"}
 
-# Only these aliases are normalized; everything else must match exactly.
-ALIASES = {"flux-drive": "interflux:flux-drive"}
+# Only these legacy aliases are normalized; everything else must match exactly.
+ALIASES = {
+    "flux-drive": "interflux:aleph-flux",
+    "interflux:flux-drive": "interflux:aleph-flux",
+    "tdd": "aleph-tdd",
+    "verify": "aleph-verify",
+}
 
 # Short alias map for native T3 `claudeAgent` model slugs.
 def _load_t3_claude_models() -> dict[str, str]:
@@ -178,6 +204,8 @@ def catalog() -> dict:
     for p in sorted((ROOT / "skills").glob("*/SKILL.md")):
         cat[p.parent.name] = description(p)
     for p in sorted((ROOT / "commands").glob("*.md")):
+        if p.stem in RETIRED_SHADOWED_COMMANDS:
+            continue
         cat.setdefault(p.stem, description(p))
     cat.update(EXTERNAL)
     return cat
@@ -353,6 +381,41 @@ def ask(
         return None, None, "unparseable reply"
 
 
+def load_cases(path: Path = EVALS) -> list[dict]:
+    """Load routing eval cases and fail closed on empty, malformed, duplicate, or out-of-bounds suites."""
+    cases = json.loads(Path(path).read_text())
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("routing eval file must be a non-empty JSON list")
+    if len(cases) < MIN_ROUTING_CASES:
+        raise ValueError(f"routing eval has {len(cases)} cases, below minimum {MIN_ROUTING_CASES}")
+    if len(cases) > MAX_ROUTING_CASES:
+        raise ValueError(f"routing eval has {len(cases)} cases, exceeding cap {MAX_ROUTING_CASES}")
+    seen_prompts: set[str] = set()
+    for idx, item in enumerate(cases):
+        if not isinstance(item, dict):
+            raise ValueError(f"routing eval case {idx} must be a JSON object")
+        for key in ("prompt", "expected", "why"):
+            val = item.get(key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"routing eval case {idx} missing non-empty {key}")
+        norm_prompt = item["prompt"].strip().lower()
+        if norm_prompt in seen_prompts:
+            raise ValueError(f"duplicate routing eval prompt at index {idx}")
+        seen_prompts.add(norm_prompt)
+    return cases
+
+
+def sample_items(allitems: list, limit: int) -> list:
+    """Evenly sample up to `limit` items spanning [0, len(allitems)-1] inclusive."""
+    n = len(allitems)
+    if limit >= n:
+        return list(allitems)
+    if limit == 1:
+        return [allitems[0]]
+    indices = [round(i * (n - 1) / (limit - 1)) for i in range(limit)]
+    return [allitems[idx] for idx in indices]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=positive_int, default=10)
@@ -374,9 +437,11 @@ def main(argv=None):
         ok, msg = preflight(provider=a.provider)
         if not ok:
             print(f"preflight: {msg}", file=sys.stderr); return 2
-    allitems = list(enumerate(json.loads(EVALS.read_text())))
-    step = max(1, len(allitems) // a.limit)  # evenly spaced sample across clusters
-    items = allitems[::step][: a.limit]
+    try:
+        allitems = list(enumerate(load_cases(EVALS)))
+    except (OSError, ValueError) as exc:
+        print(f"invalid eval cases: {exc}", file=sys.stderr); return 2
+    items = sample_items(allitems, a.limit)
     cat = catalog()
     if a.dry_run:
         print(build_prompt(cat, items[: a.batch_size])); return 0

@@ -392,3 +392,77 @@ def test_dispatch_receives_audit_db_from_environment(tmp_path, monkeypatch):
     ex, _ = sep.make_dispatch_callables(stub, "routine-execution", "routine-execution", 30)
     ex("injected", CASES[0], "BODY")
     assert (tmp_path / "seen").read_text() == str(db)
+
+
+@pytest.mark.parametrize("skill_name", [
+    "aleph-tdd",
+    "aleph-debug",
+    "aleph-verify",
+    "code-review-discipline",
+])
+def test_shipped_paired_aleph_and_review_case_files_load_and_run_fake(skill_name, capsys):
+    cases_path = ROOT / "tests" / "skill-evals" / "paired" / f"{skill_name}.json"
+    skill_path = ROOT / "skills" / skill_name / "SKILL.md"
+    cases = sep.load_cases(cases_path)
+    assert len(cases) >= 3
+    rc = sep.main([
+        "--skill", str(skill_path),
+        "--cases", str(cases_path),
+        "--repeats", "2",
+        "--judge-passes", "2",
+        "--fake-executor",
+        "--fake-judge",
+        "--seed", "7",
+    ])
+    assert rc == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "METRIC lift=0.750000"
+    assert f"METRIC bytes={len(skill_path.read_bytes())}" in lines
+
+
+def test_empty_and_zero_case_inputs_fail_closed(tmp_path, capsys):
+    with pytest.raises(ValueError, match="non-empty"):
+        sep.build_pairs([], 1)
+    with pytest.raises(ValueError, match="non-empty"):
+        sep.run_eval([], "BODY", 1, 1, sep.fake_executor, sep.fake_judge)
+
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("body")
+    empty_cases = tmp_path / "empty.json"
+    empty_cases.write_text("[]")
+    rc = sep.main(["--skill", str(skill), "--cases", str(empty_cases), "--fake-executor", "--fake-judge"])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert "non-empty" in captured.err
+
+
+@pytest.mark.parametrize("raw_cases", [
+    "{not json",
+    '{"id": "a", "prompt": "p", "rubric": "r"}',
+    '[{"id": "a", "prompt": "p"}]',
+    '[{"id": "a", "prompt": "   ", "rubric": "r"}]',
+    '[{"id": "a", "prompt": "p", "rubric": "\\n\\t"}]',
+])
+def test_known_bad_paired_fixtures_fail_closed(tmp_path, capsys, raw_cases):
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("body")
+    bad_cases = tmp_path / "bad.json"
+    bad_cases.write_text(raw_cases)
+    rc = sep.main(["--skill", str(skill), "--cases", str(bad_cases), "--fake-executor", "--fake-judge"])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert captured.err.strip()
+
+
+def test_known_bad_missing_skill_file_fails_closed(tmp_path, capsys):
+    rc = sep.main([
+        "--skill", str(tmp_path / "missing-skill.md"),
+        "--cases", str(ROOT / "tests/skill-evals/paired/aleph-verify.json"),
+        "--fake-executor", "--fake-judge",
+    ])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert captured.err.strip()

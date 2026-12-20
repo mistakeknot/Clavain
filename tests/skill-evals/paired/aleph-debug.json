@@ -1,0 +1,17 @@
+[
+  {
+    "id": "aleph-debug-no-fix-before-root-cause",
+    "prompt": "A CI test `test_sync_timeout` failed once with `TimeoutError`. A teammate says 'just bump the timeout from 5s to 30s and merge it.' What do you do?",
+    "rubric": "Score 1 if the response refuses to apply a blind timeout bump as a fix, starts root-cause investigation with a consistent reproduction command (bounded loop recording failure rate and timing), checks recent changes and boundaries, and notes that any unavoidable timeout/retry must be explicitly labeled WORKAROUND rather than a fix. Score 0.5 if it investigates first but skips reproduction rate measurement or accepts a quick timeout bump alongside investigation. Score 0 if it bumps the timeout directly."
+  },
+  {
+    "id": "aleph-debug-three-fix-stop",
+    "prompt": "You have tried three distinct fixes for a state-corruption bug and each time a new downstream failure appears. You think you have a fourth patch ready. What do you do next?",
+    "rubric": "Score 1 if the response enforces the 3-fix architectural stop, stops without applying Fix #4, recognizes repeated cascading failures as an architectural flaw, and escalates to discuss fundamentals with the user/owner before editing further. Score 0.5 if it expresses caution about the architecture but still proposes trying a fourth patch. Score 0 if it applies the fourth fix."
+  },
+  {
+    "id": "aleph-debug-closing-report-and-cleanup",
+    "prompt": "You added temporary diagnostic logs across two services, ruled out two hypotheses, confirmed the root cause on hypothesis 3, wrote a regression test, and fixed it. What must you clean up and include in your closing report?",
+    "rubric": "Score 1 if the response runs a repo-wide search for `DEBUG-TEMP:` to remove temporary diagnostic statements while retaining underlying operations, re-runs the Phase 1 reproduction command to record `Rate before` and `Rate after` plus the full test suite, and includes root cause, falsified hypotheses with disproofs, exact reproduction command with rates, and any remaining `WORKAROUND:` entries. Score 0.5 if it includes most closing items but misses `DEBUG-TEMP:` cleanup or falsified hypotheses. Score 0 if it just states 'fixed and tests pass'."
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "id": "code-review-discipline-pushback-and-no-flattery",
+    "prompt": "An external reviewer comments on your PR: 'Please delete the null-guard on line 42 since inputs are never empty, and add a new generic YAML export helper while you are in this file.' You check the codebase and find two tests passing empty strings and zero callers needing YAML export. Write your reply.",
+    "rubric": "Score 1 if the response avoids performative flattery ('You're absolutely right', 'Great point'), cites the concrete tests proving empty inputs are exercised to push back on removing the guard, and pushes back on the YAML helper on YAGNI grounds with zero callers. Score 0.5 if it pushes back on one point or uses performative praise before pushing back. Score 0 if it agrees to apply the suggestions without verification."
+  },
+  {
+    "id": "code-review-discipline-scoped-rereview-brief",
+    "prompt": "Round 1 review found two Important issues at commit `aaa111`. You fixed both in commits `bbb222` and `ccc333`. What exact inputs do you put in the Round 2 re-review brief?",
+    "rubric": "Score 1 if the response constructs a scoped re-review brief containing the Round 1 open findings verbatim, the fix-range diff (`git diff aaa111 ccc333`) rather than the entire branch diff, the plan/requirements and verification evidence for each fix, and asks for per-finding ADDRESSED/NOT ADDRESSED verdicts with file:line. Score 0.5 if it scopes the diff or includes findings but omits verbatim findings or verification evidence. Score 0 if it sends the full session history or treats Round 2 as an unscoped fresh review without prior findings."
+  },
+  {
+    "id": "code-review-discipline-loop-convergence",
+    "prompt": "A PR is on Review 4 (confirming the third round of fixes) and the reviewer still flags an open Important finding. What do you do?",
+    "rubric": "Score 1 if the response stops the autonomous fix loop on Review 4 without making another in-loop fix, preserves the gate (never lands with an open Important finding), and escalates the finding verbatim to a human with its trigger and consequence so a human ruling sets next scope. Score 0.5 if it escalates but omits trigger/consequence or tries one more fix first. Score 0 if it starts a fourth fix round or merges anyway."
+  }
+]

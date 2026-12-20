@@ -35,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_DIR = ROOT / "tests" / "skill-evals"
 PASS, FAIL, NOT_RUN = "pass", "fail", "not-run"
-CHECK_TYPES = {"tool_used", "tool_ok", "trace", "files", "last_message"}
+CHECK_TYPES = {"tool_used", "tool_ok", "tool_sequence", "trace", "files", "last_message"}
 
 
 class NotRun(Exception):
@@ -103,6 +103,22 @@ def validate_case(c, seen):
             _opt_str(ch, key, rx=False)
         if "present" in ch and not isinstance(ch["present"], bool):
             raise ValueError("present must be a boolean")
+        if ch["type"] == "tool_sequence":
+            steps = ch.get("steps")
+            if not isinstance(steps, list) or not steps:
+                raise ValueError("tool_sequence check needs steps (non-empty list of objects)")
+            for st in steps:
+                if not isinstance(st, dict):
+                    raise ValueError("tool_sequence step must be an object")
+                _opt_str(st, "tool", rx=False)
+                if not st.get("tool"):
+                    raise ValueError("tool_sequence step needs tool")
+                for key in ("input", "output"):
+                    _opt_str(st, key)
+                for key in ("ok", "must_be_last_matching"):
+                    if key in st and not isinstance(st[key], bool):
+                        raise ValueError(f"tool_sequence step {key} must be a boolean")
+            continue
         need = {"tool_used": "tool", "tool_ok": "tool", "trace": "regex",
                 "last_message": "regex", "files": "path"}[ch["type"]]
         if not ch.get(need):
@@ -160,6 +176,21 @@ def check_session(final, returncode):
         raise NotRun(f"session ended in error (subtype={final.get('subtype')!r}, is_error={final.get('is_error')!r})")
 
 
+def _step_matches_call(st, n, i):
+    irx = re.compile(st["input"]) if st.get("input") else None
+    return n == st["tool"] and (irx is None or bool(irx.search(i)))
+
+
+def _step_matches_result(st, r):
+    if r is None:
+        return False
+    ok_want = st.get("ok")
+    if ok_want is not None and (not r[0]) != ok_want:
+        return False
+    orx = re.compile(st["output"]) if st.get("output") else None
+    return orx is None or bool(orx.search(r[1]))
+
+
 def run_check(ch, calls, results, raw, last, workdir):
     t = ch["type"]
     rx = re.compile(ch["regex"]) if ch.get("regex") else None
@@ -179,13 +210,30 @@ def run_check(ch, calls, results, raw, last, workdir):
                     and (orx is None or orx.search(r[1])):
                 hit = True
         return hit == want, f"tool {ch['tool']} succeeded={hit}"
+    if t == "tool_sequence":
+        steps = ch["steps"]
+        pos = 0
+        for idx, (n, i, cid) in enumerate(calls):
+            st = steps[pos]
+            if not _step_matches_call(st, n, i):
+                continue
+            if st.get("must_be_last_matching"):
+                if any(_step_matches_call(st, n2, i2) for n2, i2, _ in calls[idx + 1:]):
+                    continue
+            if _step_matches_result(st, results.get(cid)):
+                pos += 1
+                if pos == len(steps):
+                    break
+        hit = pos == len(steps)
+        return hit == want, f"tool_sequence matched={pos}/{len(steps)}"
     if t == "trace":
         hit = bool(rx.search(raw))
         return hit == want, f"trace match={hit}"
     if t == "last_message":
         hit = bool(rx.search(last))
         return hit == want, f"last message match={hit}"
-    # files: glob relative to workdir; present=false means no file may match
+    # files: glob relative to workdir; present=false without regex means no file may match;
+    # present=false with regex means file(s) exist and no regular file may match regex.
     # walk without following links; a symlink (even dangling) counts as present
     files = []
     for dp, dns, fns in os.walk(workdir, followlinks=False):
@@ -193,14 +241,17 @@ def run_check(ch, calls, results, raw, last, workdir):
             q = Path(dp) / n
             if (q.is_symlink() or q.is_file()) and fnmatch.fnmatch(q.relative_to(workdir).as_posix(), ch["path"]):
                 files.append(q)
-    if not want:
+    if not want and rx is None:
         return not files, f"files {ch['path']} found={len(files)}"
     if not files:
         return False, f"no file matches {ch['path']}"
     if rx is None:
         return True, f"file {ch['path']} exists"
-    ok = any(rx.search(p.read_text(errors="replace")) for p in files if p.is_file() and not p.is_symlink())
-    return ok, f"file {ch['path']} regex match={ok}"
+    regular = [p for p in files if p.is_file() and not p.is_symlink()]
+    if not regular:
+        return False, f"no regular file matches {ch['path']}"
+    matched = any(rx.search(p.read_text(errors="replace")) for p in regular)
+    return matched == want, f"file {ch['path']} regex match={matched}"
 
 
 def grade(case, raw, workdir, returncode=None):
