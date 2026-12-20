@@ -157,6 +157,7 @@ Actions workflows or Actions-controlled self-hosted runners. Keep required
 macOS/Windows jobs, production destinations, signing and publication gates.
 Document a no-applicable-automation disposition for documentation-only projects.
 Missing fleet service or authentication is an explicit prerequisite failure.
+For the reproducible independent-CI onboarding checklist (immutable repo ID, manifest-derived checks, double fresh-guest passes at exact commit SHA, evidence retention on cleanup failure, and doc-only disposition), read [references/independent-ci-onboarding.md](references/independent-ci-onboarding.md).
 
 **4a: Interwatch** — if `.interwatch/` missing, create from templates. Always generate `.interwatch/project.yaml` with `{{PROJECT_NAME}}` and `{{ROADMAP_SCAN_DIRS}}` (Q6 or empty). Merge without overwriting if file already exists.
 

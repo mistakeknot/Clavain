@@ -21,12 +21,13 @@ Routes compose across phases. Fixing a bug requires `clavain:aleph-debug` for re
 | Plan implementation | `clavain:writing-plans` | `/clavain:plan-review` (`interflux`) |
 | Execute existing plan | `clavain:executing-plans` | Domain skill, focused verification |
 | Implement feature or fix | `clavain:aleph-tdd` | `clavain:refactor-safely` for significant refactors |
-| Research | Matching research skill | Prior sessions and domain references |
+| Research | Matching research skill | `interflux:pollard-brief` for scoped research briefs; prior sessions and domain references |
 | Document a solution | Matching documentation skill | `clavain:engineering-docs` when useful |
-| Audit or consolidate docs | `interscribe:interscribe` | `interwatch:doc-watch` for drift |
-| Review code or plan | `clavain:code-review-discipline` | Interflux deeper-review engine (`interflux`) |
+| Audit or consolidate docs | `interwatch:aleph-docs` | Doc drift, freshness, and consolidation |
+| Review code or plan | `clavain:code-review-discipline` | Interflux deeper-review engine (`interflux:aleph-flux`) |
 | Prepare an authorized release | `clavain:aleph-verify` | `clavain:land` (`trunk-land` / `quick-ship` / `pr-full-stop`) and release procedure |
-| Repository upkeep (lint-first cleanup, baselines, docs-pins drift) | `clavain:gardener` | Manual `upstreams.json` cherry-pick with owner sign-off |
+| Repository upkeep (lint-first cleanup, baselines, docs-pins drift, opt-in fleet CVE remediation) | `clavain:gardener` | Manual `upstreams.json` cherry-pick or opt-in CVE sweep with owner sign-off |
+| Profile or run controlled experiments | `interlab:aleph-lab` | `profile` mode + metric-tracked experiment loop |
 | Choose next work | `internext:next-work` | `clavain:aleph-beads` |
 | Operate portfolio agency | `clavain:remontoire` | Only for portfolio operations |
 | Requirements are vague or a plan has open branches | `/clavain:grill-me` (invoke only when the user asks; asks the whole open frontier per round) | `clavain:brainstorm` for design capture |

@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 **If empty:** Ask: "What's the bug? Include: what happened, what was expected, any error messages."
 
-Load the `systematic-debugging` skill for the full debugging methodology.
+Load the `clavain:aleph-debug` skill for the full debugging methodology.
 
 ## Phase 1: Reproduce
 
@@ -19,7 +19,7 @@ Every spawn names a model — execution `model: sonnet`, validation `model: opus
 
 Run a focused reproduction pass following `clavain:aleph-debug` Phase 1 (either in-session or via a scoped `sonnet` subagent):
 ```
-Task(subagent_type="general-purpose", model="sonnet"): "Reproduce this bug using systematic-debugging Phase 1: <bug_description>. Find minimal steps to trigger it reliably."
+Task(subagent_type="general-purpose", model="sonnet"): "Reproduce this bug using clavain:aleph-debug Phase 1: <bug_description>. Find minimal steps to trigger it reliably."
 ```
 
 - **Success**: capture exact steps, proceed to Phase 2
@@ -33,7 +33,7 @@ Task(interflux:research:git-history-analyzer, model="haiku"): "This bug: <descri
 ```
 
 - **Regression found**: focus debugging on that commit's changes
-- **Not a regression**: follow `systematic-debugging` skill — form hypotheses, gather evidence, eliminate, test
+- **Not a regression**: follow `clavain:aleph-debug` skill — form hypotheses, gather evidence, eliminate, test
 
 ## Phase 3: Fix and Verify
 
@@ -62,7 +62,7 @@ If root cause reveals a systemic issue, suggest `/clavain:compound`.
 |-------|-------|
 | `clavain:aleph-debug` (Phase 1) | 1 — reliable reproduction |
 | `interflux:research:git-history-analyzer` | 2 — find suspect commits |
-| `systematic-debugging` skill | 2 — structured evidence collection |
+| `clavain:aleph-debug` skill | 2 — structured evidence collection |
 | `interflux:research:repo-research-analyst` | 2 — unfamiliar code areas |
 
 **Never skip reproduction. Always add a regression test.**
