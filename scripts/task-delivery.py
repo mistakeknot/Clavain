@@ -38,10 +38,15 @@ ELENCH_LANES = frozenset({"primary", "shadow", "tier1_review"})
 REVIEW_ROLES = frozenset({"cross-lab-review", "validation", "plan-review"})
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 COMMIT_SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
-PRE_REVEAL_ARTIFACT_RE = re.compile(
-    r"(?:^|[\\/])(?:[^\\/]*\.(?:prediction|sealed)\.json|[^\\/]*pre[_-]reveal[^\\/]*)\Z",
+PRE_REVEAL_SEGMENT_RE = re.compile(
+    r"(?:\.(?:prediction|sealed)\.json\Z|pre[_-]reveal)",
     re.IGNORECASE,
 )
+
+
+def _path_has_pre_reveal_marker(path_str: str) -> bool:
+    parts = [part for part in re.split(r"[\\/]+", path_str.strip()) if part]
+    return any(PRE_REVEAL_SEGMENT_RE.search(part) for part in parts)
 CANONICAL_ROOT = Path(__file__).resolve().parent.parent
 INTERSTAT_PROFILE = CANONICAL_ROOT.parent.parent / "interverse/interstat/scripts/profile.py"
 DISPATCH_ENV_KEYS = frozenset({
@@ -168,7 +173,7 @@ def validate_specialist_manifest_blinding(lane, input_paths=(), *, funes_injecti
         for item in input_paths:
             if not isinstance(item, str) or not item.strip():
                 raise ValueError("input_manifest entries must be nonempty strings")
-            if PRE_REVEAL_ARTIFACT_RE.search(item):
+            if _path_has_pre_reveal_marker(item):
                 raise ValueError(f"blinding violation: pre-reveal artifact forbidden on review lane ({item})")
 
 
@@ -534,12 +539,39 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
         "--elench-decision", "--elench-digest", "--elench-lane", "--elench-shadow-funes",
         "--elench-policy", "--elench-confinement", "--elench-files-sha256", "--neon-scan-receipt",
     }
-    input_value_flags = {"--prompt-file", "--review-input", "--review-packet", "--template"}
+    path_value_flags = {
+        "--prompt-file", "--review-input", "--review-packet", "--template",
+        "--plan", "--add-dir", "-C", "--cd", "-i", "--image", "--context-file",
+    }
+    other_dispatch_value_flags = {
+        "-o", "--output-last-message", "-s", "--sandbox", "--via", "--timeout",
+        "--policy", "--policy-profile", "--bead", "--round-head", "--review-head",
+        "--repo", "--repo-id", "--pr", "--head", "--base", "--phase", "--class",
+        "--name", "--hold-prompt", "--submit-held", "--held-manifest-sha256",
+        "--held-max-age", "--context-gateway", "--output-schema", "--color",
+        "-a", "--ask-for-approval", "--experiment-task-type",
+    }
+
+    def _is_elench_token(tok):
+        return tok.startswith("--elench-") or tok == "--neon-scan-receipt" or tok.startswith("--neon-scan-receipt=")
+
     idx = 0
     while idx < len(arguments):
         argument = arguments[idx]
+        if argument == "--":
+            # Stop option parsing cleanly matching dispatch.sh, but refuse any misplaced Elench flags after '--'.
+            for trailing in arguments[idx + 1:]:
+                if _is_elench_token(trailing):
+                    raise ValueError(f"misplaced elench flag after '--': {trailing}")
+            break
+        if not argument.startswith("-"):
+            # First positional prompt terminates dispatch.sh option parsing; refuse any misplaced Elench flags after it.
+            for trailing in arguments[idx + 1:]:
+                if _is_elench_token(trailing):
+                    raise ValueError(f"misplaced elench flag after positional prompt: {trailing}")
+            break
         flag, has_eq, eq_val = argument.partition("=")
-        if flag in elench_value_flags or flag in input_value_flags:
+        if flag in elench_value_flags or flag in path_value_flags:
             if has_eq:
                 val = eq_val
             elif idx + 1 < len(arguments):
@@ -547,6 +579,8 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                 idx += 1
             else:
                 raise ValueError(f"{flag} requires a value")
+            if _is_elench_token(val):
+                raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
             if not val or val == "--" or val.startswith("-"):
                 raise ValueError(f"{flag} requires a non-option value")
             if flag in elench_value_flags:
@@ -565,15 +599,17 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                     elench_companions_seen = True
             else:
                 input_paths.append(val)
-        elif not argument.startswith("-"):
-            input_paths.append(argument)
+        elif flag in other_dispatch_value_flags:
+            if has_eq:
+                val = eq_val
+            elif idx + 1 < len(arguments):
+                val = arguments[idx + 1]
+                idx += 1
+            else:
+                raise ValueError(f"{flag} requires a value")
+            if _is_elench_token(val):
+                raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
         idx += 1
-    # Also scan every raw argument (including after '--' or any other flag) for pre-reveal artifacts.
-    all_candidate_paths = list(
-        dict.fromkeys(
-            p for p in [*input_paths, *(arg.split("=", 1)[-1] for arg in arguments)] if isinstance(p, str) and p.strip()
-        )
-    )
     if elench_decision is not None:
         if not elench_digest or not SHA256_RE.fullmatch(elench_digest):
             raise ValueError("elench dispatch requires a valid 64-hex --elench-digest")
@@ -583,7 +619,7 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
         raise ValueError("elench_lane must be primary, shadow, or tier1_review")
     validate_specialist_manifest_blinding(
         elench_lane,
-        all_candidate_paths,
+        input_paths,
         funes_injection_digest=("0" * 64 if elench_shadow_funes is not None else None),
         role=role,
     )

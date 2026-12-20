@@ -337,7 +337,37 @@ ELENCH_SHADOW_FUNES=""; ELENCH_CONFINEMENT=""; ELENCH_FILES_SHA256=""; NEON_SCAN
 ELENCH_BOUND_JSON=""; ELENCH_BOUND_TIME_BUDGET_S=""; ELENCH_BOUND_TOKEN_BUDGET=""
 ELENCH_LAUNCH_LOG_TARGET=""
 
+_elench_is_flag_token() {
+  case "${1:-}" in
+    --elench-*|--neon-scan-receipt|--neon-scan-receipt=*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 _elench_verify_and_bind() {
+  local arg=""
+  # Refuse misplaced Elench flags in leftover positionals (after prompt or '--')
+  # or consumed as another option's value, so a binding can never be silently dropped.
+  for arg in "$@"; do
+    if _elench_is_flag_token "$arg"; then
+      echo "Error: elench_misplaced_flag: '$arg' must precede the prompt and cannot follow '--'" >&2
+      exit 2
+    fi
+  done
+  for arg in \
+    "$NAME" "$WORKDIR" "$OUTPUT" "$PROMPT_FILE" "$TEMPLATE_FILE" "$PLAN_FILE" \
+    "$REVIEW_INPUT" "$REVIEW_PACKET" "$PHASE" "$TASK_CLASS" "$HOLD_PROMPT" "$SUBMIT_HELD" \
+    "$RR_REPO" "$RR_REPO_ID" "$RR_PR" "$RR_HEAD" "$RR_BASE" "$TIER" "$MODEL" \
+    "$REASONING_EFFORT" "$SERVICE_TIER" "$ROLE" "$VIA" \
+    "$DISPATCH_BEAD_FLAG" "$EXPERIMENT_TASK_TYPE" \
+    "${CLAVAIN_ROUTING_POLICY:-}" "${CLAVAIN_DECISION_CONTEXT:-}" "${CLAVAIN_POLICY_PROFILE:-}" \
+    "${IMAGES[@]+"${IMAGES[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"; do
+    if _elench_is_flag_token "$arg" || _elench_is_flag_token "${arg#*=}"; then
+      echo "Error: elench_misplaced_flag: '$arg' cannot be consumed as another option's value" >&2
+      exit 2
+    fi
+  done
+
   local positional_prompt="${1:-}"
   if [[ "$ELENCH_DECISION_SET" != true ]]; then
     if [[ -n "$ELENCH_DIGEST$ELENCH_POLICY$ELENCH_SHADOW_FUNES$ELENCH_CONFINEMENT$ELENCH_FILES_SHA256$NEON_SCAN_RECEIPT" || "$ELENCH_LANE_SET" == true ]]; then
@@ -358,15 +388,15 @@ _elench_verify_and_bind() {
     echo "Error: --elench-decision cannot be combined with --tier" >&2
     exit 2
   fi
-  # Strict passthrough allowlist: block config/profile/provider/feature/attached overrides.
+  # Strict passthrough allowlist for codex exec: block config/profile/provider/feature/attached overrides.
   local ei=0 ea=""
   while (( ei < ${#EXTRA_ARGS[@]} )); do
     ea="${EXTRA_ARGS[$ei]}"
     case "$ea" in
-      --json|--full-auto|--skip-git-repo-check|--search|--no-alt-screen)
+      --json|--skip-git-repo-check|--add-dir=*|--output-schema=*|--color=*)
         ei=$(( ei + 1 ))
         ;;
-      --add-dir|--output-schema|--color|-a|--ask-for-approval)
+      --add-dir|--output-schema|--color)
         ei=$(( ei + 2 ))
         ;;
       *)
@@ -387,7 +417,11 @@ _elench_verify_and_bind() {
   local policy_path="${ELENCH_POLICY:-$DISPATCH_SCRIPT_DIR/../config/fleet-policy.yaml}"
   local prompt_sha=""
   if [[ -n "$NEON_SCAN_RECEIPT" ]]; then
-    if [[ -n "$PROMPT_FILE" && -f "$PROMPT_FILE" && ! -L "$PROMPT_FILE" ]]; then
+    if [[ -n "$PROMPT_FILE" ]]; then
+      if [[ -L "$PROMPT_FILE" || ! -f "$PROMPT_FILE" ]]; then
+        echo "Error: scanner_stop: --prompt-file must be a regular non-symlink file when --neon-scan-receipt is set" >&2
+        exit 3
+      fi
       prompt_sha="$(sha256sum "$PROMPT_FILE" | awk '{print $1}')"
     elif [[ -n "$positional_prompt" ]]; then
       prompt_sha="$(printf '%s' "$positional_prompt" | sha256sum | awk '{print $1}')"
@@ -450,6 +484,37 @@ PY
       ENGINE="$bound_engine"
     fi
   fi
+}
+
+# Re-verify the final assembled prompt bytes against --neon-scan-receipt after
+# template/doc assembly so unscanned additions fail closed with scanner_stop (exit 3).
+_elench_verify_final_prompt() {
+  [[ -n "$ELENCH_BOUND_JSON" && -n "$NEON_SCAN_RECEIPT" ]] || return 0
+  local final_prompt_sha=""
+  final_prompt_sha="$(printf '%s' "$PROMPT" | sha256sum | awk '{print $1}')"
+  local policy_path="${ELENCH_POLICY:-$DISPATCH_SCRIPT_DIR/../config/fleet-policy.yaml}"
+  local -a recheck_cmd=(
+    python3 -IB "$DISPATCH_SCRIPT_DIR/elench-route.py" launch verify
+    --decision "$ELENCH_DECISION"
+    --digest "$ELENCH_DIGEST"
+    --policy "$policy_path"
+    --lane "$ELENCH_LANE"
+    --neon-scan-receipt "$NEON_SCAN_RECEIPT"
+    --prompt-sha256 "$final_prompt_sha"
+  )
+  [[ -z "$ELENCH_SHADOW_FUNES" ]] || recheck_cmd+=(--shadow-funes "$ELENCH_SHADOW_FUNES")
+  [[ -z "$ELENCH_CONFINEMENT" ]] || recheck_cmd+=(--confinement "$ELENCH_CONFINEMENT")
+  [[ -z "$ELENCH_FILES_SHA256" ]] || recheck_cmd+=(--files-sha256 "$ELENCH_FILES_SHA256")
+  [[ -z "$MODEL" ]] || recheck_cmd+=(--explicit-model "$MODEL")
+  [[ -z "$REASONING_EFFORT" ]] || recheck_cmd+=(--explicit-effort "$REASONING_EFFORT")
+  [[ -z "$ROLE" ]] || recheck_cmd+=(--explicit-role "$ROLE")
+  if [[ -n "$ENGINE" && "$ENGINE" != "auto" ]]; then
+    recheck_cmd+=(--dispatch-engine "$ENGINE")
+  fi
+  recheck_cmd+=(--require-dispatch-engine)
+  local rc=0
+  PYTHONDONTWRITEBYTECODE=1 "${recheck_cmd[@]}" >/dev/null || rc=$?
+  [[ "$rc" -eq 0 ]] || exit "$rc"
 }
 
 _elench_emit_launch_receipt() {
@@ -1797,14 +1862,17 @@ Options:
                                   (default: CLAVAIN_CONTEXT_GATEWAY_MODE or auto)
   --elench-decision <FILE>      Opt-in verified elench.routing_decision.v1 JSON file.
                                   With --role, fails closed unless the resolved role profile matches
-                                  the bound provider/model/effort; budgets are advisory in receipts
+                                  the bound provider/model/effort; budgets are advisory in receipts.
+                                  Passthrough allowlist: --json, --skip-git-repo-check, --add-dir,
+                                  --output-schema, --color (refuses config/profile/provider flags)
   --elench-digest <SHA256>      Required 64-hex decision_digest_sha256 pinned by caller
   --elench-policy <FILE>        Optional policy YAML path (default: config/fleet-policy.yaml)
   --elench-lane <LANE>          Elench lane: primary (default) | shadow | tier1_review
   --elench-shadow-funes <FILE>  Optional funes.lesson_injection.v1 JSON (shadow lane only)
   --elench-confinement <CLASS>  Confinement class (required for Neon scanner_stop checks)
   --elench-files-sha256 <SHA>   Optional 64-hex files digest bound to --neon-scan-receipt
-  --neon-scan-receipt <FILE>    Optional NeonInputScanReceipt JSON for private Neon launches
+  --neon-scan-receipt <FILE>    Optional NeonInputScanReceipt JSON verified against the final
+                                  assembled prompt (dispatch.sh itself has no native Neon engine)
   --help                        Show this help
 
 Examples:
@@ -3418,7 +3486,7 @@ if [[ "$NEON_CODE_SLICE" == true ]]; then
   fi
 fi
 
-_elench_verify_and_bind "${1:-}"
+_elench_verify_and_bind "$@"
 _hold_entry "${1:-}"
 
 # Replayed resolved decisions are a separate governed entry point. Derive the
@@ -5508,6 +5576,10 @@ with tempfile.TemporaryDirectory(dir=p) as d:
     # tools use shared memory; host mount bookkeeping stays in the host temp root.
   fi
 
+  if [[ -n "$ELENCH_BOUND_JSON" && "$PROMPT" == -* ]]; then
+    echo "Error: elench_option_like_prompt_forbidden: bound launch refuses prompt starting with '-'" >&2
+    exit 2
+  fi
   CMD+=("$PROMPT")
   [[ "$HELD_MODE" != true ]] || CMD+=(--json)
   if [[ -n "$SCRATCH_CODEX_TMPDIR" && "$DRY_RUN" != true ]]; then
@@ -5530,6 +5602,7 @@ if [[ "$ENGINE" == codex && "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "${DISPATCH_TR
     --budget "${CLAVAIN_TOKEN_BUDGET:-0}" -- "${CMD[@]}")
 fi
 
+_elench_verify_final_prompt
 _dispatch_capture_attribution
 _hold_boundary
 

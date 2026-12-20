@@ -18,6 +18,7 @@ Covers:
 from __future__ import annotations
 
 import copy
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -338,6 +339,22 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
             lane="primary",
             explicit_role="cross-lab-review",
         )
+    with pytest.raises(ValueError, match="role_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="primary",
+            explicit_role="plan-review",
+        )
+    with pytest.raises(ValueError, match="unknown_dispatch_role"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="primary",
+            explicit_role="unlisted-custom-role",
+        )
 
     dec_t1 = _make_verified_decision(
         role="tier1_reviewer",
@@ -502,13 +519,38 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
             neon_scan_receipt_path=fail_rcpt,
         )
 
-    # Clean matching scan receipt succeeds and records receipt SHA-256
+    # Unrecognized scanner name and missing prompt_sha256 both trigger scanner_stop
+    bad_scanner_rcpt = _write_json(
+        tmp_path / "scan-wrong-scanner.json",
+        _make_scan_receipt(scanner="other_untrusted_scanner"),
+    )
+    with pytest.raises(ScannerStopError, match="scanner_stop"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="shadow",
+            confinement_class="private_repo_scanned",
+            neon_scan_receipt_path=bad_scanner_rcpt,
+            expected_prompt_sha256=hashlib.sha256(b"bounded task prompt").hexdigest(),
+        )
+
+    # Clean matching scan receipt requires expected_prompt_sha256 and succeeds when matched
     prompt_sha = hashlib.sha256(b"bounded task prompt").hexdigest()
     files_sha = hashlib.sha256(b"task-scoped files").hexdigest()
     good_rcpt = _write_json(
         tmp_path / "scan-pass.json",
         _make_scan_receipt(prompt_sha=prompt_sha, files_sha=files_sha),
     )
+    with pytest.raises(ScannerStopError, match="missing_prompt_sha256_for_scan_receipt"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="shadow",
+            confinement_class="private_repo_scanned",
+            neon_scan_receipt_path=good_rcpt,
+        )
     bound = verify_launch_binding(
         decision_path=dec_path,
         expected_digest=digest,
@@ -520,6 +562,17 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
         expected_files_sha256=files_sha,
     )
     assert bound["neon_scan_receipt_sha256"] is not None
+
+    # Non-Neon launch that passes a scan receipt still verifies it fail-closed
+    with pytest.raises(ScannerStopError, match="prompt_sha256_mismatch"):
+        verify_launch_binding(
+            decision_path=dec_path,
+            expected_digest=digest,
+            policy_path=POLICY_FILE,
+            lane="primary",
+            neon_scan_receipt_path=good_rcpt,
+            expected_prompt_sha256="1" * 64,
+        )
 
     # Prompt or files SHA mismatch after scan triggers scanner_stop
     with pytest.raises(ScannerStopError, match="prompt_sha256_mismatch"):
@@ -540,6 +593,7 @@ def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
             lane="shadow",
             confinement_class="private_repo_scanned",
             neon_scan_receipt_path=good_rcpt,
+            expected_prompt_sha256=prompt_sha,
             expected_files_sha256="e" * 64,
         )
 
@@ -600,14 +654,72 @@ def test_emit_launch_receipt_atomic_honest_matching_mode_and_symlink_guards(tmp_
         recorded_utc="2026-12-20T01:22:00Z",
     )
     assert rec_effort_mismatch["binding_match"] is False
-    assert len(log_file.read_text(encoding="utf-8").splitlines()) == 3
 
-    # Existing 0644 log is tightened to 0600 on append
+    # Observed mismatched model with matching effort records binding_match=False;
+    # unknown model with mismatched effort records False; matching model with unknown effort records None
+    rec_model_mismatch = emit_launch_receipt(
+        binding=binding,
+        log_path=log_file,
+        exit_code=0,
+        elapsed_s=5.0,
+        observed_model_id="gpt-6.3-astra",
+        observed_effort="high",
+        recorded_utc="2026-12-20T01:22:10Z",
+    )
+    assert rec_model_mismatch["binding_match"] is False
+    rec_unknown_model_bad_effort = emit_launch_receipt(
+        binding=binding,
+        log_path=log_file,
+        exit_code=0,
+        elapsed_s=5.0,
+        observed_model_id="unknown",
+        observed_effort="low",
+        recorded_utc="2026-12-20T01:22:20Z",
+    )
+    assert rec_unknown_model_bad_effort["binding_match"] is False
+    rec_partial_obs = emit_launch_receipt(
+        binding=binding,
+        log_path=log_file,
+        exit_code=0,
+        elapsed_s=5.0,
+        observed_model_id="claude-opus-5-5",
+        observed_effort="unknown",
+        recorded_utc="2026-12-20T01:22:30Z",
+    )
+    assert rec_partial_obs["binding_match"] is None
+    assert len(log_file.read_text(encoding="utf-8").splitlines()) == 6
+
+    # Existing 0644 log and 0644 lock are tightened to 0600 on append, and exclusive flock is held
     loose_log = tmp_path / "state" / "loose.jsonl"
+    loose_lock = Path(f"{loose_log}.lock")
     loose_log.write_text("", encoding="utf-8")
+    loose_lock.write_text("", encoding="utf-8")
     os.chmod(loose_log, 0o644)
-    emit_launch_receipt(binding=binding, log_path=loose_log, exit_code=0, elapsed_s=1.0)
+    os.chmod(loose_lock, 0o644)
+    flock_ops: list[int] = []
+    real_flock = fcntl.flock
+
+    def _recording_flock(fd: int, op: int) -> None:
+        flock_ops.append(op)
+        real_flock(fd, op)
+
+    orig_flock = fcntl.flock
+    fcntl.flock = _recording_flock
+    try:
+        emit_launch_receipt(binding=binding, log_path=loose_log, exit_code=0, elapsed_s=1.0)
+    finally:
+        fcntl.flock = orig_flock
     assert stat.S_IMODE(loose_log.stat().st_mode) == 0o600
+    assert stat.S_IMODE(loose_lock.stat().st_mode) == 0o600
+    assert fcntl.LOCK_EX in flock_ops and fcntl.LOCK_UN in flock_ops
+
+    # Symlinked lock file fails closed with ReceiptWriteError
+    real_lock_target = tmp_path / "outside.lock"
+    real_lock_target.write_text("", encoding="utf-8")
+    sym_lock_log = tmp_path / "state" / "symlock.jsonl"
+    Path(f"{sym_lock_log}.lock").symlink_to(real_lock_target)
+    with pytest.raises(ReceiptWriteError, match="cannot_open_launch_lock"):
+        emit_launch_receipt(binding=binding, log_path=sym_lock_log, exit_code=0, elapsed_s=1.0)
 
     # Receipt blinding guard rejects funes_injection_digest on non-shadow lane
     bad_binding = copy.deepcopy(binding)
@@ -727,24 +839,33 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
     assert dry_codex.returncode == 0, dry_codex.stderr
     assert "model_reasoning_effort=high" in dry_codex.stdout
 
-    # 2. Codex config/profile/provider/feature/attached passthrough overrides are blocked fail-closed (F2)
+    # 2. Codex config/profile/provider/feature/attached/equals passthrough overrides are blocked fail-closed
     for bad_extra in (
         ["-c", "model_reasoning_effort=low"],
         ["-c", "model_provider=ollama"],
+        ["-cmodel_reasoning_effort=low"],
         ["--config", "model_reasoning_effort=low"],
+        ["--config=model_reasoning_effort=low"],
         ["-p", "alt-profile"],
+        ["-palt-profile"],
         ["--profile", "alt-profile"],
+        ["--profile=alt-profile"],
+        ["--model=gpt-6.3-astra"],
         ["--oss"],
         ["--local-provider", "ollama"],
         ["--enable", "experimental"],
         ["--disable", "guard"],
         ["-m" + "other-model"],
+        ["--color", "always", "--oss"],
+        ["--color", "always", "-c", "model_reasoning_effort=low"],
     ):
         res_extra = subprocess.run(
             [
                 "bash",
                 str(DISPATCH_SCRIPT),
                 "--dry-run",
+                "-s",
+                "read-only",
                 "-C",
                 str(workdir),
                 "--elench-decision",
@@ -762,6 +883,71 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
         )
         assert res_extra.returncode == 2, f"expected exit 2 for {bad_extra}, got {res_extra.returncode}"
         assert "elench_passthrough_forbidden" in res_extra.stderr
+
+    # Option-like prompt starting with '-' is refused under a bound decision (R2-5)
+    res_opt_prompt = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "-s",
+            "read-only",
+            "-C",
+            str(workdir),
+            "--elench-decision",
+            str(dec_codex_path),
+            "--elench-digest",
+            digest_codex,
+            "--elench-policy",
+            str(POLICY_FILE),
+            "--",
+            "-cmodel_reasoning_effort=low",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_opt_prompt.returncode == 2
+    assert "elench_option_like_prompt_forbidden" in res_opt_prompt.stderr
+
+    # Misplaced Elench flags after prompt, after '--', or as another flag's value fail closed (R2-1)
+    for misplaced_args in (
+        ["--dry-run", "do the task", "--elench-decision", str(dec_path), "--elench-digest", digest],
+        ["--dry-run", "--name", "--elench-decision", "hi"],
+        ["--dry-run", "--name", "--elench-decision", str(dec_path), "--elench-digest", digest, "hi"],
+        ["--dry-run", "--", "--elench-decision", str(dec_path), "--elench-digest", digest],
+    ):
+        res_mis = subprocess.run(
+            ["bash", str(DISPATCH_SCRIPT), *misplaced_args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_mis.returncode == 2, f"{misplaced_args}: rc={res_mis.returncode} stderr={res_mis.stderr}"
+        assert "elench_misplaced_flag" in res_mis.stderr
+
+    # Direct Neon shadow dispatch without a native dispatch.sh CLI engine exits 2 (--require-dispatch-engine)
+    res_neon_engine = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--elench-lane",
+            "shadow",
+            "--elench-confinement",
+            "public_repo",
+            "Audit module invariants",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_neon_engine.returncode == 2
+    assert "unsupported_dispatch_provider:google_neon" in res_neon_engine.stderr
 
     # 3. Fail-closed CLI rejections: missing/empty decision, companion without decision,
     #    explicit effort/engine/role/model mismatch, blinding violation, scanner_stop + prompt binding
@@ -814,7 +1000,8 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
         assert res.returncode == expected_rc, f"{args}: rc={res.returncode} stderr={res.stderr}"
         assert expected_err in res.stderr, f"{args}: stderr={res.stderr}"
 
-    # Scan receipt forwarded by dispatch.sh is bound to the actual prompt SHA-256
+    # Scan receipt forwarded by dispatch.sh is bound to positional prompt, regular --prompt-file,
+    # --elench-files-sha256, rejects symlink --prompt-file, and rejects --template unscanned additions (R2-2)
     mismatched_scan = _write_json(tmp_path / "scan-wrong-prompt.json", _make_scan_receipt())
     res_scan = subprocess.run(
         [
@@ -839,6 +1026,111 @@ def test_dispatch_sh_elench_dry_run_passthrough_guards_live_receipt_and_leak_sca
     )
     assert res_scan.returncode == 3
     assert "prompt_sha256_mismatch" in res_scan.stderr
+
+    pfile = tmp_path / "scanned-prompt.md"
+    pfile.write_text("GOAL: verify prompt file hashing\n", encoding="utf-8")
+    pfile_sha = hashlib.sha256(pfile.read_bytes()).hexdigest()
+    files_sha_good = hashlib.sha256(b"task-scoped files").hexdigest()
+    pfile_scan = _write_json(
+        tmp_path / "scan-pfile.json",
+        _make_scan_receipt(prompt_sha=pfile_sha, files_sha=files_sha_good),
+    )
+
+    # Regular --prompt-file mismatching receipt exits 3
+    res_pfile_bad = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--prompt-file",
+            str(pfile),
+            "--neon-scan-receipt",
+            str(mismatched_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_pfile_bad.returncode == 3
+    assert "prompt_sha256_mismatch" in res_pfile_bad.stderr
+
+    # Mismatched --elench-files-sha256 forwarded to launch.py exits 3
+    res_files_bad = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--prompt-file",
+            str(pfile),
+            "--elench-files-sha256",
+            "0" * 64,
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_files_bad.returncode == 3
+    assert "files_sha256_mismatch" in res_files_bad.stderr
+
+    # Symlink --prompt-file with --neon-scan-receipt exits 3
+    sym_pfile = tmp_path / "sym-prompt.md"
+    sym_pfile.symlink_to(pfile)
+    res_sym_pfile = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--prompt-file",
+            str(sym_pfile),
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_sym_pfile.returncode == 3
+    assert "scanner_stop" in res_sym_pfile.stderr
+
+    # --template adding unscanned text fails final-assembled-prompt verification with exit 3
+    tpl_file = tmp_path / "unscanned.tpl"
+    tpl_file.write_text("UNSCANNED HEADER\n{{GOAL}}\n", encoding="utf-8")
+    res_tpl_bad = subprocess.run(
+        [
+            "bash",
+            str(DISPATCH_SCRIPT),
+            "--dry-run",
+            "--elench-decision",
+            str(dec_path),
+            "--elench-digest",
+            digest,
+            "--prompt-file",
+            str(pfile),
+            "--template",
+            str(tpl_file),
+            "--neon-scan-receipt",
+            str(pfile_scan),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_tpl_bad.returncode == 3
+    assert "prompt_sha256_mismatch" in res_tpl_bad.stderr
 
     # 4. Live fake-CLI execution writes verified 0600 JSONL receipt with unobserved binding_match=None
     fake_bin = tmp_path / "fakebin"
@@ -1131,19 +1423,35 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
     with pytest.raises(ValueError, match="budget.time_budget_s"):
         td.validate_record("dispatch-request", bad_budget, [enr_dec])
 
-    # prepare_dispatch: F1 regression — reject all smuggled routing overrides through '--' or flag values
+    # prepare_dispatch: reject all smuggled routing overrides (including attached and '=' forms)
     for smuggled in (
         ["--name", "--", "--role-resolved"],
         ["--name", "--", "--role", "routine-execution"],
         ["--name", "--", "--model", "other-model"],
         ["--name", "--prompt-file", "--role-resolved"],
+        ["--model=other-model"],
+        ["--role=routine-execution"],
+        ["-mother-model"],
+        ["-cmodel_reasoning_effort=low"],
+        ["-pcustom"],
     ):
         with pytest.raises(ValueError, match="routing overrides are prohibited"):
             td.prepare_dispatch([enr_dec], "e-launch", "cross-lab-review", smuggled)
 
-    # prepare_dispatch: valid opt-in --elench-* flags record digest/lane in receipt
+    # prepare_dispatch: refuse misplaced Elench flags after prompt, after '--', or as another flag's value (R2-1)
     dec_file = tmp_path / "dec.json"
     dec_file.write_text("{}", encoding="utf-8")
+    for misplaced in (
+        ["do the task", "--elench-decision", str(dec_file), "--elench-digest", "e" * 64],
+        ["--name", "--elench-decision", "hi"],
+        ["--name", "--elench-decision", str(dec_file), "--elench-digest", "e" * 64, "hi"],
+        ["--", "--elench-decision", str(dec_file), "--elench-digest", "e" * 64],
+        ["--policy", "--elench-decision", "hi"],
+    ):
+        with pytest.raises(ValueError, match="misplaced elench flag"):
+            td.prepare_dispatch([enr_dec], "e-launch", "routine-execution", misplaced)
+
+    # prepare_dispatch: valid opt-in --elench-* flags record digest/lane in receipt
     cmd, _, rcpt = td.prepare_dispatch(
         [enr_dec],
         "e-launch",
@@ -1165,7 +1473,16 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
     assert rcpt["elench_decision_digest"] == "e" * 64
     assert rcpt["elench_lane"] == "shadow"
 
-    # prepare_dispatch: duplicate flags, companion without decision, invalid lane, blinding via review/template flags
+    # Inline prompt prose mentioning 'pre-reveal' is NOT falsely blocked on review roles (R2-4)
+    cmd_prose, _, _ = td.prepare_dispatch(
+        [enr_dec],
+        "e-launch",
+        "cross-lab-review",
+        ["Please audit the pre-reveal checklist documentation"],
+    )
+    assert "Please audit the pre-reveal checklist documentation" in cmd_prose
+
+    # prepare_dispatch: duplicate flags, companion without decision, invalid lane, blinding via path flags
     with pytest.raises(ValueError, match="duplicate --elench-digest"):
         td.prepare_dispatch(
             [enr_dec],
@@ -1208,6 +1525,8 @@ def test_task_delivery_elench_envelope_join_keys_blinding_and_smuggling_guards(
         ["--review-input", str(tmp_path / "case-01.prediction.json")],
         ["--review-packet", str(tmp_path / "pre-reveal-notes.md")],
         ["--template", str(tmp_path / "pre_reveal_tpl.md")],
+        ["--plan", str(tmp_path / "pre-reveal" / "plan.md")],
+        ["--add-dir", str(tmp_path / "pre_reveal_dir") + "/"],
         ["--name", "--", "--review-input", str(tmp_path / "case-01.sealed.json")],
     ):
         with pytest.raises(ValueError, match="blinding violation"):

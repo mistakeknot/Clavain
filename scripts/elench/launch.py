@@ -58,6 +58,8 @@ EXECUTION_DISPATCH_ROLES = frozenset({
     "main-integrator",
     "scout",
     "release-preparation",
+    "planning",
+    "frontier-planning",
 })
 ALLOWED_CONFINEMENT_CLASSES = frozenset({
     "public_repo",
@@ -117,11 +119,12 @@ def _verify_neon_scan_receipt(
         raise ScannerStopError("scanner_stop:unrecognized_scanner")
     if receipt.get("outcome") != "pass" or receipt.get("partial") is not False:
         raise ScannerStopError("scanner_stop:scan_not_clean_pass")
-    if expected_prompt_sha256 is not None:
-        if not SHA256_HEX_RE.fullmatch(expected_prompt_sha256):
-            raise ScannerStopError("scanner_stop:invalid_expected_prompt_sha256")
-        if receipt["prompt_sha256"] != expected_prompt_sha256:
-            raise ScannerStopError("scanner_stop:prompt_sha256_mismatch")
+    if expected_prompt_sha256 is None:
+        raise ScannerStopError("scanner_stop:missing_prompt_sha256_for_scan_receipt")
+    if not SHA256_HEX_RE.fullmatch(expected_prompt_sha256):
+        raise ScannerStopError("scanner_stop:invalid_expected_prompt_sha256")
+    if receipt["prompt_sha256"] != expected_prompt_sha256:
+        raise ScannerStopError("scanner_stop:prompt_sha256_mismatch")
     if expected_files_sha256 is not None:
         if not SHA256_HEX_RE.fullmatch(expected_files_sha256):
             raise ScannerStopError("scanner_stop:invalid_expected_files_sha256")
@@ -237,6 +240,8 @@ def verify_launch_binding(
                 raise ValueError(
                     f"role_mismatch:dispatch_role={explicit_role}:decision_role={decision['role']}"
                 )
+        else:
+            raise ValueError(f"unknown_dispatch_role:{explicit_role}")
 
     if explicit_model:
         if _is_forbidden_model(explicit_model):
@@ -429,12 +434,14 @@ def emit_launch_receipt(
     obs_model = observed_model_id.strip() if isinstance(observed_model_id, str) and observed_model_id.strip() else "unknown"
     obs_effort = observed_effort.strip() if isinstance(observed_effort, str) and observed_effort.strip() else "unknown"
 
-    if obs_model == "unknown":
-        binding_match: bool | None = None
+    if (obs_model != "unknown" and obs_model != bound_model_id) or (
+        obs_effort != "unknown" and obs_effort != bound_effort
+    ):
+        binding_match: bool | None = False
+    elif obs_model == bound_model_id and obs_effort == bound_effort:
+        binding_match = True
     else:
-        model_match = obs_model == bound_model_id
-        effort_match: bool | None = None if obs_effort == "unknown" else (obs_effort == bound_effort)
-        binding_match = bool(model_match and (effort_match is not False))
+        binding_match = None
     budget_exceeded = bool(elapsed_val > time_budget_s or (obs_tokens is not None and obs_tokens > token_budget))
 
     ts = recorded_utc if recorded_utc is not None else format_utc(datetime.now(timezone.utc))
