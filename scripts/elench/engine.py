@@ -173,8 +173,31 @@ def canonical_model_spec(model_id: str) -> Mapping[str, Any] | None:
     return MODEL_REGISTRY.get(model_id)
 
 
-def read_regular_file_bytes(path_str: str | Path, *, label: str = "policy_file") -> bytes:
-    """Read raw bytes from a regular non-symlink file fail-closed without blocking on FIFOs."""
+DEFAULT_MAX_REGULAR_FILE_BYTES = 16 * 1024 * 1024
+
+
+def _reject_nonfinite_json(token: str) -> Any:
+    raise ValueError(f"non_finite_number:{token}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ValueError(f"duplicate_json_key:{key}")
+        out[key] = val
+    return out
+
+
+def read_regular_file_bytes(
+    path_str: str | Path,
+    *,
+    label: str = "policy_file",
+    max_bytes: int = DEFAULT_MAX_REGULAR_FILE_BYTES,
+) -> bytes:
+    """Read bounded raw bytes from a regular non-symlink file fail-closed without blocking on FIFOs."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError(f"invalid_max_bytes:{max_bytes!r}")
     raw_path = str(path_str)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -185,13 +208,41 @@ def read_regular_file_bytes(path_str: str | Path, *, label: str = "policy_file")
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}_not_regular:{raw_path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}_too_large:{raw_path}:size={st.st_size}:max={max_bytes}")
         chunks: list[bytes] = []
+        total = 0
         with os.fdopen(fd, "rb", closefd=False) as fh:
             for chunk in iter(lambda: fh.read(65536), b""):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"{label}_too_large:{raw_path}:max={max_bytes}")
                 chunks.append(chunk)
         return b"".join(chunks)
     finally:
         os.close(fd)
+
+
+def load_regular_json_file(
+    path_str: str | Path,
+    *,
+    label: str = "json_file",
+    max_bytes: int = DEFAULT_MAX_REGULAR_FILE_BYTES,
+) -> Any:
+    """Read and parse a regular non-symlink UTF-8 JSON file, rejecting duplicate keys and non-finite numbers."""
+    raw_bytes = read_regular_file_bytes(path_str, label=label, max_bytes=max_bytes)
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"cannot_decode_{label}:{path_str}:{exc}") from exc
+    try:
+        return json.loads(
+            text,
+            parse_constant=_reject_nonfinite_json,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid_json:{path_str}:{exc}") from exc
 
 
 def sha256_regular_policy_file(path_str: str | Path) -> str:
@@ -591,6 +642,45 @@ def filter_and_rank(
     return ranked, excluded
 
 
+def compute_decision_digest(decision: Mapping[str, Any]) -> str:
+    """Compute canonical SHA-256 over all launch-binding fields of a RoutingDecision."""
+    exec_budget = decision.get("execution_budget")
+    shadow_budget = decision.get("shadow_budget")
+    pre_review = decision.get("pre_review")
+    binding_payload = {
+        "request_id": decision["request_id"],
+        "work_key": decision["work_key"],
+        "task_class": decision["task_class"],
+        "role": decision["role"],
+        "decision_status": decision["decision_status"],
+        "required_effort": decision["required_effort"],
+        "selected_model_id": decision["selected_model_id"],
+        "selected_effort": decision["selected_effort"],
+        "selected_lab": decision["selected_lab"],
+        "selected_execution_surface": decision["selected_execution_surface"],
+        "budget_snapshot_at_utc": (
+            exec_budget["budget_snapshot_at_utc"] if isinstance(exec_budget, Mapping) else None
+        ),
+        "time_budget_seconds": (
+            exec_budget["time_budget_seconds"] if isinstance(exec_budget, Mapping) else None
+        ),
+        "token_budget_max": (
+            exec_budget["token_budget_max"] if isinstance(exec_budget, Mapping) else None
+        ),
+        "policy_digest_sha256": decision["policy_digest_sha256"],
+        "policy_digest_verified": decision["policy_digest_verified"],
+        "shadow_decision": decision["shadow_decision"],
+        "shadow_model_id": decision["shadow_model_id"],
+        "shadow_effort": decision["shadow_effort"],
+        "shadow_lab": decision["shadow_lab"],
+        "shadow_budget": shadow_budget,
+        "pre_review_model_id": (
+            pre_review["model_id"] if isinstance(pre_review, Mapping) else None
+        ),
+    }
+    return sha256_canonical(binding_payload)
+
+
 def _build_decision(
     *,
     req: dict[str, Any],
@@ -611,26 +701,6 @@ def _build_decision(
     policy_digest_verified: bool = False,
 ) -> dict[str, Any]:
     winner = ranked[0] if ranked else None
-    binding_payload = {
-        "request_id": req["request_id"],
-        "work_key": req["work_key"],
-        "task_class": req["task_class"],
-        "role": req["role"],
-        "decision_status": decision_status,
-        "required_effort": required_effort,
-        "selected_model_id": winner["model_id"] if winner else None,
-        "selected_effort": winner["effort"] if winner else None,
-        "selected_lab": winner["lab"] if winner else None,
-        "selected_execution_surface": winner["execution_surface"] if winner else None,
-        "budget_snapshot_at_utc": (
-            execution_budget["budget_snapshot_at_utc"] if execution_budget else None
-        ),
-        "policy_digest_sha256": req["policy_digest_sha256"],
-        "policy_digest_verified": policy_digest_verified,
-        "shadow_decision": shadow_decision,
-        "shadow_model_id": shadow_model_id,
-        "pre_review_model_id": pre_review["model_id"] if pre_review else None,
-    }
     decision = {
         "schema_version": "elench.routing_decision.v1",
         "request_id": req["request_id"],
@@ -657,8 +727,9 @@ def _build_decision(
         "pre_review": pre_review,
         "policy_digest_sha256": req["policy_digest_sha256"],
         "policy_digest_verified": policy_digest_verified,
-        "decision_digest_sha256": sha256_canonical(binding_payload),
+        "decision_digest_sha256": "",
     }
+    decision["decision_digest_sha256"] = compute_decision_digest(decision)
     validate_def(decision, "RoutingDecision")
     validate_wire(decision)
     return decision
@@ -671,7 +742,7 @@ def route_request(
 ) -> dict[str, Any]:
     """Execute all 7 fail-closed routing gates, dynamic Bayesian ranking, VoI shadow, and A/B pre-review.
 
-    Note (R2 N2): ``policy_digest_verified`` defaults to False and is only cryptographically attested
+    ``policy_digest_verified`` defaults to False and is only cryptographically attested
     when callers invoke ``route_request_with_policy_file`` or the CLI ``--policy-file`` option.
     """
     validate_def(req, "RoutingRequest")

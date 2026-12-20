@@ -24,7 +24,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "pattern": "^[^\\r\\n`]+$"
+      "pattern": "^[^\\r\\n\\v\\f\\u0085\\u2028\\u2029`]+$"
     },
     "LessonText": {
       "type": "string",
@@ -142,7 +142,7 @@
         "module_target": { "const": "Funes" },
         "registry_sha256": { "$ref": "#/$defs/Sha256Hex" },
         "filter_task_class": {
-          "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }]
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/SingleLineId" }]
         },
         "filter_tags": {
           "type": "array",

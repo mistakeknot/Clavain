@@ -34,6 +34,45 @@ PREFIX = "measured-delivery-"
 KINDS = {"enrollment", "binding", "execution", "acceptance", "intervention", "reconciliation", "dispatch-request"}
 ROLES = {"main-integrator", "scout", "routine-execution", "deep-execution", "validation",
          "release-preparation", "cross-lab-review"}
+ELENCH_LANES = frozenset({"primary", "shadow", "tier1_review"})
+REVIEW_ROLES = frozenset({"cross-lab-review", "validation", "plan-review"})
+PROHIBITED_ROUTING_FLAGS = frozenset({
+    "--role", "--tier", "--to", "--engine", "-m", "--model", "--reasoning-effort", "--service-tier",
+    "-c", "--config", "--resolved-profile-ref", "--resolved-profile-json", "--resolved-route-json",
+    "--role-resolved", "--minimum-codex-version", "--fallback-reason",
+    "-p", "--profile", "--oss", "--local-provider", "--enable", "--disable",
+})
+ELENCH_VALUE_FLAGS = frozenset({
+    "--elench-decision", "--elench-digest", "--elench-lane", "--elench-shadow-funes",
+    "--elench-policy", "--elench-confinement", "--elench-files-sha256", "--neon-scan-receipt",
+})
+PATH_VALUE_FLAGS = frozenset({
+    "--prompt-file", "--review-input", "--review-packet", "--template",
+    "--plan", "--add-dir", "-C", "--cd", "-i", "--image", "--context-file",
+    "--hold-prompt", "--submit-held", "--output-schema",
+})
+ROLE_OWNED_VALUE_FLAGS = frozenset({
+    "--producer-identity", "--validator-relationship", "--capacity-substitute",
+})
+OTHER_DISPATCH_VALUE_FLAGS = frozenset({
+    "-o", "--output-last-message", "-s", "--sandbox", "--via", "--timeout",
+    "--policy", "--policy-profile", "--bead", "--round-head", "--review-head",
+    "--repo", "--repo-id", "--pr", "--head", "--base", "--phase", "--class",
+    "--name", "--held-manifest-sha256", "--held-max-age", "--context-gateway",
+    "--color", "-a", "--ask-for-approval", "--experiment-task-type",
+    "--producer-identity", "--validator-relationship", "--capacity-substitute",
+})
+SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+COMMIT_SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+PRE_REVEAL_SEGMENT_RE = re.compile(
+    r"(?:\.(?:prediction|sealed)\.json\Z|pre[_-]reveal)",
+    re.IGNORECASE,
+)
+
+
+def _path_has_pre_reveal_marker(path_str: str) -> bool:
+    parts = [part for part in re.split(r"[\\/]+", path_str.strip()) if part]
+    return any(PRE_REVEAL_SEGMENT_RE.search(part) for part in parts)
 CANONICAL_ROOT = Path(__file__).resolve().parent.parent
 INTERSTAT_PROFILE = CANONICAL_ROOT.parent.parent / "interverse/interstat/scripts/profile.py"
 DISPATCH_ENV_KEYS = frozenset({
@@ -139,8 +178,76 @@ def required(value, *fields):
 
 
 def valid_hash(value, field):
-    if not isinstance(value.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", value[field]):
+    if not isinstance(value.get(field), str) or not SHA256_RE.fullmatch(value[field]):
         raise ValueError(f"{field} must be a sha256 hash")
+
+
+def _valid_pos_int(val, field):
+    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+        raise ValueError(f"{field} must be a positive integer")
+
+
+def validate_specialist_manifest_blinding(lane, input_paths=(), *, funes_injection_digest=None, role=None):
+    """Fail closed if shadow-only Funes payloads or pre-reveal predictions reach a review/specialist lane."""
+    if role in REVIEW_ROLES and lane == "shadow":
+        raise ValueError("blinding violation: review roles cannot use the shadow lane")
+    if funes_injection_digest is not None:
+        if lane != "shadow" or role in REVIEW_ROLES:
+            raise ValueError("blinding violation: funes_injection_digest is permitted only on the shadow lane")
+    is_blinded_review = lane == "tier1_review" or (role in REVIEW_ROLES and lane != "shadow")
+    if is_blinded_review:
+        for item in input_paths:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("input_manifest entries must be nonempty strings")
+            if _path_has_pre_reveal_marker(item):
+                raise ValueError(f"blinding violation: pre-reveal artifact forbidden on review lane ({item})")
+
+
+def validate_elench_metadata(kind, value):
+    """Validate optional additive Elench envelope, budget, blinding, and scorecard join fields."""
+    if kind not in {"dispatch-request", "binding", "execution", "acceptance"}:
+        return
+    if value.get("elench_decision_digest") is not None:
+        valid_hash(value, "elench_decision_digest")
+    lane = value.get("elench_lane")
+    if lane is not None:
+        if not isinstance(lane, str) or lane not in ELENCH_LANES:
+            raise ValueError("elench_lane must be primary, shadow, or tier1_review")
+    funes_digest = value.get("funes_injection_digest")
+    if funes_digest is not None:
+        valid_hash(value, "funes_injection_digest")
+        if kind == "acceptance":
+            raise ValueError("blinding violation: acceptance records cannot carry funes_injection_digest")
+    budget = value.get("budget")
+    if budget is not None:
+        if not isinstance(budget, dict):
+            raise ValueError("budget must be an object")
+        _valid_pos_int(budget.get("time_budget_s"), "budget.time_budget_s")
+        _valid_pos_int(budget.get("token_budget"), "budget.token_budget")
+        floor = budget.get("quota_floor_pct")
+        if isinstance(floor, bool) or not isinstance(floor, (int, float)) or not math.isfinite(floor) or not (0.0 <= floor <= 100.0):
+            raise ValueError("budget.quota_floor_pct must be a finite number in [0, 100]")
+    if value.get("repo_id") is not None:
+        _valid_pos_int(value["repo_id"], "repo_id")
+    if value.get("pr_number") is not None:
+        _valid_pos_int(value["pr_number"], "pr_number")
+    if value.get("review_round") is not None:
+        _valid_pos_int(value["review_round"], "review_round")
+    if value.get("head_sha") is not None:
+        if not isinstance(value["head_sha"], str) or not COMMIT_SHA_RE.fullmatch(value["head_sha"]):
+            raise ValueError("head_sha must be a lowercase 40-hex commit sha")
+    if value.get("work_key") is not None:
+        required(value, "work_key")
+    input_manifest = value.get("input_manifest")
+    if input_manifest is not None:
+        if not isinstance(input_manifest, list):
+            raise ValueError("input_manifest must be a list of paths")
+    validate_specialist_manifest_blinding(
+        lane,
+        input_manifest or (),
+        funes_injection_digest=funes_digest,
+        role=value.get("role"),
+    )
 
 
 def valid_time(value):
@@ -315,6 +422,7 @@ def validate_record(kind, value, records, *, verify_native=True):
             if previous.get("rule_matched") == PREFIX + kind and context(previous).get("dispatch_id") == value["dispatch_id"]:
                 if canonical(context(previous)) != canonical(value):
                     raise ValueError("conflicting dispatch request identity reuse")
+    validate_elench_metadata(kind, value)
     return value
 
 
@@ -433,13 +541,114 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
     if role not in ROLES:
         raise ValueError("dispatch requires an explicit governed role")
     env = dispatch_environment()
+    # First pass: inspect EVERY argument unconditionally (never break at '--' or skip flag values)
+    # so option smuggling through value-taking flags or '--' cannot bypass canonical role routing.
     for argument in arguments:
         flag = argument.split("=", 1)[0]
-        if flag in {"--role", "--tier", "--to", "--engine", "-m", "--model", "--reasoning-effort", "--service-tier",
-                    "-c", "--config", "--resolved-profile-ref", "--resolved-profile-json", "--resolved-route-json",
-                    "--role-resolved", "--minimum-codex-version", "--fallback-reason",
-                    "-p", "--profile", "--oss", "--local-provider", "--enable", "--disable"} or argument.startswith(("-m", "-c", "-p")):
+        if flag in PROHIBITED_ROUTING_FLAGS or argument.startswith(("-m", "-c", "-p")):
             raise ValueError("enrolled dispatch uses only its explicit role; routing overrides are prohibited")
+
+    elench_decision = None
+    elench_digest = None
+    elench_lane = None
+    elench_shadow_funes = None
+    elench_companions_seen = False
+    via_seen = False
+    seen_elench_flags = set()
+    input_paths = []
+
+    def _is_elench_token(tok):
+        return tok.startswith("--elench-") or tok == "--neon-scan-receipt" or tok.startswith("--neon-scan-receipt=")
+
+    def _has_misplaced_elench_token(tok):
+        if _is_elench_token(tok):
+            return True
+        if tok.startswith("-") and "=" in tok:
+            return _is_elench_token(tok.split("=", 1)[1])
+        return False
+
+    idx = 0
+    while idx < len(arguments):
+        argument = arguments[idx]
+        if argument == "--":
+            # Stop option parsing cleanly matching dispatch.sh, but refuse any misplaced Elench flags after '--'.
+            for trailing in arguments[idx + 1:]:
+                if _has_misplaced_elench_token(trailing):
+                    raise ValueError(f"misplaced elench flag after '--': {trailing}")
+            break
+        if not argument.startswith("-"):
+            # First positional prompt terminates dispatch.sh option parsing; refuse any misplaced Elench flags after it.
+            for trailing in arguments[idx + 1:]:
+                if _has_misplaced_elench_token(trailing):
+                    raise ValueError(f"misplaced elench flag after positional prompt: {trailing}")
+            break
+        flag, has_eq, eq_val = argument.partition("=")
+        if flag in ELENCH_VALUE_FLAGS or flag in PATH_VALUE_FLAGS:
+            if has_eq:
+                val = eq_val
+            elif idx + 1 < len(arguments):
+                val = arguments[idx + 1]
+                idx += 1
+            else:
+                raise ValueError(f"{flag} requires a value")
+            if _is_elench_token(val):
+                raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
+            if not val or val == "--" or val.startswith("-"):
+                raise ValueError(f"{flag} requires a non-option value")
+            if flag in ELENCH_VALUE_FLAGS:
+                if flag in seen_elench_flags:
+                    raise ValueError(f"duplicate {flag} flag is prohibited")
+                seen_elench_flags.add(flag)
+                if flag == "--elench-decision":
+                    elench_decision = val
+                elif flag == "--elench-digest":
+                    elench_digest = val
+                elif flag == "--elench-lane":
+                    elench_lane = val
+                elif flag == "--elench-shadow-funes":
+                    elench_shadow_funes = val
+                else:
+                    elench_companions_seen = True
+            else:
+                input_paths.append(val)
+        elif flag in OTHER_DISPATCH_VALUE_FLAGS:
+            if has_eq:
+                val = eq_val
+            elif idx + 1 < len(arguments):
+                val = arguments[idx + 1]
+                idx += 1
+            else:
+                raise ValueError(f"{flag} requires a value")
+            if _is_elench_token(val):
+                raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
+            val_flag = val.split("=", 1)[0]
+            if val_flag in PATH_VALUE_FLAGS or val_flag in ROLE_OWNED_VALUE_FLAGS:
+                raise ValueError(f"misplaced flag cannot be consumed as value of {flag}: {val}")
+            if flag == "--via":
+                via_seen = True
+        elif len(argument) > 2 and argument[:2] in ("-i", "-C"):
+            attached_val = argument[2:]
+            if _is_elench_token(attached_val):
+                raise ValueError(f"misplaced elench flag cannot be consumed as value of {argument[:2]}: {attached_val}")
+            input_paths.append(attached_val)
+        elif has_eq and _is_elench_token(eq_val):
+            raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {eq_val}")
+        idx += 1
+    if elench_decision is not None:
+        if not elench_digest or not SHA256_RE.fullmatch(elench_digest):
+            raise ValueError("elench dispatch requires a valid 64-hex --elench-digest")
+        if via_seen:
+            raise ValueError("elench_via_unsupported: --elench-decision cannot be combined with --via")
+    elif elench_digest is not None or elench_lane is not None or elench_shadow_funes is not None or elench_companions_seen:
+        raise ValueError("elench companion flags require --elench-decision")
+    if elench_lane is not None and elench_lane not in ELENCH_LANES:
+        raise ValueError("elench_lane must be primary, shadow, or tier1_review")
+    validate_specialist_manifest_blinding(
+        elench_lane,
+        input_paths,
+        funes_injection_digest=("0" * 64 if elench_shadow_funes is not None else None),
+        role=role,
+    )
     enrollment_record = enrolled(records).get(enrollment_id)
     if enrollment_record is None:
         raise ValueError("dispatch requires an existing prospective enrollment")
@@ -450,6 +659,9 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                    role=role, producer_model=task["model"], dispatch_id=dispatch_id,
                    dispatcher=str(dispatcher), dispatcher_sha256=sha256(dispatcher),
                    parent_session_id=task["parent_session_id"], enrollment_decision_id=enrollment_record["id"])
+    if elench_digest is not None:
+        receipt["elench_decision_digest"] = elench_digest
+        receipt["elench_lane"] = elench_lane or "primary"
     env.update(CLAVAIN_TASK_ENROLLMENT_ID=enrollment_id, CLAVAIN_TASK_COHORT_ID=task["cohort_id"],
                CLAVAIN_TASK_MANIFEST_SHA256=task["manifest_sha256"], CLAVAIN_DISPATCH_ID=dispatch_id,
                CLAVAIN_BEAD_ID=task["bead_id"])

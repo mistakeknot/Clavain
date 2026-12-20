@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
 from typing import Any, Sequence
 
@@ -23,6 +22,7 @@ from .engine import (
     ingest_shadow_record,
     ingest_transfer_result,
     init_posterior_state,
+    load_regular_json_file,
     route_request,
     route_request_with_policy_file,
     seal_prediction,
@@ -38,20 +38,8 @@ REVIEW_EVAL_OPTIONAL_KEYS = frozenset({
 REVIEW_EVAL_ALLOWED_KEYS = REVIEW_EVAL_REQUIRED_KEYS | REVIEW_EVAL_OPTIONAL_KEYS
 
 
-def _reject_nonfinite(token: str) -> Any:
-    raise ValueError(f"non_finite_number:{token}")
-
-
 def _load_json(path_str: str) -> Any:
-    path = Path(path_str)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"cannot_read_file:{path_str}:{exc}") from exc
-    try:
-        return json.loads(text, parse_constant=_reject_nonfinite)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"invalid_json:{path_str}:{exc}") from exc
+    return load_regular_json_file(path_str, label="input_file")
 
 
 def _dump_json(obj: Any) -> str:
@@ -369,6 +357,14 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
 
+    # elench launch (lazy delegation to Wave 4 launch binding verification & receipt emitter)
+    subparsers.add_parser(
+        "launch",
+        help="Fail-closed launch binding verification and atomic receipt emission.",
+        add_help=False,
+        allow_abbrev=False,
+    )
+
     return parser
 
 
@@ -376,7 +372,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning POSIX exit code (0 success, 2 error)."""
     args_list = list(sys.argv[1:] if argv is None else argv)
 
-    # Seamless lazy delegation to Track A baseline and interim Funes subcommands.
+    # Seamless lazy delegation to Track A baseline, interim Funes, and Wave 4 launch subcommands.
     if args_list and args_list[0] == "baseline":
         try:
             from .baseline import run_baseline_cli
@@ -392,6 +388,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: funes_module_unavailable: {exc}", file=sys.stderr)
             return 2
         return int(run_funes_cli(args_list[1:]))
+
+    if args_list and args_list[0] == "launch":
+        try:
+            from .launch import run_launch_cli
+        except ImportError as exc:
+            print(f"error: launch_module_unavailable: {exc}", file=sys.stderr)
+            return 2
+        return int(run_launch_cli(args_list[1:]))
 
     parser = build_parser()
     try:

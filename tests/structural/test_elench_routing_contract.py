@@ -50,6 +50,7 @@ from elench.engine import (  # noqa: E402
     build_funes_lesson_handoff,
     canonical_json,
     check_active_holds,
+    compute_decision_digest,
     compute_required_effort,
     evaluate_confinement,
     evaluate_graduation,
@@ -61,6 +62,7 @@ from elench.engine import (  # noqa: E402
     init_posterior_state,
     parse_utc,
     prior_to_beta,
+    read_regular_file_bytes,
     route_request,
     route_request_with_policy_file,
     sha256_canonical,
@@ -1441,7 +1443,7 @@ def test_review_reform_stop_rule_never_waives_p1_critical_not_met_or_safety_refu
 
 
 # ---------------------------------------------------------------------------
-# 11. R1 Tier-1 Cross-Lab Review Regressions (C1, I1, M3, M4)
+# 11. Security & Invariant Hardening Regressions
 # ---------------------------------------------------------------------------
 
 
@@ -1601,8 +1603,8 @@ def test_m4_bidirectional_heldout_transfer_case_id_contamination_rejected():
 
 
 def test_r2_minor_n1_n2_n3_candidate_metric_invalid_policy_helper_and_immutable_registry(tmp_path: Path):
-    """R2 N1/N2/N3: candidate_metric_invalid hold path, in-process policy file binding, immutable MODEL_REGISTRY."""
-    # N1: Non-finite prior/local metrics produce clean hold with candidate_metric_invalid (kills 19th mutant)
+    """Non-finite metrics hold cleanly, policy binding is non-mutating and bounded, and MODEL_REGISTRY is immutable."""
+    # Non-finite prior/local metrics produce clean hold with candidate_metric_invalid
     for mutate in (
         lambda c: c.__setitem__("local_successes", float("nan")),
         lambda c: c.__setitem__("local_failures", float("inf")),
@@ -1622,8 +1624,8 @@ def test_r2_minor_n1_n2_n3_candidate_metric_invalid_policy_helper_and_immutable_
         assert dec["decision_status"] == "hold"
         assert "candidate_metric_invalid" in dec["excluded_candidates"][0]["reasons"]
 
-    # N2: route_request_with_policy_file verifies live fleet-policy.yaml cryptographically in-process
-    # and refuses symlinked policy files fail-closed (O_NOFOLLOW).
+    # route_request_with_policy_file verifies live fleet-policy.yaml cryptographically in-process,
+    # never mutates caller request dicts, and refuses symlinks/non-regular/oversized files fail-closed.
     policy_path = REPO_ROOT / "config" / "fleet-policy.yaml"
     expected_sha = hashlib.sha256(policy_path.read_bytes()).hexdigest()
     opus = make_candidate(
@@ -1637,27 +1639,78 @@ def test_r2_minor_n1_n2_n3_candidate_metric_invalid_policy_helper_and_immutable_
     with pytest.raises(ValueError, match="policy_digest_mismatch"):
         route_request_with_policy_file(req_mismatch, policy_path)
 
+    req_unbound = copy.deepcopy(req_mismatch)
+    del req_unbound["policy_digest_sha256"]
+    req_unbound_snapshot = copy.deepcopy(req_unbound)
+    dec_bound_fresh = route_request_with_policy_file(req_unbound, policy_path)
+    assert dec_bound_fresh["decision_status"] == "selected"
+    assert dec_bound_fresh["policy_digest_verified"] is True
+    assert dec_bound_fresh["policy_digest_sha256"] == expected_sha
+    assert req_unbound == req_unbound_snapshot
+    assert "policy_digest_sha256" not in req_unbound
+
     req_match = copy.deepcopy(req_mismatch)
     req_match["policy_digest_sha256"] = expected_sha
     dec_bound = route_request_with_policy_file(req_match, policy_path)
     assert dec_bound["decision_status"] == "selected"
     assert dec_bound["policy_digest_verified"] is True
     assert dec_bound["policy_digest_sha256"] == expected_sha
+    assert dec_bound["decision_digest_sha256"] == compute_decision_digest(dec_bound)
+
+    # Decision digest covers execution budget (time & tokens) and shadow binding fields (effort & budget)
+    tampered_time = copy.deepcopy(dec_bound)
+    tampered_time["execution_budget"]["time_budget_seconds"] += 60
+    assert compute_decision_digest(tampered_time) != dec_bound["decision_digest_sha256"]
+    tampered_tokens = copy.deepcopy(dec_bound)
+    tampered_tokens["execution_budget"]["token_budget_max"] += 1024
+    assert compute_decision_digest(tampered_tokens) != dec_bound["decision_digest_sha256"]
+
+    neon = make_candidate(
+        model_id="gemini-4-neon",
+        effort="xhigh",
+        lab="google",
+        provider="google_neon",
+        execution_surface="native_t3_antigravity_neon",
+        score=82.0,
+        raw_free=95.0,
+        deductions=20.0,
+        secondary_raw_free=95.0,
+        secondary_deductions=20.0,
+        accounting_mode="dual_window_headroom_points",
+    )
+    req_shadow = make_base_request(candidates=[opus, neon], shadow_mode="auto")
+    req_shadow["policy_digest_sha256"] = expected_sha
+    dec_shadow = route_request_with_policy_file(req_shadow, policy_path)
+    assert dec_shadow["shadow_decision"] == "run_shadow"
+    tampered_shadow_effort = copy.deepcopy(dec_shadow)
+    tampered_shadow_effort["shadow_effort"] = "low"
+    assert compute_decision_digest(tampered_shadow_effort) != dec_shadow["decision_digest_sha256"]
+    tampered_shadow_budget = copy.deepcopy(dec_shadow)
+    tampered_shadow_budget["shadow_budget"]["timeout_seconds"] = 360
+    assert compute_decision_digest(tampered_shadow_budget) != dec_shadow["decision_digest_sha256"]
+
+    # Strict UTC timestamp parsing rejects trailing newlines
+    with pytest.raises(ValueError, match="invalid_utc_timestamp"):
+        parse_utc("2026-12-19T08:00:00Z\n")
 
     sym_policy = tmp_path / "fleet-policy-link.yaml"
     sym_policy.symlink_to(policy_path)
     with pytest.raises(ValueError, match="cannot_open_policy_file"):
         route_request_with_policy_file(req_match, sym_policy)
 
-    # Non-regular directory and FIFO fail closed via S_ISREG (kills E2)
+    # Non-regular directory, FIFO, and oversized regular files fail closed
     with pytest.raises(ValueError, match="policy_file_not_regular"):
         route_request_with_policy_file(req_match, tmp_path)
     fifo_policy = tmp_path / "policy.fifo"
     os.mkfifo(fifo_policy)
     with pytest.raises(ValueError, match="policy_file_not_regular"):
         route_request_with_policy_file(req_match, fifo_policy)
+    oversized = tmp_path / "oversized.txt"
+    oversized.write_bytes(b"a" * 128)
+    with pytest.raises(ValueError, match="policy_file_too_large"):
+        read_regular_file_bytes(oversized, label="policy_file", max_bytes=64)
 
-    # N3: MODEL_REGISTRY and EVERY inner spec mapping are immutable MappingProxyType instances (kills E3)
+    # MODEL_REGISTRY and every inner spec mapping are immutable MappingProxyType instances
     with pytest.raises(TypeError):
         MODEL_REGISTRY["rogue-model"] = {"lab": "openai", "provider": "codex", "allowed_surfaces": frozenset()}  # type: ignore[index]
     for model_id, spec in MODEL_REGISTRY.items():
