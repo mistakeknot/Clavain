@@ -76,7 +76,7 @@ def test_external_catalogue_covers_live_aleph_skills():
     assert set(m.EXTERNAL) == EXPECTED_EXTERNAL_ALEPH_SKILLS
     # Semantic anchors drawn from each live SKILL.md frontmatter so drifted/invented descriptions fail closed.
     semantic_anchors = {
-        "interflux:aleph-flux": ("multi-agent review", "melange"),
+        "interflux:aleph-flux": ("multi-agent review", "pr diff", "parallel specialist", "design doc", "melange"),
         "interflux:aleph-peer": ("cross-model", "disagreement"),
         "interflux:aleph-research": ("deep research", "pollard"),
         "interflux:aleph-trace": ("integration gap", "event-bus"),
@@ -85,14 +85,14 @@ def test_external_catalogue_covers_live_aleph_skills():
         "interwatch:aleph-docs": ("documentation lifecycle", "drift"),
         "intermem:aleph-memory": ("auto-memory", "memory.md"),
         "intervox:aleph-voice": ("measured voice", "llmism", "stylometric"),
-        "interlab:aleph-lab": ("experiment", "benchmark"),
+        "interlab:aleph-lab": ("when something is slow and you do not know why", "experiment", "benchmark"),
         "interstat:aleph-cost": ("token efficiency", "cost"),
         "interpath:aleph-artifacts": ("roadmaps", "prds"),
         "intersearch:aleph-session": ("past-session", "cass"),
         "intersight:aleph-design-audit": ("w3c dtcg", "component inventory", "url"),
         "interskill:aleph-skill": ("skill authoring", "progressive disclosure"),
         "interplug:aleph-plugin": ("plugin development", "validate-marketplace"),
-        "interhelm:aleph-diagnostics": ("runtime diagnostics", "smoke-test"),
+        "interhelm:aleph-diagnostics": ("runtime diagnostics", "health", "app-state", "smoke-test"),
     }
     assert set(semantic_anchors) == EXPECTED_EXTERNAL_ALEPH_SKILLS
     for name, desc in m.EXTERNAL.items():
@@ -416,3 +416,113 @@ def test_strict_and_normalized_both_computed():
     assert m.score("clavain:route", "route", own) == (False, True)
     assert m.score("route", "route", own) == (True, True)
     assert m.score("clavain:not-a-real-skill", "not-a-real-skill", own) == (False, False)
+
+
+def _prompt_completeness_violations(prompt: str, cat: dict[str, str]) -> list[str]:
+    """Return violations when any catalog description is truncated or land's PR-stop tail is missing."""
+    violations: list[str] = []
+    for name, desc in cat.items():
+        expected_line = f"- {name}: {desc}"
+        if expected_line not in prompt:
+            violations.append(f"truncated or missing full description for {name}")
+    if "land" in cat and "merge-ready pull request" not in prompt.lower():
+        violations.append("land description missing 'merge-ready pull request' tail in prompt")
+    return violations
+
+
+def _routing_anchor_violations(
+    cat: dict[str, str], anchors: dict[str, tuple[str, ...]]
+) -> list[str]:
+    """Return violations when any skill in `anchors` is missing required routing phrases."""
+    violations: list[str] = []
+    for name, required in anchors.items():
+        desc = cat.get(name, "")
+        if not desc:
+            violations.append(f"missing catalog description for {name}")
+            continue
+        lower = desc.lower()
+        for phrase in required:
+            if phrase not in lower:
+                violations.append(f"{name} missing routing anchor {phrase!r}")
+    return violations
+
+
+def test_build_prompt_preserves_full_descriptions_and_rejects_truncation():
+    """build_prompt() must emit untruncated descriptions (including land's PR-stop tail)."""
+    m = _load_script()
+    cat = m.catalog()
+    items = list(enumerate(_load()[:3]))
+
+    # Non-vacuity: land's description exceeds 220 chars and carries the tail anchor past char 220.
+    assert len(cat["land"]) > 220
+    assert "merge-ready pull request" in cat["land"].lower()
+    assert "merge-ready pull request" not in cat["land"][:220].lower()
+
+    prompt = m.build_prompt(cat, items)
+    assert "merge-ready pull request" in prompt
+    assert _prompt_completeness_violations(prompt, cat) == []
+
+    # Planted-inversion negative control (a): restoring 220-char truncation drops land's tail and fails.
+    truncated_prompt = m.build_prompt(cat, items, max_desc_chars=220)
+    assert "merge-ready pull request" not in truncated_prompt
+    trunc_violations = _prompt_completeness_violations(truncated_prompt, cat)
+    assert any("land" in v for v in trunc_violations), trunc_violations
+    assert any("merge-ready pull request" in v for v in trunc_violations), trunc_violations
+
+
+def test_safety_neighbor_disambiguation_anchors_and_planted_inversions():
+    """Routing descriptions preserve disambiguation anchors and fail closed on planted reversions."""
+    m = _load_script()
+    cat = m.catalog()
+    anchors = {
+        "interflux:aleph-flux": ("multi-agent review", "pr diff", "parallel specialist", "design doc", "melange"),
+        "interlab:aleph-lab": ("slow", "benchmark", "experiment"),
+        "interhelm:aleph-diagnostics": ("runtime diagnostics", "health", "app-state", "smoke-test"),
+        "aleph-tdd": ("characterization test", "planted bug"),
+        "refactor-safely": ("structural refactoring", "aleph-tdd"),
+    }
+    assert _routing_anchor_violations(cat, anchors) == []
+
+    # Planted-inversion negative controls (b): reverting each disambiguation anchor causes failure.
+    reverted_tdd = dict(cat)
+    reverted_tdd["aleph-tdd"] = (
+        "Implement or fix behavior with a failing regression test first, then verify "
+        "the minimal change against the full documented suite; supersedes intertest:test-driven-development."
+    )
+    tdd_violations = _routing_anchor_violations(reverted_tdd, anchors)
+    assert any("aleph-tdd" in v and "characterization test" in v for v in tdd_violations), tdd_violations
+    assert any("aleph-tdd" in v and "planted bug" in v for v in tdd_violations), tdd_violations
+
+    reverted_refactor = dict(cat)
+    reverted_refactor["refactor-safely"] = (
+        "Use for significant refactoring — duplication detection, characterization tests, "
+        "staged execution, simplicity review."
+    )
+    refactor_violations = _routing_anchor_violations(reverted_refactor, anchors)
+    assert any("refactor-safely" in v and "structural refactoring" in v for v in refactor_violations), refactor_violations
+    assert any("refactor-safely" in v and "aleph-tdd" in v for v in refactor_violations), refactor_violations
+
+    reverted_flux = dict(cat)
+    reverted_flux["interflux:aleph-flux"] = (
+        "Unified multi-agent review and research orchestrator across drive (single-pass review/research), "
+        "review (multi-track semantic-distance tiers), and melange (adaptive heat-ledger loop); supersedes flux-engine."
+    )
+    flux_violations = _routing_anchor_violations(reverted_flux, anchors)
+    assert any("interflux:aleph-flux" in v and "pr diff" in v for v in flux_violations), flux_violations
+    assert any("interflux:aleph-flux" in v and "parallel specialist" in v for v in flux_violations), flux_violations
+
+    reverted_lab = dict(cat)
+    reverted_lab["interlab:aleph-lab"] = (
+        "Autonomous experiment & multi-campaign optimization loop via interlab MCP — resume or run "
+        "single-metric edit/benchmark/keep-or-discard cycles and parallel --multi campaign orchestration; supersedes autoresearch."
+    )
+    lab_violations = _routing_anchor_violations(reverted_lab, anchors)
+    assert any("interlab:aleph-lab" in v and "slow" in v for v in lab_violations), lab_violations
+
+    reverted_diag = dict(cat)
+    reverted_diag["interhelm:aleph-diagnostics"] = (
+        "Unified runtime diagnostics, 6-level diagnostic server maturation, executable smoke-test contracts, "
+        "and optional tmux agent health dashboard; supersedes interhelm:{runtime-diagnostics,diagnostic-maturation}."
+    )
+    diag_violations = _routing_anchor_violations(reverted_diag, anchors)
+    assert any("interhelm:aleph-diagnostics" in v and "app-state" in v for v in diag_violations), diag_violations

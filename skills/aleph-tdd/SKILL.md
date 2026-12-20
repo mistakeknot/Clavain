@@ -1,6 +1,6 @@
 ---
 name: aleph-tdd
-description: Implement or fix behavior with a failing regression test first, then verify the minimal change against the full documented suite; supersedes intertest:test-driven-development.
+description: Implement, fix, or lock existing behavior with a failing regression or characterization test first (confirming it fails on a planted bug), then verify the minimal change against the full suite; supersedes intertest:test-driven-development.
 ---
 
 # Aleph TDD — Test-Driven Development

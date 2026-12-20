@@ -34,7 +34,7 @@ MAX_ROUTING_CASES = 120
 
 # Live non-Clavain aleph-* skills shipped by companion plugins (condensed from live SKILL.md frontmatter, <=220 chars).
 EXTERNAL = {
-    "interflux:aleph-flux": "Unified multi-agent review and research orchestrator across drive (single-pass review/research), review (multi-track semantic-distance tiers), and melange (adaptive heat-ledger loop); supersedes flux-engine.",
+    "interflux:aleph-flux": "Multi-agent review & research orchestrator — dispatch parallel specialist reviewers (security, correctness, architecture) on PR diffs, code, or design docs via drive, review, or melange modes; supersedes flux-engine.",
     "interflux:aleph-peer": "Cross-model peer review and disagreement mining across quick, deep, council, and mine modes under policy-enforced provider independence; supersedes interpeer-engine.",
     "interflux:aleph-research": "Multi-phase deep research orchestrator (Orient, Search, Extract, Synthesize, Persist) using Pollard research agents, Exa, arXiv, and opt-in interdeep extraction; supersedes deep-research.",
     "interflux:aleph-trace": "Cross-module integration gap tracer — given a bead ID or git range, traces event-bus, contract, and companion-graph edges to surface unverified consumers; supersedes intertrace.",
@@ -43,14 +43,14 @@ EXTERNAL = {
     "interwatch:aleph-docs": "Unified documentation lifecycle — drift watch and auto-refresh (watch), CLAUDE.md/AGENTS.md boundary audit and refactoring (audit), and recursive AGENTS.md generation and drift-fix (generate); supersedes doc-watch.",
     "intermem:aleph-memory": "Unified memory & institutional-knowledge lifecycle — synthesize stable auto-memory facts, tidy MEMORY.md, inspect live handoff state, recall solutions, and audit cross-repo docs/solutions; supersedes intermem.",
     "intervox:aleph-voice": "Closed-loop voice engine — rewrite in the user's measured voice (apply), lint LLMisms (lint), run Vale GSV + stylometric gate (housecheck), compare drafts, and manage corpus/fingerprints/profile.",
-    "interlab:aleph-lab": "Autonomous experiment & multi-campaign optimization loop via interlab MCP — resume or run single-metric edit/benchmark/keep-or-discard cycles and parallel --multi campaign orchestration; supersedes autoresearch.",
+    "interlab:aleph-lab": "Measurement-first profiling (use when something is slow and you do not know why) and autonomous benchmark/experiment --multi loops via interlab MCP with mutation provenance; supersedes autoresearch.",
     "interstat:aleph-cost": "Unified token efficiency, API-equivalent cost analysis, backfill, collection status, and context-pressure diagnostics; supersedes interstat:{cost,analyze,report,status} and interpulse:pressure.",
     "interpath:aleph-artifacts": "Product artifact generator for roadmaps, PRDs, vision docs, changelogs, status reports, and monorepo propagation from Beads (bd 1.1+) and brainstorms; supersedes interpath:artifact-gen.",
     "intersearch:aleph-session": "Unified past-session search, timeline/export/analytics (via cass for Claude Code/Codex/Cursor), and cwd-scoped Claude Code session lookup/relocation; supersedes intersearch:{session-search,session-resume}.",
     "intersight:aleph-design-audit": "Automated UI/UX design system analyzer — extracts W3C DTCG tokens, component inventory, and layout analysis from any URL; supersedes intersight:analyze (design-analyze).",
     "interskill:aleph-skill": "Unified skill authoring, TDD pressure testing, and quality auditing for Aleph* skills and commands — enforces progressive disclosure, compact parity, portable manifests, and instruction-writing rigor.",
     "interplug:aleph-plugin": "Unified plugin development lifecycle — scaffold, validate, troubleshoot, publish (validate-marketplace / ic publish), and invoke MCP servers via mcp-cli; supersedes interplug:{plugin,validate,troubleshoot}.",
-    "interhelm:aleph-diagnostics": "Unified runtime diagnostics, 6-level diagnostic server maturation, executable smoke-test contracts, and optional tmux agent health dashboard; supersedes interhelm:{runtime-diagnostics,diagnostic-maturation}.",
+    "interhelm:aleph-diagnostics": "Unified runtime diagnostics — add HTTP health and app-state endpoints (/diag), 6-level diagnostic server maturation, executable smoke-test contracts, and tmux agent health dashboard; supersedes runtime-diagnostics.",
 }
 
 # Legacy command shims superseded by live aleph-* skills: omitted from the prompt catalogue so they do not
@@ -211,9 +211,12 @@ def catalog() -> dict:
     return cat
 
 
-def build_prompt(cat, items):
+def build_prompt(cat, items, max_desc_chars: int | None = None):
     lines = ["You route user requests to skills. Available skills (name: description):", ""]
-    lines += [f"- {n}: {d[:220]}" for n, d in cat.items()]
+    lines += [
+        f"- {n}: {d if max_desc_chars is None else d[:max_desc_chars]}"
+        for n, d in cat.items()
+    ]
     lines += ["", 'For each numbered request below, name the ONE skill you would load, or "none" if no skill applies.',
               'Do not invoke any tools or read any files. Reply with ONLY a JSON object mapping the request number (string) to the skill name. No prose.', ""]
     lines += [f"{n}. {it['prompt']}" for n, (_, it) in enumerate(items, 1)]

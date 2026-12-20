@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-20T00:37:09Z",
+  "generated": "2026-12-20T19:10:03Z",
   "counts": {
     "skills": 22,
     "agents": 4,
@@ -20,7 +20,7 @@
     },
     {
       "name": "aleph-tdd",
-      "description": "Implement or fix behavior with a failing regression test first, then verify the minimal change against the full documented suite; supersedes intertest:test-driven-development."
+      "description": "Implement, fix, or lock existing behavior with a failing regression or characterization test first (confirming it fails on a planted bug), then verify the minimal change against the full suite; supersedes intertest:test-driven-development."
     },
     {
       "name": "aleph-verify",
@@ -76,7 +76,7 @@
     },
     {
       "name": "refactor-safely",
-      "description": "Use for significant refactoring \u2014 duplication detection, characterization tests, staged execution, simplicity review."
+      "description": "Use for multi-file structural refactoring \u2014 duplication detection, behavior-preserving staged extraction, and simplicity review (use aleph-tdd when only writing a failing or characterization test)."
     },
     {
       "name": "remontoire",
