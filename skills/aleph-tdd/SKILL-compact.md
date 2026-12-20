@@ -12,4 +12,4 @@ description: Red-green-refactor workflow with bug-plant guard and full-suite ver
 5. **Refactor:** Only while green; prefer real components and observable contracts over mocks.
 6. Verify fresh post-edit output under `clavain:aleph-verify`; never treat local tests as replacing independent review or live host/device evidence.
 
-Load [references/examples-and-troubleshooting.md](references/examples-and-troubleshooting.md) or [references/writing-good-tests.md](references/writing-good-tests.md) when needed. Replaces `intertest:test-driven-development`.
+Load [references/examples-and-troubleshooting.md](references/examples-and-troubleshooting.md), [references/writing-good-tests.md](references/writing-good-tests.md), or [references/defect-and-boundary-patterns.md](references/defect-and-boundary-patterns.md) (defect & security-boundary patterns) when needed. Replaces `intertest:test-driven-development`.

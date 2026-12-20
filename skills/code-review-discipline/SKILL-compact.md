@@ -37,4 +37,4 @@ If the trial refuses another round, escalate to the review authority and record 
 
 ---
 
-*For full review template or GitHub thread reply protocol, read SKILL.md and code-reviewer.md.*
+*For full review template or GitHub thread reply protocol, read SKILL.md and code-reviewer.md; for defect & security-boundary verification patterns, load companion `aleph-tdd` reference [../aleph-tdd/references/defect-and-boundary-patterns.md](../aleph-tdd/references/defect-and-boundary-patterns.md).*
