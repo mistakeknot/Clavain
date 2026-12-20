@@ -29,16 +29,19 @@ ALEPH_WAVE_S1 = {
         "required_refs": [
             "references/examples-and-troubleshooting.md",
             "references/writing-good-tests.md",
+            "references/defect-and-boundary-patterns.md",
         ],
         "must_mention_full": [
             "clavain:aleph-verify",
             "clavain:aleph-debug",
             "never excuses new behavior from writing its failing test first",
+            "references/defect-and-boundary-patterns.md",
         ],
         "must_mention_compact": [
             "clavain:aleph-verify",
             "clavain:aleph-debug",
             "report the planted bug and failing output",
+            "references/defect-and-boundary-patterns.md",
         ],
     },
     "aleph-debug": {
@@ -184,3 +187,53 @@ def test_aleph_skills_registered_in_plugin_manifest_and_router() -> None:
     for skill_name in sorted(ALEPH_WAVE_S1):
         assert f"./skills/{skill_name}" in listed, f"{skill_name} missing from plugin.json"
         assert f"clavain:{skill_name}" in router_text, f"clavain:{skill_name} missing from using-clavain router"
+
+
+def test_defect_and_boundary_patterns_coverage_and_pointers() -> None:
+    ref = SKILLS_DIR / "aleph-tdd" / "references" / "defect-and-boundary-patterns.md"
+    assert ref.is_file(), f"missing {ref}"
+    ref_text = ref.read_text(encoding="utf-8")
+    ref_lower = ref_text.lower()
+
+    required_categories = (
+        ("logic_and_spec_drift", ("logic bugs & spec drift", "off-by-one", "match", "measured baselines")),
+        ("security_boundaries", ("security & access boundaries", "o_nofollow", "before", "truncation", "chmod", "fsmonitor")),
+        ("concurrency", ("shared state & concurrency", "deferred promises", "request/run id", "fence")),
+        ("docs_and_contracts", ("docs claims", "data contracts", "unknown fields")),
+        ("money_and_quota", ("money, quota & spend boundaries", "idempotency", "fail-closed")),
+        ("failure_paths", ("failure paths & input ranges", "iteration-time", "state-machine", "empty or missing targets")),
+    )
+    for label, terms in required_categories:
+        missing = [t for t in terms if t not in ref_lower]
+        assert not missing, f"defect-and-boundary-patterns.md missing {label} coverage: {missing}"
+
+    assert "INCOMPLETE" in ref_text and "PASS" in ref_text, (
+        "defect-and-boundary-patterns.md must enforce fail-closed INCOMPLETE (never PASS) security-scan guardrail"
+    )
+    assert "static/local" in ref_lower, (
+        "defect-and-boundary-patterns.md must specify static/local scans by default"
+    )
+    assert "never emit secret values" in ref_lower, (
+        "defect-and-boundary-patterns.md must forbid emitting secret values in logs/diffs/PRs"
+    )
+
+    pointer_targets = (
+        SKILLS_DIR / "aleph-tdd" / "SKILL.md",
+        SKILLS_DIR / "aleph-tdd" / "SKILL-compact.md",
+        SKILLS_DIR / "code-review-discipline" / "SKILL.md",
+        SKILLS_DIR / "code-review-discipline" / "SKILL-compact.md",
+    )
+    for doc in pointer_targets:
+        text = doc.read_text(encoding="utf-8")
+        assert "defect-and-boundary-patterns.md" in text, (
+            f"{doc.relative_to(REPO_ROOT)} must reference defect-and-boundary-patterns.md"
+        )
+        matched_links = [
+            target for target in MD_LINK_RE.findall(text)
+            if target.endswith("defect-and-boundary-patterns.md")
+        ]
+        assert matched_links, f"{doc.relative_to(REPO_ROOT)} must link to defect-and-boundary-patterns.md"
+        for target in matched_links:
+            assert (doc.parent / target).resolve() == ref.resolve(), (
+                f"{doc.relative_to(REPO_ROOT)} link {target!r} does not resolve to {ref.relative_to(REPO_ROOT)}"
+            )

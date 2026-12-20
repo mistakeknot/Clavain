@@ -26,6 +26,7 @@ Start by loading `clavain:aleph-verify` (invoke the skill in Claude Code, or rea
 
 - [references/examples-and-troubleshooting.md](references/examples-and-troubleshooting.md) — test shapes, red-green examples, diagnosing hard-to-test dependencies.
 - [references/writing-good-tests.md](references/writing-good-tests.md) — writing durable assertions, avoiding mock-mirroring and test anti-patterns.
+- [references/defect-and-boundary-patterns.md](references/defect-and-boundary-patterns.md) — author-side test patterns for logic/spec drift, security boundaries (fail-closed `INCOMPLETE` scan guardrail), concurrency races, contracts, spend/quota limits, and failure paths.
 
 ## Completion Gate
 

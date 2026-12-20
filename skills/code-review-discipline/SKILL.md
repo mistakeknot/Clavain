@@ -195,3 +195,4 @@ Never: skip review ("it's simple"), ignore Critical issues, proceed with unfixed
 **External feedback = suggestions to evaluate, not orders to follow.**
 
 See review template: `code-review-discipline/code-reviewer.md`
+**Defect & boundary checklist (load on demand):** When auditing logic/spec drift, security boundaries, concurrency races, contracts, spend/quota limits, or failure paths, consult the companion `aleph-tdd` reference at [../aleph-tdd/references/defect-and-boundary-patterns.md](../aleph-tdd/references/defect-and-boundary-patterns.md).
