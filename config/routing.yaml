@@ -1093,9 +1093,16 @@ local_models:
 # Any disagreement, low confidence, secret hit, non-loopback endpoint, or
 # transport failure fails closed to native/frontier routing. Live enforce mode
 # is locked out in code until the 7-day shadow soak passes.
+#
+# Optional loopback bearer authentication:
+#   When the local inference gateway requires a bearer token, set
+#   CLAVAIN_LOCAL_ROUTER_TOKEN_FILE or add `token_file: <path>` below pointing
+#   to a regular (non-symlink) file containing the token. Omit both for an
+#   unauthenticated loopback gateway.
 local_skill_router:
   mode: shadow                          # off | shadow (enforce fails closed until 7-day shadow soak passes)
   gateway_url: http://127.0.0.1:18620/v1/systemone
+  # token_file: /path/to/local-gateway.key  # optional; or set CLAVAIN_LOCAL_ROUTER_TOKEN_FILE
   stage0_model: d3-lite                 # Full-catalog top-K shortlist
   stage1_model: nemotron-3.5-decision-8b # Dual-order verification over Stage 0 shortlist
   stage0_top_k: 8                       # Top-K candidates passed to Stage 1 (always includes "none")

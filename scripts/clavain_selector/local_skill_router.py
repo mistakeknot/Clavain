@@ -28,6 +28,8 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
+import stat
 import statistics
 import sys
 import threading
@@ -77,9 +79,10 @@ ROUTING_INSTRUCTIONS = (
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TIE_EPSILON = 1e-9
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
-_SKILL_ID_RE = re.compile(r"^[A-Za-z0-9_.:/@-]{1,128}$")
+_SKILL_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 _WORKER_TAG_RE = re.compile(r"^[A-Za-z0-9_.:/@-]{1,64}$")
 _FORBIDDEN_TELEMETRY_KEYS = frozenset({"task", "context", "payload", "prompt", "raw", "key", "authorization"})
+_MAX_TOKEN_FILE_BYTES = 4096
 
 # Explicit high-signal secret & sensitive-path rules layered on top of
 # clavain_selector.egress.scan_text().
@@ -88,19 +91,37 @@ _LOCAL_SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("local.github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}|\bgithub_pat_[A-Za-z0-9_]{10,}")),
     ("local.api_key_prefix", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{8,}|\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}")),
     ("local.aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
-    ("local.bearer_token", re.compile(r"(?i)\bbearer[ \t]+[A-Za-z0-9._~+/=-]{12,}")),
+    (
+        "local.bearer_token",
+        re.compile(
+            r"(?i)\bbearer\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}"
+            r"|\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"
+        ),
+    ),
     (
         "local.sensitive_path",
         re.compile(
-            r"(?i)(?:^|[\s/\\'\"`(\[{,;:=])"
-            r"(?:\.bb-machines|\.env(?:\.[A-Za-z0-9._-]+)?|credentials\.json|id_rsa|id_ed25519)"
-            r"(?=$|[\s/\\'\"`)\]},;:])"
+            r"(?i)(?<![A-Za-z0-9_.-])"
+            r"(?:\.bb-machines|\.env(?:\.[A-Za-z0-9_-]+)*|credentials\.json|id_rsa|id_ed25519)"
+            r"(?![A-Za-z0-9_-])"
         ),
     ),
-    ("local.sensitive_dir", re.compile(r"(?:^|[\s\\'\"`(\[{,;:=~])(?:\.ssh|\.aws|\.gnupg)[/\\]")),
+    (
+        "local.sensitive_dir",
+        re.compile(r"(?i)(?<![A-Za-z0-9_.-])(?:\.ssh|\.aws|\.gnupg)(?![A-Za-z0-9_-])"),
+    ),
 )
 
-_SENSITIVE_FILENAMES = frozenset({".bb-machines", ".env", "credentials.json", "id_rsa", "id_ed25519"})
+_SENSITIVE_FILENAMES = frozenset({
+    ".bb-machines",
+    ".env",
+    "credentials.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_rsa.pub",
+    "id_ed25519.pub",
+})
+_SENSITIVE_FILE_SUFFIXES = (".env", ".pem", ".key")
 _SENSITIVE_DIR_PARTS = frozenset({".ssh", ".aws", ".gnupg"})
 
 
@@ -114,12 +135,15 @@ def _is_finite_number(value: Any) -> bool:
         return False
     if not isinstance(value, (int, float)):
         return False
-    return math.isfinite(float(value))
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError, TypeError):
+        return False
 
 
 def clamp_deadline_ms(value: Any) -> int:
     """Clamp deadline budget in milliseconds to [MIN_DEADLINE_MS, MAX_DEADLINE_MS]."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+    if not _is_finite_number(value):
         return DEFAULT_DEADLINE_MS
     return max(MIN_DEADLINE_MS, min(MAX_DEADLINE_MS, int(value)))
 
@@ -230,8 +254,11 @@ def check_policy_gates(
     if raw_mode != "shadow":
         return "invalid_mode"
 
-    if policy.get("paused") is True or policy.get("gaming_pause") is True:
-        return "paused"
+    for pause_key in ("paused", "gaming_pause"):
+        if pause_key in policy:
+            pause_val = policy.get(pause_key)
+            if pause_val is not False and pause_val is not None:
+                return "paused"
 
     pause_vars = [PAUSE_ENV_VAR]
     custom_pause_env = policy.get("pause_env")
@@ -256,7 +283,11 @@ def _scan_sensitive_file_path(raw_path: str | Path) -> list[str]:
         return hits
 
     name = Path(text).name.lower()
-    if name in _SENSITIVE_FILENAMES or name.startswith(".env."):
+    if (
+        name in _SENSITIVE_FILENAMES
+        or name.startswith(".env.")
+        or name.endswith(_SENSITIVE_FILE_SUFFIXES)
+    ):
         hits.append("local.sensitive_path")
 
     parts = [part.lower() for part in Path(text).parts]
@@ -271,9 +302,21 @@ def _scan_sensitive_file_path(raw_path: str | Path) -> list[str]:
     return hits
 
 
+def _text_scan_variants(text: str) -> list[str]:
+    variants = [text]
+    current = text
+    for _ in range(2):
+        unquoted = urllib.parse.unquote(current)
+        if unquoted == current:
+            break
+        variants.append(unquoted)
+        current = unquoted
+    return variants
+
+
 def detect_secrets(
     texts: Sequence[str],
-    file_paths: Sequence[str | Path] = (),
+    file_paths: Sequence[str | Path] | str | Path = (),
     *,
     key_literal: str | None = None,
 ) -> tuple[str, ...]:
@@ -287,24 +330,28 @@ def detect_secrets(
         if rule_id and rule_id not in hits:
             hits.append(rule_id)
 
+    norm_paths: Sequence[str | Path] = (file_paths,) if isinstance(file_paths, (str, Path)) else file_paths
+
     all_texts: list[str] = [t for t in texts if isinstance(t, str) and t]
-    for path in file_paths:
+    for path in norm_paths:
         if path is None:
             continue
         p_str = str(path)
         if p_str:
             all_texts.append(p_str)
-            for rule_id in _scan_sensitive_file_path(p_str):
-                _add(rule_id)
+            for variant in _text_scan_variants(p_str):
+                for rule_id in _scan_sensitive_file_path(variant):
+                    _add(rule_id)
 
     for text in all_texts:
-        for rule_id in egress.scan_text(text, Point.LIBRARY, high_entropy=True):
-            _add(rule_id)
-        for rule_id, pattern in _LOCAL_SECRET_RULES:
-            if pattern.search(text):
+        for variant in _text_scan_variants(text):
+            for rule_id in egress.scan_text(variant, Point.LIBRARY, high_entropy=True):
                 _add(rule_id)
-        if key_literal and key_literal in text:
-            _add("cred.loaded_key")
+            for rule_id, pattern in _LOCAL_SECRET_RULES:
+                if pattern.search(variant):
+                    _add(rule_id)
+            if key_literal and key_literal in variant:
+                _add("cred.loaded_key")
 
     return tuple(hits)
 
@@ -411,6 +458,8 @@ def normalize_candidates(
         if not isinstance(cid, str) or not cid.strip() or not isinstance(desc, str):
             raise ValueError("candidate id and description must be strings")
         clean_id = cid.strip()
+        if not _SKILL_ID_RE.fullmatch(clean_id):
+            raise ValueError("candidate id must match identifier pattern")
         if clean_id in seen:
             continue
         seen.add(clean_id)
@@ -469,7 +518,7 @@ def validate_systemone_response(
 
     try:
         parsed = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_json_constant)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, OverflowError, RecursionError):
         return False, "invalid_json", None, None, None
 
     if not isinstance(parsed, dict):
@@ -582,16 +631,21 @@ def _call_systemone(
     if auth_token:
         headers["Authorization"] = f"Bearer {auth_token}"
 
+    connect_host = "127.0.0.1" if host == "localhost" else host
     box: dict[str, Any] = {}
-    conn_holder: list[http.client.HTTPConnection] = []
+    sock_holder: list[socket.socket] = []
     started = time.perf_counter()
 
     def _worker() -> None:
         conn: http.client.HTTPConnection | None = None
         try:
-            conn = http.client.HTTPConnection(host, port, timeout=max(0.001, rem_s))
-            conn_holder.append(conn)
+            conn = http.client.HTTPConnection(connect_host, port, timeout=max(0.001, rem_s))
+            conn.connect()
+            if conn.sock is not None:
+                sock_holder.append(conn.sock)
             conn.request("POST", path, body=body, headers=headers)
+            if conn.sock is not None and (not sock_holder or sock_holder[-1] is not conn.sock):
+                sock_holder.append(conn.sock)
             resp = conn.getresponse()
             box["status"] = resp.status
             box["worker"] = resp.getheader("X-Inference-Worker")
@@ -611,10 +665,10 @@ def _call_systemone(
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
 
     if thread.is_alive():
-        if conn_holder:
+        if sock_holder:
             try:
-                conn_holder[0].close()
-            except Exception:  # noqa: BLE001
+                sock_holder[-1].shutdown(socket.SHUT_RDWR)
+            except OSError:
                 pass
         return SystemOneCallResult(ok=False, reason="deadline_exceeded", latency_ms=elapsed_ms)
 
@@ -713,21 +767,22 @@ def evaluate_consensus(
     if dual_order:
         if not isinstance(nem_rev_pick, str) or not _is_finite_number(nem_rev_conf):
             return False, None, True, "invalid_response"
-        consensus_agreed = d3_pick == nem_fwd_pick == nem_rev_pick
+        picks_agreed = d3_pick == nem_fwd_pick == nem_rev_pick
         conf_ok = (
             float(d3_conf) >= threshold
             and float(nem_fwd_conf) >= threshold
             and float(nem_rev_conf) >= threshold
         )
     else:
-        consensus_agreed = d3_pick == nem_fwd_pick
+        picks_agreed = d3_pick == nem_fwd_pick
         conf_ok = float(d3_conf) >= threshold and float(nem_fwd_conf) >= threshold
 
-    if consensus_agreed and conf_ok:
+    consensus_agreed = bool(picks_agreed and conf_ok)
+    if consensus_agreed:
         return True, d3_pick, False, "shadow_consensus"
-    if not consensus_agreed:
+    if not picks_agreed:
         return False, None, True, "consensus_disagreement"
-    return True, None, True, "low_confidence"
+    return False, None, True, "low_confidence"
 
 
 # ---------------------------------------------------------------------------
@@ -758,19 +813,41 @@ def load_policy(config_path: str | Path | None = None, *, plugin_root: str | Pat
 def _load_optional_token(policy: Mapping[str, Any], env: Mapping[str, str]) -> tuple[str | None, bool]:
     """Load an optional loopback bearer token if explicitly configured.
 
-    Returns ``(token, ok)``. When no token file is configured, returns ``(None, True)``.
-    When a token file is configured but missing, unreadable, or empty, returns ``(None, False)``.
+    Refuses symlinks (``O_NOFOLLOW``), non-regular files (e.g., FIFOs or
+    directories), oversized files, invalid UTF-8, and tokens containing
+    embedded control characters (including CR/LF).
+
+    Returns ``(token, ok)``. When no token file is configured, returns
+    ``(None, True)``. When configured but invalid or unreadable, returns
+    ``(None, False)``.
     """
     token_path_raw = env.get(TOKEN_FILE_ENV_VAR) or policy.get("token_file")
     if not token_path_raw:
         return None, True
     if not isinstance(token_path_raw, str):
         return None, False
+    fd: int | None = None
     try:
-        token = Path(token_path_raw).expanduser().read_text(encoding="utf-8").strip()
-    except OSError:
+        expanded = Path(token_path_raw).expanduser()
+        open_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(str(expanded), open_flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or info.st_size > _MAX_TOKEN_FILE_BYTES:
+            return None, False
+        raw = os.read(fd, _MAX_TOKEN_FILE_BYTES + 1)
+        if len(raw) > _MAX_TOKEN_FILE_BYTES:
+            return None, False
+        decoded = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
         return None, False
-    if not token:
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    token = decoded.rstrip("\r\n")
+    if not token or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in token):
         return None, False
     return token, True
 
@@ -809,9 +886,10 @@ def _persist_shadow_record(record: Mapping[str, Any], project_root: str | Path |
             record_dir=root / ".clavain" / "decisions",
             project_root=root,
             max_bytes=records.PROJECT_LOG_MAX_BYTES,
+            nonblocking=True,
         )
     except Exception:
-        # Fail silently on unwritable/full/unsafe telemetry paths; never break caller.
+        # Fail silently on lock contention, unwritable, full, or unsafe paths; never block caller.
         pass
 
 
@@ -831,6 +909,7 @@ def _build_record(
     nem_rev_conf: float | None,
     min_confidence: float,
     consensus_agreed: bool,
+    picks_agreed: bool = False,
     consensus_choice: str | None,
     escalated: bool,
     reason: str,
@@ -861,6 +940,7 @@ def _build_record(
         "nem_rev_pick": nem_rev_pick,
         "nem_rev_conf": round(float(nem_rev_conf), 6) if _is_finite_number(nem_rev_conf) else None,
         "min_confidence": round(float(min_confidence), 6) if _is_finite_number(min_confidence) else DEFAULT_MIN_CONFIDENCE,
+        "picks_agreed": bool(picks_agreed),
         "consensus_agreed": bool(consensus_agreed),
         "consensus_choice": consensus_choice,
         "escalated": bool(escalated),
@@ -975,8 +1055,7 @@ def route_skill(
             or not _is_finite_number(min_confidence) or not (0.0 <= float(min_confidence) <= 1.0)
             or not isinstance(dual_order, bool)
             or not isinstance(truncate_descriptions, bool)
-            or isinstance(deadline_ms, bool) or not isinstance(deadline_ms, (int, float))
-            or not math.isfinite(float(deadline_ms))
+            or isinstance(deadline_ms, bool) or not isinstance(deadline_ms, int) or deadline_ms <= 0
         ):
             return _fail_record("invalid_config", persist=True)
 
@@ -1078,18 +1157,19 @@ def route_skill(
                 safe_native=safe_native,
             )
 
-        # If caller injected custom candidates, also verify they carry no secrets.
-        if candidates is not None:
-            cand_texts = [text for pair in full_candidates for text in pair]
-            if detect_secrets(cand_texts, key_literal=auth_token):
-                return _fail_record(
-                    "skipped:secret",
-                    persist=True,
-                    stage0_model=stage0_model,
-                    stage1_model=stage1_model,
-                    min_confidence=min_conf_val,
-                    safe_native=safe_native,
-                )
+        # Always scan the final normalized candidate list (regardless of whether
+        # it came from load_catalog, external_descriptions, or caller-injected
+        # candidates) before any network call.
+        cand_texts = [text for pair in full_candidates for text in pair]
+        if detect_secrets(cand_texts, key_literal=auth_token):
+            return _fail_record(
+                "skipped:secret",
+                persist=True,
+                stage0_model=stage0_model,
+                stage1_model=stage1_model,
+                min_confidence=min_conf_val,
+                safe_native=safe_native,
+            )
 
         catalog_canonical = json.dumps(
             full_candidates, ensure_ascii=True, separators=(",", ":")
@@ -1218,6 +1298,7 @@ def route_skill(
             min_confidence=min_conf_val,
             dual_order=dual_order,
         )
+        picks_agreed = bool(consensus_agreed or reason == "low_confidence")
 
         total_ms = round((time.perf_counter() - started_total) * 1000.0, 3)
         record = _build_record(
@@ -1235,6 +1316,7 @@ def route_skill(
             nem_rev_conf=nem_rev_conf,
             min_confidence=min_conf_val,
             consensus_agreed=consensus_agreed,
+            picks_agreed=picks_agreed,
             consensus_choice=consensus_choice,
             escalated=escalated,
             reason=reason,
@@ -1279,21 +1361,20 @@ def summarize_shadow_log(path: str | Path) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for file_path in files:
         try:
-            text = file_path.read_text(encoding="utf-8")
+            raw_bytes = file_path.read_bytes()
         except OSError:
             continue
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line:
+        for raw_line in raw_bytes.splitlines():
+            if not raw_line.strip():
                 continue
             try:
+                line = raw_line.decode("utf-8").strip()
                 entry = json.loads(line)
-            except ValueError:
+            except (UnicodeDecodeError, ValueError, OverflowError, RecursionError):
                 continue
             if not isinstance(entry, dict):
                 continue
-            row_schema = entry.get("schema")
-            if row_schema is not None and row_schema != SCHEMA:
+            if entry.get("schema") != SCHEMA:
                 continue
             rows.append(entry)
 
@@ -1338,6 +1419,15 @@ def summarize_shadow_log(path: str | Path) -> dict[str, Any]:
     offload_rate = round(consensus_count / total, 4) if total > 0 else 0.0
     agreement_rate = round(native_agreed / native_comparable, 4) if native_comparable > 0 else None
 
+    auth_error_count = reason_counts.get("auth_error", 0)
+    auth_error_warning = bool(total > 0 and auth_error_count * 2 >= total)
+    warnings: list[str] = []
+    if auth_error_warning:
+        warnings.append(
+            "High auth_error rate (>=50%): configure CLAVAIN_LOCAL_ROUTER_TOKEN_FILE "
+            "or local_skill_router.token_file for authenticated loopback gateways."
+        )
+
     return {
         "schema": SCHEMA,
         "total": total,
@@ -1350,6 +1440,8 @@ def summarize_shadow_log(path: str | Path) -> dict[str, Any]:
         "reason_counts": dict(sorted(reason_counts.items())),
         "p50_latency_ms": p50_ms,
         "p95_latency_ms": p95_ms,
+        "auth_error_warning": auth_error_warning,
+        "warnings": warnings,
     }
 
 
@@ -1385,6 +1477,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not isinstance(payload, dict):
             raise ValueError("stdin payload must be an object")
 
+        raw_paths = payload.get("file_paths") if "file_paths" in payload else payload.get("sources")
+        if raw_paths is None:
+            cli_paths: Sequence[str] = ()
+        elif isinstance(raw_paths, str):
+            cli_paths = (raw_paths,)
+        elif isinstance(raw_paths, list) and all(isinstance(item, str) for item in raw_paths):
+            cli_paths = raw_paths
+        else:
+            raise ValueError("file_paths must be a string or list of strings")
+
         result = route_skill(
             prompt=payload.get("prompt"),  # type: ignore[arg-type]
             candidates=payload.get("candidates"),
@@ -1392,7 +1494,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             project_root=args.project_root,
             native_choice=payload.get("native_choice"),
             context=payload.get("context"),
-            file_paths=payload.get("file_paths") or payload.get("sources") or (),
+            file_paths=cli_paths,
             config_path=args.config,
         )
     except SystemExit as exc:

@@ -308,7 +308,13 @@ def _ensure_dir(path: Path) -> None:
         raise RecordUnwritable(f"could not create directory {path}: {exc}") from exc
 
 
-def _append_line(path: Path, line: str, *, parent_fd: int | None = None) -> None:
+def _append_line(
+    path: Path,
+    line: str,
+    *,
+    parent_fd: int | None = None,
+    nonblocking: bool = False,
+) -> None:
     if parent_fd is None:
         _ensure_dir(path.parent)
     try:
@@ -328,7 +334,7 @@ def _append_line(path: Path, line: str, *, parent_fd: int | None = None) -> None
         except OSError:
             pass
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
         except OSError as exc:
             raise RecordUnwritable(f"could not lock {path}: {exc}") from exc
         try:
@@ -355,7 +361,8 @@ def _append_line(path: Path, line: str, *, parent_fd: int | None = None) -> None
 
 def append_record(record: Mapping[str, Any], *, record_dir: str | Path | None = None,
                   project_root: str | Path | None = None,
-                  max_bytes: int | None = None) -> Path:
+                  max_bytes: int | None = None,
+                  nonblocking: bool = False) -> Path:
     """Append one decision record as a JSONL line; returns the file written."""
     if max_bytes is not None and project_root is None:
         raise ValueError('max_bytes requires project_root')
@@ -365,17 +372,17 @@ def append_record(record: Mapping[str, Any], *, record_dir: str | Path | None = 
     path = resolved_dir / _day_filename(when)
     line = json.dumps(record, sort_keys=True, ensure_ascii=True)
     if project_root is None:
-        _append_line(path, line)
+        _append_line(path, line, nonblocking=nonblocking)
     else:
         # Project-owned logs use pinned directory descriptors. No component
         # below the project may follow a symlink, even during concurrent swaps.
         root = Path(project_root).resolve()
         if resolved_dir.absolute() != root / '.clavain' / 'decisions':
             raise RecordUnwritable('unexpected project record directory')
-        with _project_directory(root) as directory_fd:
+        with _project_directory(root, nonblocking=nonblocking) as directory_fd:
             _ensure_project_ignore(directory_fd)
             _check_project_capacity(directory_fd, len((line + "\n").encode("utf-8")), max_bytes)
-            _append_line(path, line, parent_fd=directory_fd)
+            _append_line(path, line, parent_fd=directory_fd, nonblocking=nonblocking)
     return path
 
 

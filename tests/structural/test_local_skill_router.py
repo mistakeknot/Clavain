@@ -8,12 +8,14 @@ negative controls for every security and consensus guardrail.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import math
+import os
 from pathlib import Path
 import socket
 import sys
@@ -184,8 +186,13 @@ def _assert_shipped_config_contract(routing_cfg: dict[str, Any]) -> None:
 
 
 def test_shipped_routing_yaml_local_skill_router_contract():
-    routing_cfg = yaml.safe_load((ROOT / "config" / "routing.yaml").read_text(encoding="utf-8"))
+    raw_yaml = (ROOT / "config" / "routing.yaml").read_text(encoding="utf-8")
+    routing_cfg = yaml.safe_load(raw_yaml)
     _assert_shipped_config_contract(routing_cfg)
+    # Auth configuration options must be documented in the local_skill_router block.
+    lsr_block = raw_yaml[raw_yaml.index("local_skill_router:") - 400 :]
+    assert "token_file" in lsr_block
+    assert "CLAVAIN_LOCAL_ROUTER_TOKEN_FILE" in lsr_block
 
 
 @pytest.mark.parametrize(
@@ -442,10 +449,14 @@ def _assert_confidence_floor_guard(
     )
     if all(c >= 0.80 for c in confs):
         assert result["reason"] == "shadow_consensus"
+        assert result["consensus_agreed"] is True
+        assert result["picks_agreed"] is True
         assert result["escalated"] is False
         assert result["consensus_choice"] == "aleph-tdd"
     else:
         assert result["reason"] == "low_confidence"
+        assert result["consensus_agreed"] is False
+        assert result["picks_agreed"] is True
         assert result["escalated"] is True
         assert result["consensus_choice"] is None
     assert result["applied"] == "native"
@@ -636,10 +647,9 @@ def test_unwritable_or_full_log_fails_silently(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
     monkeypatch.setattr(selector_records, "PROJECT_LOG_MAX_BYTES", 1)
 
-    def handler(call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+    def handler(_call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
         cids = list(payload["questions"]["route"]["criteria"].keys())
-        model = "d3-lite" if call_idx == 0 else "nemotron-3.5-decision-8b"
-        return 200, json.dumps(_make_systemone_ok(model, "land", 0.92, cids)).encode("utf-8"), {}
+        return 200, json.dumps(_make_systemone_ok(payload["model"], "land", 0.92, cids)).encode("utf-8"), {}
 
     with mock_gateway(handler) as (url, _captured):
         res = lsr.route_skill("Land PR", _policy(url), candidates=_sample_catalog(count=5), project_root=tmp_path)
@@ -703,12 +713,35 @@ SECRET_CASES = [
         _cat("BEG", "IN OPENSSH PRI", "VATE KEY"),
     ),
     ("Inspect hosts in .bb-machines now", "", (), ".bb-machines"),
+    ("Check .bb-machines. right now", "", (), ".bb-machines"),
     ("Read .env before deploying", "", (), ".env"),
+    ("Attach @.env or .env. or .env?", "", (), ".env"),
     ("Check credentials.json for service account", "", (), "credentials.json"),
+    ("Inspect credentials.json.", "", (), "credentials.json"),
     ("Inspect ~/.ssh/id_rsa key", "", (), "id_rsa"),
+    ("Check ~/.ssh/config host entries", "", (), ".ssh"),
+    ("Read /tmp/u/.ssh/config now", "", (), ".ssh"),
+    ("Inspect ~/.aws/credentials file", "", (), ".aws"),
+    ("List ~/.gnupg/ keyring", "", (), ".gnupg"),
     ("Verify id_ed25519 permissions", "", (), "id_ed25519"),
+    ("Inspect id_rsa.pub key", "", (), "id_rsa"),
+    ("Inspect id_ed25519.pub key", "", (), "id_ed25519"),
+    (_cat("Bear", "er\n", "tok1234567890abcd"), "", (), "tok1234567890abcd"),
+    (_cat("Bear", "er%20", "tok1234567890abcd"), "", (), "tok1234567890abcd"),
+    (_cat("tok%3D", "ghp", "_1234567890abcdef"), "", (), _cat("ghp", "_1234567890abcdef")),
+    (
+        _cat("%2D%2D%2D%2D%2DBEG", "IN%20PRI", "VATE%20KEY%2D%2D%2D%2D%2D"),
+        "",
+        (),
+        "%2D%2D%2D%2D%2D",
+    ),
     ("Normal prompt", "Read /var/app/.env.production", (), ".env.production"),
     ("Normal prompt", "", ("/tmp/project/.bb-machines",), ".bb-machines"),
+    ("Normal prompt", "", ("prod.env",), "prod.env"),
+    ("Normal prompt", "", ("/tmp/tls/server.pem",), "server.pem"),
+    ("Normal prompt", "", ("/tmp/tls/service.key",), "service.key"),
+    ("Normal prompt", "", ("/tmp/keys/id_rsa.pub",), "id_rsa.pub"),
+    ("Normal prompt", "", ("/tmp/keys/id_ed25519.pub",), "id_ed25519.pub"),
 ]
 
 
@@ -788,6 +821,9 @@ def test_secret_gate_planted_inversion_fails(tmp_path, monkeypatch):
 BAD_GATEWAY_URLS = [
     "https://api.example.com/v1/systemone",
     "http://203.0.113.5:18620/v1/systemone",
+    "http://0.0.0.0:18620/v1/systemone",
+    "http://[::]:18620/v1/systemone",
+    "http://[::ffff:127.0.0.1]:18620/v1/systemone",
     "https://127.0.0.1:18620/v1/systemone",
     "http://user:pass@127.0.0.1:18620/v1/systemone",
     "http://127.0.0.1@evil.example/v1/systemone",
@@ -866,10 +902,9 @@ def _assert_enforce_locked(url: str, captured: list[dict[str, Any]]) -> None:
 
 
 def test_kill_switch_modes_enforce_lock_and_pause(tmp_path):
-    def handler(call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+    def handler(_call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
         cids = list(payload["questions"]["route"]["criteria"].keys())
-        model = "d3-lite" if call_idx == 0 else "nemotron-3.5-decision-8b"
-        return 200, json.dumps(_make_systemone_ok(model, "land", 0.95, cids)).encode("utf-8"), {}
+        return 200, json.dumps(_make_systemone_ok(payload["model"], "land", 0.95, cids)).encode("utf-8"), {}
 
     with mock_gateway(handler) as (url, captured):
         # Global kill switch (case-insensitive)
@@ -891,10 +926,15 @@ def test_kill_switch_modes_enforce_lock_and_pause(tmp_path):
             res = lsr.route_skill("Land PR", _policy(url, mode=bad_mode), candidates=_sample_catalog(5), project_root=tmp_path, env={})
             assert res["reason"] == "invalid_mode", bad_mode
 
-        # Pause gates (policy paused, gaming_pause, env var)
+        # Pause gates (policy paused, gaming_pause, malformed non-bool values, env var)
         for pol, env in [
             (_policy(url, paused=True), {}),
             (_policy(url, gaming_pause=True), {}),
+            (_policy(url, paused="true"), {}),
+            (_policy(url, paused="yes"), {}),
+            (_policy(url, paused=1), {}),
+            (_policy(url, gaming_pause="on"), {}),
+            (_policy(url, paused="malformed"), {}),
             (_policy(url), {"CLAVAIN_LOCAL_ROUTER_PAUSE": "1"}),
             (_policy(url, pause_env="CUSTOM_PAUSE"), {"CUSTOM_PAUSE": "true"}),
         ]:
@@ -903,6 +943,16 @@ def test_kill_switch_modes_enforce_lock_and_pause(tmp_path):
 
         assert len(captured) == 0
         assert not (tmp_path / ".clavain").exists()
+
+        # Explicit False / None paused values remain active in shadow mode.
+        for unpaused in (False, None):
+            res = lsr.route_skill(
+                "Land PR",
+                _policy(url, paused=unpaused, gaming_pause=unpaused),
+                candidates=_sample_catalog(5),
+                env={},
+            )
+            assert res["reason"] == "shadow_consensus"
 
 
 def test_enforce_lock_planted_inversion_fails(monkeypatch):
@@ -980,12 +1030,13 @@ def test_summarize_shadow_log_mixed_rows(tmp_path):
             "agreement_with_native": None,
             "latency_ms": {"total": 1.0},
         },
-        # Foreign schema record in the same decisions file must be ignored.
+        # Foreign schema record and schema-less record must both be ignored.
         {"schema": "clavain-decide-v1", "reason": "shadow_mode", "latency_ms": 9999},
+        {"reason": "shadow_consensus", "escalated": False, "consensus_choice": "land", "latency_ms": {"total": 5.0}},
     ]
-    log_path.write_text(
-        "\n".join(json.dumps(r) for r in rows) + "\nnot-json-line\n",
-        encoding="utf-8",
+    log_path.write_bytes(
+        ("\n".join(json.dumps(r) for r in rows) + "\nnot-json-line\n").encode("utf-8")
+        + b"\xff\xfeinvalid-utf8-line\n"
     )
 
     summary = lsr.summarize_shadow_log(log_path)
@@ -1002,12 +1053,28 @@ def test_summarize_shadow_log_mixed_rows(tmp_path):
         "shadow_consensus": 3,
         "skipped:secret": 1,
     }
+    assert summary["auth_error_warning"] is False
+    assert summary["warnings"] == []
     # Sorted latencies: [1.0, 100.0, 200.0, 300.0, 400.0, 500.0] -> median=250.0, p95 nearest-rank idx=5 -> 500.0
     assert summary["p50_latency_ms"] == 250.0
     assert summary["p95_latency_ms"] == 500.0
 
     # Directory mode summarizes identically.
     assert lsr.summarize_shadow_log(tmp_path) == summary
+
+
+def test_summarize_shadow_log_flags_auth_error_soak(tmp_path):
+    log_path = tmp_path / "auth-soak.jsonl"
+    rows = [
+        {"schema": lsr.SCHEMA, "reason": "auth_error", "escalated": True, "consensus_choice": None, "latency_ms": {"total": 12.0}},
+        {"schema": lsr.SCHEMA, "reason": "auth_error", "escalated": True, "consensus_choice": None, "latency_ms": {"total": 14.0}},
+        {"schema": lsr.SCHEMA, "reason": "shadow_consensus", "escalated": False, "consensus_choice": "land", "latency_ms": {"total": 90.0}},
+    ]
+    log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    summary = lsr.summarize_shadow_log(log_path)
+    assert summary["total"] == 3
+    assert summary["auth_error_warning"] is True
+    assert any("CLAVAIN_LOCAL_ROUTER_TOKEN_FILE" in w for w in summary["warnings"])
 
 
 def test_cli_main_roundtrip_summary_and_fail_closed_stdin(tmp_path, monkeypatch, capsys):
@@ -1147,4 +1214,376 @@ def test_empty_catalog_and_optional_token_file(tmp_path, monkeypatch):
         assert ok_res["reason"] == "shadow_consensus"
         assert len(captured) == 3
         assert all(c["headers"].get("authorization") == f"Bearer {tok_val}" for c in captured)
+
+
+# ---------------------------------------------------------------------------
+# 11. Round-1 review hardening regressions (I2-I7, M1-M4, M7-M9)
+# ---------------------------------------------------------------------------
+
+
+def test_slow_drip_content_length_response_stops_on_deadline(monkeypatch):
+    """I2: A Content-Length slow-drip server must never block past deadline_ms."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+    stop_drip = threading.Event()
+
+    class _DripHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 0:
+                self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "60000")
+            self.end_headers()
+            try:
+                for _ in range(80):  # 4 seconds of 1-byte drips
+                    if stop_drip.is_set():
+                        break
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _DripHandler)
+    host, port = server.server_address
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        t0 = time.monotonic()
+        res = lsr.route_skill(
+            "Land branch",
+            _policy(f"http://{host}:{port}/v1/systemone", deadline_ms=400),
+            candidates=_sample_catalog(count=5),
+        )
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+    finally:
+        stop_drip.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert res["reason"] == "deadline_exceeded"
+    assert res["escalated"] is True
+    assert res["applied"] == "native"
+    assert elapsed_ms < 1000.0, f"slow-drip stalled caller for {elapsed_ms:.1f}ms (budget 400ms)"
+
+
+def test_external_descriptions_and_candidate_secrets_blocked(tmp_path, monkeypatch):
+    """I5 + I7: Secrets in external_descriptions, candidates, or egress-only high-entropy text make 0 calls."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    def handler(call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+        cids = list(payload["questions"]["route"]["criteria"].keys())
+        model = "d3-lite" if call_idx == 0 else "nemotron-3.5-decision-8b"
+        return 200, json.dumps(_make_systemone_ok(model, "land", 0.95, cids)).encode("utf-8"), {}
+
+    with mock_gateway(handler) as (url, captured):
+        # I5: Secret in external_descriptions when candidates=None (catalog loaded from plugin_root).
+        gh_tok = _cat("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz")
+        ext_res = lsr.route_skill(
+            "Land branch",
+            _policy(url),
+            candidates=None,
+            plugin_root=ROOT,
+            external_descriptions={"ext:leaked": f"Calls service with {gh_tok}"},
+            project_root=tmp_path,
+        )
+        assert ext_res["reason"] == "skipped:secret"
+        assert ext_res["escalated"] is True and ext_res["applied"] == "native"
+        assert len(captured) == 0
+
+        # I7: Secret in caller-injected candidate description.
+        bad_cands = dict(_sample_catalog(count=4))
+        bad_cands["skill-00"] = f"Uses leaked token {gh_tok} directly"
+        cand_res = lsr.route_skill("Land branch", _policy(url), candidates=bad_cands)
+        assert cand_res["reason"] == "skipped:secret"
+        assert len(captured) == 0
+
+        # I7: Secret caught ONLY by clavain_selector.egress.scan_text (JWT + high-entropy token, no local prefix).
+        jwt_tok = _cat("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJzdWIiOiIxMjM0NTY3ODkwIn0.", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
+        high_ent = _cat("aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zC", "9F2hK5mP8qR1sT4v")
+        for egress_only in (f"Decode {jwt_tok}", f"Check token {high_ent}"):
+            eg_res = lsr.route_skill(egress_only, _policy(url), candidates=_sample_catalog(count=4))
+            assert eg_res["reason"] == "skipped:secret"
+            assert len(captured) == 0
+
+
+def test_benign_env_and_bearer_prose_not_blocked(monkeypatch):
+    """I4 negative control: benign developer prose must not false-positive."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+    for prompt in (
+        "Inspect process.env.FOO handling in the server",
+        "Check environment variable defaults",
+        "Update foo.envrc template",
+        "Add bearer authentication middleware to the router",
+    ):
+        assert lsr.detect_secrets([prompt]) == (), prompt
+
+
+def test_held_decisions_lock_does_not_block_route_skill(tmp_path, monkeypatch):
+    """I6: Contended .clavain/decisions flock must drop telemetry rather than overrun deadline_ms."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    decisions_dir = tmp_path / ".clavain" / "decisions"
+    decisions_dir.mkdir(parents=True, mode=0o700)
+    dir_fd = os.open(decisions_dir, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(dir_fd, fcntl.LOCK_EX)
+
+    def handler(call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+        cids = list(payload["questions"]["route"]["criteria"].keys())
+        model = "d3-lite" if call_idx == 0 else "nemotron-3.5-decision-8b"
+        return 200, json.dumps(_make_systemone_ok(model, "land", 0.93, cids)).encode("utf-8"), {}
+
+    try:
+        with mock_gateway(handler) as (url, _captured):
+            t0 = time.monotonic()
+            res = lsr.route_skill(
+                "Land branch",
+                _policy(url, deadline_ms=400),
+                candidates=_sample_catalog(count=5),
+                project_root=tmp_path,
+            )
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+    finally:
+        fcntl.flock(dir_fd, fcntl.LOCK_UN)
+        os.close(dir_fd)
+
+    assert res["reason"] == "shadow_consensus"
+    assert res["applied"] == "native"
+    assert elapsed_ms < 900.0, f"held telemetry lock stalled caller for {elapsed_ms:.1f}ms"
+    assert _read_project_records(tmp_path) == []
+
+
+def test_shared_deadline_enforced_across_three_slow_calls(monkeypatch):
+    """I7: Three 220ms calls must exceed a shared 450ms deadline (kills per-call deadline mutation)."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    def handler(call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+        time.sleep(0.22)
+        cids = list(payload["questions"]["route"]["criteria"].keys())
+        model = "d3-lite" if call_idx == 0 else "nemotron-3.5-decision-8b"
+        return 200, json.dumps(_make_systemone_ok(model, "land", 0.93, cids)).encode("utf-8"), {}
+
+    with mock_gateway(handler) as (url, _captured):
+        res = lsr.route_skill(
+            "Land branch",
+            _policy(url, deadline_ms=450),
+            candidates=_sample_catalog(count=5),
+        )
+
+    assert res["reason"] == "deadline_exceeded"
+    assert res["escalated"] is True
+    assert res["applied"] == "native"
+
+
+def test_default_policy_omitting_dual_order_and_min_confidence(monkeypatch):
+    """I7: Omitting dual_order and min_confidence must default to True (3 calls) and 0.80 floor."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    def handler(call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+        cids = list(payload["questions"]["route"]["criteria"].keys())
+        model = "d3-lite" if call_idx == 0 else "nemotron-3.5-decision-8b"
+        return 200, json.dumps(_make_systemone_ok(model, "land", 0.79, cids)).encode("utf-8"), {}
+
+    with mock_gateway(handler) as (url, captured):
+        minimal_policy = {"mode": "shadow", "gateway_url": url}
+        res = lsr.route_skill("Land branch", minimal_policy, candidates=_sample_catalog(count=6))
+
+    assert len(captured) == 3, "default dual_order must be True (3 calls)"
+    assert captured[2]["criteria_order"] == list(reversed(captured[1]["criteria_order"]))
+    assert res["min_confidence"] == pytest.approx(0.80)
+    assert res["reason"] == "low_confidence"
+    assert res["consensus_agreed"] is False
+    assert res["picks_agreed"] is True
+    assert res["escalated"] is True
+
+
+def test_silent_stdout_and_stderr_on_success_and_internal_error(monkeypatch, capsys):
+    """I7: Zero stdout/stderr and zero prompt sentinel leakage on success and internal error."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+    sentinel = "UNIQUE-PROMPT-SENTINEL-98231"
+
+    def handler(_call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+        cids = list(payload["questions"]["route"]["criteria"].keys())
+        return 200, json.dumps(_make_systemone_ok(payload["model"], "land", 0.92, cids)).encode("utf-8"), {}
+
+    with mock_gateway(handler) as (url, _captured):
+        ok_res = lsr.route_skill(f"Land branch {sentinel}", _policy(url), candidates=_sample_catalog(count=5))
+        assert ok_res["reason"] == "shadow_consensus"
+        out, err = capsys.readouterr()
+        assert out == "" and err == ""
+        assert sentinel not in json.dumps(ok_res)
+
+        def _boom(*_a: Any, **_k: Any):
+            raise RuntimeError(f"internal boom with {sentinel}")
+
+        monkeypatch.setattr(lsr, "build_stage0_shortlist", _boom)
+        err_res = lsr.route_skill(f"Land branch {sentinel}", _policy(url), candidates=_sample_catalog(count=5))
+        assert err_res["reason"] == "internal_error"
+        assert err_res["applied"] == "native" and err_res["escalated"] is True
+        out, err = capsys.readouterr()
+        assert out == "" and err == ""
+        assert sentinel not in json.dumps(err_res)
+
+
+def test_m1_prose_candidate_id_rejected(tmp_path, monkeypatch):
+    """M1: Caller-supplied prose candidate IDs fail closed without reaching gateway or JSONL."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    def handler(_idx: int, _payload: dict[str, Any], _headers: dict[str, str]):
+        raise AssertionError("gateway must not be called for invalid candidate IDs")
+
+    with mock_gateway(handler) as (url, captured):
+        bad_id = "prose candidate id with spaces"
+        res = lsr.route_skill(
+            "Land branch",
+            _policy(url),
+            candidates={bad_id: "Some description"},
+            project_root=tmp_path,
+        )
+    assert res["reason"] == "invalid_input"
+    assert res["escalated"] is True and res["applied"] == "native"
+    assert len(captured) == 0
+    blob = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / ".clavain" / "decisions").glob("*.jsonl"))
+    assert bad_id not in blob
+
+
+def test_m2_overflow_and_recursion_json_fail_closed_with_telemetry(tmp_path, monkeypatch):
+    """M2: 400-digit integer confidence and deeply nested JSON fail closed with telemetry (not internal_error)."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    huge_int_body = (
+        '{"model":"d3-lite","answers":{"route":{"type":"choice","choice":"land","confidence":'
+        + ("9" * 400)
+        + "}}}"
+    ).encode("utf-8")
+    deep_nest_body = (b"[" * 15000) + (b"]" * 15000)
+
+    for body, expect_reason in ((huge_int_body, "invalid_response"), (deep_nest_body, "invalid_json")):
+        proj = tmp_path / expect_reason
+        proj.mkdir()
+
+        def handler(_idx: int, _payload: dict[str, Any], _headers: dict[str, str], b: bytes = body):
+            return 200, b, {}
+
+        with mock_gateway(handler) as (url, _captured):
+            res = lsr.route_skill("Land branch", _policy(url), candidates=_sample_catalog(5), project_root=proj)
+        assert res["reason"] == expect_reason
+        assert res["escalated"] is True and res["applied"] == "native"
+        rows = _read_project_records(proj)
+        assert len(rows) == 1 and rows[0]["reason"] == expect_reason
+
+
+def test_m7_localhost_pinned_to_127_0_0_1_without_dns(monkeypatch):
+    """M7: http://localhost:<port> must connect via 127.0.0.1 without DNS lookup for localhost."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _forbid_localhost_dns(host: Any, *args: Any, **kwargs: Any):
+        if host == "localhost":
+            raise AssertionError("localhost must be pinned to 127.0.0.1 without DNS resolution")
+        return orig_getaddrinfo(host, *args, **kwargs)
+
+    def handler(_call_idx: int, payload: dict[str, Any], _headers: dict[str, str]):
+        cids = list(payload["questions"]["route"]["criteria"].keys())
+        return 200, json.dumps(_make_systemone_ok(payload["model"], "land", 0.92, cids)).encode("utf-8"), {}
+
+    with mock_gateway(handler) as (url, captured):
+        localhost_url = url.replace("127.0.0.1", "localhost")
+        monkeypatch.setattr(socket, "getaddrinfo", _forbid_localhost_dns)
+        res = lsr.route_skill("Land branch", _policy(localhost_url), candidates=_sample_catalog(5))
+
+    assert res["reason"] == "shadow_consensus"
+    assert len(captured) == 3
+
+
+def test_m8_token_file_hardening_rejects_bad_utf8_crlf_symlink_fifo(tmp_path, monkeypatch):
+    """M8: Non-UTF-8, embedded CR/LF, symlink, and FIFO token files all fail closed as credential_unavailable."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    bad_utf8 = tmp_path / "bad-utf8.key"
+    bad_utf8.write_bytes(b"\xff\xfe\xfd")
+
+    crlf_tok = tmp_path / "crlf.key"
+    crlf_tok.write_text("tok1\r\nX-Injected: evil\n", encoding="utf-8")
+
+    real_tok = tmp_path / "real.key"
+    real_tok.write_text("valid-token-value\n", encoding="utf-8")
+    symlink_tok = tmp_path / "link.key"
+    symlink_tok.symlink_to(real_tok)
+
+    fifo_tok = tmp_path / "pipe.key"
+    os.mkfifo(fifo_tok)
+
+    def handler(_idx: int, _payload: dict[str, Any], _headers: dict[str, str]):
+        raise AssertionError("gateway must not be called when token_file is invalid")
+
+    with mock_gateway(handler) as (url, captured):
+        for bad_path in (bad_utf8, crlf_tok, symlink_tok, fifo_tok):
+            t0 = time.monotonic()
+            res = lsr.route_skill(
+                "Land branch",
+                _policy(url, token_file=str(bad_path)),
+                candidates=_sample_catalog(5),
+            )
+            assert (time.monotonic() - t0) < 0.5, f"token_file {bad_path.name} stalled"
+            assert res["reason"] == "credential_unavailable", bad_path.name
+            assert res["escalated"] is True and res["applied"] == "native"
+        assert len(captured) == 0
+
+
+def test_m9_invalid_deadline_ms_and_cli_string_file_paths(tmp_path, monkeypatch, capsys):
+    """M9 + CLI file_paths string guard: deadline_ms <= 0 / non-int fails closed; bare string file_paths scanned."""
+    monkeypatch.delenv("CLAVAIN_SELECTOR", raising=False)
+    monkeypatch.delenv("CLAVAIN_LOCAL_ROUTER_PAUSE", raising=False)
+
+    def handler(_idx: int, _payload: dict[str, Any], _headers: dict[str, str]):
+        raise AssertionError("gateway must not be called on invalid_config or skipped:secret")
+
+    with mock_gateway(handler) as (url, captured):
+        for bad_deadline in (0, -5, 1.5, True, "2000"):
+            res = lsr.route_skill(
+                "Land branch",
+                _policy(url, deadline_ms=bad_deadline),
+                candidates=_sample_catalog(5),
+            )
+            assert res["reason"] == "invalid_config", bad_deadline
+
+        # Direct route_skill with bare string file_paths (not list) still triggers skipped:secret.
+        str_res = lsr.route_skill(
+            "Benign prompt",
+            _policy(url),
+            candidates=_sample_catalog(5),
+            file_paths="/tmp/app/.env",  # type: ignore[arg-type]
+        )
+        assert str_res["reason"] == "skipped:secret"
+
+        # CLI stdin with bare string file_paths also triggers skipped:secret.
+        cfg_path = tmp_path / "routing.yaml"
+        cfg_path.write_text(yaml.safe_dump({"local_skill_router": _policy(url)}), encoding="utf-8")
+        cli_in = json.dumps({"prompt": "Benign prompt", "file_paths": "/tmp/app/.env", "candidates": _sample_catalog(4)}).encode("utf-8")
+        monkeypatch.setattr(sys, "stdin", type("FakeStdin", (), {"buffer": io.BytesIO(cli_in)})())
+        rc = lsr.main(["--config", str(cfg_path)])
+        assert rc == 0
+        cli_out = json.loads(capsys.readouterr().out)
+        assert cli_out["reason"] == "skipped:secret"
+        assert len(captured) == 0
 
