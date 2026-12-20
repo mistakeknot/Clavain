@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.6.347
+
+### Added
+
+- Add opt-in Elench Wave 4 launch binding and #318 R2 hardening (PR #329).
+- Add `skills/project-onboard/references/independent-ci-onboarding.md` and `skills/aleph-beads/references/worktree-safety.md`, and add `pipefail`/summary-count and test-environment isolation rules to `aleph-verify` (PR #332).
+- Add `< 16 KB` skill budget and compact-manifest integrity test suite (`tests/structural/test_skill_budgets_and_manifests.py`) (PR #333).
+
+### Changed
+
+- Update `commands/tdd.md`, `commands/verify.md`, `commands/repro-first-debugging.md`, and `using-clavain` routing tables to point directly at live `aleph-*` skills (PR #332).
+- Trim `delegate-work`, `executing-plans`, and `land` under 10 KB by extracting verbose protocols into `references/` with synced compact manifests (PR #333).
+- Allowlist pre-existing `.codex/INSTALL.md` in `.public-hygiene-allow` (PR #331).
+
 ## 0.6.346
 
 ### Added
