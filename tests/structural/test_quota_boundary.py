@@ -1,13 +1,19 @@
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from clavain_selector import quota_picker as picker
-from quota_helpers import T, wire
+from clavain_selector.quota_io import Hold, loads, run
+from clavain_selector.quota_snapshot import assemble
+from clavain_selector.quota_state import Store
+from quota_helpers import T, executable, profile, selected, wire
 
 
 def test_contract():
     f = wire()
-    assert getattr(picker, "MODELS", {}) == f["models"]
+    assert picker.MODELS == f["models"]
     assert picker.ROLES == f["roles"]
     for exit_code, key in enumerate(["selected", "held"]):
         row = f[key]
@@ -23,16 +29,6 @@ def test_contract():
             )
             == row
         )
-
-
-import os
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-
-from clavain_selector.quota_io import Hold, loads, run
-from clavain_selector.quota_snapshot import assemble
-from clavain_selector.quota_state import Store
-from quota_helpers import executable, profile, selected
 
 
 @pytest.mark.parametrize("key", list(wire()["selected"]))

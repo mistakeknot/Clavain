@@ -1,5 +1,12 @@
+from pathlib import Path
+
+import pytest
+from clavain_selector.quota_authority import bind, ref
+from clavain_selector.quota_picker import MODELS
+from clavain_selector.quota_router import respond
+from clavain_selector.quota_state import Store
 from clavain_selector.quota_switch import decide
-from quota_helpers import T
+from quota_helpers import T, authority, fake, profile, selected
 
 
 def boundary():
@@ -39,15 +46,6 @@ def test_immediate():
         == "recommend"
     )
 
-
-from pathlib import Path
-
-import pytest
-from clavain_selector.quota_authority import bind, ref
-from clavain_selector.quota_picker import MODELS
-from clavain_selector.quota_router import respond
-from clavain_selector.quota_state import Store
-from quota_helpers import authority, fake, profile, selected
 
 ASTRA = "gpt-6.3-astra"
 SONNET = "claude-sonnet-5-5"
@@ -319,3 +317,38 @@ def test_gaps():
         "generation": 3,
     }
     assert decide(next_run, "eligible", NEON, state)["status"] == "hold"
+
+
+def test_pin_survives_audit_failure_and_disable(tmp_path):
+    auth = setup(tmp_path)
+    owner(auth, "enable", revision=0)
+    file = Path(auth.profile["state"]) / "receipts.jsonl"
+    old = file.read_bytes()
+    file.write_bytes(old + b"{")
+    for action in ("pin", "disable"):
+        assert owner(auth, action)["status"] == "hold"
+    file.write_bytes(old)
+    assert owner(auth, "status")["pin"]
+
+
+def test_started_requires_commit(tmp_path):
+    auth = setup(tmp_path)
+    owner(auth, "enable", revision=0)
+    outcome = {
+        "verified": True,
+        "operation": "opaque",
+        "kind": "pending",
+        "time": T,
+        "turn": 1,
+        "model": ASTRA,
+    }
+    auth.profile["outcome"] = outcome
+    for kind, want in (
+        ("pending", "recorded"),
+        ("started", "hold"),
+        ("committed", "recorded"),
+        ("started", "recorded"),
+        ("started", "hold"),
+    ):
+        outcome["kind"] = kind
+        assert owner(auth, "outcome")["status"] == want

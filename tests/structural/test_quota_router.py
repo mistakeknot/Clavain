@@ -1,5 +1,14 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
 import pytest
 from clavain_selector import quota_router as router
+from clavain_selector.quota_authority import bind
+from clavain_selector.quota_io import Hold
+from clavain_selector.quota_picker import REVIEWS
+from clavain_selector.quota_router_mcp import handle
+from quota_helpers import ROOT, T, authority, wire
 
 
 @pytest.mark.parametrize("target", [None, {}, {"options": {}}, "{}", ""])
@@ -9,16 +18,6 @@ def test_ambiguous(target):
         == "invalid_request"
     )
 
-
-import json
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-
-from clavain_selector.quota_authority import bind
-from clavain_selector.quota_io import Hold
-from clavain_selector.quota_picker import REVIEWS
-from clavain_selector.quota_router_mcp import handle
-from quota_helpers import ROOT, T, authority, wire
 
 REQUEST = {"role": "implementation"}
 

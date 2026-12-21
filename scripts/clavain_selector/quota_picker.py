@@ -194,6 +194,7 @@ def decode(raw, code, intent, labs, pin, start, end):
         natural(r["schema_version"]) == 1
         and r["policy_verified"] is True
         and r["policy_sha256"] == pin
+        and r["evaluated_at"].endswith("Z")
         and start <= stamp(r["evaluated_at"]) <= end
         and r["role"] == intent["role"]
         and r["exclude_lab"] == intent.get("excludeLab", "")

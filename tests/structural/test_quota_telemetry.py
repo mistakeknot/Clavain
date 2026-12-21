@@ -1,21 +1,18 @@
-from decimal import Decimal
-
-from clavain_selector import quota_telemetry as telemetry
-
-
-def test_exact():
-    assert getattr(telemetry, "fixed", str)(Decimal("1e-8")) == "0.00000001"
-
-
 import os
 import subprocess
+from decimal import Decimal
 
 import pytest
+from clavain_selector import quota_telemetry as telemetry
 from clavain_selector.quota_io import Hold, dumps, loads
 from clavain_selector.quota_picker import PIN, decode
 from clavain_selector.quota_snapshot import assemble
 from clavain_selector.quota_state import Store
 from quota_helpers import T, profile, wire
+
+
+def test_exact():
+    assert telemetry.fixed(Decimal("1e-8")) == "0.00000001"
 
 
 def neon(label="Gemini 4 Neon"):
@@ -265,4 +262,27 @@ def test_replay(tmp_path, lab, case):
     )
     assert proc.returncode == int(
         not ok or lab == "openai" and h["pace_band"] != "surplus"
+    )
+
+
+def test_retain_earlier_exact_observation(monkeypatch):
+    p, s, r = neon()
+    r["observedAt"] = T - 900001
+    monkeypatch.setattr(
+        telemetry, "collect", lambda _, cmd: s if cmd == "status" else r
+    )
+    assert telemetry.read_neon(p, p["evidence"], lambda: T)["observedAt"] == T - 900001
+
+
+def test_offset(monkeypatch):
+    p, s, r = neon()
+    s["usage"]["windows"][0]["resets_at"] = "2026-12-22T01:00:00+01:00"
+    monkeypatch.setattr(
+        telemetry, "collect", lambda _, cmd: s if cmd == "status" else r
+    )
+    assert (
+        telemetry.read_neon(p, p["evidence"], lambda: T)["usage"]["windows"][0][
+            "resets_at"
+        ]
+        == "2026-12-22T00:00:00Z"
     )

@@ -118,14 +118,14 @@ def load(store, key):
         key,
         {"revision": 0, "epoch": 0, "enabled": False, "pin": False, "operations": {}},
     )
-    fence = fences(store).get(key, {"epoch": 0, "pin": False})
+    fence = fences(store).get(key, {"epoch": 0, "pinEpoch": 0})
     require(state["epoch"] <= fence["epoch"])
     if state["epoch"] < fence["epoch"]:
         state = state.copy()
         state.update(
             epoch=fence["epoch"],
             enabled=False,
-            pin=state["pin"] or fence["pin"],
+            pin=state["pin"] or fence["pinEpoch"] > state.get("released", 0),
             revision=state["revision"] + 1,
         )
         reset(state, "off", "revoked")
@@ -162,10 +162,11 @@ def route_opt_in(request, authority):
         if action in ("disable", "pin"):
             # Durable first, including when the audit tail cannot be replayed.
             ledger = fences(store)
-            old = ledger.get(key, {"epoch": 0, "pin": False})
+            old = ledger.get(key, {"epoch": 0, "pinEpoch": 0})
+            epoch = natural(old["epoch"]) + 1
             ledger[key] = {
-                "epoch": old["epoch"] + 1,
-                "pin": action == "pin",
+                "epoch": epoch,
+                "pinEpoch": epoch if action == "pin" else old["pinEpoch"],
             }
             publish(store.root / "revocations.json", dumps(ledger))
         loaded = load(store, key)
@@ -232,6 +233,7 @@ def route_opt_in(request, authority):
                 intent=intent,
                 destinations=destinations,
                 consent=state["revision"] + 1,
+                released=state["epoch"],
                 seen=[],
             )
             reset(state, "off", "new_consent")
@@ -244,11 +246,22 @@ def route_opt_in(request, authority):
                 kind
                 in ("pending", "failed", "delivery_uncertain", "committed", "started")
             )
+            history = [
+                e for e in events if e.get("thread") == key and e.get("operation") == op
+            ]
+            if kind == "started":
+                require(
+                    history
+                    and history[-1]["kind"] == "committed"
+                    and outcome["model"] == state["current"]
+                )
+                revision = save(store, key, loaded, kind, now, operation=op)
+                return {"status": "recorded", "revision": revision}
             if kind == "pending":
-                require(not any(e.get("operation") == op for e in events))
+                require(not history)
             else:
                 require(state["operations"][op]["kind"] == "pending")
-            if kind in ("committed", "started"):
+            if kind == "committed":
                 require(
                     state.get("lastTime", 0) <= natural(outcome["time"]) <= now
                     and natural(outcome["turn"]) >= state.get("lastTurn", 0)

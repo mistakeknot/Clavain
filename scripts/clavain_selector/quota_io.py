@@ -33,15 +33,18 @@ def natural(n):
     return n
 
 
-def stamp(value):
-    require(
-        re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z",
-            value,
-        )
+def instant_ns(value):
+    match = re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        value,
     )
-    instant = datetime.fromisoformat(value)
-    return int(instant.timestamp()) * 1000 + instant.microsecond // 1000
+    require(match)
+    seconds = int(datetime.fromisoformat(value).replace(microsecond=0).timestamp())
+    return seconds * 1_000_000_000 + int((match.group(1) or "").ljust(9, "0"))
+
+
+def stamp(value):
+    return instant_ns(value) // 1_000_000
 
 
 def now_ms():

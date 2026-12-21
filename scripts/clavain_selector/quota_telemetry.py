@@ -3,7 +3,7 @@
 import re
 from decimal import Decimal
 
-from .quota_io import loads, natural, require, run, stamp, trusted
+from .quota_io import instant_ns, loads, natural, require, run, stamp, trusted
 
 WINDOWS = {"weekly": 10080, "5h": 300}
 NAMES = {"weekly": "Weekly Limit Remaining", "5h": "Five Hour Limit Remaining"}
@@ -242,17 +242,21 @@ def read_neon(profile, prior, clock):
         and usage["state"] == "ok"
         and len(usage["windows"]) == 2
     )
-    actual = buckets(collect(profile, "usage"), profile)
+    raw = collect(profile, "usage")
+    actual = buckets(raw, profile)
     end = clock()
     require(start <= end <= start + 10000)
-    observed = natural(doc.get("observedAt", start))
-    require(observed <= end)
+    observations = [natural(source.get("observedAt", start)) for source in (raw, doc)]
+    require(max(observations) <= end)
+    observed = min(observations)
     rows = {}
     for w in usage["windows"]:
         k = w["window"]
         n, reset = actual[k]
         require(
-            k not in rows and fixed(w["remaining"]) == n and reset == w["resets_at"]
+            k not in rows
+            and fixed(w["remaining"]) == n
+            and instant_ns(reset) == instant_ns(w["resets_at"])
         )
         require(end < stamp(reset) <= start + WINDOWS[k] * 60000)
         rows[k] = {"window": k, "remaining": n, "resets_at": reset}
