@@ -93,6 +93,31 @@ def test_chain_damage_holds(small, segment, damage):
         state.Store(p | {"auditWatermark": 3}).begin("fourth", "input", T)
 
 
+@pytest.mark.parametrize("with_archive", [False, True])
+def test_empty_active_recovers(tmp_path, with_archive):
+    p = profile(tmp_path)
+    store = state.Store(p)
+    active = store.root / "receipts.jsonl"
+    if with_archive:
+        store.begin("first", "input", T)
+        active.rename(store.archive(1))
+    active.touch(mode=0o600)
+
+    expected = ["first"] if with_archive else []
+    with pytest.raises(Hold):
+        state.Store(p | {"auditWatermark": len(expected) + 1}).events()
+    assert store.begin("next", "input", T) is None
+    assert [e["request"] for e in store.events()] == [*expected, "next"]
+
+
+def test_empty_archive_holds(tmp_path):
+    store = state.Store(profile(tmp_path))
+    # Match the replay count so the filename check alone cannot cause the hold.
+    store.archive(0).touch(mode=0o600)
+    with pytest.raises(Hold):
+        store.events()
+
+
 def test_archive_name_must_match_count(small):
     _, store = small
     store.begin("second", "input", T)

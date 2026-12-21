@@ -138,8 +138,9 @@ class Store:
             raw = trusted(active, private=True)
         except FileNotFoundError:
             # Empty store or a crash after sealing the last complete segment.
-            pass
-        else:
+            raw = b""
+        # Older writers could crash after creating the active file but before writing.
+        if raw:
             self.replay(raw, events)
         require(len(events) >= self.audit_minimum)
         return events
