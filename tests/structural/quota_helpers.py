@@ -1,0 +1,121 @@
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+T = 1797724800000
+
+
+def wire():
+    return json.loads((ROOT / "tests/fixtures/quota/pick-v1.json").read_text())
+
+
+def profile(tmp_path, bb=False, lab="openai"):
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700, exist_ok=True)
+    prior = root / "prior.json"
+    labs = {
+        name: {
+            "generation": 0,
+            "sourceEpoch": 0,
+            "sourceSequence": 0,
+            "observedAt": 0,
+            "prior_hard_floor": True,
+            "five_supported": True,
+        }
+        for name in ("google", "openai", "anthropic")
+    }
+    prior.write_text(
+        json.dumps({"schema": 1, "environment": "local", "revision": 0, "labs": labs})
+    )
+    prior.chmod(0o600)
+    policy = tmp_path / "policy"
+    policy.write_bytes(b"test policy")
+    policy.chmod(0o600)
+    from hashlib import sha256
+
+    provider = "codex" if lab == "openai" else "claude"
+    rows = []
+    for i in range(1 if lab == "openai" else 3):
+        a = {
+            "identity": "private" + str(i),
+            "provider": provider,
+            "enabled": True,
+            "subscriptionType": "Ultra",
+            "inFlight": 0,
+            "extraUsage": {"status": "rejected", "observedAt": T},
+        }
+        windows = [
+            {
+                "windowMinutes": m,
+                "status": "allowed",
+                "observedAt": T,
+                "resetAt": T + m * 30000,
+                "utilization": "0.1",
+            }
+            for m in [300, 10080]
+        ]
+        if bb:
+            a.update(status="ready", observedAt=T, limitWindows=windows)
+        else:
+            a.update(
+                quota={"status": "allowed", "observedAt": T, "windows": windows},
+                limits=[
+                    None,
+                    {
+                        "kind": "weekly_scoped",
+                        "group": "private",
+                        "percent": 10,
+                        "severity": "normal",
+                    },
+                ],
+            )
+        rows.append(a)
+    pool = {
+        "complete": True,
+        "principalVerified": True,
+        "inventory": [a["identity"] for a in rows],
+        "accounts": rows,
+        "accepting": True,
+        "routing": {provider: True},
+        "evidence": {lab: wire()["neon"]["evidence"]["google"]},
+    }
+    return {
+        "state": str(root),
+        "environment": "local",
+        "watermark": 0,
+        "policy": str(policy),
+        "pin": sha256(policy.read_bytes()).hexdigest(),
+        "source": "bb" if bb else "limits",
+        "pool": pool,
+        "qualified": True,
+        "generation": 1,
+        "sourceEpoch": 1,
+        "sourceSequence": 1,
+        "inventoryGeneration": 1,
+        "expires": T + 999999,
+        "partial": [lab],
+    }
+
+
+def executable(path, body):
+    path.write_text("#!/usr/bin/python3\n" + body)
+    path.chmod(0o700)
+    return str(path)
+
+
+def selected(p, model="gpt-6.3-astra", role="implementation"):
+    f = wire()
+    r = f["selected"]
+    s = f["models"][model]
+    r.update(
+        selected=dict(s, pace_band="surplus"),
+        role=role,
+        policy_sha256=p["pin"],
+        fallback=f["roles"][role][0][0] != model,
+        headroom={s["lab"]: r["headroom"]["google"]},
+    )
+    return r
+
+
+def fake(p, tmp_path, r):
+    p["ic"] = executable(tmp_path / "ic", f"print({json.dumps(r)!r})")
