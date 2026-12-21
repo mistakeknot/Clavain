@@ -161,8 +161,8 @@ H_GAMMA = 0.50
 EFFICIENCY_WEIGHT = 0.05
 DEFAULT_VOI_THRESHOLD = 0.06
 PLACEHOLDER_POLICY_DIGEST = hashlib.sha256(b"policy-v1.5-ratified-2026-12-18").hexdigest()
-# Only the exact ratified v1.7 policy grants parity. Keep pinned consumers on their old rules.
-PARITY_POLICY_SHA256 = "e80848efe387606274aff652b33058a1dfefe300ac54126346422b7e3b7a0d44"
+# Only the exact ratified v1.8 policy grants parity. Keep pinned consumers on their old rules.
+PARITY_POLICY_SHA256 = "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8"
 NATIVE_T3_SURFACES = frozenset({"native_t3_antigravity_neon", "native_t3_codex", "native_t3_claude"})
 
 

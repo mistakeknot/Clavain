@@ -465,7 +465,7 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
         )
 
 
-PARITY_SHA = "e80848efe387606274aff652b33058a1dfefe300ac54126346422b7e3b7a0d44"
+PARITY_SHA = "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8"
 
 
 def _private_request(data_class="private_non_repo"):
@@ -481,7 +481,7 @@ def _private_request(data_class="private_non_repo"):
 
 
 @pytest.mark.parametrize("data_class", ["private_non_repo", "private_repo_unscanned", "private_repo_scanned"])
-def test_v17_native_private_parity_and_isolation(data_class):
+def test_v18_native_private_parity_and_isolation(data_class):
     req = _private_request(data_class)
     for model, surface in (("gemini-4-neon", "native_t3_antigravity_neon"),
                            ("gpt-6.3-astra", "native_t3_codex"),
@@ -501,8 +501,18 @@ def test_v17_native_private_parity_and_isolation(data_class):
         assert route_request(review)["decision_status"] == "hold"
 
 
+def test_stale_v17_cannot_activate_native_t3_parity():
+    req = _private_request()
+    assert route_request(req)["selected_model_id"] == "gemini-4-neon"
+    req["policy_digest_sha256"] = "e80848efe387606274aff652b33058a1dfefe300ac54126346422b7e3b7a0d44"
+    decision = route_request(req)
+    assert decision["decision_status"] == "hold"
+    assert decision["selected_model_id"] is None
+    assert "launch_confinement" not in decision
+
+
 @pytest.mark.parametrize("client", ["bb", "clavain_cli", "skaffen", "t3"])
-def test_v17_legacy_executor_still_needs_scan(client):
+def test_v18_legacy_executor_still_needs_scan(client):
     req = _private_request("private_repo_scanned")
     req["client"] = client
     neon = next(c for c in req["candidates"] if c["model_id"] == "gemini-4-neon")
@@ -534,7 +544,7 @@ def test_scan_refusal_holds_entire_request_without_substitution(client, context,
 def parity_policy(tmp_path, monkeypatch):
     # Stand in for the external ratified file without vendoring it or replacing the shipped pin.
     policy = tmp_path / "fixture.yaml"
-    policy.write_text('schema_version: "1.7"\n')
+    policy.write_text('schema_version: "1.8"\n')
     req = _private_request()
     req.pop("policy_digest_sha256")
     assert route_request_with_policy_file(req, policy)["decision_status"] == "hold"
