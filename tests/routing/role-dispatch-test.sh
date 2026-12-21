@@ -23,7 +23,7 @@ cat > "$TMP_ROOT/bin/ic" <<'FAKE_IC'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_IC_LOG"
 if [[ "$*" == *"route capabilities"* ]]; then
-  printf '%s\n' '{"capabilities":["dispatch_models","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}'
+  printf '%s\n' '{"capabilities":["dispatch_models", "producer_lab_exclusion","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}'
   exit 0
 fi
 if [[ "$*" == *"route dispatch"* ]]; then

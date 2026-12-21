@@ -8,11 +8,13 @@ prints one JSON object:
 
   observed_model, observed_models, observed_effort, observed_source,
   observed_model_matches_requested, observed_model_turns,
-  observed_model_stretches, provider_fallback, model_mismatch
+  observed_model_stretches, mixed_models, provider_fallback, model_mismatch
 
 `provider_fallback` is {requested, served} when the routing catalog lists the
 pair in dispatch.provider_fallbacks. `model_mismatch` is true for any other
-difference. `observed_model_turns` lists, in order, each stretch of consecutive
+difference. An alias is compared as the concrete ID that dispatch launches for
+it. `mixed_models` is true when more than one model answered; such a run is not
+evidence about any single model. `observed_model_turns` lists, in order, each stretch of consecutive
 answers from one model, because a session stays on the model it fell back to. It
 holds the first MAX_STRETCHES; `observed_model_stretches` is the full count.
 Missing evidence is "unknown", never a match. Always exits 0.
@@ -81,7 +83,7 @@ def raw_from_ledger(ledger, dispatch_id):
 def unknown(reason):
     return {"observed_model": "unknown", "observed_effort": "unknown",
             "observed_source": "unavailable", "observed_reason": reason,
-            "observed_model_matches_requested": None,
+            "observed_model_matches_requested": None, "mixed_models": None,
             "provider_fallback": None, "model_mismatch": False}
 
 
@@ -92,24 +94,24 @@ def observe(path, requested, policy):
     if not models:
         return unknown("no assistant message names a model")
     catalog = model_catalog.load_catalog(policy)
-    try:
-        wanted = catalog.resolve_slot(requested) if requested else ""
-    except ValueError:
-        wanted = requested
+    wanted = requested
+    if requested:
+        try:
+            wanted = catalog.claude_launch_model(requested)
+        except ValueError:
+            pass  # An ID that the catalog refuses can only match itself.
     same = model_catalog.same_model
     other = [m for m in models if not same(m, wanted)]
-    unlisted = [m for m in other if not catalog.is_provider_fallback(requested, m)]
-    # An alias such as `opus` is resolved by the CLI, not by this catalog, so
-    # only an exact requested ID can be contradicted by the stream.
-    exact = requested.startswith("claude-")
-    fallback = other[-1] if exact and other and not unlisted else None
+    unlisted = [m for m in other if not catalog.is_provider_fallback(wanted, m)]
+    fallback = other[-1] if requested and other and not unlisted else None
     return {"observed_model": models[-1], "observed_models": models,
             "observed_model_turns": turns[:MAX_STRETCHES],
             "observed_model_stretches": len(turns),
             "observed_effort": "unknown", "observed_source": "claude-stream",
             "observed_model_matches_requested": not other if requested else None,
-            "provider_fallback": {"requested": requested, "served": fallback} if fallback else None,
-            "model_mismatch": bool(exact and unlisted)}
+            "mixed_models": len(models) > 1,
+            "provider_fallback": {"requested": wanted, "served": fallback} if fallback else None,
+            "model_mismatch": bool(requested and unlisted)}
 
 
 def main():

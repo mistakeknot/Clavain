@@ -59,7 +59,7 @@ elif [[ "$*" == *"route identity"* ]]; then
         printf '{"model_identity":"gpt-6.2-astra"}\n'
     fi
 elif [[ "$*" == *"route capabilities"* ]]; then
-    echo '{"capabilities":["dispatch_models"]}'
+    echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'
 elif [[ "$*" == *"route dispatch"* ]]; then
     cat "$IC_ROUTE_DISPATCH_JSON"
 elif [[ "$*" == *"route record"* ]]; then
@@ -107,6 +107,10 @@ fake_backend() {
 printf '%s\n' "\$@" > "$T/$1.argv.\$\$"
 cat > "$T/$1.stdin.\$\$"
 ${3:-}
+if [[ "$1" == claude ]]; then
+  served=""; prev=""; for a in "\$@"; do [[ "\$prev" != --model ]] || served="\$a"; prev="\$a"; done
+  printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "\$served"
+fi
 exit ${2:-0}
 EOF
     chmod +x "$T/bin/$1"

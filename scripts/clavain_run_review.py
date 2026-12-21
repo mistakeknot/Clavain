@@ -56,7 +56,7 @@ def _load_routes():
     if not google_models:
         raise RuntimeError("routing catalog missing active google model for review routing")
     return {
-        "anthropic": ("claude", "claude", _model_catalog.resolve_slot("anthropic_frontier")),
+        "anthropic": ("claude", "claude", _model_catalog.resolve_slot("anthropic_required_review")),
         "openai": ("codex", "codex", _model_catalog.resolve_slot("openai_frontier")),
         "google": ("google", "neon-executor", google_models[0]),
     }
@@ -222,9 +222,9 @@ def select(a, policy, interrupt):
             continue
         if family == "google" and a.executor == "custom-cmd":
             continue  # Never bypass Neon's mandatory input scan.
-        model = a.reviewer_model
-        if model is None:
-            model = q.get("reviewer_model", q.get("model", default))
+        # The catalog names the reviewer. Quota data only says whether that seat
+        # has room, so a different model in it is a mismatch, never a choice.
+        model = a.reviewer_model or default
         try:
             gate.independent(a.producer_family, family, provider, model)
             gate.model_check(provider, model, policy)
@@ -232,6 +232,7 @@ def select(a, policy, interrupt):
             gate.require(all(q.get(k, model) == model for k in ("model", "reviewer_model")),
                          "quota_model_mismatch")
             gate.require(family != "google" or model == default, "neon_model_mismatch")
+            gate.require(model == default, "reviewer_model_not_active")
             points, score = reserves(policy, provider, q)
         except gate.Denied as exc:
             denial = str(exc)

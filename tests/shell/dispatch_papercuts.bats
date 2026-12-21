@@ -150,7 +150,7 @@ _load() {
 _role_stub() {
     ic() {
         if [[ "$*" == *"route capabilities"* ]]; then
-            echo '{"capabilities":["dispatch_models"]}'
+            echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'
             return 0
         fi
         echo 'json: unknown field "round"' >&2

@@ -55,7 +55,7 @@ elif a[:2]==['thread','log']:
  value=[ev(1,'client/turn/requested',{'requestId':'request_one'}),ev(2,'turn/started',{}),ev(3,'turn/input/accepted',{'clientRequestId':'request_one'})]
  if mode!='unknown': value.append(ev(4,'thread/tokenUsage/updated',{'tokenUsage':{'inputTokens':10,'outputTokens':2,'sensitiveField':'must-not-persist'}}))
  if mode=='provider-retry': value.append(ev(5,'provider/error',{'willRetry':True}))
- if mode=='model-changed': value.append(ev(5,'provider/modelFallback',{}))
+ if mode=='model-changed': value.append(ev(5,'provider/modelFallback',json.loads(os.environ.get('BB_TEST_FALLBACK','{}'))))
  if mode=='plan-completed':
   value += [ev(5,'item/plan/delta',{'itemId':'plan_one','delta':'partial'}),ev(6,'item/completed',{'item':{'type':'plan','id':'plan_one','text':'VERDICT: FINAL'}}),ev(7,'turn/completed',{'status':'completed'})]
  elif mode=='plan-approval':
@@ -234,6 +234,27 @@ def test_timeout(seat,mode):
 
 
 @pytest.mark.requires_ic
+@pytest.mark.parametrize('event,expected',[
+    ({}, {'requested':None,'served':None,'listed':None,'reason':None}),
+    ({'originalModel':'claude-opus-5-5','fallbackModel':'claude-opus-4-8','reason':'refusal','message':'private'},
+     {'requested':'claude-opus-5-5','served':'claude-opus-4-8','listed':True,'reason':'refusal'}),
+    ({'originalModel':'claude-opus-5-5','fallbackModel':'claude-sonnet-5-5','reason':'provider'},
+     {'requested':'claude-opus-5-5','served':'claude-sonnet-5-5','listed':False,'reason':'provider'}),
+    ({'originalModel':'claude-opus-5-6','fallbackModel':'claude-opus-5-5'},
+     {'requested':'claude-opus-5-6','served':'claude-opus-5-5','listed':False,'reason':None}),
+])
+def test_model_change_records_both_models(seat,event,expected):
+    root,run=seat
+    p=run('model-changed',role='validation',sandbox='read-only',backend='claude',model='claude-opus-5-5',effort='high',
+          extra_env={'BB_TEST_FALLBACK':json.dumps(event)})
+    assert p.returncode!=0
+    text=(root/'result.receipt.json').read_text(); receipt=json.loads(text)
+    assert receipt['outcome']=='model-changed'
+    assert receipt['model_fallback']==expected
+    assert 'private' not in text
+
+
+@pytest.mark.requires_ic
 def test_unknown_evidence(seat):
     root,run=seat; p=run('unknown'); assert p.returncode!=0
     r=json.loads((root/'result.receipt.json').read_text()); assert r['actual_model']=='unknown'
@@ -334,8 +355,8 @@ def astra_first_review_policy(root):
 def test_dispatch_astra_first_review_falls_back_to_read_only_claude_seat(seat):
     root,run=seat
     policy=astra_first_review_policy(root)
-    # Cross-lab first: a Claude producer keeps Astra first under cross_lab_first.
-    result=run(role='plan-review',via_dispatch=True,producer_identity='claude-sonnet-5-5',
+    # A third lab's work may go to either seat; the policy order puts Astra first.
+    result=run(role='plan-review',via_dispatch=True,producer_identity='kimi-code/k3',
                extra_env={'CLAVAIN_ROUTING_POLICY':str(policy)})
     assert result.returncode==1,result.stderr  # Fallback ran; observed identity remains unknown.
     assert "review-astra' unavailable (unsupported_adapter)" in result.stderr
@@ -351,7 +372,7 @@ def test_dispatch_astra_first_review_falls_back_to_read_only_claude_seat(seat):
 def test_dispatch_dry_run_applies_backend_check_and_reports_read_only_fallback(seat):
     root,run=seat
     policy=astra_first_review_policy(root)
-    result=run(role='plan-review',via_dispatch=True,producer_identity='claude-sonnet-5-5',
+    result=run(role='plan-review',via_dispatch=True,producer_identity='kimi-code/k3',
                extra_env={'CLAVAIN_ROUTING_POLICY':str(policy)},extra_args=['--dry-run'])
     assert result.returncode==0,result.stderr
     assert "review-astra' unavailable (unsupported_adapter)" in result.stderr

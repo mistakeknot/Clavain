@@ -171,13 +171,13 @@ MODEL_LITERAL_ALLOWLIST = frozenset({
     "config/routing.yaml",                # Single authoritative model catalog
     "config/fleet-policy.yaml",           # Ratified governance policy
     "config/quota/pick-v1.json",          # Byte-identical Intercore golden contract fixture (SHA-256 pinned in quota_picker.py); not an independent model routing table
+    "config/quota/pick-v1-previous.json",  # Hash-pinned copy of the contract before this one, read during the changeover
     "config/roster-families.yaml",        # Historical model-to-family attribution map
     "config/roster-slugs.yaml",           # Benchmark snapshot row & waiver registry
     "config/elench-calibration-state.json",  # Sealed pilot calibration state record
     "scripts/clavain_review_gate.py",     # Human-owned Hard Invariant #7 enforcer
     "scripts/lib-fleet.sh",               # Legacy 4.x interstat DB query mapping
     "scripts/routing-check.py",           # Legacy retired-model denylist defaults
-    "scripts/eval-skill-routing.py",      # Single T3 haiku alias (no dispatch tier)
 })
 
 # Line-scoped exceptions for permanent per-model safety rulings (never whole-file).
@@ -674,9 +674,18 @@ def test_invariant_6_dispatch_ic_capability_handshake(tmp_path):
     assert "dispatch_models" in partial.stderr
     assert "REACHED_ROUTE_DISPATCH" not in partial.stderr
 
-    # Capable ic: advertises dispatch_models -> passes handshake and reaches route dispatch.
-    capable = run_with_fake_ic(
+    # An ic from before lab exclusion could route a same-lab reviewer -> fail closed.
+    older = run_with_fake_ic(
         'if [[ "$*" == *"route capabilities"* ]]; then echo \'{"capabilities":["dispatch_models"]}\'; exit 0; fi\n'
+        'echo "REACHED_ROUTE_DISPATCH" >&2; exit 99\n'
+    )
+    assert older.returncode != 0
+    assert "producer_lab_exclusion" in older.stderr
+    assert "REACHED_ROUTE_DISPATCH" not in older.stderr
+
+    # Capable ic: advertises both -> passes handshake and reaches route dispatch.
+    capable = run_with_fake_ic(
+        'if [[ "$*" == *"route capabilities"* ]]; then echo \'{"capabilities":["dispatch_models","producer_lab_exclusion"]}\'; exit 0; fi\n'
         'echo "REACHED_ROUTE_DISPATCH" >&2; exit 99\n'
     )
     assert capable.returncode != 0

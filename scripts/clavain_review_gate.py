@@ -864,10 +864,31 @@ def verified_receipts(args, commit):
     return result
 
 
+def active_reviewer(model):
+    """Require a concrete model that the installed catalog lists as active.
+
+    For new admissions only: a recorded review stays readable after its model
+    is retired.
+    """
+    # Isolated Python omits the script directory. Import only from the trusted
+    # gate installation, never from the candidate checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import model_catalog
+        active = model_catalog.ModelCatalog.load(
+            Path(__file__).resolve().parent.parent / "config/routing.yaml").active_models()
+    except (OSError, ValueError, ImportError):
+        active = {}
+    finally:
+        sys.path.pop(0)
+    require(model in active, "reviewer_model_not_active")
+
+
 def admit(args, commit, policy, tier):
     verified_receipts(args, commit)
     independent(args.producer_family, args.reviewer_family, args.reviewer_provider, args.reviewer_model)
     model_check(args.reviewer_provider, args.reviewer_model, policy)
+    active_reviewer(args.reviewer_model)
     quota = read_json(args.quota_json)
     require(all(quota.get(key, args.reviewer_model) == args.reviewer_model
                 for key in ("model", "reviewer_model")), "quota_model_mismatch")

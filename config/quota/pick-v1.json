@@ -78,7 +78,7 @@
     "complex_judgment": {
       "preferences": [
         {
-          "model": "claude-opus-5-6",
+          "model": "claude-opus-5-5",
           "worst_band": "on_pace"
         },
         {
@@ -245,7 +245,7 @@
     "security_and_high_blast_radius": {
       "preferences": [
         {
-          "model": "claude-opus-5-6",
+          "model": "claude-opus-5-5",
           "worst_band": "on_pace"
         },
         {
@@ -258,7 +258,7 @@
     "security_contracts": {
       "preferences": [
         {
-          "model": "claude-opus-5-6",
+          "model": "claude-opus-5-5",
           "worst_band": "surplus"
         },
         {
@@ -284,15 +284,6 @@
       "driverKind": "claudeAgent",
       "lab": "anthropic",
       "model": "claude-opus-5-5",
-      "options": {
-        "effort": "high"
-      },
-      "provider": "claude"
-    },
-    "claude-opus-5-6": {
-      "driverKind": "claudeAgent",
-      "lab": "anthropic",
-      "model": "claude-opus-5-6",
       "options": {
         "effort": "high"
       },

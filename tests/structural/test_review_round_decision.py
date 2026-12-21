@@ -317,7 +317,7 @@ def test_outer_dispatch_forwards_head_to_actual_child(tmp_path, decision, role, 
     ic.write_text(
         '#!/bin/sh\n'
         'case " $* " in\n'
-        '  *" route capabilities "*) printf \'%s\\n\' \'{"capabilities":["dispatch_models","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}\'; exit 0 ;;\n'
+        '  *" route capabilities "*) printf \'%s\\n\' \'{"capabilities":["dispatch_models", "producer_lab_exclusion","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}\'; exit 0 ;;\n'
         'esac\n'
         "printf '%s\\n' " + shlex.quote(json.dumps(route)) + "\n"
     )

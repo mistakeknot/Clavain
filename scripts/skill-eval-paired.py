@@ -248,6 +248,11 @@ def read_receipt_identity(receipt_file: Path, role: str) -> str:
                 if not isinstance(value, str) or value.strip().lower() in ("", "unknown"):
                     # a completed receipt with no usable identity is never skipped
                     raise RuntimeError("a completed dispatch receipt has no observed model")
+                served = rec.get("observed_models")
+                if (rec.get("mixed_models") or rec.get("provider_fallback") or rec.get("model_mismatch")
+                        or (isinstance(served, list) and len(set(map(str, served))) > 1)):
+                    # Two models wrote this answer, or not the one asked for.
+                    raise RuntimeError("a completed dispatch receipt is not from one requested model")
                 models.add(value.strip())
     if len(models) != 1:
         raise RuntimeError(

@@ -1,7 +1,6 @@
 """The Claude default is a policy choice: one slot edit moves it, and moves it back."""
 import json
 import re
-import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,8 +19,6 @@ ROLLBACK = {
 CLAUDE_ONLY = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"]
 # Previous-release seats that stay until the policy text naming them changes.
 PREVIOUS_SEATS = {"validation", "cross-lab-review", "plan-review"}
-
-pytestmark = pytest.mark.skipif(not shutil.which("ic"), reason="ic not installed")
 
 
 def rolled_back(tmp_path):
@@ -63,6 +60,7 @@ def resolve_all(policy, tmp_path):
         return dict(pool.map(one, cases))
 
 
+@pytest.mark.requires_ic
 def test_rollback_is_four_slot_edits_and_no_role_loses_its_last_seat(tmp_path):
     current = resolve_all(POLICY, tmp_path)
     previous = resolve_all(rolled_back(tmp_path), tmp_path)
@@ -74,14 +72,19 @@ def test_rollback_is_four_slot_edits_and_no_role_loses_its_last_seat(tmp_path):
     assert left <= PREVIOUS_SEATS
 
 
-@pytest.mark.parametrize("left,right,same", [
-    ("claude-opus-5-6", "claude-opus-5-5", True),
-    ("claude-opus-5-6-20261220", "claude-opus-5", True),
-    ("claude-sonnet-5-6", "claude-sonnet-5-5", True),
-    ("claude-opus-5-6", "claude-sonnet-5-6", False),
-    ("claude-opus-5-6", "gpt-6.3-astra", False),
-    ("gpt-6.3-astra", "gpt-6.3-astra", False),
+@pytest.mark.parametrize("left,right,code", [
+    ("claude-opus-5-6", "claude-opus-5-5", 3),
+    ("claude-opus-5-6-20261220", "claude-opus-5", 3),
+    ("claude-opus-5-6", "claude-sonnet-5-6", 3),
+    ("opus", "claude-fable-5-2", 3),
+    ("gpt-6.3-astra", "gpt-6.1-sol", 3),
+    ("claude-opus-5-6", "gpt-6.3-astra", 0),
+    ("gemini-3.5-flash", "claude-opus-5-6", 0),
+    ("claude-opus-5-6", "Claude Opus 5.6 (High)", 1),
+    ("claude-opus-5-6", "mystery-model", 1),
+    ("", "claude-opus-5-6", 1),
 ])
-def test_same_claude_line(left, right, same):
-    run = subprocess.run(["python3", str(ROOT / "scripts/model_catalog.py"), "same-line", left, right])
-    assert run.returncode == (0 if same else 3)
+def test_different_lab_never_guesses(left, right, code):
+    run = subprocess.run(["python3", str(ROOT / "scripts/model_catalog.py"), "different-lab", left, right],
+                         capture_output=True, text=True)
+    assert run.returncode == code, run.stderr

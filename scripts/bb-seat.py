@@ -82,6 +82,24 @@ def completion_evidence_matches(row,args,read_only):
             row['effective_permission_mode']==expected_permission)
 
 
+def model_fallback(catalog,requested,data):
+    """Describe BB's provider/modelFallback event for the receipt.
+
+    `listed` is true or false when the event names both models, and null when it
+    does not: a missing name is missing evidence, not a permitted fallback.
+    """
+    names=[data.get(key) for key in ('originalModel','fallbackModel')] if isinstance(data,dict) else [None,None]
+    original,served=[n[:200] if isinstance(n,str) and n.strip() else None for n in names]
+    reason=data.get('reason') if isinstance(data,dict) else None
+    listed=None
+    if original and served:
+        try: same=catalog.claude_launch_model(original)==catalog.claude_launch_model(requested)
+        except ValueError: same=original==requested
+        listed=same and catalog.is_provider_fallback(requested,served)
+    return {'requested':original,'served':served,'listed':listed,
+            'reason':reason if reason in ('provider','refusal') else None}
+
+
 def atomic(path, value):
     path=Path(path); temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     with temporary.open('x') as stream:
@@ -228,6 +246,15 @@ def supervise(args):
         raise SeatError('Resolved route must be an object')
     spec=importlib.util.spec_from_file_location('bb_host',Path(__file__).with_name('bb-host.py'))
     host_module=importlib.util.module_from_spec(spec);spec.loader.exec_module(host_module)
+    _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
+    _cat_mod=importlib.util.module_from_spec(_cat_spec)
+    sys.modules[_cat_spec.name]=_cat_mod  # dataclasses look their module up here
+    _cat_spec.loader.exec_module(_cat_mod)
+    catalog=_cat_mod.load_catalog(os.environ.get('CLAVAIN_ROUTING_POLICY') or None)
+    if args.backend=='claude':
+        # Before BB is asked anything: only an active catalog model, by its ID.
+        try: args.model=catalog.claude_launch_model(args.model)
+        except ValueError as error: raise SeatError(f'Claude launch refused: {error}') from error
     host=host_module.bb_host()
     if not host: raise SeatError('BB seat requires an enrolled host')
     work=Path(args.workdir).resolve(strict=True)
@@ -243,8 +270,6 @@ def supervise(args):
     if args.effort not in [r['reasoningEffort'] for r in model.get('supportedReasoningEfforts',[])]:
         raise SeatError('Requested model/effort unsupported')
     # mk-hpwq: the routing catalog's effort cap holds whatever BB advertises.
-    _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
-    _cat_mod=importlib.util.module_from_spec(_cat_spec);_cat_spec.loader.exec_module(_cat_mod)
     if _cat_mod.is_effort_capped(args.model, args.effort):
         raise SeatError(f'Claude model {args.model} is capped at xhigh; effort max is refused')
     tier='default' if args.service_tier=='standard' else args.service_tier
@@ -360,6 +385,9 @@ def supervise(args):
                             record_plan(subject.get('itemId'),subject.get('plan'))
                         row['outcome']='waiting'
                     if kind=='provider/modelFallback':
+                        # The seat stops here for every role: what the thread
+                        # did after the change is not the requested model's work.
+                        row['model_fallback']=model_fallback(catalog,args.model,data)
                         row['outcome']='model-changed'
                     if kind=='provider/error' and data.get('willRetry'):
                         row['outcome']='provider-retry'  # dispatch alone owns retries

@@ -21,23 +21,24 @@ ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-r
   --producer-identity=claude-opus-5-5 --context-file="$work/routine.json" > "$work/crosslab.json"
 jq -e '.profile.backend != "claude"' "$work/crosslab.json" >/dev/null
 # Code review reaches another frontier lab first (mk ruling 2026-09-24): Claude
-# work goes to Sol, then a distinct Claude model as the same-lab substitute,
-# never the producer itself; Codex work keeps the policy order with Opus first.
-# Needs ic >= intercore 2caa435.
+# work goes to Sol and never to any Claude model, the producer's or another;
+# Codex work keeps the policy order with Opus first.
+# Needs an ic with the producer_lab_exclusion capability.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
   --producer-identity=claude-sonnet-5-5 --context-file="$work/routine.json" > "$work/claude-review.json"
-jq -e '.profile.model == "gpt-6.1-sol" and .fallback_chain[0].profile.model == "claude-opus-5-5"
-  and ([.profile.model, .fallback_chain[].profile.model] | index("claude-sonnet-5-5") == null)
-  and .cross_lab_reorder.to[0] == "validation-sol"' "$work/claude-review.json" >/dev/null ||
-  { echo 'FAIL: Claude-produced code does not reach Sol, then Opus'; exit 1; }
+jq -e '.profile.model == "gpt-6.1-sol"
+  and ([.profile.model, .fallback_chain[].profile.model] | any(startswith("claude-")) | not)
+  and any(.excluded[]; .profile_ref == "validation-opus" and .reason == "producer_lab_conflict")' \
+  "$work/claude-review.json" >/dev/null ||
+  { echo 'FAIL: Claude-produced code does not reach Sol, or keeps a Claude reviewer'; exit 1; }
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
   --producer-identity=claude-opus-5-5 --context-file="$work/routine.json" > "$work/opus-review.json"
 jq -e '.profile.model == "gpt-6.1-sol"
-  and ([.profile.model, .fallback_chain[].profile.model] | index("claude-opus-5-5") == null)' "$work/opus-review.json" >/dev/null ||
-  { echo 'FAIL: Opus-produced code reaches Opus or skips Sol'; exit 1; }
+  and ([.profile.model, .fallback_chain[].profile.model] | any(startswith("claude-")) | not)' "$work/opus-review.json" >/dev/null ||
+  { echo 'FAIL: Opus-produced code reaches a Claude reviewer or skips Sol'; exit 1; }
 printf '%s\n' '{"reasons":[],"rationale":"codex lane out","available_models":["claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]}' > "$work/codex-out.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=claude-sonnet-5-5 --context-file="$work/codex-out.json" > "$work/codex-out-review.json"
+  --producer-identity=gpt-6.1-sol --context-file="$work/codex-out.json" > "$work/codex-out-review.json"
 jq -e '.profile.model == "claude-opus-5-5"' "$work/codex-out-review.json" >/dev/null ||
   { echo 'FAIL: Codex out does not fall back to Opus'; exit 1; }
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
@@ -48,13 +49,12 @@ jq -e '.profile.model == "claude-opus-5-5" and .cross_lab_reorder == null' "$wor
 # for Astra-authored plans, never a downgrade.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
   --producer-identity=gpt-6.3-astra --context-file="$work/context.json" > "$work/astra-plan-route.json"
-jq -e '.profile.model == "claude-opus-5-5" and .frontier_required and .validator_relationship == "different-model"' "$work/astra-plan-route.json" >/dev/null
+jq -e '.profile.model == "claude-opus-5-5" and .frontier_required and .validator_relationship == "different-lab"' "$work/astra-plan-route.json" >/dev/null
 # With Astra out an Opus-authored plan has no routed reviewer: resolution
-# fails closed rather than admitting Opus as its own reviewer (the agent then
-# runs the declared adversarial Opus review by hand; mk-2e1e).
+# fails closed and the review holds until another lab is available.
 jq '.available_models = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"]' "$work/context.json" > "$work/no-astra.json"
-# Another Opus version is not an independent reviewer of an Opus plan.
-for producer in claude-opus-5-6 claude-opus-5-5; do
+# No Claude model is an independent reviewer of a Claude plan.
+for producer in claude-opus-5-6 claude-opus-5-5 claude-sonnet-5-6; do
   if ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
     --producer-identity="$producer" --context-file="$work/no-astra.json" > "$work/producer-route.json" 2>&1; then
     echo "FAIL: an Opus reviewer was admitted for a plan by $producer"; exit 1
@@ -62,9 +62,9 @@ for producer in claude-opus-5-6 claude-opus-5-5; do
   grep -q 'no eligible model satisfies reasoning contract' "$work/producer-route.json"
 done
 # ic's refusal is generic, so pin its cause: the same context with a
-# non-Opus producer still routes to Opus 5.5.
+# producer from another lab still routes to Opus 5.5.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
-  --producer-identity=claude-sonnet-5-5 --context-file="$work/no-astra.json" \
+  --producer-identity=gpt-6.1-sol --context-file="$work/no-astra.json" \
   | jq -e '.profile.model == "claude-opus-5-5"' >/dev/null
 # A review-lane edit is fixtured separately so the guard below can prove it
 # never reaches the authoring lane.
@@ -114,7 +114,10 @@ cat > "$work/bin/claude" <<'FIXTURE'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$CONTRACT_ARGS"
 cat > "$CONTRACT_PROMPT"
-echo 'VERDICT: CLEAN'
+model=""; prev=""
+for arg in "$@"; do [[ "$prev" == "--model" ]] && model="$arg"; prev="$arg"; done
+jq -cn --arg m "$model" '{type:"assistant",message:{id:"m",model:$m,content:[]}}'
+jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: CLEAN"}'
 FIXTURE
 chmod +x "$work/bin/claude"
 (cd "$work" && ic init >/dev/null)
@@ -153,8 +156,9 @@ grep -q 'policy changed after resolution' "$work/drift.log"
 
 # A medium-configured fallback candidate under a floored reason is raised,
 # and the raise is receipted with its from/to and the reason that fired.
+# The producer is from a third lab, so Sol stays in the chain.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=gpt-6.3-astra --context-file="$work/context.json" > "$work/floor-medium.json"
+  --producer-identity=kimi-code/k3 --context-file="$work/context.json" > "$work/floor-medium.json"
 jq -e '(.fallback_chain[] | select(.profile_ref == "validation-sol") | .profile.reasoning_effort) == "high"
   and (.effort_floors_applied[] | select(.profile_ref == "validation-sol")
     | .from == "medium" and .to == "high" and (.reasons | index("foundational-invariants")) != null)' \
@@ -163,9 +167,11 @@ jq -e '(.fallback_chain[] | select(.profile_ref == "validation-sol") | .profile.
 
 # A candidate already at or above the floor is left untouched: no rewrite,
 # no no-op entry in the receipt.
+ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
+  --producer-identity=gpt-6.3-astra --context-file="$work/context.json" > "$work/floor-high.json"
 jq -e '(.fallback_chain[] | select(.profile_ref == "validation-kimi") | .profile.reasoning_effort) == "high"
   and ((.effort_floors_applied // []) | map(select(.profile_ref == "validation-kimi")) | length) == 0' \
-  "$work/floor-medium.json" >/dev/null \
+  "$work/floor-high.json" >/dev/null \
   || { echo 'FAIL: floor recorded a no-op raise for an already-compliant candidate'; exit 1; }
 
 # The floor applies to every expanded candidate, including the primary

@@ -518,7 +518,7 @@ done
 
 # N6d: a governed producer exclusion is not reported as a capacity fallback.
 run --role validation --producer-identity claude-opus-5-6
-grep -q "producer_model_conflict" "$TMP_ROOT/stderr" || fail "a producer exclusion must state its reason"
+grep -q "producer_lab_conflict" "$TMP_ROOT/stderr" || fail "a producer exclusion must state its reason"
 ! grep -q "fallback from" "$TMP_ROOT/stderr" || fail "a producer exclusion is not a capacity fallback"
 
 # N7: --seat-out hands the spawner the seat tuple to pass into the

@@ -30,11 +30,10 @@ for context in routine frontier; do
     receipt="$(resolve claude-sonnet-5-5 "$ctx")"
     check "$receipt" '
       .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.3-astra"
-      and .fallback_reason == "cross_lab_reorder"
-      and .cross_lab_reorder == {from:["review-opus","review-astra"],to:["review-astra","review-opus"]}
-      and [.fallback_chain[].profile_ref] == ["review-opus"]
-      and .fallback_chain[0].profile.model_identity == "claude-opus-5-5"
-    ' 'Sonnet producer must prefer Astra and retain Opus'
+      and .fallback_reason == "producer_lab_conflict" and .cross_lab_reorder == null
+      and ((.fallback_chain // []) | length == 0)
+      and any(.excluded[]; .profile_ref == "review-opus" and .reason == "producer_lab_conflict")
+    ' 'Sonnet producer must reach Astra and no Claude reviewer'
 
     receipt="$(resolve claude-opus-5-5 "$ctx")"
     check "$receipt" '
@@ -53,23 +52,19 @@ for context in routine frontier; do
     receipt="$(resolve gpt-6.1-sol "$ctx")"
     check "$receipt" '
       .profile_ref == "review-opus" and .fallback_reason == null
-      and [.fallback_chain[].profile_ref] == ["review-astra"]
-    ' 'other OpenAI producer must keep Opus first'
-
-    receipt="$(resolve claude-sonnet-5-5 "$WORK/no-astra.json")"
-    check "$receipt" '
-      .profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-5"
-      and .fallback_reason == "reasoning_contract" and .cross_lab_reorder == null
       and ((.fallback_chain // []) | length == 0)
-      and any(.excluded[]; .profile_ref == "review-astra" and .reason == "model_unavailable")
-    ' 'Astra unavailable must leave Opus reachable with the capacity exclusion recorded'
+      and any(.excluded[]; .profile_ref == "review-astra" and .reason == "producer_lab_conflict")
+    ' 'other OpenAI producer must reach Opus and no OpenAI reviewer'
 
-    if receipt="$(resolve claude-opus-5-5 "$WORK/no-astra.json" 2>&1)"; then
-      fail "$role ($context): Astra unavailable allowed an Opus self-review: $receipt"
-    fi
-    [[ "$receipt" == *"no eligible model satisfies reasoning contract"* ]] \
-      || fail "$role ($context): unexpected refusal: $receipt"
-    checks=$((checks + 1))
+    # With Astra out, Claude work holds: another Claude model is no substitute.
+    for producer in claude-sonnet-5-5 claude-opus-5-5; do
+      if receipt="$(resolve "$producer" "$WORK/no-astra.json" 2>&1)"; then
+        fail "$role ($context): Astra unavailable allowed a Claude review of $producer: $receipt"
+      fi
+      [[ "$receipt" == *"no eligible model satisfies reasoning contract"* ]] \
+        || fail "$role ($context): unexpected refusal: $receipt"
+      checks=$((checks + 1))
+    done
   done
 done
 # cross-lab-review: crosslab-sol -> crosslab-astra -> crosslab-opus (mk-xlio).
@@ -82,8 +77,8 @@ for context in routine frontier; do
   check "$receipt" '
     .profile_ref == "crosslab-sol" and .fallback_chain[0].profile_ref == "crosslab-astra"
     and .fallback_chain[0].profile.model_identity == "gpt-6.3-astra"
-    and ([.fallback_chain[].profile_ref] | index("crosslab-astra")) < ([.fallback_chain[].profile_ref] | index("crosslab-opus"))
-  ' 'Claude producer must reach Sol, then Astra, then Opus'
+    and ([.fallback_chain[].profile.model_identity] | any(startswith("claude-")) | not)
+  ' 'Claude producer must reach Sol, then Astra, and no Claude reviewer'
 
   receipt="$(resolve gpt-6.3-astra "$ctx")"
   check "$receipt" '

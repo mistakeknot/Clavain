@@ -28,14 +28,12 @@ printf '%s\n' '{"reasons":[],"rationale":"validation-sol fallback coverage","sco
 resolved="$(ic --json route dispatch --role=validation \
   --policy="$ROOT/config/routing.yaml" \
   --policy-profile=ci-campaign-pilot \
-  --producer-identity=gpt-6.3-astra \
+  --producer-identity=kimi-code/k3 \
   --context-file="$CONTEXT_FILE" 2>&1)" || fail "ic route dispatch failed: $resolved"
 
 # Candidate set = primary + fallback_chain, in the order ic actually returns
-# them. With a codex producer, ic's cross-lab preference (reasoning-routing.md
-# "validation ... prefer a frontier lab other than the producer's") is allowed
-# to reorder validation-opus ahead of validation-sol as primary — that is
-# correct, existing behavior, not what B2 is about. What B2 requires is that
+# them. The producer is from a third lab, so lab exclusion removes none of the
+# three seats this checks. What B2 requires is that
 # the *set* of candidates is non-empty beyond a single entry and reaches both
 # validation-opus and validation-sonnet, with no duplicate (i.e. the
 # resolver's visited-set correctly breaks the validation-sol <-> validation-opus

@@ -80,6 +80,18 @@ def test_same_model_or_producer_cannot_accept_own_task():
         subject().validate_record("acceptance", receipt, [decision("enrollment", enrollment())])
 
 
+@pytest.mark.parametrize("reviewer,producer,same", [
+    ("claude-sonnet-5-6", "claude-opus-5-6", True), ("gpt-6.1-sol", "gpt-6.3-astra", True),
+    ("claude-opus-5-5", "gpt-6.3-astra", False)])
+def test_acceptance_compares_labs_not_model_lines(reviewer, producer, same):
+    assert subject()._same_lab(reviewer, producer) is same
+
+
+def test_acceptance_with_an_unknown_lab_is_refused():
+    with pytest.raises(ValueError, match="independent"):
+        subject()._same_lab("mystery-model", "claude-opus-5-6")
+
+
 def test_another_version_of_the_producer_claude_line_cannot_accept():
     receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
                    producer_identity="parent", reviewer_model="claude-opus-5-5", producer_model="claude-opus-5-6",

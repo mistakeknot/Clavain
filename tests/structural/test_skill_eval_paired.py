@@ -466,3 +466,14 @@ def test_known_bad_missing_skill_file_fails_closed(tmp_path, capsys):
     assert rc == 1
     assert captured.out == ""
     assert captured.err.strip()
+
+
+@pytest.mark.parametrize("evidence", [
+    {"mixed_models": True},
+    {"model_mismatch": True},
+    {"provider_fallback": {"requested": "a", "served": "b"}},
+    {"observed_models": ["gpt-6.2-sol", "gpt-6.3-astra"]},
+])
+def test_receipt_identity_refuses_an_answer_from_more_than_one_model(tmp_path, evidence):
+    with pytest.raises(RuntimeError):
+        sep.read_receipt_identity(_receipt(tmp_path, _rec(**evidence)), "routine-execution")

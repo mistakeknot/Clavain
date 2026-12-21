@@ -22,9 +22,58 @@ def test_runtime_catalog_without_tests(tmp_path, monkeypatch):
     (tmp_path / path).parent.mkdir(parents=True)
     (tmp_path / path).write_bytes(data)
     monkeypatch.setattr(picker, "__file__", str(tmp_path / "scripts/pkg/quota_picker.py"))
-    assert picker.contract() == (picker.MODELS, picker.ROLES)
+    assert picker.contract() == picker.CONTRACTS[0]
     (tmp_path / path).write_bytes(data + b" ")
     assert picker.contract() == ({}, {})
+
+
+def test_both_reviewed_contracts_load():
+    current, previous = picker.CONTRACTS
+    assert "claude-sonnet-5-6" in current[0] and "claude-sonnet-5-5" not in current[0]
+    assert "claude-sonnet-5-5" in previous[0] and "claude-sonnet-5-6" not in previous[0]
+    # A thread on a previous seat is still recognized, but nothing else is.
+    assert set(picker.MODELS) == set(current[0]) | set(previous[0])
+
+
+@pytest.mark.parametrize("role", ["complex_judgment", "security_contracts", "security_and_high_blast_radius"])
+def test_policy_bound_opus_roles_wait_for_ratification(role):
+    models = [model for model, _ in picker.ROLES[role]]
+    assert "claude-opus-5-5" in models and "claude-opus-5-6" not in models
+
+
+def _receipt(contract, role, model, **changes):
+    models, roles = contract
+    row = dict(models[model], pace_band="on_pace")
+    headroom = {"pace_band": "on_pace", "five_supported": True, "eligible": True,
+                "weekly_pct": "80", "five_hour_pct": "80"}
+    receipt = {
+        "schema_version": 1, "status": "selected", "reason": "best_eligible",
+        "policy_sha256": picker.PIN, "policy_verified": True,
+        "evaluated_at": "2026-12-20T00:00:00Z", "role": role, "exclude_lab": "",
+        "claude_only": False, "fallback": model != roles[role][0][0],
+        "headroom": {"anthropic": headroom}, "selected": row,
+    }
+    return receipt | changes
+
+
+def _decode(receipt):
+    at = picker.stamp(receipt["evaluated_at"])
+    return picker.decode(json.dumps(receipt).encode(), 0, {"role": receipt["role"]},
+                         {"anthropic": {}}, at, at)
+
+
+@pytest.mark.parametrize("which,model", [(0, "claude-sonnet-5-6"), (1, "claude-sonnet-5-5")])
+def test_a_receipt_from_either_contract_is_read(which, model):
+    entry = picker.CONTRACTS[which]
+    role = next(r for r, seats in entry[1].items()
+                if r not in picker.REVIEWS and model in dict(seats))
+    receipt = _receipt(entry, role, model)
+    assert _decode(receipt) == receipt
+    with pytest.raises(Hold):
+        _decode(_receipt(entry, role, model, fallback=not receipt["fallback"]))
+    unknown = dict(receipt["selected"], model="claude-sonnet-5-99")
+    with pytest.raises((Hold, KeyError)):
+        _decode(receipt | {"selected": unknown})
 
 
 def test_profile_cannot_authorize_its_own_policy(tmp_path):
@@ -59,7 +108,7 @@ def test_neon_eligibility_requires_strictly_above_ten(window, pct):
 
 def test_contract():
     f = wire()
-    assert picker.MODELS == f["tuples"]
+    assert picker.CONTRACTS[0][0] == f["tuples"]
     assert f["policy_sha256"] == picker.PIN
     assert f["band_order"] == {band: i for i, band in enumerate(picker.BANDS)}
     for role, spec in f["roles"].items():
@@ -67,7 +116,7 @@ def test_contract():
         assert spec["preferences"] == [
             {"model": model, "worst_band": band} for model, band in picker.ROLES[role]
         ]
-    assert len(picker.ROLES) == 14 and len(picker.MODELS) == 6
+    assert len(picker.ROLES) == 14 and len(f["tuples"]) == 5
     import yaml
     from quota_helpers import ROOT
 

@@ -2159,14 +2159,20 @@ _claude_effort_cap() {
 }
 
 # A direct Claude launch must name a model that the routing catalog lists as
-# active, so a mistyped or invented ID stops here and not at the provider. With
+# active, so a mistyped or invented ID stops here and not at the provider. This
+# sets MODEL to the concrete ID: the CLI reads an alias such as `opus` its own
+# way, and the served model is later checked against the ID launched here. With
 # no --model there is no ID to check and the host default applies.
-_claude_launch_model_check() {
-  [[ -n "$1" ]] || return 0
-  local reason=""
-  reason="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" check-claude-launch "$1" \
-    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>&1 >/dev/null)" && return 0
-  echo "Error: Claude launch refused: ${reason:-the routing catalog could not be read}" >&2
+_claude_launch_model_bind() {
+  [[ -n "$MODEL" ]] || return 0
+  local answer="" rc=0
+  answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" check-claude-launch "$MODEL" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>&1)" || rc=$?
+  if [[ "$rc" == 0 && "$answer" =~ ^claude-[a-z0-9.-]+(\[(1m|200k)\])?$ ]]; then
+    MODEL="$answer"
+    return 0
+  fi
+  echo "Error: Claude launch refused: ${answer:-the routing catalog could not be read}" >&2
   return 1
 }
 
@@ -4060,6 +4066,11 @@ if [[ -n "$TIER" ]]; then
   fi
 fi
 
+# Before any use of the Claude CLI, including the --tools probe below.
+if [[ "$ENGINE" == claude && -z "$VIA" ]]; then
+  _claude_launch_model_bind || exit 1
+fi
+
 # A tool-free seat is enforced by the Claude CLI's own tool list. Any other
 # engine or transport cannot enforce it, so refuse before any model runs
 # instead of silently granting tools (fail closed). Checked after --role/--tier
@@ -4603,7 +4614,7 @@ if [[ "$VIA" == "zaka" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;; *) echo "Error: unsupported Claude effort" >&2; exit 1 ;; esac
     _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
-  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_check "$MODEL" || exit 1 ;; esac
+  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_bind || exit 1 ;; esac
   if [[ "$ZAKA_AGENT" != codex && -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: service tier unsupported by this host adapter" >&2; exit 1
   fi
@@ -5387,7 +5398,6 @@ elif [[ "$ENGINE" == "claude" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) CMD+=(--effort "$REASONING_EFFORT") ;; *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; exit 1 ;; esac
     _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
-  _claude_launch_model_check "$MODEL" || exit 1
   if [[ -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: Claude service tier '$SERVICE_TIER' is unsupported by this adapter" >&2; exit 1
   fi
@@ -7859,15 +7869,26 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   fi
 
   # The served model must be the routed one, or a fallback that the provider
-  # made and the catalog lists. A fallback never satisfies a required review.
+  # made and the catalog lists. A required review needs proof that the routed
+  # model answered: neither a fallback nor missing evidence satisfies it.
   SEAT_MODEL_ERROR=""
   if [[ "$ENGINE" == claude && "$KIMI_EXIT" == 0 ]]; then
     _claude_served="$(_dispatch_claude_observed_model)"
-    SEAT_MODEL_ERROR="$(jq -r --arg role "${ROLE:-}" --arg model "$MODEL" '
-      if .model_mismatch == true then "claude served \(.observed_model), not the routed \($model)"
-      elif .provider_fallback != null and ($role | IN("plan-review","validation","cross-lab-review")) then
-        "provider fallback served \(.provider_fallback.served); a required review needs the routed \($model)"
-      else empty end' <<< "${_claude_served:-null}" 2>/dev/null || true)"
+    if ! SEAT_MODEL_ERROR="$(jq -er --arg role "${ROLE:-}" --arg model "$MODEL" '
+      ($role | IN("plan-review","validation","cross-lab-review")) as $required
+      | if type != "object" then error("no evidence")
+        elif .model_mismatch then "claude served \(.observed_model), not the routed \($model)"
+        elif $required and .provider_fallback != null then
+          "provider fallback served \(.provider_fallback.served); a required review needs the routed \($model)"
+        elif $required and .observed_model_matches_requested != true then
+          "the served model is unknown (\(.observed_reason // "no reason given")); a required review needs proof of the routed \($model)"
+        else "" end' <<< "$_claude_served" 2>/dev/null)"; then
+      case "${ROLE:-}" in
+        plan-review|validation|cross-lab-review)
+          SEAT_MODEL_ERROR="the served model could not be checked; a required review needs proof of the routed $MODEL" ;;
+        *) SEAT_MODEL_ERROR="" ;;
+      esac
+    fi
     if [[ -n "$SEAT_MODEL_ERROR" ]]; then
       [[ -n "$OUTPUT" ]] && _write_error_verdict "$OUTPUT" "error" "$SEAT_MODEL_ERROR"
       echo "Warning: dispatch: $SEAT_MODEL_ERROR — verdict is an error" >&2

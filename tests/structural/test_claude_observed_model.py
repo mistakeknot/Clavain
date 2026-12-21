@@ -66,3 +66,37 @@ def test_many_switches_stay_under_the_size_dispatch_keeps(tmp_path):
     assert result["model_mismatch"] is True
     assert result["observed_model_stretches"] == 1000
     assert len(json.dumps(result)) < 8192
+
+
+@pytest.mark.parametrize("alias,model", [("opus", "claude-opus-5-6"), ("sonnet", "claude-sonnet-5-6")])
+def test_an_alias_is_compared_as_the_model_it_names(tmp_path, alias, model):
+    assert observe(tmp_path, alias, [("a", model)])["observed_model_matches_requested"] is True
+    result = observe(tmp_path, alias, [("a", "claude-haiku-5-5")])
+    assert result["observed_model_matches_requested"] is False
+    assert result["model_mismatch"] is True
+
+
+def test_mixed_models_says_whether_more_than_one_model_answered(tmp_path):
+    one = observe(tmp_path, "claude-opus-5-6", [("a", "claude-opus-5-6"), ("b", "claude-opus-5-6")])
+    two = observe(tmp_path, "claude-opus-5-6", [("a", "claude-opus-5-6"), ("b", "claude-opus-5-5")])
+    none = observe(tmp_path, "claude-opus-5-6", [])
+    assert [r["mixed_models"] for r in (one, two, none)] == [False, True, None]
+
+
+@pytest.mark.parametrize("body", ["", "{", "[]", '{"observed_model": 7}', '{"a": 1}{"b": 2}', "exit"])
+def test_unreadable_evidence_is_unknown_and_never_a_match(tmp_path, body):
+    """The dispatcher accepts one complete decision object and nothing else."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "claude-observed-model.py").write_text(
+        "import sys\n" + ("sys.exit(4)\n" if body == "exit" else f"print({body!r})\n"))
+    stream = tmp_path / "events.jsonl"
+    stream.write_text("{}\n")
+    run = subprocess.run(
+        ["bash", "-c", f'DISPATCH_SCRIPT_DIR="{scripts}"; source "{ROOT}/scripts/lib-dispatch-audit.sh"; '
+         f'_dispatch_claude_observed_model "{stream}" claude-opus-5-6'],
+        capture_output=True, text=True)
+    result = json.loads(run.stdout)
+    assert result["observed_model"] == "unknown"
+    assert result["observed_model_matches_requested"] is not True
+    assert result["observed_reason"] == "served-model evidence could not be read"

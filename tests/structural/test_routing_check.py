@@ -286,17 +286,33 @@ def test_retired_model_anywhere_in_policy_fails(inputs, path):
 
 
 def test_provider_fallback_may_list_a_retired_served_model(inputs):
+    inputs[1]["dispatch"]["models"] = {"claude-sonnet-5-5": {"lab": "anthropic", "status": "active"},
+                                       "claude-sonnet-5": {"lab": "anthropic", "status": "deprecated"}}
     inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5-5": ["claude-sonnet-5"]}
     assert report(run(inputs), 0)["findings"] == []
 
 
 def test_provider_fallback_does_not_excuse_a_retired_request_or_seat(inputs):
+    inputs[1]["dispatch"]["models"] = {"claude-sonnet-5-5": {"lab": "anthropic", "status": "active"},
+                                       "claude-sonnet-5": {"lab": "anthropic", "status": "deprecated"}}
     inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5": ["claude-sonnet-5-5"]}
     findings = report(run(inputs), 1)["findings"]
-    assert [f["subject"] for f in findings] == ["policy:dispatch.provider_fallbacks"]
+    assert {f["subject"] for f in findings} == {"policy:dispatch.provider_fallbacks"}
     inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5-5": ["claude-sonnet-5"]}
     inputs[1]["dispatch"]["tiers"]["exec"]["model"] = "claude-sonnet-5"
     assert "retired-pin" in {f["kind"] for f in report(run(inputs), 1)["findings"]}
+
+
+@pytest.mark.parametrize("mapping", [
+    {"claude-sonnet-5-99": ["claude-sonnet-5-5"]},
+    {"claude-sonnet-5-5": ["claude-sonnet-5-5"]},
+    {"claude-sonnet-5-5": ["not a model"]},
+])
+def test_provider_fallback_must_be_usable(inputs, mapping):
+    inputs[1]["dispatch"]["models"] = {"claude-sonnet-5-5": {"lab": "anthropic", "status": "active"},
+                                       "claude-sonnet-5": {"lab": "anthropic", "status": "deprecated"}}
+    inputs[1]["dispatch"]["provider_fallbacks"] = mapping
+    assert "provider-fallback" in {f["kind"] for f in report(run(inputs), 1)["findings"]}
 
 
 def test_provider_fallback_may_not_list_a_forbidden_model(inputs):

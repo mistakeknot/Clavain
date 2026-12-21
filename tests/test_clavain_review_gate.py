@@ -255,6 +255,13 @@ class GateTests(unittest.TestCase):
             self.run_gate("admit", producer_family="anthropic", reviewer_family="openai",
                           reviewer_provider="codex", reviewer_model=model, denied="6.2" in model)
 
+    def test_admission_needs_an_active_concrete_reviewer(self):
+        for model, reason in (("claude-opus-5", "reviewer_model_not_active"),
+                              ("claude-opus-5-99", "reviewer_model_not_active"),
+                              ("opus", "model_provider_mismatch")):
+            self.assertIn(reason, json.dumps(
+                self.run_gate("admit", denied=True, reviewer_model=model)))
+
     def test_tier_binding_and_shape(self):
         for patch in (dict(base_sha=HEAD), dict(head_sha=BASE), dict(policy_sha256="0"*64),
                       dict(human_enforcer_change=0), dict(prod_hashes_unchanged=False),

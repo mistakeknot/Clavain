@@ -18,6 +18,8 @@ if [[ "${1:-}" == --help ]]; then echo --tools; exit; fi
 printf 'launch\n' >> "$T/count"
 cat > "$T/received"
 stat -c %d:%i . > "$T/cwd"
+served=""; prev=""; for a in "$@"; do [[ "$prev" != --model ]] || served="$a"; prev="$a"; done
+printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "$served"
 jq -cn --arg body "${FAKE_BODY:-done}" '{type:"result",subtype:"success",is_error:false,result:$body}' 
 FAKE
     printf '#!/bin/bash\nexit 99\n' > "$T/bin/codex"
@@ -278,7 +280,7 @@ FAKE
     jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-producer",profile_ref:"primary",profile:{backend:"codex",model:"gpt-test",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-opus-5-5",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
-if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$1" == version ]]; then echo test; fi
+if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$1" == version ]]; then echo test; fi
 FAKE
     mkdir -p "$T/tracker/.beads"
     export CLAVAIN_RECHECK_BEADS_DIR="$T/tracker"
@@ -638,7 +640,7 @@ FAKE
     jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"gpt-producer",profile_ref:"primary",profile:{backend:"claude",model:"claude-opus-5-6",reasoning_effort:"high"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-fake",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
-if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; fi
+if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; fi
 exit 0
 FAKE
     outer_quota() { bash "$DISPATCH" --role validation --producer-identity gpt-producer -C "$T/repo" -o "$T/out" "$@"; }

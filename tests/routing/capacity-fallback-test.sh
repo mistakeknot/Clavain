@@ -114,18 +114,22 @@ fi
 [[ "$out" == *"no eligible model satisfies reasoning contract"* ]] \
   || fail "Opus-authored plan-review refused for the wrong reason: $out"
 # ic's refusal is generic, so pin its cause: the same context with a
-# non-Opus producer still routes to Opus 5.5.
-out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5)" \
-  || fail "Astra-out context refuses every producer, not just Opus: $out"
-[[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sonnet-authored plan, Astra out: expected Opus 5.5, got: $out"
+# producer from another lab still routes to Opus 5.5, and any Claude producer is
+# refused: no lab reviews its own work.
+out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.1-sol)" \
+  || fail "Astra-out context refuses every producer, not just Claude: $out"
+[[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sol-authored plan, Astra out: expected Opus 5.5, got: $out"
+if out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5)"; then
+  fail "Sonnet-authored plan-review found a routed Claude reviewer: $out"
+fi
 
-# An Astra-authored plan is reviewed by Opus 5.5, a distinct frontier model.
+# An Astra-authored plan is reviewed by Opus 5.5, a frontier model from another lab.
 receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)" \
   || fail "Astra-authored plan-review has no reviewer: $receipt"
 echo "$receipt" | jq -e '
   .profile_ref == "review-opus"
   and .profile.model_identity == "claude-opus-5-5"
-  and .validator_relationship == "different-model"
+  and .validator_relationship == "different-lab"
 ' >/dev/null || fail "Astra-authored plan-review route is wrong: $receipt"
 
 # ---------------------------------------------------------------------------

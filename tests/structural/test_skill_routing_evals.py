@@ -300,7 +300,7 @@ def test_build_command_transports_and_model_denylist():
     assert "--print" in claude_cmd and "--no-session-persistence" in claude_cmd
     assert "--tools=" in claude_cmd and "--setting-sources=" in claude_cmd
     assert "--strict-mcp-config" in claude_cmd and "--max-turns" in claude_cmd
-    assert claude_cmd[claude_cmd.index("--model") + 1] == "sonnet"
+    assert claude_cmd[claude_cmd.index("--model") + 1] == "claude-sonnet-5-6"
     assert "pool" not in claude_cmd
 
     t3_cmd = m.build_command("sonnet", transport="t3", provider="claudeAgent", t3_project="/tmp/empty", schema_path="/tmp/s.json")
@@ -315,8 +315,11 @@ def test_build_command_transports_and_model_denylist():
     for bad in ("gpt-6.2-astra", "openai/gpt-6.2", "gpt6.2", "gpt-06.2-sol"):
         with pytest.raises(ValueError, match="forbidden model"):
             m.resolve_model(bad, "claude", "claudeAgent")
-    assert m.resolve_model("gpt-6.20", "claude", "claudeAgent") == "gpt-6.20"
-    assert m.resolve_model("gpt-6-2026-01-01", "claude", "claudeAgent") == "gpt-6-2026-01-01"
+    # Not 6.2, but still not a Claude model that the catalog lists as active.
+    for bad in ("gpt-6.20", "gpt-6-2026-01-01", "claude-opus-5-99", "claude-haiku-5-5"):
+        for transport in ("claude", "t3"):
+            with pytest.raises(ValueError, match="(?i)not (listed|active)|dispatch.models"):
+                m.resolve_model(bad, transport, "claudeAgent")
 
     with pytest.raises(ValueError, match="unsupported provider"):
         m.build_command("sonnet", transport="t3", provider="codex", t3_project="/tmp/empty")

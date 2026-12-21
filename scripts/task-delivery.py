@@ -285,13 +285,17 @@ def require_reviewer_native_evidence(enrollment, reviewer, bindings):
         raise ValueError("independent acceptance requires valid matching reviewer native evidence")
 
 
-def _same_claude_line(left, right):
+def _same_lab(left, right):
+    """True if one lab made both models. Raises ValueError if a lab is unknown."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        from model_catalog import same_claude_line
+        from model_catalog import load_catalog
     finally:
         sys.path.pop(0)
-    return same_claude_line(left, right)
+    try:
+        return load_catalog().same_lab(left, right)
+    except ValueError as exc:
+        raise ValueError(f"independent review cannot be shown: {exc}") from exc
 
 
 def validate_record(kind, value, records, *, verify_native=True):
@@ -377,8 +381,8 @@ def validate_record(kind, value, records, *, verify_native=True):
         if value["reviewer_identity"] == value["producer_identity"] or value["reviewer_model"] == value["producer_model"]:
             raise ValueError("acceptance requires independent reviewer identity and model")
         # New records only: an export must still read acceptances recorded earlier.
-        if verify_native and _same_claude_line(value["reviewer_model"], value["producer_model"]):
-            raise ValueError("acceptance requires independent reviewer model, not another version of the producer's")
+        if verify_native and _same_lab(value["reviewer_model"], value["producer_model"]):
+            raise ValueError("acceptance requires an independent reviewer: a model from another lab than the producer's")
         if not isinstance(value.get("evidence_refs"), list) or not value["evidence_refs"]:
             raise ValueError("acceptance requires independent evidence_refs")
         bindings = [context(r) | dict(binding_decision_id=r["id"]) for r in records
@@ -526,6 +530,10 @@ def export_manifest(records, cohort):
             session_id=execution.get("session_id") or None, thread_id=execution.get("thread_id") or None,
             attempt_id=attempt, dispatch_id=dispatch_id, run_id=value.get("run_id"),
             role=value.get("role", request.get("role")), model=execution.get("model"),
+            # `model` is the request. These say what answered, so a run that
+            # another model joined is not counted as evidence about `model`.
+            **{key: execution[key] for key in ("observed_model", "observed_models", "mixed_models",
+                                               "provider_fallback", "model_mismatch") if key in execution},
             configuration_sha256=execution.get("configuration_sha256"),
             executable=execution.get("executable"), executable_sha256=execution.get("executable_sha256"),
             parent_session_id=value.get("parent_session_id"), evidence_path=execution.get("event_log") or None,

@@ -123,15 +123,29 @@ _prepare_role_audit() {
 }
 
 # Served model of a direct Claude run, from the event stream dispatch retained:
-# the usage meter's raw copy on a metered run, else PROVIDER_EVENTS.
+# the usage meter's raw copy on a metered run, else PROVIDER_EVENTS. Prints one
+# complete decision object. Missing, cut-off or malformed evidence comes back as
+# "unknown" with a reason, never as a partial answer.
 _dispatch_claude_observed_model() {
   local helper="${DISPATCH_SCRIPT_DIR:-}"
   [[ -n "$helper" ]] || helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   local -a source=("${PROVIDER_EVENTS:-/dev/null}") bound=()
   [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || source=(--ledger "${CLAVAIN_REVIEW_EVENTS:-/dev/null}" --dispatch-id "${DISPATCH_ID:-}")
   command -v timeout >/dev/null 2>&1 && bound=(timeout "${OBSERVED_MODEL_TIMEOUT:-30}")
-  "${bound[@]}" python3 -B "$helper/claude-observed-model.py" "${source[@]}" --requested-model "${MODEL:-}" \
-    --policy "${CLAVAIN_ROUTING_POLICY:-$helper/../config/routing.yaml}" 2>/dev/null | head -c 8192 || true
+  local raw
+  raw="$("${bound[@]}" python3 -B "$helper/claude-observed-model.py" "${source[@]}" --requested-model "${MODEL:-}" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$helper/../config/routing.yaml}" 2>/dev/null | head -c 8192 || true)"
+  jq -ces '
+    def text: type == "string" and test("\\S");
+    select(length == 1) | .[0]
+    | select(type == "object" and (.observed_model | text)
+        and (.model_mismatch | type == "boolean")
+        and has("provider_fallback") and has("observed_model_matches_requested")
+        and (.provider_fallback == null
+          or (.provider_fallback | type == "object" and (.requested | text) and (.served | text)))
+        and (.observed_model == "unknown" or (.observed_model_matches_requested | type == "boolean" or . == null)))
+    ' <<< "$raw" 2>/dev/null && return 0
+  printf '%s\n' '{"observed_model":"unknown","observed_effort":"unknown","observed_source":"unavailable","observed_reason":"served-model evidence could not be read","observed_model_matches_requested":null,"mixed_models":null,"provider_fallback":null,"model_mismatch":false}'
 }
 
 # Shared by routing audits and the per-run JSONL attribution receipt.
@@ -142,15 +156,25 @@ _dispatch_observed_model() {
   # codex run record the observed one: from the bb seat receipt on the bb path,
   # else from the session rollout named by the captured thread.started event.
   local observed=null
-  if [[ "$ENGINE" == codex && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
+  if [[ ( "$ENGINE" == codex || ( "$ENGINE" == claude && "${VIA:-}" == bb ) ) && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
     if [[ "${VIA:-}" == bb ]]; then
       # The installed BB emits no turn event attesting the model (bb-seat.py
-      # leaves actual_model "unknown"), so this is "unknown" until BB does.
-      observed="$(jq -c --arg req "$MODEL" --arg attempt "$ATTEMPT_ID" 'if type == "object" and .attempt_id == $attempt and (.actual_model // "unknown") != "unknown" then
+      # leaves actual_model "unknown"), so this is "unknown" until BB does. The
+      # exception is a fallback event, which names the model that took over.
+      observed="$(jq -c --arg req "$MODEL" --arg attempt "$ATTEMPT_ID" '
+        if type == "object" and .attempt_id == $attempt and (.model_fallback | type) == "object"
+            and (.model_fallback.listed | type) == "boolean" then .model_fallback
+          | {observed_model:.served,observed_effort:"unknown",observed_source:"bb-model-fallback-event",
+             observed_model_matches_requested:false,mixed_models:null,
+             provider_fallback:(if .listed then {requested:$req,served:.served} else null end),
+             model_mismatch:(.listed | not)}
+        elif type == "object" and .attempt_id == $attempt and (.actual_model // "unknown") != "unknown" then
           {observed_model:.actual_model,observed_effort:(.actual_effort // "unknown"),
            observed_source:"bb-seat-receipt",observed_model_matches_requested:(.actual_model == $req)}
         else {observed_model:"unknown",observed_effort:"unknown",observed_source:"unavailable",
-              observed_reason:(if type == "object" and .attempt_id == $attempt then "bb seat receipt does not attest the model that ran" else "no bb seat receipt for this attempt" end),
+              observed_reason:(if type == "object" and .attempt_id == $attempt then
+                (if .model_fallback != null then "bb reported a model fallback without naming both models"
+                 else "bb seat receipt does not attest the model that ran" end) else "no bb seat receipt for this attempt" end),
               observed_model_matches_requested:null} end' <<< "$bb_receipt" 2>/dev/null || true)"
     else
       [[ -n "$findings_helper" ]] || findings_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -163,7 +187,6 @@ _dispatch_observed_model() {
   fi
   if [[ "$ENGINE" == claude && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" == exec ]]; then
     observed="$(_dispatch_claude_observed_model)"
-    jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || observed=null
   fi
   if [[ "$observed" == null ]]; then
     observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"no request-bound model evidence for this transport or state","observed_model_matches_requested":null}'

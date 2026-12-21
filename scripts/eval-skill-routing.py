@@ -65,24 +65,25 @@ ALIASES = {
     "verify": "aleph-verify",
 }
 
-# Short alias map for native T3 `claudeAgent` model slugs.
-def _load_t3_claude_models() -> dict[str, str]:
+# Short names map to catalog slots. Every eval model must be active in the catalog.
+def _load_model_catalog():
     import importlib.util
     catalog_path = Path(__file__).resolve().with_name("model_catalog.py")
     spec = importlib.util.spec_from_file_location("model_catalog", catalog_path)
     if spec is None or spec.loader is None:
         raise RuntimeError("model_catalog.py unavailable")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses look their module up here
     spec.loader.exec_module(mod)
-    return {
-        "sonnet": mod.resolve_slot("anthropic_fast"),
-        "opus": mod.resolve_slot("anthropic_frontier"),
-        "haiku": "claude-haiku-5-5",
-        "fable": mod.resolve_slot("anthropic_oneshot"),
-    }
+    return mod.load_catalog()
 
 
-T3_CLAUDE_MODELS = _load_t3_claude_models()
+MODEL_CATALOG = _load_model_catalog()
+CLAUDE_MODEL_SLOTS = {
+    "sonnet": "anthropic_fast",
+    "opus": "anthropic_frontier",
+    "fable": "anthropic_oneshot",
+}
 
 ALLOWED_T3_PROVIDERS = ("claudeAgent",)
 
@@ -244,9 +245,8 @@ def resolve_model(model: str | None, transport: str, provider: str) -> str:
         raise ValueError("model must be non-empty")
     if FORBIDDEN_MODEL_RE.search(chosen):
         raise ValueError(f"forbidden model: {chosen}")
-    if transport == "t3" and provider == "claudeAgent":
-        return T3_CLAUDE_MODELS.get(chosen.lower(), chosen)
-    return chosen
+    # Both transports run Claude. Refuse here, before any child process starts.
+    return MODEL_CATALOG.claude_launch_model(CLAUDE_MODEL_SLOTS.get(chosen.lower(), chosen))
 
 
 def sanitized_child_env(transport: str, env: dict | None = None) -> dict[str, str]:

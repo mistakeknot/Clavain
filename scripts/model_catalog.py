@@ -38,16 +38,30 @@ _EFFORT_CAP_VALUES = frozenset({"xhigh", "max"})
 _EFFORT_CAP_MAX_REFUSED_PREFIXES = ("claude-sonnet-5-5",)  # mk-hpwq
 
 
+# The spellings below mirror intercore internal/routing/identity.go, so both sides
+# give a model the same identity and lab.
+_PROVIDER_PREFIX = re.compile(r"(?:openai|anthropic|codex|claude|claude-code|moonshot)[/:]")
+_CONTEXT_TAG = re.compile(r"\[(?:1m|200k)\]$")
+_SNAPSHOT_DATE = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
+# The whole ID must be well formed. A bare prefix ("claude-") or a name with no
+# version ("claude-opus") is not evidence of who wrote the work.
+_LAB_OF_MODEL_ID = (
+    ("anthropic", re.compile(r"claude-(?:[a-z]+-\d+(?:-\d+)*|\d+(?:-\d+)*-[a-z]+)")),
+    ("openai", re.compile(r"gpt-\d+[a-z]?(?:\.\d+)*(?:-[a-z0-9]+)*")),
+    ("moonshot", re.compile(r"kimi[-/][a-z0-9]+(?:[./-][a-z0-9]+)*")),
+    ("google", re.compile(r"gemini-\d+(?:\.\d+)*(?:-[a-z0-9]+)*")),
+)
+
+
 def _normalize_model_id(name: str) -> str:
-    """Normalize a model/alias spelling (strip provider prefix and bracket suffix)."""
+    """Strip the provider prefix and the known context tag from a spelling.
+
+    Any other bracket text stays, so the result matches no catalog entry.
+    """
     norm = name.strip().lower()
-    for prefix in ("anthropic/", "openai/", "claude:", "codex:"):
-        if norm.startswith(prefix):
-            norm = norm[len(prefix):]
-            break
-    if "[" in norm:
-        norm = norm.split("[", 1)[0]
-    return norm.strip()
+    while match := _PROVIDER_PREFIX.match(norm):
+        norm = norm[match.end():]
+    return _CONTEXT_TAG.sub("", norm)
 
 
 def resolve_policy_path(policy_path: str | Path | None = None) -> Path:
@@ -66,27 +80,9 @@ def same_model(left: str, right: str) -> bool:
     return bool(left) and _undated(left) == _undated(right)
 
 
-def same_claude_line(left: str, right: str) -> bool:
-    """Return True if both models are Claude versions of one line, such as Opus.
-
-    Two versions of one line are not independent of each other. `ic` applies the
-    same rule when it excludes a producer from its own review.
-    """
-    line = _claude_line(left)
-    return bool(line) and line == _claude_line(right)
-
-
-def _claude_line(model: str) -> str:
-    """Return "opus" for any dated or numbered Claude Opus ID; "" for other labs."""
-    head, *segments = _normalize_model_id(model).lower().split("-")
-    if head != "claude":
-        return ""
-    return next((s for s in segments if s and not s[0].isdigit()), "")
-
-
 def _undated(model: str) -> str:
     """Drop the release date that a provider may add to the ID it reports."""
-    return re.sub(r"-20\d{6}$", "", _normalize_model_id(model))
+    return _SNAPSHOT_DATE.sub("", _normalize_model_id(model))
 
 
 def _is_claude_id(model_id: str) -> bool:
@@ -479,7 +475,7 @@ class ModelCatalog:
         if (effort or "").strip().lower() != "max":
             return False
         norm = _normalize_model_id(model or "")
-        if not norm:
+        if not norm or "[" in norm:
             return True
         try:
             resolved = _normalize_model_id(self.resolve_slot(norm))
@@ -497,40 +493,94 @@ class ModelCatalog:
             caps = _packaged_catalog()._effort_caps or {}
         return caps.get(resolved) != "max"
 
+    def _canonical(self, model: str) -> str:
+        """Concrete undated ID for any spelling, alias or slot of a model."""
+        resolved = _normalize_model_id(self.resolve_slot(_normalize_model_id(model)))
+        undated = _undated(resolved)
+        return _normalize_model_id(self.resolve_slot(undated))
+
+    def lab_of(self, model: str) -> str:
+        """Return the lab that made `model`. Raise ValueError if it is not certain."""
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("no model identity")
+        identity = self._canonical(model)
+        by_name = next((lab for lab, rx in _LAB_OF_MODEL_ID if rx.fullmatch(identity)), "")
+        spec = self._models.get(identity)
+        lab = (spec["lab"] if spec else "") or by_name
+        if not lab:
+            raise ValueError(f"unknown model identity {model!r}")
+        if by_name and lab != by_name:
+            raise ValueError(f"dispatch.models lists {identity} under lab {lab!r}, not {by_name!r}")
+        return lab
+
+    def same_lab(self, left: str, right: str) -> bool:
+        """Return True if one lab made both models. Raise ValueError if unknown.
+
+        A model may not review work from its own lab. `ic` applies the same rule
+        (capability `producer_lab_exclusion`).
+        """
+        return self.lab_of(left) == self.lab_of(right)
+
+    def provider_fallback_problems(self) -> list[str]:
+        """Return each dispatch.provider_fallbacks entry that cannot be used."""
+        problems = []
+        for requested, served in (self._provider_fallbacks or {}).items():
+            spec = self._models.get(requested)
+            if spec is None or spec["status"] != "active":
+                state = spec["status"] if spec else "not listed"
+                problems.append(f"requested model {requested} is {state}, not active, in dispatch.models")
+                continue
+            for model in served:
+                try:
+                    if self._canonical(model) == requested:
+                        problems.append(f"{requested} falls back to itself")
+                    elif self.is_forbidden(self._canonical(model)):
+                        problems.append(f"{requested} may not fall back to forbidden model {model}")
+                    elif self.lab_of(model) != self.lab_of(requested):
+                        problems.append(f"{requested} may not fall back to another lab's model {model}")
+                except ValueError as exc:
+                    problems.append(f"{requested}: {exc}")
+        return problems
+
     def is_provider_fallback(self, requested: str, served: str) -> bool:
         """Return True if the provider may serve `served` for `requested`."""
-        pairs = self._provider_fallbacks
-        if pairs is None:
-            pairs = _packaged_catalog()._provider_fallbacks or {}
+        source = self if self._provider_fallbacks is not None else _packaged_catalog()
+        listing = self if self._models else _packaged_catalog()
         try:
-            wanted = _normalize_model_id(self.resolve_slot(_normalize_model_id(requested)))
+            wanted = self._canonical(requested)
+            got = _undated(served)
+            if listing.is_forbidden(listing._canonical(got)):
+                return False
         except ValueError:
             return False
-        return _undated(served) in pairs.get(wanted, ())
+        spec = listing._models.get(wanted)
+        if spec is None or spec["status"] != "active":
+            return False
+        return got in (source._provider_fallbacks or {}).get(wanted, ())
 
-    def claude_launch_refusal(self, model: str) -> str | None:
-        """Return why a direct Claude launch of `model` is refused, or None.
+    def claude_launch_model(self, model: str) -> str:
+        """Return the concrete ID a direct Claude launch must name.
 
-        A policy without dispatch.models has no list to check against, so the
-        packaged catalog decides.
+        Raise ValueError with the reason when the launch is refused. The CLI has
+        its own meaning for aliases such as `opus`, so callers pass this ID and
+        not the alias. A policy without dispatch.models has no list to check
+        against, so the packaged catalog decides.
         """
         catalog = self if self._models else _packaged_catalog()
         norm = _normalize_model_id(model or "")
-        try:
-            resolved = _normalize_model_id(self.resolve_slot(norm))
-            if resolved not in catalog._models:
-                resolved = _normalize_model_id(catalog.resolve_slot(resolved))
-        except ValueError as exc:
-            return str(exc)
+        resolved = _normalize_model_id(self.resolve_slot(norm))
+        if resolved not in catalog._models:
+            resolved = _normalize_model_id(catalog.resolve_slot(resolved))
         where = catalog.policy_path or "routing catalog"
         spec = catalog._models.get(resolved)
         if spec is None:
-            return f"model '{model}' is not listed in dispatch.models of {where}"
+            raise ValueError(f"model '{model}' is not listed in dispatch.models of {where}")
         if spec["status"] != "active":
-            return f"model '{model}' is {spec['status']}, not active, in dispatch.models of {where}"
+            raise ValueError(f"model '{model}' is {spec['status']}, not active, in dispatch.models of {where}")
         if spec["lab"] != "anthropic":
-            return f"model '{model}' is not a Claude model in dispatch.models of {where}"
-        return None
+            raise ValueError(f"model '{model}' is not a Claude model in dispatch.models of {where}")
+        tag = _CONTEXT_TAG.search(model.strip().lower())
+        return resolved + (tag.group() if tag else "")
 
 
 @functools.lru_cache(maxsize=1)
@@ -546,7 +596,7 @@ def is_effort_capped(
     if (effort or "").strip().lower() != "max":
         return False
     norm = _normalize_model_id(model or "")
-    if not norm:
+    if not norm or "[" in norm:
         return True
     for path in (policy_path, DEFAULT_POLICY_PATH):
         try:
@@ -566,6 +616,10 @@ def resolve_slot(name: str, policy_path: str | Path | None = None) -> str:
 
 def model_info(model: str, policy_path: str | Path | None = None) -> dict[str, Any] | None:
     return load_catalog(policy_path).model_info(model)
+
+
+def claude_launch_model(model: str, policy_path: str | Path | None = None) -> str:
+    return load_catalog(policy_path).claude_launch_model(model)
 
 
 def forbidden_models(policy_path: str | Path | None = None) -> frozenset[str]:
@@ -612,16 +666,14 @@ def _main(argv: list[str] | None = None) -> int:
     p_cap.add_argument("model")
     p_cap.add_argument("effort")
 
-    p_launch = sub.add_parser("check-claude-launch", parents=[common], help="Exit 1 with the reason if a direct Claude launch of the model is refused")
+    p_launch = sub.add_parser("check-claude-launch", parents=[common], help="Print the concrete ID to launch, or exit 1 with the reason the launch is refused")
     p_launch.add_argument("model")
 
-    p_line = sub.add_parser("same-line", parents=[common], help="Exit 0 if both models are versions of one Claude line, 3 if not")
-    p_line.add_argument("left")
-    p_line.add_argument("right")
+    p_lab = sub.add_parser("different-lab", parents=[common], help="Exit 0 if two labs made the models, 3 if one lab did, 1 if a lab is unknown")
+    p_lab.add_argument("left")
+    p_lab.add_argument("right")
 
     args = parser.parse_args(argv)
-    if args.cmd == "same-line":
-        return 0 if same_claude_line(args.left, args.right) else 3
     if args.cmd == "effort-capped":
         return 0 if is_effort_capped(args.model, args.effort, args.policy) else 3
     try:
@@ -630,11 +682,10 @@ def _main(argv: list[str] | None = None) -> int:
             print(catalog.resolve_slot(args.name))
             return 0
         if args.cmd == "check-claude-launch":
-            refusal = catalog.claude_launch_refusal(args.model)
-            if refusal:
-                print(refusal, file=sys.stderr)
-                return 1
+            print(catalog.claude_launch_model(args.model))
             return 0
+        if args.cmd == "different-lab":
+            return 3 if catalog.same_lab(args.left, args.right) else 0
         if args.cmd == "model-info":
             info = catalog.model_info(args.model)
             if info is None:

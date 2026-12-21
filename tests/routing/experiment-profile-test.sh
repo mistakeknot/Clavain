@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
         args=['ic','--json','route','dispatch',f'--policy={path}',f'--role={role}',f'--context-file={context}']
         if profile: args.append(f'--policy-profile={profile}')
         if producer is None and role in {'plan-review','validation','cross-lab-review'}:
-            producer = 'gpt-6.3-astra' if profile else ('gpt-6.1-sol' if role=='plan-review' else 'opus')
+            producer = 'kimi-code/k3' if profile else ('gpt-6.1-sol' if role=='plan-review' else 'opus')
         if producer: args.append(f'--producer-identity={producer}')
         result=subprocess.run(args, text=True, capture_output=True)
         if not ok:
@@ -96,9 +96,13 @@ with tempfile.TemporaryDirectory() as tmp:
         result=subprocess.run(['bash','-c','source "$1"; EXPERIMENT_ENTRY="$2"; _experiment_producer_check "$3"',
                                '_',str(guard),json.dumps(registry['experiment-mk-d0h1j.1-sol-medium']),json.dumps(route)],capture_output=True,text=True)
         return result.returncode==0
+    # The one registered experiment has Sol review Astra's work. Both are from
+    # one lab, so the resolver refuses it as a review; the launcher's own
+    # producer check is exercised on a route that names the pinned producer.
     for producer in ['gpt-6.3-astra','openai/gpt-6.3-astra']:
-        r=resolve('cross-lab-review',profile='experiment-mk-d0h1j.1-sol-medium',reasons=['difficult-verification'],scope='mk-d0h1j.1',producer=producer)
-        assert r['producer_model']=='gpt-6.3-astra' and admitted(r)
+        resolve('cross-lab-review',profile='experiment-mk-d0h1j.1-sol-medium',reasons=['difficult-verification'],scope='mk-d0h1j.1',producer=producer,ok=False,error='outside the lab')
+    r=resolve('cross-lab-review',profile='experiment-mk-d0h1j.1-sol-medium',reasons=['difficult-verification'],scope='mk-d0h1j.1')
+    assert admitted({**r,'producer_identity':'gpt-6.3-astra','producer_model':'gpt-6.3-astra'})
     for producer in ['opus','sonnet','kimi-code/k3']:
         r=resolve('cross-lab-review',profile='experiment-mk-d0h1j.1-sol-medium',reasons=['difficult-verification'],scope='mk-d0h1j.1',producer=producer)
         assert not admitted(r), producer

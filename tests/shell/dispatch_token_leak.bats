@@ -37,6 +37,8 @@ body="${BODY:-clean answer}"
 [[ "${LEAK:-}" != *err* ]] || echo "auth detail ${ANTHROPIC_AUTH_TOKEN}" >&2
 [[ "${LEAK:-}" != *event* ]] || jq -cn --arg t "${ANTHROPIC_AUTH_TOKEN}" '{type:"system",note:$t}'
 if [[ -n "${SLOW:-}" ]]; then : > "$SLOW"; sleep 3; fi
+served=""; prev=""; for a in "$@"; do [[ "$prev" != --model ]] || served="$a"; prev="$a"; done
+printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "$served"
 jq -cn --arg body "$body" '{type:"result",subtype:"success",is_error:false,result:$body}'
 FAKE
     cat > "$T/bin/kimi" <<'FAKE'
@@ -845,7 +847,7 @@ JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
 if [[ "$*" == *"route capabilities"* ]]; then
-  echo '{"capabilities":["dispatch_models"]}'
+  echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'
 elif [[ "$*" == *"route dispatch"* ]]; then
   cat "$ROUTE_JSON"
 fi

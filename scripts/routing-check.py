@@ -304,6 +304,8 @@ def audit(policy, models, records, retired, role=None, execution=None):
             check_model(model, f"alias:{alias}")
             check_alias(alias, model, f"alias:{alias}")
 
+        for problem in policy.catalog.provider_fallback_problems():
+            add("provider-fallback", "policy:dispatch.provider_fallbacks", problem)
         for path, value in policy.model_strings():
             model = policy.canonical(value)
             subject = f"policy:{path}"

@@ -230,7 +230,8 @@ reasoning:
 dispatch:
   # Policy features required from `ic route capabilities --json` before dispatch.
   # Fails closed on stale `ic` binaries that would silently ignore `dispatch.models`.
-  required_capabilities: [dispatch_models]
+  # `producer_lab_exclusion`: no review seat may come from the producer's lab.
+  required_capabilities: [dispatch_models, producer_lab_exclusion]
 
   # Single authoritative catalog of model facts (lab, backend, dispatch-verified
   # effort ladder, minimum CLI version, and lifecycle status). Forbidden entries
@@ -367,6 +368,7 @@ dispatch:
     deep-execution: deep-exec-sol
     # mk ruling 2026-09-08: Opus validates, Sonnet is the fallback (mk ruling 2026-09-28). The
     # producer is normally openai_fast (gpt-6.1-sol), so any Claude model keeps independence.
+    # For Claude-produced work both are excluded and the OpenAI seats validate.
     validation: validation-opus
     release-preparation: release-sol
     release-authority: release-authority-main
@@ -385,17 +387,13 @@ dispatch:
     coordinator-seat: coordinator-seat-sonnet
     main-session: main-sonnet
     lane: lane-status-quo
-  # mk ruling 2026-09-24; the cross-lab seat rule includes plan review:
-  # cross-lab first, same-lab only as a declared fallback. For these roles the
-  # resolver stably moves eligible seats from a frontier lab other than the
-  # producer's ahead of same-lab seats, and the receipt records the change as
-  # `cross_lab_reorder`. Claude-produced code therefore reaches Sol before Opus
-  # in `validation`; Opus is the same-lab substitute when the Codex lane is out.
-  # Sonnet-produced plans reach Astra before the same-lab Opus fallback.
-  # Codex-produced work keeps the policy order. Requires ic >= intercore 2caa435.
-  # With two versions of one Claude line routable, a version is never the reviewer
-  # of another version's work (`producer_model_conflict`). An older ic compares
-  # exact IDs only, so install an ic with the same-line rule before this policy.
+  # Review independence. The resolver removes every review seat from the
+  # producer's lab (`producer_model_conflict`, `producer_lab_conflict`), whatever
+  # the model or version. Ratified fleet policy v1.9 allows no same-lab fallback
+  # and replaces the declared one of 2026-09-24: with no other lab available,
+  # the review holds. `producer_lab_exclusion` above keeps out an older ic.
+  # For these roles the resolver also moves the remaining seats of a frontier
+  # lab ahead of the others and records it as `cross_lab_reorder`.
   cross_lab_first: [validation, cross-lab-review, plan-review]
 
   # mk 2026-09-27 (mk-42j9.26 verdict, mk-42j9.28): a minimum reasoning effort
@@ -520,13 +518,9 @@ dispatch:
       reasoning_effort: medium
       service_tier: standard
       # Declared plan-review head (was review-fable).
-      # cross_lab_first promotes Astra for Claude producers,
-      # retaining Opus as the declared same-lab fallback for Sonnet producers.
-      # An Opus-authored plan
-      # removes this seat by producer_model_conflict and reaches review-astra. When
-      # Astra is also out there is no routed reviewer: routing fails closed and the
-      # agent applies mk's adversarial orthogonal same-model Opus review, declared
-      # (mk-2e1e tracks a routable seat).
+      # A Claude-authored plan excludes this seat by lab and reaches review-astra.
+      # When Astra is also out there is no routed reviewer: routing fails closed
+      # and the review holds until another lab is available.
       # token-efficiency cut (bead mk-42j9.20): review/planning seat,
       # high -> medium (revert ceiling high, its pre-PR value — not xhigh, which
       # this seat never ran at), same mandatory escalation/48h-revert terms as
