@@ -109,20 +109,38 @@ class Store:
             publish(self.root / "prior.json", dumps(state))
             return state["revision"]
 
-    def events(self):
-        try:
-            raw = trusted(self.root / "receipts.jsonl", private=True)
-        except FileNotFoundError:
-            raw = b""
-        require(not raw or raw.endswith(b"\n"))
-        events = []
-        previous = ""
+    def archive(self, count):
+        # Fixed width sorts by the exclusive end index of each segment.
+        return self.root / f"receipts.{count:019d}.jsonl"
+
+    @staticmethod
+    def replay(raw, events):
+        require(raw.endswith(b"\n"))
+        previous = events[-1]["eventId"] if events else ""
         for line in raw.splitlines():
             event = loads(line)
-            require(event["previous"] == previous and event["index"] == len(events))
+            require(
+                event["previous"] == previous
+                and natural(event["index"]) == len(events)
+            )
             previous = event.pop("eventId")
             require(previous == digest(dumps(event)))
             events.append(event | {"eventId": previous})
+
+    def events(self):
+        events = []
+        active = self.root / "receipts.jsonl"
+        for path in sorted(self.root.iterdir()):
+            if path.match("receipts.*.jsonl"):
+                self.replay(trusted(path, private=True), events)
+                require(path == self.archive(len(events)))
+        try:
+            raw = trusted(active, private=True)
+        except FileNotFoundError:
+            # Empty store or a crash after sealing the last complete segment.
+            pass
+        else:
+            self.replay(raw, events)
         require(len(events) >= self.audit_minimum)
         return events
 
@@ -136,14 +154,31 @@ class Store:
         )
         event["eventId"] = digest(dumps(event))
         data = dumps(event) + b"\n"
-        fd = private(self.root / "receipts.jsonl", os.O_APPEND | os.O_WRONLY)
+        require(len(data) <= MAX)
+        active = self.root / "receipts.jsonl"
         try:
-            require(os.fstat(fd).st_size + len(data) <= MAX)
-            require(os.write(fd, data) == len(data))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        sync_dir(self.root)
+            size = active.lstat().st_size
+        except FileNotFoundError:
+            size = 0
+        if size + len(data) > MAX:
+            # Under state.lock, events() has verified all existing segments.
+            # Make the old tail durable before publishing its successor.
+            archive = self.archive(len(events))
+            require(not os.path.lexists(archive))
+            os.rename(active, archive)
+            size = 0
+        if not size:
+            if events:  # Also fence a rename interrupted before directory sync.
+                sync_dir(self.root)
+            publish(active, data)
+        else:
+            fd = private(active, os.O_APPEND | os.O_WRONLY)
+            try:
+                require(os.fstat(fd).st_size == size)
+                require(os.write(fd, data) == len(data))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         events.append(event)
         return event["eventId"]
 
