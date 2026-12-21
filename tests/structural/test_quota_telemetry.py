@@ -8,7 +8,7 @@ from clavain_selector.quota_io import Hold, dumps, loads
 from clavain_selector.quota_picker import decode
 from clavain_selector.quota_snapshot import assemble
 from clavain_selector.quota_state import Store
-from quota_helpers import T, profile, wire
+from quota_helpers import T, neon_sample, profile
 
 
 def test_exact():
@@ -16,7 +16,7 @@ def test_exact():
 
 
 def neon(label="Gemini 4 Neon"):
-    status = wire()["neon"]
+    status = neon_sample()
     desc = "Models within this group: " + label + ", Gemini 4 Carbon"
     group = {
         "name": "Gemini Models",
@@ -91,7 +91,7 @@ def test_neon(monkeypatch, label, case):
         return telemetry.read_neon(p, p["evidence"], lambda: T)
 
     if case == "clean":
-        assert read() == wire()["neon"]
+        assert read() == neon_sample()
     else:
         with pytest.raises(
             (Hold, KeyError), match="neon_usage_dropped" if case == "dropped" else None
@@ -187,7 +187,7 @@ def test_range(value):
 def test_replay(tmp_path, lab, case):
     p = profile(tmp_path, case == "bb", lab)
     if lab == "google":
-        source = wire()["neon"]
+        source = neon_sample()
         flag = "neon-status-file"
         q = source
         w = q["usage"]["windows"][1]

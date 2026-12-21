@@ -13,6 +13,10 @@ def wire():
     return json.loads((ROOT / "config/quota/pick-v1.json").read_text())
 
 
+def neon_sample():
+    return json.loads((ROOT / "tests/fixtures/quota/neon.json").read_text())
+
+
 @pytest.fixture
 def synthetic_policy(monkeypatch):
     monkeypatch.setattr(quota_picker, "PIN", sha256(b"test policy").hexdigest())
@@ -85,7 +89,7 @@ def profile(tmp_path, bb=False, lab="openai"):
         "accounts": rows,
         "accepting": True,
         "routing": {provider: True},
-        "evidence": {lab: wire()["neon"]["evidence"]["google"]},
+        "evidence": {lab: neon_sample()["evidence"]["google"]},
     }
     return {
         "state": str(root),
@@ -113,14 +117,21 @@ def executable(path, body):
 
 def selected(p, model="gpt-6.3-astra", role="implementation"):
     f = wire()
-    r = f["selected"]
-    s = f["models"][model]
+    r = f["receipts"]["selected"]
+    s = f["tuples"][model]
     r.update(
         selected=dict(s, pace_band="surplus"),
         role=role,
         policy_sha256=quota_picker.PIN,
-        fallback=f["roles"][role][0][0] != model,
-        headroom={s["lab"]: r["headroom"]["google"]},
+        fallback=f["roles"][role]["preferences"][0]["model"] != model,
+        headroom={
+            s["lab"]: dict(
+                r["headroom"]["google"],
+                pace_band="surplus",
+                weekly_pct="90",
+                five_hour_pct="80",
+            )
+        },
     )
     return r
 
@@ -158,7 +169,7 @@ def authority(tmp_path, bb=False):
         catalog=[],
     )
     shared = {k: p[k] for k in ("project", "environment", "bindingEpoch")}
-    for model, row in wire()["models"].items():
+    for model, row in wire()["tuples"].items():
         instance = "example-" + row["lab"]
         binding = p["bindings"].setdefault(
             row["lab"],

@@ -24,10 +24,10 @@ def test_ambiguous(target):
 REQUEST = {"role": "implementation"}
 
 
-@pytest.mark.parametrize("model", wire()["models"])
+@pytest.mark.parametrize("model", wire()["tuples"])
 def test_mapping(tmp_path, model):
     p = authority(tmp_path).profile
-    row = wire()["models"][model]
+    row = wire()["tuples"][model]
     b = bind(row, p, p["catalog"])
     assert b["target"] == p["admissions"][model]["target"]
     assert b["modelSelection"] == {
@@ -138,6 +138,7 @@ def test_no_custody():
         list((ROOT / "scripts/clavain_selector").glob("quota*.py"))
         + list((ROOT / "tests/structural").glob("*quota*.py"))
         + list((ROOT / "config/quota").glob("*"))
+        + list((ROOT / "tests/fixtures/quota").glob("*"))
     )
     assert paths and all("bal" + "veda" not in p.read_text().lower() for p in paths)
 

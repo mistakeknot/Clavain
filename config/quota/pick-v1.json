@@ -1,5 +1,276 @@
 {
-  "models": {
+  "band_order": {
+    "conserving": 2,
+    "hard_floor": 3,
+    "on_pace": 1,
+    "surplus": 0
+  },
+  "policy_sha256": "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8",
+  "receipts": {
+    "hold": {
+      "schema_version": 1,
+      "status": "hold",
+      "reason": "no_eligible_provider",
+      "policy_sha256": "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8",
+      "policy_verified": true,
+      "evaluated_at": "2026-12-20T00:00:00Z",
+      "role": "implementation",
+      "exclude_lab": "",
+      "claude_only": false,
+      "fallback": false,
+      "headroom": {
+        "google": {
+          "pace_band": "hard_floor",
+          "five_supported": true,
+          "eligible": false,
+          "weekly_pct": "10",
+          "five_hour_pct": "25"
+        }
+      },
+      "selected": null
+    },
+    "selected": {
+      "schema_version": 1,
+      "status": "selected",
+      "reason": "best_eligible",
+      "policy_sha256": "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8",
+      "policy_verified": true,
+      "evaluated_at": "2026-12-20T00:00:00Z",
+      "role": "implementation",
+      "exclude_lab": "",
+      "claude_only": false,
+      "fallback": false,
+      "headroom": {
+        "google": {
+          "pace_band": "conserving",
+          "five_supported": true,
+          "eligible": true,
+          "weekly_pct": "25",
+          "five_hour_pct": "25"
+        }
+      },
+      "selected": {
+        "lab": "google",
+        "provider": "google_neon",
+        "driverKind": "antigravity",
+        "model": "gemini-4-neon",
+        "options": {
+          "thought_level": "high"
+        },
+        "pace_band": "conserving"
+      }
+    }
+  },
+  "roles": {
+    "architecture": {
+      "preferences": [
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "claude-fable-5-2",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "complex_judgment": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "on_pace"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "on_pace"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "critical_merge_gates": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": true
+    },
+    "critical_security_gates": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": true
+    },
+    "cross-lab-review": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": true
+    },
+    "fable": {
+      "preferences": [
+        {
+          "model": "claude-fable-5-2",
+          "worst_band": "on_pace"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "implementation": {
+      "preferences": [
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "claude-sonnet-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "surplus"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "independent_review": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": true
+    },
+    "notion-direct-mcp": {
+      "preferences": [
+        {
+          "model": "claude-sonnet-5-5",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "research": {
+      "preferences": [
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "claude-sonnet-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "surplus"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "review": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        }
+      ],
+      "requires_exclude_lab": true
+    },
+    "routine-execution": {
+      "preferences": [
+        {
+          "model": "gemini-4-neon",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "claude-sonnet-5-5",
+          "worst_band": "conserving"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "surplus"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "security_and_high_blast_radius": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "on_pace"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "on_pace"
+        }
+      ],
+      "requires_exclude_lab": false
+    },
+    "security_contracts": {
+      "preferences": [
+        {
+          "model": "claude-opus-5-5",
+          "worst_band": "surplus"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "worst_band": "on_pace"
+        }
+      ],
+      "requires_exclude_lab": false
+    }
+  },
+  "schema_version": 1,
+  "tuples": {
     "claude-fable-5-2": {
       "driverKind": "claudeAgent",
       "lab": "anthropic",
@@ -45,260 +316,5 @@
       },
       "provider": "codex"
     }
-  },
-  "roles": {
-    "architecture": [
-      [
-        "gpt-6.3-astra",
-        "conserving"
-      ],
-      [
-        "claude-fable-5-2",
-        "conserving"
-      ]
-    ],
-    "complex_judgment": [
-      [
-        "claude-opus-5-5",
-        "on_pace"
-      ],
-      [
-        "gpt-6.3-astra",
-        "on_pace"
-      ]
-    ],
-    "critical_merge_gates": [
-      [
-        "claude-opus-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "conserving"
-      ],
-      [
-        "gemini-4-neon",
-        "conserving"
-      ]
-    ],
-    "critical_security_gates": [
-      [
-        "claude-opus-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "conserving"
-      ],
-      [
-        "gemini-4-neon",
-        "conserving"
-      ]
-    ],
-    "cross-lab-review": [
-      [
-        "claude-opus-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "conserving"
-      ],
-      [
-        "gemini-4-neon",
-        "conserving"
-      ]
-    ],
-    "fable": [
-      [
-        "claude-fable-5-2",
-        "on_pace"
-      ]
-    ],
-    "implementation": [
-      [
-        "gemini-4-neon",
-        "conserving"
-      ],
-      [
-        "claude-sonnet-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "surplus"
-      ]
-    ],
-    "independent_review": [
-      [
-        "claude-opus-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "conserving"
-      ],
-      [
-        "gemini-4-neon",
-        "conserving"
-      ]
-    ],
-    "notion-direct-mcp": [
-      [
-        "claude-sonnet-5-5",
-        "conserving"
-      ]
-    ],
-    "research": [
-      [
-        "gemini-4-neon",
-        "conserving"
-      ],
-      [
-        "claude-sonnet-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "surplus"
-      ]
-    ],
-    "review": [
-      [
-        "claude-opus-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "conserving"
-      ],
-      [
-        "gemini-4-neon",
-        "conserving"
-      ]
-    ],
-    "routine-execution": [
-      [
-        "gemini-4-neon",
-        "conserving"
-      ],
-      [
-        "claude-sonnet-5-5",
-        "conserving"
-      ],
-      [
-        "gpt-6.3-astra",
-        "surplus"
-      ]
-    ],
-    "security_and_high_blast_radius": [
-      [
-        "claude-opus-5-5",
-        "on_pace"
-      ],
-      [
-        "gpt-6.3-astra",
-        "on_pace"
-      ]
-    ],
-    "security_contracts": [
-      [
-        "claude-opus-5-5",
-        "surplus"
-      ],
-      [
-        "gpt-6.3-astra",
-        "on_pace"
-      ]
-    ]
-  },
-  "intercore": "63bf0cf5f23cb18935acd45c8db8d56e9d471da5",
-  "source_sha256": "1b6bf187be1bc321e7a36559098d4a887741951ddf845867b62e0e4e95313116",
-  "neon": {
-    "state": "available",
-    "observedAt": 1797724800000,
-    "extraUsage": {
-      "status": "rejected",
-      "observedAt": 1797724800000
-    },
-    "evidence": {
-      "google": {
-        "observedAt": 1797724800000,
-        "provider_floor_ok": true,
-        "governor_ok": true,
-        "governor_level": 0,
-        "prior_hard_floor": false,
-        "five_supported": true
-      }
-    },
-    "usage": {
-      "state": "ok",
-      "dropped": 0,
-      "windows": [
-        {
-          "window": "weekly",
-          "remaining": "0.9",
-          "resets_at": "2026-12-22T00:00:00Z"
-        },
-        {
-          "window": "5h",
-          "remaining": "0.8",
-          "resets_at": "2026-12-20T02:00:00Z"
-        }
-      ]
-    }
-  },
-  "selected": {
-    "schema_version": 1,
-    "status": "selected",
-    "reason": "best_eligible",
-    "policy_sha256": "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8",
-    "policy_verified": true,
-    "evaluated_at": "2026-12-20T00:00:00Z",
-    "role": "implementation",
-    "exclude_lab": "",
-    "claude_only": false,
-    "fallback": false,
-    "headroom": {
-      "google": {
-        "pace_band": "surplus",
-        "five_supported": true,
-        "eligible": true,
-        "weekly_pct": "90",
-        "five_hour_pct": "80"
-      }
-    },
-    "selected": {
-      "lab": "google",
-      "provider": "google_neon",
-      "driverKind": "antigravity",
-      "model": "gemini-4-neon",
-      "options": {
-        "thought_level": "high"
-      },
-      "pace_band": "surplus"
-    }
-  },
-  "held": {
-    "schema_version": 1,
-    "status": "hold",
-    "reason": "no_eligible_provider",
-    "policy_sha256": "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8",
-    "policy_verified": true,
-    "evaluated_at": "2026-12-20T00:00:00Z",
-    "role": "architecture",
-    "exclude_lab": "",
-    "claude_only": false,
-    "fallback": false,
-    "headroom": {
-      "google": {
-        "pace_band": "surplus",
-        "five_supported": true,
-        "eligible": true,
-        "weekly_pct": "90",
-        "five_hour_pct": "80"
-      }
-    },
-    "selected": null
   }
 }

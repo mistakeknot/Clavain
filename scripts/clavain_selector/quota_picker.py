@@ -29,7 +29,7 @@ REVIEWS = {
 }
 # Ship the same frozen Intercore export used for compatibility replay.
 # The digest pins the catalog independently of host settings and caller data.
-CONTRACT_SHA256 = "3fbafc419ac77e7853a5112e0cf7d6e6dcafcf73843c16b0595adfafbbbf1afc"
+CONTRACT_SHA256 = "481aa405a7962e0129cdc60b71ead5f2c78314a29ab554b325199d2a228d0685"
 
 
 def contract():
@@ -43,7 +43,13 @@ def contract():
         # Owner revocation must still work when the catalog is unavailable.
         return {}, {}
     export = loads(data)
-    return export["models"], export["roles"]
+    if export["schema_version"] != 1 or export["policy_sha256"] != PIN:
+        return {}, {}
+    roles = {
+        role: [(row["model"], row["worst_band"]) for row in spec["preferences"]]
+        for role, spec in export["roles"].items()
+    }
+    return export["tuples"], roles
 
 
 MODELS, ROLES = contract()
