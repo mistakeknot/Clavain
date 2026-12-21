@@ -561,11 +561,11 @@ def test_decision_digest_is_deterministic_and_sensitive_to_binding():
 
 
 # ---------------------------------------------------------------------------
-# 3. Hard Confinement Filter (policy-v1.5)
+# 3. Confinement under pinned and native T3 parity policies
 # ---------------------------------------------------------------------------
 
 
-def test_private_non_repo_unconditionally_excludes_native_neon():
+def test_legacy_policy_excludes_native_neon_on_private_non_repo():
     neon = make_candidate(
         model_id="gemini-4-neon",
         effort="xhigh",
@@ -635,7 +635,8 @@ def test_private_repo_unscanned_and_altered_digest_trigger_scanner_stop():
     )
     d_tampered = route_request(req_tampered)
     assert d_tampered["decision_status"] == "hold"
-    assert "scanner_stop" in d_tampered["excluded_candidates"][0]["reasons"]
+    assert d_tampered["hold_reason"] == "scanner_stop"
+    assert not d_tampered["ranked_candidates"]
 
 
 def test_private_repo_scanned_allows_native_t3_neon_but_bb_requires_scanned_executor():
@@ -1316,7 +1317,7 @@ def test_uncounted_pre_review_ab_arm_dynamic_cross_lab_and_non_substituting():
     assert d_ctrl["pre_review"]["action"] == "skip_pre_review"
     assert d_ctrl["pre_review"]["prospective_match_id"] == "match-clavain-001"
 
-    # Treatment arm on private_non_repo dynamically excludes native Neon -> picks Opus 5.5 (zero Neon-only wall)
+    # The legacy policy excludes private non-repo Neon pre-review.
     d_treat_priv = route_request(
         make_base_request(
             [astra, neon, opus],

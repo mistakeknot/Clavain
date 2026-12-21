@@ -2,15 +2,15 @@
 """Fail-closed Elench launch binding verification and atomic launch receipt emitter.
 
 Used by scripts/dispatch.sh (--elench-decision / --elench-digest) to cryptographically bind
-an opt-in dispatch to a verified elench.routing_decision.v1, enforce policy-v1.5 hard invariants
-(zero forbidden models, pinned regular policy file, scanner_stop on unscanned private Neon, and
+an opt-in dispatch to a verified elench.routing_decision.v1, enforce policy-bound confinement
+(zero forbidden models, pinned regular policy file, legacy and opt-in scan stops, and
 strict shadow-only Funes blinding), and emit flock-locked 0600 JSONL receipts with advisory
 time/token budget accounting and review-reform join keys.
 
 Exit codes:
   0 - Verification succeeded / receipt appended
   2 - Contract, schema, digest, policy, model, budget, or blinding violation
-  3 - scanner_stop confinement violation (private non-repo or missing/invalid Neon scan receipt)
+  3 - scanner_stop confinement violation or missing/invalid required scan receipt
   4 - Launch receipt persistence failure (symlink target, non-regular file, torn tail, or I/O error)
 """
 
@@ -39,6 +39,7 @@ from .engine import (
     compute_decision_digest,
     format_utc,
     load_regular_json_file,
+    native_t3_parity,
     parse_utc,
     read_regular_file_bytes,
     sha256_canonical,
@@ -115,9 +116,9 @@ def _verify_neon_scan_receipt(
         validate_def(receipt, "NeonInputScanReceipt")
         parse_utc(receipt["scanned_utc"])
     except (ValueError, TypeError, KeyError, jsonschema.ValidationError) as exc:
-        raise ScannerStopError(f"scanner_stop:invalid_neon_scan_receipt:{exc}") from exc
+        raise ScannerStopError("scanner_stop:invalid_neon_scan_receipt") from exc
 
-    if receipt.get("scanner") != "installed_neon_executor_input_scan":
+    if receipt.get("scanner") != "installed_neon_executor_input_scan" or not receipt["scanner_version"].strip():
         raise ScannerStopError("scanner_stop:unrecognized_scanner")
     if receipt.get("outcome") != "pass" or receipt.get("partial") is not False:
         raise ScannerStopError("scanner_stop:scan_not_clean_pass")
@@ -232,6 +233,20 @@ def verify_launch_binding(
         time_budget_s = _require_pos_int(shadow_budget.get("timeout_seconds"), "shadow_timeout_seconds")
         token_budget = _require_pos_int(shadow_budget.get("max_output_tokens"), "shadow_max_output_tokens")
 
+    # Older decisions lack client and shadow surface evidence. Never infer parity from a model ID.
+    confinement = decision.get("launch_confinement")
+    required_scan = None
+    if confinement is not None:
+        context = confinement["shadow" if lane == "shadow" else "primary"]
+        if lane == "shadow":
+            bound_surface = context["execution_surface"]
+        elif context["execution_surface"] != bound_surface:
+            raise ValueError("bound_surface_mismatch")
+        if confinement_class is not None and confinement_class != context["data_classification"]:
+            raise ScannerStopError("scanner_stop:confinement_class_mismatch")
+        confinement_class = context["data_classification"]
+        required_scan = context.get("scan_receipt_sha256")
+
     if not isinstance(bound_model, str) or _is_forbidden_model(bound_model):
         raise ValueError(f"forbidden_bound_model:{bound_model!r}")
     spec = canonical_model_spec(bound_model)
@@ -280,27 +295,27 @@ def verify_launch_binding(
         resolved_prompt_sha = file_sha
 
     neon_scan_receipt_sha256: str | None = None
-    if bound_lab == "google" or bound_provider == "google_neon":
+    parity = confinement is not None and native_t3_parity(live_policy_sha, confinement["client"], bound_surface)
+    if (bound_lab == "google" or bound_provider == "google_neon") and not parity:
         if confinement_class is None:
             raise ScannerStopError("scanner_stop:missing_neon_confinement_class")
         if confinement_class == "private_non_repo":
             raise ScannerStopError("scanner_stop:confinement_non_repo_private_forbidden")
         if confinement_class == "private_repo_unscanned":
             raise ScannerStopError("scanner_stop:unscanned_private_repo")
-        if confinement_class == "private_repo_scanned" or neon_scan_receipt_path is not None:
+        if confinement_class == "private_repo_scanned":
+            if confinement and confinement["client"] == "bb" and bound_surface != "scanned_neon_executor":
+                raise ScannerStopError("scanner_stop:legacy_scanned_executor_required")
             if not neon_scan_receipt_path:
                 raise ScannerStopError("scanner_stop:missing_neon_scan_receipt")
-            neon_scan_receipt_sha256 = _verify_neon_scan_receipt(
-                neon_scan_receipt_path,
-                expected_prompt_sha256=resolved_prompt_sha,
-                expected_files_sha256=expected_files_sha256,
-            )
-    elif neon_scan_receipt_path is not None:
+    if neon_scan_receipt_path is not None:
         neon_scan_receipt_sha256 = _verify_neon_scan_receipt(
             neon_scan_receipt_path,
             expected_prompt_sha256=resolved_prompt_sha,
             expected_files_sha256=expected_files_sha256,
         )
+    if required_scan is not None and required_scan != neon_scan_receipt_sha256:
+        raise ScannerStopError("scanner_stop:bound_scan_receipt_mismatch")
 
     funes_injection_digest: str | None = None
     if funes_injection_path is not None:

@@ -883,7 +883,7 @@ def test_engine_rev2_gates_confinement_holds_pin_and_markdown_hold():
     assert "active_hold_blocking:hold-m2-01" in md_hold
     assert "NONE (`hold`" in md_hold
 
-    # private_non_repo excludes native Neon unconditionally
+    # This fixture uses the pre-parity policy digest.
     req_priv = copy.deepcopy(req)
     req_priv["confinement"]["data_classification"] = "private_non_repo"
     req_priv["shadow_confinement"] = copy.deepcopy(req_priv["confinement"])
