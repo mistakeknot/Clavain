@@ -170,6 +170,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
 MODEL_LITERAL_ALLOWLIST = frozenset({
     "config/routing.yaml",                # Single authoritative model catalog
     "config/fleet-policy.yaml",           # Ratified governance policy
+    "config/quota/pick-v1.json",          # Byte-identical Intercore golden contract fixture (SHA-256 pinned in quota_picker.py); not an independent model routing table
     "config/roster-families.yaml",        # Historical model-to-family attribution map
     "config/roster-slugs.yaml",           # Benchmark snapshot row & waiver registry
     "config/elench-calibration-state.json",  # Sealed pilot calibration state record

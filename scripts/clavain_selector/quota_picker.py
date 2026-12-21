@@ -17,7 +17,7 @@ from .quota_io import (
     trusted,
 )
 
-PIN = "e80848efe387606274aff652b33058a1dfefe300ac54126346422b7e3b7a0d44"
+PIN = "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8"
 BANDS = ("surplus", "on_pace", "conserving", "hard_floor")
 LABS = {"openai", "anthropic", "google"}
 REVIEWS = {
@@ -29,11 +29,11 @@ REVIEWS = {
 }
 # Ship the same frozen Intercore export used for compatibility replay.
 # The digest pins the catalog independently of host settings and caller data.
-CONTRACT_SHA256 = "f9e81861a6c2218c4a3aaaea1672c21e741658d4bb23ea798e3935662de818b2"
+CONTRACT_SHA256 = "481aa405a7962e0129cdc60b71ead5f2c78314a29ab554b325199d2a228d0685"
 
 
 def contract():
-    path = Path(__file__).resolve().parents[2] / "tests/fixtures/quota/pick-v1.json"
+    path = Path(__file__).resolve().parents[2] / "config/quota/pick-v1.json"
     try:
         with path.open("rb") as stream:
             data = stream.read(65537)
@@ -43,7 +43,13 @@ def contract():
         # Owner revocation must still work when the catalog is unavailable.
         return {}, {}
     export = loads(data)
-    return export["models"], export["roles"]
+    if export["schema_version"] != 1 or export["policy_sha256"] != PIN:
+        return {}, {}
+    roles = {
+        role: [(row["model"], row["worst_band"]) for row in spec["preferences"]]
+        for role, spec in export["roles"].items()
+    }
+    return export["tuples"], roles
 
 
 MODELS, ROLES = contract()
@@ -89,7 +95,7 @@ def rational(v):
     return n
 
 
-def decode(raw, code, intent, labs, pin, start, end):
+def decode(raw, code, intent, labs, start, end):
     validate(intent)
     require(
         code in (0, 1)
@@ -118,7 +124,7 @@ def decode(raw, code, intent, labs, pin, start, end):
     require(
         natural(r["schema_version"]) == 1
         and r["policy_verified"] is True
-        and r["policy_sha256"] == pin
+        and r["policy_sha256"] == PIN
         and r["evaluated_at"].endswith("Z")
         and start <= stamp(r["evaluated_at"]) <= end
         and r["role"] == intent["role"]
@@ -182,7 +188,7 @@ def decode(raw, code, intent, labs, pin, start, end):
 
 def policy(profile):
     data = trusted(profile["policy"])
-    require(digest(data) == profile.get("pin", PIN))
+    require(digest(data) == PIN)
     return data
 
 
@@ -205,6 +211,4 @@ def pick(intent, bundle, profile, clock=now_ms):
             argv.extend(["--" + name, str(path)])
         start = clock()
         code, raw = run([*argv, "--json"], 2)
-        return decode(
-            raw, code, intent, bundle.samples, profile.get("pin", PIN), start, clock()
-        )
+        return decode(raw, code, intent, bundle.samples, start, clock())

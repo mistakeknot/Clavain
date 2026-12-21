@@ -147,7 +147,7 @@ def scope(p, request):
 
 
 def binding_epoch(p):
-    return ref(p["bindingEpoch"], p["bindings"], p.get("pin", PIN))
+    return ref(p["bindingEpoch"], p["bindings"], PIN)
 
 
 def route_opt_in(request, authority):

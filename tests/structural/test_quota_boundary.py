@@ -8,13 +8,65 @@ from clavain_selector import quota_picker as picker
 from clavain_selector.quota_io import Hold, loads, run
 from clavain_selector.quota_snapshot import assemble
 from clavain_selector.quota_state import Store
-from quota_helpers import T, executable, profile, selected, wire
+from quota_helpers import T, executable, profile, selected, synthetic_policy, wire
+
+
+def test_runtime_catalog_without_tests(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from quota_helpers import ROOT
+
+    path = Path("config/quota/pick-v1.json")
+    data = (ROOT / path).read_bytes()
+    assert sha256(data).hexdigest() == picker.CONTRACT_SHA256
+    assert picker.PIN == "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8"
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_bytes(data)
+    monkeypatch.setattr(picker, "__file__", str(tmp_path / "scripts/pkg/quota_picker.py"))
+    assert picker.contract() == (picker.MODELS, picker.ROLES)
+    (tmp_path / path).write_bytes(data + b" ")
+    assert picker.contract() == ({}, {})
+
+
+def test_profile_cannot_authorize_its_own_policy(tmp_path):
+    from hashlib import sha256
+
+    p = profile(tmp_path)
+    p["pin"] = sha256(Path(p["policy"]).read_bytes()).hexdigest()
+    assert p["pin"] != picker.PIN
+    with pytest.raises(Hold):
+        picker.policy(p)
+
+
+def test_profile_cannot_change_binding_epoch():
+    from clavain_selector.quota_switch import binding_epoch
+
+    p = {"bindingEpoch": 4, "bindings": {}}
+    assert binding_epoch(p | {"pin": "other"}) == binding_epoch(p)
+
+
+@pytest.mark.parametrize("window", ["weekly_pct", "five_hour_pct"])
+@pytest.mark.parametrize("pct", ["10", "1000000000000000001/100000000000000000", "20"])
+def test_neon_eligibility_requires_strictly_above_ten(window, pct):
+    r = wire()["receipts"]["selected"]
+    r["headroom"]["google"][window] = pct
+    args = (json.dumps(r).encode(), 0, {"role": r["role"]}, {"google"}, T, T)
+    if pct == "10":
+        with pytest.raises(Hold):
+            picker.decode(*args)
+    else:
+        assert picker.decode(*args) == r
 
 
 def test_contract():
     f = wire()
-    assert picker.MODELS == f["models"]
-    assert picker.ROLES == f["roles"]
+    assert picker.MODELS == f["tuples"]
+    assert f["policy_sha256"] == picker.PIN
+    assert f["band_order"] == {band: i for i, band in enumerate(picker.BANDS)}
+    for role, spec in f["roles"].items():
+        assert spec["requires_exclude_lab"] == (role in picker.REVIEWS)
+        assert spec["preferences"] == [
+            {"model": model, "worst_band": band} for model, band in picker.ROLES[role]
+        ]
     assert len(picker.ROLES) == 14 and len(picker.MODELS) == 5
     import yaml
     from quota_helpers import ROOT
@@ -26,15 +78,14 @@ def test_contract():
         assert catalog[model]["status"] == "active"
         assert catalog[model]["lab"] == row["lab"]
         assert catalog[model]["backend"] == row["provider"]
-    for exit_code, key in enumerate(["selected", "held"]):
-        row = f[key]
+    for exit_code, key in enumerate(["selected", "hold"]):
+        row = f["receipts"][key]
         assert (
             picker.decode(
                 json.dumps(row).encode(),
                 exit_code,
                 {"role": row["role"]},
                 {"google"},
-                picker.PIN,
                 T,
                 T,
             )
@@ -42,9 +93,9 @@ def test_contract():
         )
 
 
-@pytest.mark.parametrize("key", list(wire()["selected"]))
+@pytest.mark.parametrize("key", list(wire()["receipts"]["selected"]))
 def test_all_required(key):
-    r = wire()["selected"]
+    r = wire()["receipts"]["selected"]
     del r[key]
     with pytest.raises(Hold):
         picker.decode(
@@ -52,7 +103,6 @@ def test_all_required(key):
             0,
             {"role": "implementation"},
             {"google"},
-            picker.PIN,
             T,
             T,
         )
@@ -68,17 +118,17 @@ def test_all_required(key):
         {"selected": None},
         {"claude_only": 0},
         {"policy_sha256": "other"},
+        {"policy_sha256": "e80848efe387606274aff652b33058a1dfefe300ac54126346422b7e3b7a0d44"},
     ],
 )
 def test_mismatch(change):
-    r = wire()["selected"] | change
+    r = wire()["receipts"]["selected"] | change
     with pytest.raises(Hold):
         picker.decode(
             json.dumps(r).encode(),
             0,
             {"role": "implementation"},
             {"google"},
-            picker.PIN,
             T,
             T,
         )
@@ -131,7 +181,7 @@ def test_pin(tmp_path, kind):
 
 
 @pytest.mark.parametrize("code", [0, 1, 2, 3, -9, 9])
-def test_exec(tmp_path, code, monkeypatch):
+def test_exec(tmp_path, code, monkeypatch, synthetic_policy):
     p = profile(tmp_path)
     monkeypatch.setenv("AGY", "unexpected")
     monkeypatch.setenv("PATH", "unexpected")
