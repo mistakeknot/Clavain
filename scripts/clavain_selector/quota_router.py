@@ -87,9 +87,27 @@ def route_pick(request, context=None):
         return held(exc)
 
 
+def route_switch_check(request, context=None):
+    from .quota_switch import check
+
+    try:
+        return check(request, context or host(), evaluate)
+    except Exception as exc:  # noqa: BLE001 - redact host errors
+        return held(exc)
+
+
 def respond(name, args, context=None):
     if name == "route_pick":
         return route_pick(args, context)
+    if name == "route_switch_check":
+        return route_switch_check(args, context)
+    if name == "route_opt_in":
+        from .quota_switch import route_opt_in
+
+        try:
+            return route_opt_in(args, context or host())
+        except Exception as exc:  # noqa: BLE001 - redact owner errors
+            return held(exc)
     return held(Hold("invalid_request"))
 
 

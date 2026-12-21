@@ -7,6 +7,7 @@ from .quota_picker import LABS, ROLES
 from .quota_router import respond
 
 TOOLS = {
+    "route_switch_check": {"threadId": {"type": "string", "minLength": 1}},
     "route_pick": {
         "role": {"type": "string", "enum": sorted(ROLES)},
         "excludeLab": {"type": "string", "enum": sorted(LABS)},
