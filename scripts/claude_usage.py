@@ -82,14 +82,17 @@ def counts(value, *, model=False, output_required=True):
 
 
 class Meter:
-    def __init__(self, model, dispatch, invocation, session, policy):
+    def __init__(self, model, dispatch, invocation, session, policy, *, strict_model=False):
         self.model = model
+        self.strict_model = strict_model
+        self.provider_fallback = None
         self.dispatch = dispatch
         self.invocation = invocation
         self.session = session
         self.policy = policy
         self.requested_identity = self.identity(model)
         self.observed_identity = ""
+        self.main_identities = {self.requested_identity}
         self.models = {}
         self.steps = {}
         self.tool_names = {}
@@ -114,8 +117,22 @@ class Meter:
     def bind_model(self, model):
         identity = self.identity(model)
         self.observed_identity = identity
-        if identity != self.requested_identity:
+        if identity == self.requested_identity:
+            return
+        if not self.fallback_pair(model):
             raise ValueError("observed main-loop model differs from routed model")
+        # The provider itself handed the request on. Record it as that: neither
+        # a routing failure nor a result of the requested model.
+        self.provider_fallback = {"requested": self.model, "served": model}
+        self.main_identities.add(identity)
+        if self.strict_model:
+            raise ValueError("provider fallback served " + model +
+                             "; a required review needs the routed model")
+
+    @functools.lru_cache(maxsize=64)
+    def fallback_pair(self, served):
+        import model_catalog
+        return model_catalog.load_catalog(self.policy).is_provider_fallback(self.model, served)
 
     def event(self, event):
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
@@ -179,7 +196,7 @@ class Meter:
                 self.models[model] = {"model_identity": identity, **c}
                 for k in FIELDS:
                     totals[k] += c[k]
-                    if identity == self.requested_identity:
+                    if identity in self.main_identities:
                         routed[k] += c[k]
             # Error/cancellation results can omit the interrupted main request
             # while reporting auxiliary models. Keep both independent lower
@@ -250,6 +267,7 @@ class Meter:
                 "session_id": self.session, "requested_model": self.model,
                 "requested_identity": self.requested_identity,
                 "model_identity": self.observed_identity,
+                "provider_fallback": self.provider_fallback,
                 "sequence": self.sequence, **self.total,
                 "budget_tokens": sum(self.total.values()), "models": self.models,
                 "terminal": terminal, "complete": complete, "status": status,
@@ -259,7 +277,8 @@ class Meter:
 def run(args):
     from pool_receipt import PoolAttempt
     invocation, session = str(uuid.uuid4()), str(uuid.uuid4())
-    meter = Meter(args.model, args.dispatch, invocation, session, args.policy)
+    meter = Meter(args.model, args.dispatch, invocation, session, args.policy,
+                  strict_model=args.strict_model)
     pool = (PoolAttempt(args.pool_attempt, args.pool_receipt)
             if args.pool_receipt else None)
     pool_evidence = None
@@ -387,6 +406,8 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--policy", required=True)
     parser.add_argument("--budget", type=int, default=0)
+    parser.add_argument("--strict-model", action="store_true",
+                        help="fail when the provider serves a fallback model (required reviews)")
     parser.add_argument("--pool-receipt")
     parser.add_argument("--pool-attempt")
     parser.add_argument("command", nargs=argparse.REMAINDER)

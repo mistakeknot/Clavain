@@ -2137,51 +2137,37 @@ _dispatch_check_ic_capabilities() {
   return 0
 }
 
-# mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 is capped at xhigh. Anthropic
-# reports that at max its review subagents time out or make out-of-scope
-# edits, so max is refused for the model and for the `sonnet` alias, which
-# resolves to it. With no --model the host default applies, which may be
-# Sonnet 5.5, so max also needs an explicit non-Sonnet model.
-_claude_sonnet55_effort_cap() {
+# Effort `max` is refused for every Claude model that config/routing.yaml does
+# not state may run there (dispatch.model_effort_caps), so a new release is held
+# to xhigh until someone lifts it. mk-hpwq: Anthropic reports that Sonnet 5.5
+# review subagents time out or make out-of-scope edits at max; Sonnet 5.6 keeps
+# that cap. With no --model the host default applies, which may be a Sonnet
+# model, so max also needs an explicit model.
+_claude_effort_cap() {
   [[ "$2" == max ]] || return 0
-  local raw="$1" lower="" norm="" resolved=""
-  case "$raw" in
-    "")
-      echo "Error: effort 'max' requires an explicit --model; the host default may be Claude Sonnet 5.5, capped at xhigh (mk-hpwq)" >&2
-      return 1 ;;
-  esac
-  lower="${raw,,}"
-  norm="${lower#anthropic/}"
-  norm="${norm#claude:}"
-  norm="${norm%%\[*}"
-  # Concrete model ID cap (mk-hpwq): refuse Claude Sonnet 5.5 at max even if
-  # anthropic_fast moves to a newer model or a legacy policy has no slots.
-  case "$norm" in
-    claude-sonnet-5-5*) # mk-hpwq
-      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-      return 1 ;;
-  esac
-  resolved="$(_dispatch_resolve_model_slot "$norm" 2>/dev/null || true)"
-  if [[ -n "$resolved" ]]; then
-    resolved="${resolved,,}"
-    resolved="${resolved#anthropic/}"
-    resolved="${resolved#claude:}"
-    resolved="${resolved%%\[*}"
-    case "$resolved" in
-      claude-sonnet-5-5*) # mk-hpwq
-        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-        return 1 ;;
-    esac
+  if [[ -z "$1" ]]; then
+    echo "Error: effort 'max' requires an explicit --model; the host default may be a Claude Sonnet model, capped at xhigh (mk-hpwq)" >&2
+    return 1
   fi
-  # Fail closed when sonnet/anthropic_fast cannot be resolved away from Sonnet 5.5
-  # (e.g. pre-catalog policy file or environment without python3).
-  if [[ -z "$resolved" || "$resolved" == "$norm" ]]; then
-    case "$norm" in
-      sonnet|anthropic_fast)
-        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-        return 1 ;;
-    esac
-  fi
+  local rc=0
+  python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" effort-capped "$1" "$2" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>/dev/null || rc=$?
+  # 3 is the only answer that allows max; a missing python3 or a crash refuses.
+  [[ "$rc" != 3 ]] || return 0
+  echo "Error: Claude model '$1' is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+  return 1
+}
+
+# A direct Claude launch must name a model that the routing catalog lists as
+# active, so a mistyped or invented ID stops here and not at the provider. With
+# no --model there is no ID to check and the host default applies.
+_claude_launch_model_check() {
+  [[ -n "$1" ]] || return 0
+  local reason=""
+  reason="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" check-claude-launch "$1" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>&1 >/dev/null)" && return 0
+  echo "Error: Claude launch refused: ${reason:-the routing catalog could not be read}" >&2
+  return 1
 }
 
 _dispatch_write_failure_class() {
@@ -4615,8 +4601,9 @@ if [[ "$VIA" == "zaka" ]]; then
   fi
   if [[ "$ZAKA_AGENT" == "claude-code" && -n "$REASONING_EFFORT" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;; *) echo "Error: unsupported Claude effort" >&2; exit 1 ;; esac
-    _claude_sonnet55_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
+    _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
+  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_check "$MODEL" || exit 1 ;; esac
   if [[ "$ZAKA_AGENT" != codex && -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: service tier unsupported by this host adapter" >&2; exit 1
   fi
@@ -5398,8 +5385,9 @@ elif [[ "$ENGINE" == "claude" ]]; then
   CMD=(claude)
   if [[ -n "$REASONING_EFFORT" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) CMD+=(--effort "$REASONING_EFFORT") ;; *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; exit 1 ;; esac
-    _claude_sonnet55_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
+    _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
+  _claude_launch_model_check "$MODEL" || exit 1
   if [[ -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: Claude service tier '$SERVICE_TIER' is unsupported by this adapter" >&2; exit 1
   fi
@@ -5465,7 +5453,10 @@ elif [[ "$ENGINE" == "claude" ]]; then
       _prepare_role_audit
       pool_accounting_args=(--pool-receipt "${CLAVAIN_REVIEW_EVENTS}.${ATTEMPT_ID}.pool-receipt.json" --pool-attempt "$ATTEMPT_ID")
     fi
-    CMD=(python3 "$DISPATCH_SCRIPT_DIR/claude_usage.py"
+    # A required review counts only when the routed model itself answered.
+    claude_strict_args=()
+    case "${ROLE:-}" in plan-review|validation|cross-lab-review) claude_strict_args=(--strict-model) ;; esac
+    CMD=(python3 -B "$DISPATCH_SCRIPT_DIR/claude_usage.py" "${claude_strict_args[@]}"
       --events "$CLAVAIN_REVIEW_EVENTS" --dispatch "$DISPATCH_ID" --model "$MODEL"
       --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
       --budget "${CLAVAIN_TOKEN_BUDGET:-0}" "${pool_accounting_args[@]}" -- "${CMD[@]}")
@@ -7867,10 +7858,29 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
     [[ "$KIMI_EXIT" != "0" ]] || KIMI_EXIT=1
   fi
 
+  # The served model must be the routed one, or a fallback that the provider
+  # made and the catalog lists. A fallback never satisfies a required review.
+  SEAT_MODEL_ERROR=""
+  if [[ "$ENGINE" == claude && "$KIMI_EXIT" == 0 ]]; then
+    _claude_served="$(_dispatch_claude_observed_model)"
+    SEAT_MODEL_ERROR="$(jq -r --arg role "${ROLE:-}" --arg model "$MODEL" '
+      if .model_mismatch == true then "claude served \(.observed_model), not the routed \($model)"
+      elif .provider_fallback != null and ($role | IN("plan-review","validation","cross-lab-review")) then
+        "provider fallback served \(.provider_fallback.served); a required review needs the routed \($model)"
+      else empty end' <<< "${_claude_served:-null}" 2>/dev/null || true)"
+    if [[ -n "$SEAT_MODEL_ERROR" ]]; then
+      [[ -n "$OUTPUT" ]] && _write_error_verdict "$OUTPUT" "error" "$SEAT_MODEL_ERROR"
+      echo "Warning: dispatch: $SEAT_MODEL_ERROR — verdict is an error" >&2
+      KIMI_EXIT=1
+    elif _claude_served="$(jq -er '.provider_fallback // empty | "requested \(.requested), served \(.served)"' <<< "${_claude_served:-null}" 2>/dev/null)"; then
+      echo "dispatch: provider fallback: $_claude_served" >&2
+    fi
+  fi
+
   # Surface a failed run in the verdict sidecar. The codex error heuristics
   # (HTTP status lines, zero-turn state) don't apply to kimi -p / claude -p,
   # which exit non-zero on failure.
-  if [[ "$KIMI_EXIT" != "0" && -n "$OUTPUT" && -z "$SEAT_MUTATED" && -z "$SEAT_NO_RULING" ]]; then
+  if [[ "$KIMI_EXIT" != "0" && -n "$OUTPUT" && -z "$SEAT_MUTATED" && -z "$SEAT_NO_RULING" && -z "$SEAT_MODEL_ERROR" ]]; then
     _auth_note=""
     if [[ "$ENGINE" == claude ]] && _claude_auth_failure "$STDERR_FILE"; then
       _auth_note="; claude reported an authentication failure"

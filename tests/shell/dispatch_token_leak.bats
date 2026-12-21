@@ -87,7 +87,7 @@ _governed() {
     "$1" "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$T/repo" \
+        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "${@:2}"
 }
 
@@ -488,7 +488,7 @@ W
     run bash "$MOCK_DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --via bb --model m1 --reasoning-effort high -C "$T/repo" \
+        --to claude --via bb --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -ne 0 ]
     ! grep -qF "$DUMMY" "$T/out.md" "$T/out.md.receipt.json"
@@ -840,7 +840,7 @@ SPY
 @test "ordinary --role validation preserves physical-only TMPDIR guard across re-entry and refuses direct token TMPDIR before helpers" {
     mkdir -p "$T/spy"
     cat > "$T/route.json" <<JSON
-{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"m1","reasoning_effort":"high"},"fallback_chain":[]}
+{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"claude-opus-5-6","reasoning_effort":"high"},"fallback_chain":[]}
 JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
@@ -965,7 +965,7 @@ SPY
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" \
         --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$1/repo" \
+        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-ok.md"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" -eq 0 ]
@@ -976,7 +976,7 @@ SPY
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" \
         --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$1/repo" \
+        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-hit.md"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" -ne 0 ]

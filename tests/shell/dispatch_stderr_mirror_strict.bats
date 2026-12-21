@@ -48,7 +48,7 @@ run_engine() {
     if [[ "$1" == kimi ]]; then
         KIMI_CONFIG="$T/kimi.toml" run bash "$DISPATCH" --to kimi -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     else
-        run bash "$DISPATCH" --to claude --model m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+        run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     fi
     [ "$status" -eq 0 ]
 }

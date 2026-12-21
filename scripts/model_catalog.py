@@ -5,6 +5,8 @@ Single source of truth for:
   - dispatch.required_capabilities
   - dispatch.models (lab, backend, efforts, min_cli, status)
   - dispatch.model_aliases (capability slots + legacy short aliases)
+  - dispatch.model_effort_caps (highest effort each Claude model may run at)
+  - dispatch.provider_fallbacks (models a provider may serve for a requested one)
 
 Uses PyYAML when installed, with a stdlib-only line parser fallback for the
 dispatch catalog subsections so minimal environments remain functional.
@@ -13,6 +15,7 @@ dispatch catalog subsections so minimal environments remain functional.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
@@ -28,8 +31,10 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_POLICY_PATH = ROOT / "config" / "routing.yaml"
 _VALID_STATUSES = frozenset({"active", "deprecated", "forbidden"})
+_EFFORT_CAP_VALUES = frozenset({"xhigh", "max"})
 # mk-hpwq: permanent per-model safety cap (Sonnet 5.5 is capped at xhigh; max refused
-# regardless of which model anthropic_fast currently targets or whether a policy has slots).
+# regardless of which model anthropic_fast currently targets, whether a policy has slots,
+# or what dispatch.model_effort_caps says). Every other cap is catalog data.
 _EFFORT_CAP_MAX_REFUSED_PREFIXES = ("claude-sonnet-5-5",)  # mk-hpwq
 
 
@@ -54,6 +59,38 @@ def resolve_policy_path(policy_path: str | Path | None = None) -> Path:
         if val:
             return Path(val)
     return DEFAULT_POLICY_PATH
+
+
+def same_model(left: str, right: str) -> bool:
+    """Return True if two spellings (date or context suffix) name one model."""
+    return bool(left) and _undated(left) == _undated(right)
+
+
+def same_claude_line(left: str, right: str) -> bool:
+    """Return True if both models are Claude versions of one line, such as Opus.
+
+    Two versions of one line are not independent of each other. `ic` applies the
+    same rule when it excludes a producer from its own review.
+    """
+    line = _claude_line(left)
+    return bool(line) and line == _claude_line(right)
+
+
+def _claude_line(model: str) -> str:
+    """Return "opus" for any dated or numbered Claude Opus ID; "" for other labs."""
+    head, *segments = _normalize_model_id(model).lower().split("-")
+    if head != "claude":
+        return ""
+    return next((s for s in segments if s and not s[0].isdigit()), "")
+
+
+def _undated(model: str) -> str:
+    """Drop the release date that a provider may add to the ID it reports."""
+    return re.sub(r"-20\d{6}$", "", _normalize_model_id(model))
+
+
+def _is_claude_id(model_id: str) -> bool:
+    return model_id.startswith("claude-")
 
 
 def _strip_comment(value: str) -> str:
@@ -86,10 +123,12 @@ def _parse_inline_list(value: str) -> list[str]:
 
 
 def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
-    """Minimal stdlib-only parser for dispatch.{required_capabilities,models,model_aliases}."""
+    """Minimal stdlib-only parser for the dispatch catalog subsections."""
     required_capabilities: list[str] = []
     models: dict[str, dict[str, Any]] = {}
     aliases: dict[str, str] = {}
+    # Stay absent unless the policy states them: absent means "use packaged data".
+    extra: dict[str, dict[str, Any]] = {}
 
     section = ""
     subsection = ""
@@ -127,6 +166,11 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
                 subsection = "models"
             elif stripped.startswith("model_aliases:"):
                 subsection = "model_aliases"
+            elif stripped.startswith(("model_effort_caps:", "provider_fallbacks:")):
+                subsection = stripped.split(":", 1)[0]
+                if _strip_comment(stripped.split(":", 1)[1]) not in ("", "{}"):
+                    raise ValueError(f"dispatch.{subsection} must be a block mapping")
+                extra[subsection] = {}
             else:
                 subsection = ""
             continue
@@ -144,6 +188,17 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
             v = _strip_comment(val)
             if k and v:
                 aliases[k] = v
+            continue
+
+        if subsection in extra:
+            if indent != 4 or ":" not in stripped:
+                raise ValueError(f"unsupported dispatch.{subsection} line: {stripped!r}")
+            key, val = stripped.split(":", 1)
+            extra[subsection][_strip_comment(key)] = (
+                _parse_inline_list(val)
+                if subsection == "provider_fallbacks"
+                else _strip_comment(val)
+            )
             continue
 
         if subsection == "models":
@@ -195,6 +250,7 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
             "required_capabilities": required_capabilities,
             "models": models,
             "model_aliases": aliases,
+            **extra,
         }
     }
 
@@ -211,6 +267,34 @@ def _load_raw_policy(policy_path: Path) -> dict[str, Any]:
     return _parse_dispatch_stdlib(text)
 
 
+def _parse_effort_caps(raw: Any) -> dict[str, str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("dispatch.model_effort_caps must be a mapping")
+    for model, cap in raw.items():
+        if not isinstance(model, str) or cap not in _EFFORT_CAP_VALUES:
+            raise ValueError(
+                f"dispatch.model_effort_caps.{model} must be one of {sorted(_EFFORT_CAP_VALUES)}, got {cap!r}"
+            )
+    return {_normalize_model_id(model): cap for model, cap in raw.items()}
+
+
+def _parse_provider_fallbacks(raw: Any) -> dict[str, tuple[str, ...]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("dispatch.provider_fallbacks must be a mapping")
+    pairs: dict[str, tuple[str, ...]] = {}
+    for model, served in raw.items():
+        if not isinstance(model, str) or not isinstance(served, list) or not served or any(
+            not isinstance(s, str) or not s.strip() for s in served
+        ):
+            raise ValueError(f"dispatch.provider_fallbacks.{model} must be a list of model IDs")
+        pairs[_normalize_model_id(model)] = tuple(_normalize_model_id(s) for s in served)
+    return pairs
+
+
 class ModelCatalog:
     """Immutable-view catalog backed by a routing policy document."""
 
@@ -221,11 +305,15 @@ class ModelCatalog:
         aliases: dict[str, str],
         required_capabilities: tuple[str, ...],
         policy_path: Path | None = None,
+        effort_caps: dict[str, str] | None = None,
+        provider_fallbacks: dict[str, tuple[str, ...]] | None = None,
     ) -> None:
         self._models = models
         self._aliases = aliases
         self._required_capabilities = required_capabilities
         self.policy_path = policy_path
+        self._effort_caps = effort_caps
+        self._provider_fallbacks = provider_fallbacks
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, policy_path: Path | None = None) -> "ModelCatalog":
@@ -289,6 +377,8 @@ class ModelCatalog:
             aliases=aliases,
             required_capabilities=req_caps,
             policy_path=policy_path,
+            effort_caps=_parse_effort_caps(dispatch.get("model_effort_caps")),
+            provider_fallbacks=_parse_provider_fallbacks(dispatch.get("provider_fallbacks")),
         )
 
     @classmethod
@@ -380,40 +470,90 @@ class ModelCatalog:
         return dict(self._aliases)
 
     def is_effort_capped(self, model: str, effort: str) -> bool:
-        """Return True if (model, effort) is refused by the mk-hpwq effort cap."""
+        """Return True if `model` may not run at `effort`.
+
+        Only `max` is ever capped, and only for Claude models. A Claude model
+        with no stated cap is capped, so a new release cannot reach `max` until
+        the catalog says it may.
+        """
         if (effort or "").strip().lower() != "max":
             return False
         norm = _normalize_model_id(model or "")
         if not norm:
             return True
-        if any(norm.startswith(p) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
-            return True
         try:
             resolved = _normalize_model_id(self.resolve_slot(norm))
         except ValueError:
             resolved = norm
-        if any(resolved.startswith(p) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
+        if any(m.startswith(p) for m in (norm, resolved) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
             return True
         if resolved == norm and norm in ("sonnet", "anthropic_fast"):
             return True
-        return False
+        spec = self._models.get(resolved)
+        if not _is_claude_id(resolved) and not (spec and spec["lab"] == "anthropic"):
+            return False
+        caps = self._effort_caps
+        if caps is None:
+            caps = _packaged_catalog()._effort_caps or {}
+        return caps.get(resolved) != "max"
+
+    def is_provider_fallback(self, requested: str, served: str) -> bool:
+        """Return True if the provider may serve `served` for `requested`."""
+        pairs = self._provider_fallbacks
+        if pairs is None:
+            pairs = _packaged_catalog()._provider_fallbacks or {}
+        try:
+            wanted = _normalize_model_id(self.resolve_slot(_normalize_model_id(requested)))
+        except ValueError:
+            return False
+        return _undated(served) in pairs.get(wanted, ())
+
+    def claude_launch_refusal(self, model: str) -> str | None:
+        """Return why a direct Claude launch of `model` is refused, or None.
+
+        A policy without dispatch.models has no list to check against, so the
+        packaged catalog decides.
+        """
+        catalog = self if self._models else _packaged_catalog()
+        norm = _normalize_model_id(model or "")
+        try:
+            resolved = _normalize_model_id(self.resolve_slot(norm))
+            if resolved not in catalog._models:
+                resolved = _normalize_model_id(catalog.resolve_slot(resolved))
+        except ValueError as exc:
+            return str(exc)
+        where = catalog.policy_path or "routing catalog"
+        spec = catalog._models.get(resolved)
+        if spec is None:
+            return f"model '{model}' is not listed in dispatch.models of {where}"
+        if spec["status"] != "active":
+            return f"model '{model}' is {spec['status']}, not active, in dispatch.models of {where}"
+        if spec["lab"] != "anthropic":
+            return f"model '{model}' is not a Claude model in dispatch.models of {where}"
+        return None
+
+
+@functools.lru_cache(maxsize=1)
+def _packaged_catalog() -> ModelCatalog:
+    """The catalog shipped with this checkout, for policies that lack a section."""
+    return ModelCatalog.load(DEFAULT_POLICY_PATH)
 
 
 def is_effort_capped(
     model: str, effort: str, policy_path: str | Path | None = None
 ) -> bool:
-    """Enforce the mk-hpwq effort cap even if policy loading fails or slots move."""
+    """Enforce the effort cap even if policy loading fails or slots move."""
     if (effort or "").strip().lower() != "max":
         return False
     norm = _normalize_model_id(model or "")
     if not norm:
         return True
-    if any(norm.startswith(p) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
-        return True
-    try:
-        return load_catalog(policy_path).is_effort_capped(model, effort)
-    except (OSError, ValueError):
-        return norm in ("sonnet", "anthropic_fast")
+    for path in (policy_path, DEFAULT_POLICY_PATH):
+        try:
+            return load_catalog(path).is_effort_capped(model, effort)
+        except (OSError, ValueError):
+            continue
+    return norm in ("sonnet", "anthropic_fast") or _is_claude_id(norm)
 
 
 def load_catalog(policy_path: str | Path | None = None) -> ModelCatalog:
@@ -468,11 +608,32 @@ def _main(argv: list[str] | None = None) -> int:
     p_forbidden = sub.add_parser("forbidden-models", parents=[common], help="List forbidden models in dispatch.models")
     p_forbidden.add_argument("--json", action="store_true")
 
+    p_cap = sub.add_parser("effort-capped", parents=[common], help="Exit 0 if the model may not run at the effort, 3 if it may")
+    p_cap.add_argument("model")
+    p_cap.add_argument("effort")
+
+    p_launch = sub.add_parser("check-claude-launch", parents=[common], help="Exit 1 with the reason if a direct Claude launch of the model is refused")
+    p_launch.add_argument("model")
+
+    p_line = sub.add_parser("same-line", parents=[common], help="Exit 0 if both models are versions of one Claude line, 3 if not")
+    p_line.add_argument("left")
+    p_line.add_argument("right")
+
     args = parser.parse_args(argv)
+    if args.cmd == "same-line":
+        return 0 if same_claude_line(args.left, args.right) else 3
+    if args.cmd == "effort-capped":
+        return 0 if is_effort_capped(args.model, args.effort, args.policy) else 3
     try:
         catalog = load_catalog(args.policy)
         if args.cmd == "resolve-slot":
             print(catalog.resolve_slot(args.name))
+            return 0
+        if args.cmd == "check-claude-launch":
+            refusal = catalog.claude_launch_refusal(args.model)
+            if refusal:
+                print(refusal, file=sys.stderr)
+                return 1
             return 0
         if args.cmd == "model-info":
             info = catalog.model_info(args.model)

@@ -52,12 +52,15 @@ jq -e '.profile.model == "claude-opus-5-5" and .frontier_required and .validator
 # With Astra out an Opus-authored plan has no routed reviewer: resolution
 # fails closed rather than admitting Opus as its own reviewer (the agent then
 # runs the declared adversarial Opus review by hand; mk-2e1e).
-jq '.available_models = ["claude-opus-5-5", "claude-sonnet-5-5"]' "$work/context.json" > "$work/no-astra.json"
-if ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/no-astra.json" > "$work/producer-route.json" 2>&1; then
-  echo 'FAIL: Opus producer admitted as its own plan reviewer'; exit 1
-fi
-grep -q 'no eligible model satisfies reasoning contract' "$work/producer-route.json"
+jq '.available_models = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"]' "$work/context.json" > "$work/no-astra.json"
+# Another Opus version is not an independent reviewer of an Opus plan.
+for producer in claude-opus-5-6 claude-opus-5-5; do
+  if ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
+    --producer-identity="$producer" --context-file="$work/no-astra.json" > "$work/producer-route.json" 2>&1; then
+    echo "FAIL: an Opus reviewer was admitted for a plan by $producer"; exit 1
+  fi
+  grep -q 'no eligible model satisfies reasoning contract' "$work/producer-route.json"
+done
 # ic's refusal is generic, so pin its cause: the same context with a
 # non-Opus producer still routes to Opus 5.5.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
@@ -73,7 +76,7 @@ assert text.count('    plan-review: review-opus\n') == 1
 text = text.replace('    plan-review: review-opus\n', '    plan-review: review-astra\n')
 Path(sys.argv[2]).write_text(text)
 PYFIXTURE
-jq '.available_models = ["claude-opus-5-5"]' "$work/context.json" > "$work/opus-only.json"
+jq '.available_models = ["claude-opus-5-6"]' "$work/context.json" > "$work/opus-only.json"
 # Frontier authoring has its own declared Opus seat as of mk's 2026-09-18 ruling,
 # so with only Opus reachable `planning` resolves rather than refusing. What this
 # guard still protects is the ORIGINAL intent: the authoring lane must reach that
@@ -93,10 +96,10 @@ if ! cmp -s <(jq -S '.profile' "$work/planning.json") \
                 --context-file="$work/opus-only.json" | jq -S '.profile'); then
   echo 'FAIL: capacity review substitution changed frontier planning'; exit 1
 fi
-# A healthy estate authors on Opus 5.5 first; Astra is the cross-lab reviewer and the fallback.
+# A healthy estate authors on Opus 5.6 first; Astra is the cross-lab reviewer and the fallback.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=planning \
   --context-file="$work/context.json" > "$work/planning-healthy.json"
-jq -e '.profile.model == "claude-opus-5-5" and .profile_ref == "planning-opus"' "$work/planning-healthy.json" >/dev/null \
+jq -e '.profile.model == "claude-opus-5-6" and .profile_ref == "planning-opus"' "$work/planning-healthy.json" >/dev/null \
   || { echo 'FAIL: frontier authoring no longer prefers Opus while it is reachable'; exit 1; }
 for host in codex claude hermes gemini kimi opencode cursor vscode; do
   python3 "$ROOT/scripts/sync-agent-instructions.py" --source "$ROOT" --host "$host" --file "$work/$host.md" >/dev/null
@@ -259,7 +262,7 @@ python3 - "$ROOT/config/routing.yaml" "$work/claude-propagation.yaml" <<'PYFIXTU
 from pathlib import Path
 import sys
 text = Path(sys.argv[1]).read_text()
-needle = '    review-opus:\n      role: plan-review\n      backend: claude\n      model: anthropic_frontier\n      reasoning_effort: medium\n'
+needle = '    review-opus:\n      role: plan-review\n      backend: claude\n      model: anthropic_required_review\n      reasoning_effort: medium\n'
 assert text.count(needle) == 1  # review-opus ships at medium (mk-42j9.20); the floor must raise it
 Path(sys.argv[2]).write_text(text)
 PYFIXTURE
@@ -286,9 +289,9 @@ jq -e '.profile_ref == "main-astra"
 # (backend: main) is correctly excluded via unsupported_adapter under a
 # floored reason, but that must not leave main-integrator with zero eligible
 # seats when Codex is ALSO exhausted -- main-opus (backend: claude,
-# claude-opus-5-5, high) is pilot-opus's declared fallback for exactly this
+# claude-opus-5-6, high) is pilot-opus's declared fallback for exactly this
 # case and already meets every floor.
-jq '.available_models = ["claude-opus-5-5", "claude-sonnet-5-5"]' "$work/main-integrator.json" > "$work/main-integrator-codex-out.json"
+jq '.available_models = ["claude-opus-5-6", "claude-sonnet-5-6"]' "$work/main-integrator.json" > "$work/main-integrator-codex-out.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=main-integrator \
   --context-file="$work/main-integrator-codex-out.json" > "$work/floor-codex-out.json"
 jq -e '.profile_ref == "main-opus" and .profile.reasoning_effort == "high"

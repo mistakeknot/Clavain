@@ -285,6 +285,15 @@ def require_reviewer_native_evidence(enrollment, reviewer, bindings):
         raise ValueError("independent acceptance requires valid matching reviewer native evidence")
 
 
+def _same_claude_line(left, right):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from model_catalog import same_claude_line
+    finally:
+        sys.path.pop(0)
+    return same_claude_line(left, right)
+
+
 def validate_record(kind, value, records, *, verify_native=True):
     if kind not in KINDS or not isinstance(value, dict):
         raise ValueError("unknown record kind or non-object receipt")
@@ -367,6 +376,9 @@ def validate_record(kind, value, records, *, verify_native=True):
             raise ValueError("unknown acceptance status")
         if value["reviewer_identity"] == value["producer_identity"] or value["reviewer_model"] == value["producer_model"]:
             raise ValueError("acceptance requires independent reviewer identity and model")
+        # New records only: an export must still read acceptances recorded earlier.
+        if verify_native and _same_claude_line(value["reviewer_model"], value["producer_model"]):
+            raise ValueError("acceptance requires independent reviewer model, not another version of the producer's")
         if not isinstance(value.get("evidence_refs"), list) or not value["evidence_refs"]:
             raise ValueError("acceptance requires independent evidence_refs")
         bindings = [context(r) | dict(binding_decision_id=r["id"]) for r in records

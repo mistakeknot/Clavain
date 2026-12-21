@@ -22,7 +22,7 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parents[1]
 ACCOUNTING = "structural/test_claude_usage.py"
 EXPECTED_DEPENDENT = 46
-EXPECTED_TOTAL = 100
+EXPECTED_TOTAL = 107
 IC_FREE_CASE = "test_zaka_rejected_before_any_model_call"
 
 

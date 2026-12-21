@@ -141,6 +141,7 @@ def test_real_policy_copy(inputs):
     aliases = policy["dispatch"]["model_aliases"]
     released = {"models": [{"id": model} for model in sorted({
         aliases.get(t["model"], t["model"]) for t in policy["dispatch"]["tiers"].values()})]}
+    inputs[3]["seats"][0]["model"] = aliases["sonnet"]
     actual = (inputs[0], policy, released, inputs[3])
     report(run(actual), 0)
     policy["dispatch"]["tiers"]["routine-sol"]["model"] = "gpt-5.6-sol"
@@ -282,6 +283,27 @@ def test_retired_model_anywhere_in_policy_fails(inputs, path):
     node[path[-1]] = "gpt-5.6-sol"
     result = report(run(inputs), 1)
     assert any(f["kind"] == "retired-pin" and ".".join(path) in f["subject"] for f in result["findings"])
+
+
+def test_provider_fallback_may_list_a_retired_served_model(inputs):
+    inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5-5": ["claude-sonnet-5"]}
+    assert report(run(inputs), 0)["findings"] == []
+
+
+def test_provider_fallback_does_not_excuse_a_retired_request_or_seat(inputs):
+    inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5": ["claude-sonnet-5-5"]}
+    findings = report(run(inputs), 1)["findings"]
+    assert [f["subject"] for f in findings] == ["policy:dispatch.provider_fallbacks"]
+    inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5-5": ["claude-sonnet-5"]}
+    inputs[1]["dispatch"]["tiers"]["exec"]["model"] = "claude-sonnet-5"
+    assert "retired-pin" in {f["kind"] for f in report(run(inputs), 1)["findings"]}
+
+
+def test_provider_fallback_may_not_list_a_forbidden_model(inputs):
+    inputs[1]["dispatch"]["models"] = {"gpt-6.2": {"lab": "openai", "status": "forbidden"}}
+    inputs[1]["dispatch"]["provider_fallbacks"] = {"claude-sonnet-5-5": ["gpt-6.2"]}
+    findings = report(run(inputs), 1)["findings"]
+    assert "policy:dispatch.provider_fallbacks.claude-sonnet-5-5.0" in {f["subject"] for f in findings}
 
 
 def test_retired_model_hidden_behind_alias_in_subagents_fails(inputs):

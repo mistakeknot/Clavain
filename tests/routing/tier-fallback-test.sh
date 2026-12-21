@@ -96,23 +96,23 @@ run_tier() {
 # Sonnet capacity seat routine-sol already falls back to (routine-sonnet).
 run_tier fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast: quota_exhausted did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast: quota_exhausted did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # fast-clavain: scout's tier alias. Falls back to scout-sonnet.
 run_tier fast-clavain
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast-clavain: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast-clavain: quota_exhausted did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast-clavain: quota_exhausted did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # deep: deep-execution's tier alias. Falls back to deep-opus (Opus, matching
 # deep-astra -> deep-sol -> deep-opus's own terminus).
 run_tier deep
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "deep: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "deep: quota_exhausted did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "deep: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # deep-clavain: same terminus.
 run_tier deep-clavain
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "deep-clavain: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "deep-clavain: quota_exhausted did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "deep-clavain: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A healthy Codex lane keeps using the primary tier model unchanged (Claude
 # fallbacks go last, so nothing changes while Codex is reachable).
@@ -138,7 +138,7 @@ run_tier_rate429() {
 }
 run_tier_rate429 fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast/429: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast/429: rate_limited did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast/429: rate_limited did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A content-filter refusal walks the tier chain to the next seat and never
 # retries the refused one. (No shipped tier repeats a seat today; the walk's
@@ -148,7 +148,7 @@ FAKE_CODEX_MODE=refuse_all bash "$ROOT/scripts/dispatch.sh" --tier deep \
   -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer-refuse.md" "hi" >/dev/null 2>&1 || true
 [[ -s "$FAKE_CODEX_LOG" ]] || fail "refusal: codex was never tried"
 [[ -z "$(sort "$FAKE_CODEX_LOG" | uniq -d)" ]] || fail "refusal: a refused seat was retried: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "refusal: did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "refusal: did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 echo "PASS: bare --tier dispatch reaches its declared Claude fallback on quota_exhausted"
 

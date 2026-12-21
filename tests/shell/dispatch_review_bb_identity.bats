@@ -113,7 +113,7 @@ SH
 }
 
 dispatch_resolved() {
-    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model fixture \
+    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model claude-opus-5-6 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         -C "$T/repo" -o "$T/out" "${@:3}"
 }
@@ -172,7 +172,7 @@ SH
 }
 
 @test "Plain Claude child retains the caller identity" {
-    run bash "$DISPATCH" --to claude --model fixture -C "$T/repo" -o "$T/out" 'Fixture'
+    run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out" 'Fixture'
     [ "$status" -eq 0 ]
     diff -u "$T/caller-env" "$T/child"
 }

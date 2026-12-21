@@ -29,7 +29,7 @@ REVIEWS = {
 }
 # Ship the same frozen Intercore export used for compatibility replay.
 # The digest pins the catalog independently of host settings and caller data.
-CONTRACT_SHA256 = "481aa405a7962e0129cdc60b71ead5f2c78314a29ab554b325199d2a228d0685"
+CONTRACT_SHA256 = "43f6d884d4ee9b24c84503dd28f53fcea1837de9d562a48fe77a3ce665beaedb"
 
 
 def contract():

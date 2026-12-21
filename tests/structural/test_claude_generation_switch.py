@@ -1,0 +1,87 @@
+"""The Claude default is a policy choice: one slot edit moves it, and moves it back."""
+import json
+import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+POLICY = ROOT / "config/routing.yaml"
+ROLLBACK = {
+    "anthropic_frontier": "claude-opus-5-5",
+    "anthropic_fast": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+}
+CLAUDE_ONLY = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"]
+# Previous-release seats that stay until the policy text naming them changes.
+PREVIOUS_SEATS = {"validation", "cross-lab-review", "plan-review"}
+
+pytestmark = pytest.mark.skipif(not shutil.which("ic"), reason="ic not installed")
+
+
+def rolled_back(tmp_path):
+    text = POLICY.read_text()
+    for slot, model in ROLLBACK.items():
+        text, count = re.subn(rf"(?m)^    {slot}: claude-\S+$", f"    {slot}: {model}", text)
+        assert count == 1, slot
+    path = tmp_path / "routing.yaml"
+    path.write_text(text)
+    return path
+
+
+def resolve_all(policy, tmp_path):
+    roles = yaml.safe_load(POLICY.read_text())["dispatch"]["roles"]
+    contexts = {}
+    for level, reasons in (("routine", []), ("elevated", ["foundational-invariants"])):
+        for lanes, models in (("all", None), ("claude-only", CLAUDE_ONLY)):
+            context = {"reasons": reasons, "rationale": "generation switch"}
+            if models:
+                context["available_models"] = models
+            contexts[level, lanes] = tmp_path / f"{level}-{lanes}.json"
+            contexts[level, lanes].write_text(json.dumps(context))
+
+    def one(case):
+        role, key, producer = case
+        run = subprocess.run(
+            ["ic", "--json", "route", "dispatch", f"--policy={policy}", f"--role={role}",
+             f"--context-file={contexts[key]}", *([f"--producer-identity={producer}"] if producer else [])],
+            capture_output=True, text=True, timeout=30, cwd=tmp_path)
+        if run.returncode:
+            return case, None
+        receipt = json.loads(run.stdout)
+        seats = [receipt["profile"], *[f["profile"] for f in receipt.get("fallback_chain") or []]]
+        return case, [seat["model_identity"] for seat in seats]
+
+    cases = [(role, key, producer) for role in roles for key in contexts
+             for producer in (None, "gpt-6.3-astra")]
+    with ThreadPoolExecutor(8) as pool:
+        return dict(pool.map(one, cases))
+
+
+def test_rollback_is_four_slot_edits_and_no_role_loses_its_last_seat(tmp_path):
+    current = resolve_all(POLICY, tmp_path)
+    previous = resolve_all(rolled_back(tmp_path), tmp_path)
+    assert any(current.values())
+    assert {c for c, seats in current.items() if seats} == {c for c, seats in previous.items() if seats}
+    assert not [c for c, seats in previous.items() if seats and any("-5-6" in s for s in seats)]
+    left = {c[0] for c, seats in current.items() if seats and seats[0].startswith("claude-")
+            and seats[0].endswith("-5-5")}
+    assert left <= PREVIOUS_SEATS
+
+
+@pytest.mark.parametrize("left,right,same", [
+    ("claude-opus-5-6", "claude-opus-5-5", True),
+    ("claude-opus-5-6-20261220", "claude-opus-5", True),
+    ("claude-sonnet-5-6", "claude-sonnet-5-5", True),
+    ("claude-opus-5-6", "claude-sonnet-5-6", False),
+    ("claude-opus-5-6", "gpt-6.3-astra", False),
+    ("gpt-6.3-astra", "gpt-6.3-astra", False),
+])
+def test_same_claude_line(left, right, same):
+    run = subprocess.run(["python3", str(ROOT / "scripts/model_catalog.py"), "same-line", left, right])
+    assert run.returncode == (0 if same else 3)

@@ -35,8 +35,8 @@ cat > "$WORK/routine.json" <<'JSON'
 {"reasons": [], "rationale": "routine change with settled constraints"}
 JSON
 
-CLAUDE_LANE='["claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
-NO_ASTRA='["gpt-6.1-sol","claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
+CLAUDE_LANE='["claude-opus-5-6","claude-opus-5-5","claude-sonnet-5-6","claude-sonnet-5-5","kimi-code/k3"]'
+NO_ASTRA='["gpt-6.1-sol","claude-opus-5-6","claude-opus-5-5","claude-sonnet-5-6","claude-sonnet-5-5","kimi-code/k3"]'
 
 ctx() { # ctx <base> <available_models-json|-> <out>
   if [[ "$2" == "-" ]]; then cp "$1" "$3"; else
@@ -75,7 +75,8 @@ check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.1
 
 # ---------------------------------------------------------------------------
 # 2. mk-3b8z: Opus 5.5 replaced Fable 5.1 and every Opus seat runs Opus 5.5.
-#    No Fable or Opus 5 seat is selectable, and every Claude Opus seat is 5.5.
+#    No Fable or Opus 5 seat is selectable, and every Claude Opus seat is 5.6,
+#    except the required-review seats, which stay on the ratified 5.5.
 #    An Opus-authored plan has Astra as its only routed reviewer; with Astra out,
 #    routing fails CLOSED rather than admitting the producer (the agent then
 #    applies mk's declared adversarial same-model Opus review by hand, mk-2e1e).
@@ -93,7 +94,7 @@ frontier = {catalog.resolve_slot(m) for m in ((cfg.get("reasoning") or {}).get("
 phases = {p.get("model") for p in ((cfg.get("subagents") or {}).get("phases") or {}).values()}
 bad = ({"claude-fable-5-1", "claude-opus-5", "fable"} & (models | frontier | phases)) or ("fable" in aliases)
 opus = {m for m in models if m.startswith("claude-opus")}
-sys.exit(1 if bad or opus != {"claude-opus-5-5"} or "claude-opus-5-5" not in frontier else 0)
+sys.exit(1 if bad or opus != {"claude-opus-5-6", "claude-opus-5-5"} or not opus <= frontier else 0)
 PY
 
 ctx "$WORK/frontier.json" "$CLAUDE_LANE" "$WORK/c-codex-down.json"
@@ -223,13 +224,13 @@ fi
   || fail "unexpected refusal for a selection-only substitute: $out"
 
 # ---------------------------------------------------------------------------
-# 7. FRONTIER AUTHORING is Opus 5.5 first (planning-opus). Astra is the
+# 7. FRONTIER AUTHORING is Opus 5.6 first (planning-opus). Astra is the
 #    cross-lab reviewer and the fallback author when Opus is unreachable, so
 #    the fallback can never become preferred.
 # ---------------------------------------------------------------------------
 receipt="$(resolve "$POLICY" planning "$WORK/c-front.json")" \
   || fail "frontier authoring refused while Opus is reachable: $receipt"
-echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-5"' >/dev/null \
+echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-6"' >/dev/null \
   || fail "frontier authoring no longer prefers Opus while it is reachable: $receipt"
 
 ctx "$WORK/frontier.json" '["gpt-6.3-astra"]' "$WORK/c-astra-only.json"

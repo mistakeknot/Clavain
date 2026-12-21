@@ -41,7 +41,7 @@ governed() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$T/repo" \
+        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
 }
 
@@ -141,7 +141,7 @@ FAKE
     [ "$(jq -r .schema_version <<< "$r")" = 1 ]
     [ "$(jq -r .role <<< "$r")" = validation ]
     [ "$(jq -r .backend <<< "$r")" = claude ]
-    [ "$(jq -r .model <<< "$r")" = m1 ]
+    [ "$(jq -r .model <<< "$r")" = claude-opus-5-6 ]
     [ "$(jq -r .effort <<< "$r")" = high ]
     [ "$(jq -r .producer_identity <<< "$r")" = prod-model ]
     [ "$(jq -r .bead_id <<< "$r")" = mk-test ]
@@ -185,7 +185,7 @@ FAKE
 }
 
 @test "an ungoverned dispatch writes no receipt" {
-    run bash "$DISPATCH" --to claude --model m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [ ! -e "$T/state/receipts.jsonl" ]
 }

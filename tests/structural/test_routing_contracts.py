@@ -86,11 +86,11 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     "cross-lab-review": [
         ("crosslab-sol", "codex", "openai_fast", "medium"),
         ("crosslab-astra", "codex", "openai_frontier", "xhigh"),
-        ("crosslab-opus", "claude", "anthropic_frontier", "medium"),
+        ("crosslab-opus", "claude", "anthropic_required_review", "medium"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
         ("validation-sol", "codex", "openai_fast", "medium"),
-        ("validation-opus", "claude", "anthropic_frontier", "medium"),
-        ("validation-sonnet", "claude", "anthropic_fast", "medium"),
+        ("validation-opus", "claude", "anthropic_required_review", "medium"),
+        ("validation-sonnet", "claude", "anthropic_fast_previous", "medium"),
     ],
     "deep-execution": [
         ("deep-exec-sol", "codex", "openai_fast", "high"),
@@ -132,7 +132,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("one-shot-astra", "codex", "openai_frontier", "high"),
     ],
     "plan-review": [
-        ("review-opus", "claude", "anthropic_frontier", "medium"),
+        ("review-opus", "claude", "anthropic_required_review", "medium"),
         ("review-astra", "codex", "openai_frontier", "medium"),
     ],
     "planning": [
@@ -158,8 +158,8 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("scout-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "validation": [
-        ("validation-opus", "claude", "anthropic_frontier", "medium"),
-        ("validation-sonnet", "claude", "anthropic_fast", "medium"),
+        ("validation-opus", "claude", "anthropic_required_review", "medium"),
+        ("validation-sonnet", "claude", "anthropic_fast_previous", "medium"),
         ("validation-sol", "codex", "openai_fast", "medium"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
     ],
@@ -768,7 +768,10 @@ def test_sonnet_55_effort_cap_persists_when_slot_moves_or_legacy_policy(tmp_path
         assert model_catalog.is_effort_capped("anthropic/claude-sonnet-5-5[1m]", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("claude-sonnet-5-5", "xhigh", policy_path=policy) is False
         assert model_catalog.is_effort_capped("claude-opus-5-5", "max", policy_path=policy) is False
-    assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is False
+    # The cap covers the Sonnet family until the catalog says otherwise, so the
+    # next release cannot arrive uncapped the way Sonnet 5.6 did.
+    assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is True
+    assert model_catalog.is_effort_capped("claude-sonnet-6", "xhigh", policy_path=moved_policy) is False
     assert model_catalog.is_effort_capped("sonnet", "max", policy_path=legacy_policy) is True
 
     # dispatch.sh checks with both moved-slot and legacy policies.

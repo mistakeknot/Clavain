@@ -35,7 +35,7 @@ if a[:1]==['status']: value={'thread':{'id':'thr_parent','environment':{'hostId'
 elif a[:2]==['pool','status']: value={'accounts':[{'id':'fixture-'+p,'provider':p,'enabled':True,'sevenDayUtilization':v,'fiveHourUtilization':.1} for p,v in [('codex',.8),('claude',.2)]]}
 elif a[:2]==['project','list']: value=[{'id':'proj_fixture','sources':[{'hostId':'host_pda34naxgq','path':str(root/'work')}]}]
 elif a[:2]==['provider','list']: value=[{'id':p,'available':True,'capabilities':{'permissionModes':['auto']},'serviceTiers':[{'id':'default'}]} for p in ('codex','claude-code')]
-elif a[:2]==['provider','models']: value=[{'id':m,'supportedReasoningEfforts':[{'reasoningEffort':e} for e in es]} for m,es in [('gpt-6.3-astra',['xhigh']),('gpt-6.1-sol',['medium','high']),('claude-sonnet-5-5',['medium','high','max']),('claude-opus-5-5',['medium','high'])]]
+elif a[:2]==['provider','models']: value=[{'id':m,'supportedReasoningEfforts':[{'reasoningEffort':e} for e in es]} for m,es in [('gpt-6.3-astra',['xhigh']),('gpt-6.1-sol',['medium','high']),('claude-sonnet-5-6',['medium','high','max']),('claude-sonnet-5-5',['medium','high','max']),('claude-opus-5-6',['medium','high']),('claude-opus-5-5',['medium','high'])]]
 elif a[:2]==['thread','spawn']:
  sys.stdin.read()
  if '--plan' in a: (root/'plan-mode').touch()
@@ -189,9 +189,9 @@ def test_dispatch_carries_headroom_route_to_bb_journal(seat):
     assert p.returncode==1,p.stderr  # Unknown observed identity still blocks acceptance.
     receipt=json.loads((root/'result.receipt.json').read_text())
     assert receipt['requested_provider']=='claude-code'
-    assert receipt['requested_model']=='claude-sonnet-5-5'
+    assert receipt['requested_model']=='claude-sonnet-5-6'
     # mk-mhuo2.1: routine-execution leads with Sol at high, so favouring Claude
-    # headroom moves Sonnet 5.5 (its fallback) ahead of Sol.
+    # headroom moves Sonnet 5.6 (its fallback) ahead of Sol.
     assert receipt['profile_ref']=='routine-exec-sol'
     assert receipt['resolved_profile_ref']=='routine-exec-sonnet'
     assert receipt['headroom_reorder']['from'][0]=='routine-exec-sol'

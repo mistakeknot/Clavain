@@ -122,6 +122,18 @@ _prepare_role_audit() {
   fi
 }
 
+# Served model of a direct Claude run, from the event stream dispatch retained:
+# the usage meter's raw copy on a metered run, else PROVIDER_EVENTS.
+_dispatch_claude_observed_model() {
+  local helper="${DISPATCH_SCRIPT_DIR:-}"
+  [[ -n "$helper" ]] || helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local -a source=("${PROVIDER_EVENTS:-/dev/null}") bound=()
+  [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || source=(--ledger "${CLAVAIN_REVIEW_EVENTS:-/dev/null}" --dispatch-id "${DISPATCH_ID:-}")
+  command -v timeout >/dev/null 2>&1 && bound=(timeout "${OBSERVED_MODEL_TIMEOUT:-30}")
+  "${bound[@]}" python3 -B "$helper/claude-observed-model.py" "${source[@]}" --requested-model "${MODEL:-}" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$helper/../config/routing.yaml}" 2>/dev/null | head -c 8192 || true
+}
+
 # Shared by routing audits and the per-run JSONL attribution receipt.
 _dispatch_observed_model() {
   local state="$1" bb_receipt="${2:-null}"
@@ -148,6 +160,10 @@ _dispatch_observed_model() {
     fi
     jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || \
       observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"observed-model capture failed","observed_model_matches_requested":null}'
+  fi
+  if [[ "$ENGINE" == claude && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" == exec ]]; then
+    observed="$(_dispatch_claude_observed_model)"
+    jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || observed=null
   fi
   if [[ "$observed" == null ]]; then
     observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"no request-bound model evidence for this transport or state","observed_model_matches_requested":null}'
@@ -187,7 +203,7 @@ _role_audit_context() {
     jq -e 'type == "object"' <<< "$findings" >/dev/null 2>&1 || findings=null
   fi
   local observed=null
-  if [[ "$ENGINE" == codex && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
+  if [[ ( "$ENGINE" == codex || "$ENGINE" == claude ) && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
     observed="$(_dispatch_observed_model "$state" "$bb_receipt")"
   fi
   head_after="$(git -C "${WORKDIR:-.}" rev-parse HEAD 2>/dev/null || true)"

@@ -156,7 +156,7 @@ def test_forecast_exclusion_has_evidence_and_separate_label(dispatch):
     p, rows, _, work = dispatch([account('codex', .99), account('claude', .2)])
     assert p.returncode == 0, p.stderr
     r = rows[-1]
-    assert r['execution']['model'] == 'claude-sonnet-5-5'
+    assert r['execution']['model'] == 'claude-sonnet-5-6'
     assert r['headroom_exclusion'] == ['gpt-6.1-sol']
     assert r['resolved_route']['headroom_exclusion'] == ['gpt-6.1-sol']
     assert not any(e['reason'] == 'model_unavailable' for e in r['resolved_route'].get('excluded', []))
@@ -180,13 +180,13 @@ def test_coordination_excludes_exhausted_claude(dispatch):
     p, rows, _, _ = dispatch([account('codex', .2), account('claude', .99)], 'coordination')
     assert p.returncode == 0, p.stderr
     assert rows[-1]['execution']['model'] == 'gpt-6.1-sol'
-    assert rows[-1]['headroom_exclusion'] == ['claude-sonnet-5-5']
+    assert rows[-1]['headroom_exclusion'] == ['claude-sonnet-5-6']
 
 
 def test_coordination_unknown_pool_keeps_route(dispatch):
     p, rows, _, _ = dispatch([], 'coordination')
     assert p.returncode == 0, p.stderr
-    assert rows[-1]['execution']['model'] == 'claude-sonnet-5-5'
+    assert rows[-1]['execution']['model'] == 'claude-sonnet-5-6'
 
 
 @pytest.mark.parametrize('role', ['plan-review', 'validation', 'escalation', 'planning', 'cross-lab-review'])

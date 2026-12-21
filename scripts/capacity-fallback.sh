@@ -220,8 +220,9 @@ for role in "${ROLES[@]}"; do
   if [[ -n "$PRODUCER" ]]; then
     selected="$(echo "$receipt" | jq -r '.profile.model_identity // .profile.model')"
     producer_id="$(echo "$receipt" | jq -r '.producer_model // empty')"
-    if [[ -n "$producer_id" && "$selected" == "$producer_id" ]]; then
-      echo "FAIL $role: resolved to the bound producer ($selected)" >&2
+    if [[ -n "$producer_id" ]] && { [[ "$selected" == "$producer_id" ]] \
+      || python3 "$ROOT/scripts/model_catalog.py" same-line "$selected" "$producer_id"; }; then
+      echo "FAIL $role: resolved to the bound producer or another version of it ($selected)" >&2
       status=1
     fi
   fi

@@ -281,6 +281,35 @@ def meter():
     return LocalMeter(MODEL, "dispatch", "invocation", "$SESSION", "unused")
 
 
+def fallback_meter(meter, *, strict=False):
+    policy = str(ROOT / "config/routing.yaml")
+    return type(meter)("claude-opus-5-6", "dispatch", "invocation", "$SESSION", policy, strict_model=strict)
+
+
+def test_meter_records_a_listed_provider_fallback(meter):
+    subject = fallback_meter(meter)
+    subject.bind_model("claude-opus-5-6")
+    assert subject.provider_fallback is None
+    subject.bind_model("claude-opus-5-5")
+    assert subject.provider_fallback == {"requested": "claude-opus-5-6", "served": "claude-opus-5-5"}
+    assert subject.observed_identity == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize("served", ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"])
+def test_meter_rejects_a_fallback_for_a_required_review(meter, served):
+    subject = fallback_meter(meter, strict=True)
+    with pytest.raises(ValueError, match="required review needs the routed model"):
+        subject.bind_model(served)
+
+
+@pytest.mark.parametrize("served", ["claude-sonnet-5-6", "claude-opus-5-99", "gpt-6.3-astra"])
+def test_meter_rejects_an_unlisted_substitute(meter, served):
+    subject = fallback_meter(meter)
+    with pytest.raises(ValueError, match="differs from routed model"):
+        subject.bind_model(served)
+    assert subject.provider_fallback is None
+
+
 def tool_record(name="Bash", source="stream", tool_id="tool-parent"):
     block = dict(type="tool_use", id=tool_id, name=name, input={})
     if source == "stream":
@@ -518,7 +547,7 @@ def test_incomplete_or_inconsistent_usage_never_passes(tmp_path, change):
     elif change == "bad_json":
         stream.insert(-1, '{"type":"assistant"')
     elif change == "mismatch":
-        stream[0]["model"] = "claude-opus-5"
+        stream[0]["model"] = "claude-sonnet-5-6"
     elif change == "zeroed":
         stream[-1]["modelUsage"][MODEL]["inputTokens"] = 0
     else:

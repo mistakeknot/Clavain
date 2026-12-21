@@ -28,6 +28,20 @@ outside the Codex lane. Ordering carries the preference: a substitute is selecte
 only after the seats ahead of it are excluded, so the default routes are unchanged
 while the primaries are up.
 
+**Opus 5.6 and Sonnet 5.6 replace 5.5 (2026-12-21).** The owner ruled that the
+newest Claude models take the general seats, with 5.5 still routable for provider
+fallback, comparison and rollback. `anthropic_frontier` and `anthropic_fast` name
+the 5.6 models. Required Claude review seats (`review-opus`, `validation-opus`,
+`crosslab-opus`) use `anthropic_required_review`, which stays on Opus 5.5 until the
+fleet policy text names 5.6; `validation-sonnet` uses `anthropic_fast_previous`.
+Two versions of one Claude line are not independent, so Opus 5.5 never reviews
+Opus 5.6 work. When the provider hands an Opus 5.6 or Sonnet 5.6 request to a model
+listed in `dispatch.provider_fallbacks`, the receipt records `provider_fallback`
+with the requested and served models, and `observed_model_turns` lists which model
+answered each stretch of turns. It is not retried, and it does not satisfy a
+required review. To roll back, point the slot aliases at their `_previous` slots'
+models. Dated entries below describe the seats as they were on their date.
+
 One role deliberately has no capacity substitute. `release-authority` belongs to
 the running main session; substituting it is an authority change rather than a
 fallback, and that stays unchanged — commit/push/deploy/publication approval
@@ -155,7 +169,7 @@ Distinct profile_refs can still name one seat (`crosslab-opus` and
 candidate whose backend and model already failed on capacity in the same walk.
 
 Frontier authoring — `planning`, `frontier-planning`, `escalation` — runs
-`planning-opus` first (Opus 5.5 plans first), then `planning-astra`,
+`planning-opus` first (Opus 5.6 plans first), then `planning-astra`,
 then `planning-sol` for plain `planning`. Astra is the cross-lab reviewer of
 Opus-authored plans and the fallback author when Opus is unreachable. Frontier-required
 routes exclude Sol and Sonnet, so they end at Astra; plain `planning` can continue
@@ -529,7 +543,7 @@ observed:
 scripts/capacity-fallback.sh --seat gpt-6.3-astra \
   --context .clavain/decisions/<plan>.json \
   --evidence .clavain/capacity/<date>-astra-usage-limit.md \
-  --role plan-review --producer-identity claude-opus-5-5
+  --role plan-review --producer-identity claude-opus-5-6
 ```
 
 The helper merges `available_models` into a copy of the decision context, refuses

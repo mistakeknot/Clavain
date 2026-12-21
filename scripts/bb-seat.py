@@ -242,11 +242,11 @@ def supervise(args):
     model=next((m for m in models if m.get('id')==args.model),{})
     if args.effort not in [r['reasoningEffort'] for r in model.get('supportedReasoningEfforts',[])]:
         raise SeatError('Requested model/effort unsupported')
-    # mk-hpwq: Sonnet 5.5 is capped at xhigh whatever BB advertises.
+    # mk-hpwq: the routing catalog's effort cap holds whatever BB advertises.
     _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
     _cat_mod=importlib.util.module_from_spec(_cat_spec);_cat_spec.loader.exec_module(_cat_mod)
     if _cat_mod.is_effort_capped(args.model, args.effort):
-        raise SeatError('Claude Sonnet 5.5 is capped at xhigh; effort max is refused')
+        raise SeatError(f'Claude model {args.model} is capped at xhigh; effort max is refused')
     tier='default' if args.service_tier=='standard' else args.service_tier
     if tier not in [t['id'] for t in available[0].get('serviceTiers',[])]:
         raise SeatError('Requested service tier unsupported by BB provider')

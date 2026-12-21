@@ -35,7 +35,7 @@ invoke() {
     [[ "$selected" == kimi ]] || effort_args=(--reasoning-effort high)
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-      --producer-identity gpt-test --to claude --model m1 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
+      --producer-identity gpt-test --to claude --model claude-opus-5-6 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
 }
 hold() { invoke --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" "$@"; }
 submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)" "$@"; }
@@ -134,7 +134,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     run bash -c 'cd "$1" && CDPATH=. ANTHROPIC_AUTH_TOKEN=dummy-token-0000 bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" --resolved-profile-json '\''{"profile_ref":"p1"}'\'' \
-        --producer-identity gpt-test --to claude --model m1 --reasoning-effort high \
+        --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high \
         -C "$1/repo" -o "$1/out" --prompt-file "$1/prompt" --hold-prompt "rel-holds/p"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" = 3 ]; [ ! -e "$T/rel-holds/p" ]; [ ! -e "$T/rel-holds/p.manifest.json" ]; [ ! -e "$T/rel-holds/p.state" ]
@@ -275,7 +275,7 @@ FAKE
 }
 @test "9 pinned fallback retains authenticated substitute contract and provenance" {
     fake_engines
-    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-producer",profile_ref:"primary",profile:{backend:"codex",model:"gpt-test",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-test",reasoning_effort:"high"}}]}' > "$T/route"
+    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-producer",profile_ref:"primary",profile:{backend:"codex",model:"gpt-test",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-opus-5-5",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
 if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$1" == version ]]; then echo test; fi
@@ -326,7 +326,7 @@ FAKE
     setsid bash "$DISPATCH" \
       --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-      --producer-identity gpt-test --to claude --model m1 --reasoning-effort high -C "$T/repo" -o "$T/out" \
+      --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" -o "$T/out" \
       --submit-held "$T/holds/p" --held-manifest-sha256 "$digest" >"$T/killed" 2>&1 & pid=$!
     for _ in $(seq 1 100); do [ -e "$T/ready" ] && break; sleep .1; done
     [ -e "$T/ready" ]
@@ -460,7 +460,7 @@ FAKE
     without_cd() {
         bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
           --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-          --producer-identity gpt-test --to claude --model m1 --reasoning-effort high -o "$T/out" "$@"
+          --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high -o "$T/out" "$@"
     }
     ( cd "$T/repo" && without_cd --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" ) >/dev/null
     digest="$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
@@ -635,7 +635,7 @@ FAKE
 }
 @test "7 held outer quota failure never walks the fallback chain" {
     fake_engines
-    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"gpt-producer",profile_ref:"primary",profile:{backend:"claude",model:"m1",reasoning_effort:"high"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-fake",reasoning_effort:"high"}}]}' > "$T/route"
+    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"gpt-producer",profile_ref:"primary",profile:{backend:"claude",model:"claude-opus-5-6",reasoning_effort:"high"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-fake",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
 if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; fi

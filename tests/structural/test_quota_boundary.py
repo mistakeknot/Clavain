@@ -67,7 +67,7 @@ def test_contract():
         assert spec["preferences"] == [
             {"model": model, "worst_band": band} for model, band in picker.ROLES[role]
         ]
-    assert len(picker.ROLES) == 14 and len(picker.MODELS) == 5
+    assert len(picker.ROLES) == 14 and len(picker.MODELS) == 6
     import yaml
     from quota_helpers import ROOT
 

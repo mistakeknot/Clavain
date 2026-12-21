@@ -150,9 +150,9 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
     printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 0\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
     local claude_route
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
+        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-6",model_identity:"claude-opus-5-6"}}')"
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role-resolved --role cross-lab-review \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$claude_route" \
+        --to claude --model claude-opus-5-6 --resolved-route-json "$claude_route" \
         --review-scratch "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
     [ "$status" -ne 0 ]
     [[ "$output" == *"codex engine only"* ]]
@@ -218,10 +218,10 @@ SH
     chmod +x "$T/bin/claude"
     local claude_route
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-sol"}}')"
+        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-6",model_identity:"claude-opus-5-6"}}')"
     REVIEW_CODEX_TMPDIR=/dev/shm PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role cross-lab-review \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$claude_route" \
-        --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
+        --to claude --model claude-opus-5-6 --resolved-route-json "$claude_route" \
+        --producer-identity gpt-6.1-sol "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
     f="$T/reviews/o__r/7-$HEAD_SHA.json"
     [ -f "$f" ]
     [ "$(jq 'has("temp_root") and .temp_root != null' "$f")" = false ]

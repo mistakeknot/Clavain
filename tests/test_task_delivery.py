@@ -80,6 +80,21 @@ def test_same_model_or_producer_cannot_accept_own_task():
         subject().validate_record("acceptance", receipt, [decision("enrollment", enrollment())])
 
 
+def test_another_version_of_the_producer_claude_line_cannot_accept():
+    receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
+                   producer_identity="parent", reviewer_model="claude-opus-5-5", producer_model="claude-opus-5-6",
+                   evidence_refs=["review.json"], reviewer_binding_decision_id=550)
+    task = enrollment() | {"model": "claude-opus-5-6"}
+    review_binding = binding() | dict(session_id="reviewer", thread_id="reviewer",
+                                      model="claude-opus-5-5", role="validation")
+    records = [decision("enrollment", task), decision("binding", review_binding, 550)]
+    with pytest.raises(ValueError, match="independent"):
+        subject().validate_record("acceptance", receipt, records)
+    # A record accepted before this rule still exports.
+    result = subject().export_manifest([*records, decision("acceptance", receipt, 551)], "c")
+    assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
+
+
 def test_acceptance_keeps_independent_identity_and_decision_evidence():
     receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
                    producer_identity="parent", reviewer_model="claude-fable-5-1", producer_model="gpt-6.2-astra",
