@@ -465,6 +465,163 @@ def test_verify_launch_binding_primary_shadow_tier1_and_fail_closed_matrix(tmp_p
         )
 
 
+PARITY_SHA = "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8"
+
+
+def _private_request(data_class="private_non_repo"):
+    req = json.loads(SAMPLE_REQUEST.read_text())
+    req["policy_digest_sha256"] = PARITY_SHA
+    req["explicit_required_model_id"] = "gemini-4-neon"
+    req["shadow_mode"] = "off"
+    req["confinement"]["data_classification"] = data_class
+    scan = _make_scan_receipt()
+    for context in (req["confinement"], req["shadow_confinement"]):
+        context.update(prompt_sha256=scan["prompt_sha256"], files_sha256=scan["files_sha256"])
+    return req
+
+
+@pytest.mark.parametrize("data_class", ["private_non_repo", "private_repo_unscanned", "private_repo_scanned"])
+def test_v18_native_private_parity_and_isolation(data_class):
+    req = _private_request(data_class)
+    for model, surface in (("gemini-4-neon", "native_t3_antigravity_neon"),
+                           ("gpt-6.3-astra", "native_t3_codex"),
+                           ("claude-opus-5-5", "native_t3_claude")):
+        req["explicit_required_model_id"] = model
+        cand = next(c for c in req["candidates"] if c["model_id"] == model)
+        cand["execution_surface"] = surface
+        assert route_request(req)["selected_model_id"] == model
+        for override in (dict(credential_access_allowed=True), dict(unrelated_files_allowed=True),
+                         dict(isolated_scanned_copy=False), dict(mode="direct_workspace")):
+            unsafe = copy.deepcopy(req)
+            unsafe["confinement"]["copy_confinement"].update(override)
+            assert route_request(unsafe)["decision_status"] == "hold"
+        review = copy.deepcopy(req)
+        review.update(role="tier1_reviewer", verified_producer_lab=cand["lab"])
+        review["confinement"]["copy_confinement"]["mode"] = "read_only"
+        assert route_request(review)["decision_status"] == "hold"
+
+
+def test_stale_v17_cannot_activate_native_t3_parity():
+    req = _private_request()
+    assert route_request(req)["selected_model_id"] == "gemini-4-neon"
+    req["policy_digest_sha256"] = "e80848efe387606274aff652b33058a1dfefe300ac54126346422b7e3b7a0d44"
+    decision = route_request(req)
+    assert decision["decision_status"] == "hold"
+    assert decision["selected_model_id"] is None
+    assert "launch_confinement" not in decision
+
+
+@pytest.mark.parametrize("client", ["bb", "clavain_cli", "skaffen", "t3"])
+def test_v18_legacy_executor_still_needs_scan(client):
+    req = _private_request("private_repo_scanned")
+    req["client"] = client
+    neon = next(c for c in req["candidates"] if c["model_id"] == "gemini-4-neon")
+    if client != "t3":
+        assert route_request(req)["decision_status"] == "hold"
+    neon["execution_surface"] = "scanned_neon_executor"
+    assert route_request(req)["decision_status"] == "hold"
+    req["confinement"]["input_scan_receipt"] = _make_scan_receipt()
+    assert route_request(req)["selected_model_id"] == "gemini-4-neon"
+    req["confinement"]["data_classification"] = "private_non_repo"
+    assert route_request(req)["decision_status"] == "hold"
+
+
+@pytest.mark.parametrize("client", ["t3", "bb"])
+@pytest.mark.parametrize("context", ["confinement", "shadow_confinement"])
+@pytest.mark.parametrize("failure", [dict(outcome="fail"), dict(outcome="error"),
+                                     dict(partial=True), dict(prompt_sha="0" * 64)])
+def test_scan_refusal_holds_entire_request_without_substitution(client, context, failure):
+    req = _private_request()
+    req.update(client=client, explicit_required_model_id=None, shadow_mode="auto")
+    req[context]["input_scan_receipt"] = _make_scan_receipt(**failure)
+    decision = route_request(req)
+    assert decision["hold_reason"] == "scanner_stop"
+    assert decision["selected_model_id"] is decision["shadow_model_id"] is decision["pre_review"] is None
+    assert not decision["ranked_candidates"]
+
+
+@pytest.fixture
+def parity_policy(tmp_path, monkeypatch):
+    # Stand in for the external ratified file without vendoring it or replacing the shipped pin.
+    policy = tmp_path / "fixture.yaml"
+    policy.write_text('schema_version: "1.8"\n')
+    req = _private_request()
+    req.pop("policy_digest_sha256")
+    assert route_request_with_policy_file(req, policy)["decision_status"] == "hold"
+    monkeypatch.setattr("elench.engine.PARITY_POLICY_SHA256", sha256_regular_policy_file(policy))
+    return policy
+
+
+def test_bb_launch_requires_scanned_executor_and_bound_receipt(tmp_path, parity_policy):
+    req = _private_request("private_repo_scanned")
+    req.pop("policy_digest_sha256")
+    req["client"] = "bb"
+    neon = next(c for c in req["candidates"] if c["model_id"] == "gemini-4-neon")
+    neon["execution_surface"] = "scanned_neon_executor"
+    context = req["confinement"]
+    context["input_scan_receipt"] = _make_scan_receipt()
+    decision = route_request_with_policy_file(req, parity_policy)
+
+    def verify(**extra):
+        return verify_launch_binding(
+            decision_path=_write_json(tmp_path / "decision.json", decision),
+            expected_digest=decision["decision_digest_sha256"], policy_path=parity_policy,
+            expected_prompt_sha256=context["prompt_sha256"], **extra)
+
+    with pytest.raises(ScannerStopError, match="missing_neon_scan_receipt"):
+        verify()
+    with pytest.raises(ScannerStopError, match="confinement_class_mismatch"):
+        verify(confinement_class="public_repo")
+    receipt = _write_json(tmp_path / "pass.json", context["input_scan_receipt"])
+    assert verify(neon_scan_receipt_path=receipt)["bound_execution_surface"] == "scanned_neon_executor"
+    decision["selected_execution_surface"] = "native_t3_antigravity_neon"
+    decision["launch_confinement"]["primary"]["execution_surface"] = "native_t3_antigravity_neon"
+    decision["decision_digest_sha256"] = compute_decision_digest(decision)
+    with pytest.raises(ScannerStopError, match="legacy_scanned_executor_required"):
+        verify(neon_scan_receipt_path=receipt)
+
+
+@pytest.mark.parametrize("lane", ["primary", "shadow", "tier1_review"])
+def test_parity_launch_is_bound_to_client_surface_and_optional_scan(tmp_path, parity_policy, lane):
+    policy = parity_policy
+    req = _private_request()
+    req.pop("policy_digest_sha256")
+    context = req["confinement"]
+    if lane == "shadow":
+        req.update(explicit_required_model_id="claude-opus-5-5", shadow_mode="auto")
+        context = req["shadow_confinement"]
+        context["data_classification"] = "private_non_repo"
+    elif lane == "tier1_review":
+        req.update(role="tier1_reviewer", verified_producer_lab="openai")
+        context["copy_confinement"]["mode"] = "read_only"
+
+    def verify(decision, **extra):
+        return verify_launch_binding(
+            decision_path=_write_json(tmp_path / "decision.json", decision),
+            expected_digest=decision["decision_digest_sha256"], policy_path=policy,
+            lane=lane, confinement_class="private_non_repo", **extra)
+
+    decision = route_request_with_policy_file(req, policy)
+    binding = verify(decision)
+    assert binding["bound_execution_surface"] == "native_t3_antigravity_neon"
+    assert binding["neon_scan_receipt_sha256"] is None
+    bad = _write_json(tmp_path / "bad.json", _make_scan_receipt(outcome="fail"))
+    with pytest.raises(ScannerStopError, match="scan_not_clean_pass"):
+        verify(decision, neon_scan_receipt_path=bad)
+    decision["launch_confinement"]["client"] = "bb"
+    with pytest.raises(ValueError, match="tampered_decision_digest"):
+        verify(decision)
+
+    context["input_scan_receipt"] = _make_scan_receipt()
+    decision = route_request_with_policy_file(req, policy)
+    with pytest.raises(ScannerStopError, match="scanner_stop"):
+        verify(decision)
+    receipt = _write_json(tmp_path / "pass.json", context["input_scan_receipt"])
+    binding = verify(decision, neon_scan_receipt_path=receipt, expected_prompt_sha256=context["prompt_sha256"])
+    assert binding["neon_scan_receipt_sha256"]
+    assert "scanner_version" not in json.dumps(decision)
+
+
 def test_neon_scanner_stop_exit_3_and_valid_scan_receipt(tmp_path: Path):
     dec = _make_verified_decision(select_model="claude-opus-5-5", shadow_model="gemini-4-neon")
     dec_path = _write_json(tmp_path / "decision.json", dec)

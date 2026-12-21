@@ -161,6 +161,9 @@ H_GAMMA = 0.50
 EFFICIENCY_WEIGHT = 0.05
 DEFAULT_VOI_THRESHOLD = 0.06
 PLACEHOLDER_POLICY_DIGEST = hashlib.sha256(b"policy-v1.5-ratified-2026-12-18").hexdigest()
+# Only the exact ratified v1.8 policy grants parity. Keep pinned consumers on their old rules.
+PARITY_POLICY_SHA256 = "99dec50712e078379689825d82f0d86f70884c4fe285e09dac57d0f38be506a8"
+NATIVE_T3_SURFACES = frozenset({"native_t3_antigravity_neon", "native_t3_codex", "native_t3_claude"})
 
 
 def _is_finite_number(val: Any) -> bool:
@@ -360,13 +363,36 @@ def check_active_holds(req: dict[str, Any]) -> str | None:
     return None
 
 
+def native_t3_parity(policy_digest: str, client: str | None, surface: str | None) -> bool:
+    return policy_digest == PARITY_POLICY_SHA256 and client == "t3" and surface in NATIVE_T3_SURFACES
+
+
+def _scan_passed(confinement: dict[str, Any]) -> bool:
+    receipt = confinement.get("input_scan_receipt")
+    if receipt is None:
+        return False
+    try:
+        parse_utc(receipt["scanned_utc"])
+    except ValueError:
+        return False
+    return (
+        receipt["scanner"] == "installed_neon_executor_input_scan"
+        and bool(receipt["scanner_version"].strip())
+        and receipt["outcome"] == "pass"
+        and not receipt["partial"]
+        and receipt["prompt_sha256"] == confinement["prompt_sha256"]
+        and receipt["files_sha256"] == confinement["files_sha256"]
+    )
+
+
 def evaluate_confinement(
     candidate: dict[str, Any],
     confinement: dict[str, Any],
     client: str,
     role: str,
+    policy_digest: str = "",
 ) -> list[str]:
-    """Gate 3: Policy-v1.5 data_classification x execution_surface confinement check."""
+    """Gate 3: Apply private-copy restrictions and legacy Neon scan requirements."""
     reasons: list[str] = []
     data_class = confinement["data_classification"]
     copy_conf = confinement["copy_confinement"]
@@ -376,40 +402,23 @@ def evaluate_confinement(
 
     reg = canonical_model_spec(candidate["model_id"])
     eff_provider = reg["provider"] if reg is not None else candidate["provider"]
-    if eff_provider != "google_neon":
-        return reasons
-
     surface = candidate["execution_surface"]
+    parity = native_t3_parity(policy_digest, client, surface)
+    if not parity and eff_provider != "google_neon":
+        return reasons
     if data_class in ("public_repo", "sanitized_interop"):
         return reasons
 
-    if data_class == "private_non_repo":
-        reasons.append("confinement_non_repo_private_forbidden")
-        return reasons
-
-    if data_class == "private_repo_unscanned":
-        reasons.append("scanner_stop")
-        return reasons
-
-    # data_class == "private_repo_scanned"
-    if client == "bb" and surface != "scanned_neon_executor":
-        reasons.append("legacy_scanned_executor_required")
-    elif surface not in ("native_t3_antigravity_neon", "scanned_neon_executor"):
-        reasons.append("confinement_invalid_neon_surface")
-
-    receipt = confinement.get("input_scan_receipt")
-    if receipt is None:
-        reasons.append("scanner_stop")
-    else:
-        scan_ok = (
-            receipt["scanner"] == "installed_neon_executor_input_scan"
-            and bool(receipt["scanner_version"].strip())
-            and receipt["outcome"] == "pass"
-            and not receipt["partial"]
-            and receipt["prompt_sha256"] == confinement["prompt_sha256"]
-            and receipt["files_sha256"] == confinement["files_sha256"]
-        )
-        if not scan_ok:
+    if not parity:
+        if data_class == "private_non_repo":
+            return reasons + ["confinement_non_repo_private_forbidden"]
+        if data_class == "private_repo_unscanned":
+            return reasons + ["scanner_stop"]
+        if client == "bb" and surface != "scanned_neon_executor":
+            reasons.append("legacy_scanned_executor_required")
+        elif surface not in PROVIDER_ALLOWED_SURFACES["google_neon"]:
+            reasons.append("confinement_invalid_neon_surface")
+        if not _scan_passed(confinement):
             reasons.append("scanner_stop")
 
     if not copy_conf["isolated_scanned_copy"] or copy_conf["unrelated_files_allowed"]:
@@ -568,7 +577,7 @@ def filter_and_rank(
                 reasons.append("excluded_by_explicit_pin")
 
         # Gate 3: Confinement (evaluated against canonical registry provider)
-        reasons.extend(evaluate_confinement(cand, confinement, req["client"], role))
+        reasons.extend(evaluate_confinement(cand, confinement, req["client"], role, req["policy_digest_sha256"]))
         # Gate 6: Live headroom & reserve floor (rejects non-finite metrics fail-closed)
         surplus, hr_reasons = evaluate_headroom(cand, role, now_dt, req["client"])
         reasons.extend(hr_reasons)
@@ -678,7 +687,17 @@ def compute_decision_digest(decision: Mapping[str, Any]) -> str:
             pre_review["model_id"] if isinstance(pre_review, Mapping) else None
         ),
     }
+    # Preserve the exact digest of decisions made before lane confinement was bound.
+    if "launch_confinement" in decision:
+        binding_payload["launch_confinement"] = decision["launch_confinement"]
     return sha256_canonical(binding_payload)
+
+
+def _lane_confinement(context: dict[str, Any], surface: str) -> dict[str, str]:
+    lane = {"data_classification": context["data_classification"], "execution_surface": surface}
+    if context.get("input_scan_receipt") is not None:
+        lane["scan_receipt_sha256"] = sha256_canonical(context["input_scan_receipt"])
+    return lane
 
 
 def _build_decision(
@@ -694,6 +713,7 @@ def _build_decision(
     shadow_model_id: str | None = None,
     shadow_effort: str | None = None,
     shadow_lab: str | None = None,
+    shadow_surface: str | None = None,
     shadow_voi: float | None = None,
     shadow_skip_reason: str | None = None,
     shadow_budget: dict[str, Any] | None = None,
@@ -729,6 +749,15 @@ def _build_decision(
         "policy_digest_verified": policy_digest_verified,
         "decision_digest_sha256": "",
     }
+    if winner and req["policy_digest_sha256"] == PARITY_POLICY_SHA256:
+        decision["launch_confinement"] = {
+            "client": req["client"],
+            "primary": _lane_confinement(req["confinement"], winner["execution_surface"]),
+        }
+        if shadow_surface:
+            decision["launch_confinement"]["shadow"] = _lane_confinement(
+                req.get("shadow_confinement") or req["confinement"], shadow_surface
+            )
     decision["decision_digest_sha256"] = compute_decision_digest(decision)
     validate_def(decision, "RoutingDecision")
     validate_wire(decision)
@@ -756,6 +785,11 @@ def route_request(
 
     # Gate 1: Active holds & offline_replay_only guard
     hold_reason = check_active_holds(req)
+    # A supplied scan binds the task, even when another candidate needs no scan.
+    for context in (req["confinement"], req.get("shadow_confinement")):
+        if context and context.get("input_scan_receipt") is not None and not _scan_passed(context):
+            hold_reason = "scanner_stop"
+            break
     if hold_reason is not None:
         return _build_decision(
             req=req,
@@ -829,6 +863,7 @@ def route_request(
     shadow_model = None
     shadow_effort = None
     shadow_lab = None
+    shadow_surface = None
     shadow_voi = None
     shadow_skip_reason = None
     shadow_budget = None
@@ -973,6 +1008,7 @@ def route_request(
                     shadow_model = best_shadow["model_id"]
                     shadow_effort = best_shadow["effort"]
                     shadow_lab = best_shadow["lab"]
+                    shadow_surface = best_shadow["execution_surface"]
                     shadow_voi = best_voi
                     shadow_budget = {
                         "max_output_tokens": 4096,
@@ -994,6 +1030,7 @@ def route_request(
         shadow_model_id=shadow_model,
         shadow_effort=shadow_effort,
         shadow_lab=shadow_lab,
+        shadow_surface=shadow_surface,
         shadow_voi=shadow_voi,
         shadow_skip_reason=shadow_skip_reason,
         shadow_budget=shadow_budget,

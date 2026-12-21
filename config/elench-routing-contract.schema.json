@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sylveste.local/schemas/elench/routing-contract-v1.schema.json",
   "title": "Elench Dynamic Bayesian Routing & Shadow-Calibration Wire Schema Bundle (v1)",
-  "description": "Strict fail-closed wire schemas for Elench dynamic Alephrank/mypriors + Balveda headroom + policy-v1.5 confinement + Bayesian posterior + VoI shadow-calibration routing and Funes lesson handoff.",
+  "description": "Strict fail-closed wire schemas for Elench dynamic Alephrank/mypriors + Balveda headroom + policy-bound confinement + Bayesian posterior + VoI shadow-calibration routing and Funes lesson handoff.",
   "oneOf": [
     { "$ref": "#/$defs/RoutingRequest" },
     { "$ref": "#/$defs/RoutingDecision" },
@@ -541,6 +541,16 @@
         "can_close_gate": { "const": false }
       }
     },
+    "LaneConfinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data_classification", "execution_surface"],
+      "properties": {
+        "data_classification": { "$ref": "#/$defs/DataClassification" },
+        "execution_surface": { "$ref": "#/$defs/ExecutionSurface" },
+        "scan_receipt_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
     "RoutingDecision": {
       "type": "object",
       "additionalProperties": false,
@@ -574,6 +584,16 @@
       ],
       "properties": {
         "schema_version": { "const": "elench.routing_decision.v1" },
+        "launch_confinement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["client", "primary"],
+          "properties": {
+            "client": { "$ref": "#/$defs/ClientKind" },
+            "primary": { "$ref": "#/$defs/LaneConfinement" },
+            "shadow": { "$ref": "#/$defs/LaneConfinement" }
+          }
+        },
         "request_id": { "type": "string", "minLength": 1 },
         "work_key": { "type": "string", "minLength": 1 },
         "task_class": { "type": "string", "minLength": 1 },
