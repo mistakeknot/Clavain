@@ -6,7 +6,17 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
-from .quota_io import dumps, loads, natural, publish, require, trusted
+from .quota_io import (
+    MAX,
+    digest,
+    dumps,
+    loads,
+    natural,
+    publish,
+    require,
+    sync_dir,
+    trusted,
+)
 from .quota_picker import LABS
 
 
@@ -32,6 +42,7 @@ class Store:
         trusted(self.root, directory=True, private=True)
         self.environment = profile["environment"]
         self.minimum = profile["watermark"]
+        self.audit_minimum = natural(profile["auditWatermark"])
 
     @contextmanager
     def lock(self):
@@ -97,3 +108,61 @@ class Store:
             state["revision"] += 1
             publish(self.root / "prior.json", dumps(state))
             return state["revision"]
+
+    def events(self):
+        try:
+            raw = trusted(self.root / "receipts.jsonl", private=True)
+        except FileNotFoundError:
+            raw = b""
+        require(not raw or raw.endswith(b"\n"))
+        events = []
+        previous = ""
+        for line in raw.splitlines():
+            event = loads(line)
+            require(event["previous"] == previous and event["index"] == len(events))
+            previous = event.pop("eventId")
+            require(previous == digest(dumps(event)))
+            events.append(event | {"eventId": previous})
+        require(len(events) >= self.audit_minimum)
+        return events
+
+    def append(self, events, event):
+        # Caller holds state.lock. Never forward host assertions, headroom or instances.
+        event = dict(
+            event,
+            index=len(events),
+            previous=events[-1]["eventId"] if events else "",
+            schema=1,
+        )
+        event["eventId"] = digest(dumps(event))
+        data = dumps(event) + b"\n"
+        fd = private(self.root / "receipts.jsonl", os.O_APPEND | os.O_WRONLY)
+        try:
+            require(os.fstat(fd).st_size + len(data) <= MAX)
+            require(os.write(fd, data) == len(data))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        sync_dir(self.root)
+        events.append(event)
+        return event["eventId"]
+
+    def begin(self, key, request, now):
+        with self.lock():
+            events = self.events()
+            matches = [e for e in events if e.get("request") == key]
+            if matches:
+                require(matches[0]["input"] == request, "invalid_request")
+                return matches[-1]["kind"]
+            self.append(
+                events,
+                {"request": key, "input": request, "kind": "pending", "time": now},
+            )
+            return None
+
+    def finish(self, key, kind, now, receipt):
+        with self.lock():
+            events = self.events()
+            self.append(
+                events, {"request": key, "kind": kind, "time": now, "receipt": receipt}
+            )

@@ -83,6 +83,7 @@ def profile(tmp_path, bb=False, lab="openai"):
         "state": str(root),
         "environment": "local",
         "watermark": 0,
+        "auditWatermark": 0,
         "policy": str(policy),
         "pin": sha256(policy.read_bytes()).hexdigest(),
         "source": "bb" if bb else "limits",
@@ -119,3 +120,96 @@ def selected(p, model="gpt-6.3-astra", role="implementation"):
 
 def fake(p, tmp_path, r):
     p["ic"] = executable(tmp_path / "ic", f"print({json.dumps(r)!r})")
+
+
+def authority(tmp_path, bb=False):
+    from clavain_selector.quota_authority import RouteAuthority, ref
+
+    p = profile(tmp_path, bb)
+    request = {"role": "implementation"}
+    p.update(
+        owner="owner",
+        parent="parent",
+        project="project",
+        requestKey="request",
+        operation="route_pick",
+        local=True,
+        inputDigest=ref("route_pick", request),
+        issued=T,
+        authenticated=True,
+        enabled=True,
+        scopeVerified=True,
+        roleVerified=True,
+        intent=request,
+        claudeOnly=False,
+        stop=None,
+        holds=[],
+        namedModel=None,
+        bindingEpoch=1,
+        bindings={},
+        admissions={},
+        catalog=[],
+    )
+    shared = {k: p[k] for k in ("project", "environment", "bindingEpoch")}
+    for model, row in wire()["models"].items():
+        instance = "example-" + row["lab"]
+        binding = p["bindings"].setdefault(
+            row["lab"],
+            dict(
+                shared,
+                provider=row["provider"],
+                driverKind=row["driverKind"],
+                instanceId=instance,
+                enabled=True,
+                consented=True,
+                models={},
+            ),
+        )
+        binding["models"][model] = row["options"]
+        p["catalog"].append(
+            dict(
+                shared,
+                instanceId=instance,
+                enabled=True,
+                driverKind=row["driverKind"],
+                model=model,
+                options=row["options"],
+                effectiveOptions=row["options"],
+                childEligible=True,
+                crossProvider=True,
+                runtimeAllowed=True,
+                interactionAllowed=True,
+                toolsAllowed=True,
+            )
+        )
+        target = {
+            "providerInstanceId": instance,
+            "driverKind": row["driverKind"],
+            "model": model,
+            "options": row["options"],
+        }
+        p["admissions"][model] = {
+            "target": target,
+            "generation": 1,
+            "requestKey": p["requestKey"],
+            "intent": request,
+            "inputDigest": p["inputDigest"],
+            "bindingEpoch": 1,
+            "policy": p["pin"],
+            "observedAt": T,
+            "expires": T + 10000,
+            "status": "eligible",
+            "remainingUses": 1,
+            "payloadVerified": True,
+            "restrictionsVerified": True,
+            "isolationVerified": True,
+            "noOverage": True,
+            "quotaVerified": True,
+            "deductionsVerified": True,
+            "scansVerified": True,
+            "holdsVerified": True,
+            "egressVerified": True,
+            "permissionsVerified": True,
+        }
+    fake(p, tmp_path, selected(p))
+    return RouteAuthority(p, lambda: T)
