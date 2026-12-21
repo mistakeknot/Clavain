@@ -47,11 +47,20 @@ def evaluate(authority, store, intent):
 
 def route_pick(request, context=None):
     try:
-        validate(request)
+        require(type(request) is dict, "invalid_request")
+        normalized = request.copy()
+        for alias, key in (
+            ("exclude_lab", "excludeLab"),
+            ("claude_only", "claudeOnly"),
+        ):
+            if alias in normalized:
+                require(key not in normalized, "invalid_request")
+                normalized[key] = normalized.pop(alias)
+        validate(normalized)
         authority = context or host()
         p = authority.profile
         key = authority.authorize("route_pick", request)
-        intent = authority.check(request)
+        intent = authority.check(normalized)
         store = Store(p)
         previous = store.begin(key, p["inputDigest"], authority.clock())
         if previous:
@@ -74,9 +83,9 @@ def route_pick(request, context=None):
                 )
             }
             receipt.update(outcome="selected", generation=p["generation"])
-            require(
-                authority.clock() <= min(bundle.samples[s["lab"]].expires, p["expires"])
-            )
+            now = authority.clock()
+            require(now <= min(bundle.samples[s["lab"]].expires, p["expires"]))
+            admit(intent, r, binding, p, now)
         except Exception as exc:  # noqa: BLE001 - never expose host diagnostics
             denial = held(exc)
             store.finish(key, "held", authority.clock(), denial["receipt"])
@@ -113,7 +122,9 @@ def respond(name, args, context=None):
 
 def main(context=None):
     try:
-        msg = loads(sys.stdin.buffer.read(FRAME + 1))
+        raw = sys.stdin.buffer.read(FRAME + 1)
+        require(len(raw) <= FRAME, "invalid_request")
+        msg = loads(raw)
         require(
             set(msg) == {"tool", "arguments"} and len(dumps(msg)) <= FRAME,
             "invalid_request",

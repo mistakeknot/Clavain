@@ -139,3 +139,89 @@ def test_no_custody():
         + list((ROOT / "tests/fixtures/quota").glob("*"))
     )
     assert paths and all("bal" + "veda" not in p.read_text().lower() for p in paths)
+
+
+def test_snake_filters(tmp_path):
+    from clavain_selector.quota_authority import ref
+
+    auth = authority(tmp_path)
+    args = {"role": "implementation", "exclude_lab": "google", "claude_only": False}
+    p = auth.profile
+    p.update(
+        inputDigest=ref("route_pick", args),
+        intent={"role": "implementation", "excludeLab": "google", "claudeOnly": False},
+    )
+    from quota_helpers import fake, selected
+
+    r = selected(p)
+    r.update(exclude_lab="google")
+    fake(p, tmp_path, r)
+    p["admissions"]["gpt-6.3-astra"].update(
+        inputDigest=p["inputDigest"], intent=p["intent"]
+    )
+    assert router.route_pick(args, auth)["status"] == "selected"
+    assert (
+        router.route_pick(args | {"excludeLab": "openai"}, auth)["code"]
+        == "invalid_request"
+    )
+
+
+def test_stdio():
+    import subprocess
+    import sys
+
+    def call(module, data):
+        return subprocess.run(
+            [sys.executable, "-m", "clavain_selector." + module],
+            cwd=ROOT / "scripts",
+            input=data,
+            timeout=5,
+            capture_output=True,
+            check=True,
+        )
+
+    cli = call("quota_router", b'{"tool":"route_pick","arguments":{"role":"research"}}')
+    assert not cli.stderr
+    frames = call(
+        "quota_router_mcp",
+        b'{"jsonrpc":"2.0","id":1,"id":2}\n'
+        + b"x" * 65537
+        + b"\n"
+        + b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"route_pick","arguments":{"role":"research"}}}\n',
+    )
+    first, second, third = map(json.loads, frames.stdout.splitlines())
+    assert (
+        first["error"]["code"] == second["error"]["code"] == -32700
+        and not frames.stderr
+    )
+    assert json.loads(third["result"]["content"][0]["text"]) == json.loads(cli.stdout)
+    assert json.loads(cli.stdout)["status"] == "hold"
+
+
+def test_configuration_pin_at_load(tmp_path):
+    from clavain_selector.quota_authority import RouteAuthority
+
+    p = authority(tmp_path).profile
+    policy = Path(p["policy"])
+    policy.unlink()
+    policy.symlink_to(p["ic"])
+    with pytest.raises(Hold):
+        RouteAuthority(p)
+
+
+def test_expired_before_use(tmp_path):
+    auth = authority(tmp_path)
+    clock = [T]
+    auth.clock = lambda: clock[0]
+    auth.profile["admissions"]["gpt-6.3-astra"]["expires"] = T
+    original = router.admit
+
+    def expired(*args):
+        result = original(*args)
+        clock[0] += 1
+        return result
+
+    from unittest.mock import patch
+
+    with patch.object(router, "admit", expired):
+        assert router.route_pick(REQUEST, auth)["status"] == "hold"

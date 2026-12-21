@@ -299,3 +299,23 @@ def test_advisory(tmp_path, case):
         )
     if case == "automatic":
         assert result["reason"] == "atomic_boundary_unavailable"
+
+
+def test_release_survives_disable(tmp_path):
+    auth = setup(tmp_path)
+    rev = owner(auth, "pin")["revision"]
+    assert owner(auth, "enable", revision=rev, releasePin=True)["status"] == "on"
+    owner(auth, "disable")
+    assert not owner(auth, "status")["pin"]
+
+
+def test_gaps():
+    state = active()
+    decide(boundary(), "eligible", NEON, state)
+    next_run = boundary() | {
+        "run": "three",
+        "latestRun": "three",
+        "turn": 3,
+        "generation": 3,
+    }
+    assert decide(next_run, "eligible", NEON, state)["status"] == "hold"

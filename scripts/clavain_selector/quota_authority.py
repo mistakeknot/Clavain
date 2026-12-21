@@ -42,6 +42,15 @@ class RouteAuthority:
     profile: dict
     clock: object = now_ms
 
+    def __post_init__(self):
+        # Revocation must remain possible even with a broken picker installation.
+        if (
+            self.profile.get("enabled") is True
+            and self.profile.get("operation") != "route_opt_in"
+        ):
+            policy(self.profile)
+            trusted(self.profile["ic"], executable=True)
+
     def authorize(self, operation, args):
         p = self.profile
         require(
@@ -74,6 +83,7 @@ class RouteAuthority:
             require(
                 p["producerVerified"] is True and p["producer"] == intent["excludeLab"]
             )
+        require(type(p["claudeOnly"]) is bool)
         if p["claudeOnly"]:
             intent = intent | {"claudeOnly": True}
             validate(intent)

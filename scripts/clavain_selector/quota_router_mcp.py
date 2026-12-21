@@ -12,6 +12,8 @@ TOOLS = {
         "role": {"type": "string", "enum": sorted(ROLES)},
         "excludeLab": {"type": "string", "enum": sorted(LABS)},
         "claudeOnly": {"type": "boolean"},
+        "exclude_lab": {"type": "string", "enum": sorted(LABS)},
+        "claude_only": {"type": "boolean"},
     },
 }
 VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")

@@ -62,7 +62,7 @@ def decide(boundary, current, candidate, state):
     if run in state.get("seen", []):
         return {"status": "hold", "reason": "duplicate_boundary"}
     if (
-        turn <= state.get("turn", -1)
+        ("turn" in state and turn != state["turn"] + 1)
         or generation <= state.get("generation", -1)
         or now < state.get("observed", 0)
         or b["completedAt"] < state.get("completed", 0)
@@ -165,7 +165,7 @@ def route_opt_in(request, authority):
             old = ledger.get(key, {"epoch": 0, "pin": False})
             ledger[key] = {
                 "epoch": old["epoch"] + 1,
-                "pin": action == "pin" or old["pin"],
+                "pin": action == "pin",
             }
             publish(store.root / "revocations.json", dumps(ledger))
         loaded = load(store, key)
@@ -356,10 +356,16 @@ def check(request, authority, evaluate):
             "conflict",
         )
         now = authority.clock()
-        if result["status"] in ("stay", "recommend") and now > min(
-            p["expires"], *(x.expires for x in bundle.samples.values())
-        ):
-            result = reset(state, "hold", "provider_unavailable")
+        if result["status"] in ("stay", "recommend"):
+            try:
+                require(
+                    now
+                    <= min(p["expires"], *(x.expires for x in bundle.samples.values()))
+                )
+                admit(intent, r, projection, p, now)
+                require(current_status(p, intent, r, bundle, now) == current)
+            except (Hold, KeyError, ValueError, TypeError):
+                result = reset(state, "hold", "provider_unavailable")
         kind = {"recommend": "recommended", "hold": "held"}.get(
             result["status"], result["status"]
         )
