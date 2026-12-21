@@ -8,6 +8,8 @@ Leave the adapter disabled until the host qualifies the exporter, status reader,
 
 A trusted launcher must supply a connected Unix sequenced-packet descriptor 3 with a root peer. Each invocation consumes one assertion packet for that exact operation. The operator-managed file `~/.config/sylveste/route-authority.json` must be private to a dedicated routing user. Its canonical JSON digest must match the packet's `configDigest`. The two objects must have disjoint fields. An agent with unrestricted write access as the routing user defeats this separation. Do not deploy in that setting. The host launcher and proof issuers are external prerequisites.
 
+Retain the installation tree with `scripts/clavain_selector/` and the exact companion export `tests/fixtures/quota/pick-v1.json` under a common root. The decoder checks the export digest before using its roles and model tuples. Missing or changed data disables routing and leaves revocation available.
+
 A minimal disabled profile contains `{"enabled":false}`. For an enabled profile provision the following through trusted administration.
 
 * Set `environment`, `project`, `bindingEpoch`, `bindings`, `state`, `policy` and `ic`. Use protected absolute versioned paths with no symlink components or writable aliases. Use one state directory per environment. Pin the qualified executables through the immutable host installation. The default policy digest lives in `quota_picker.PIN`. A reviewed `pin` override also requires a matching qualified picker and renewed fixture review.

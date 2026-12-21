@@ -27,101 +27,26 @@ REVIEWS = {
     "critical_security_gates",
     "critical_merge_gates",
 }
-# Exported from Intercore #83 preferences. These validate the tuple, never rank it.
-MODELS = {
-    "claude-fable-5-2": {
-        "driverKind": "claudeAgent",
-        "lab": "anthropic",
-        "model": "claude-fable-5-2",
-        "options": {"effort": "high"},
-        "provider": "claude",
-    },
-    "claude-opus-5-5": {
-        "driverKind": "claudeAgent",
-        "lab": "anthropic",
-        "model": "claude-opus-5-5",
-        "options": {"effort": "high"},
-        "provider": "claude",
-    },
-    "claude-sonnet-5-5": {
-        "driverKind": "claudeAgent",
-        "lab": "anthropic",
-        "model": "claude-sonnet-5-5",
-        "options": {"effort": "high"},
-        "provider": "claude",
-    },
-    "gemini-4-neon": {
-        "driverKind": "antigravity",
-        "lab": "google",
-        "model": "gemini-4-neon",
-        "options": {"thought_level": "high"},
-        "provider": "google_neon",
-    },
-    "gpt-6.3-astra": {
-        "driverKind": "codex",
-        "lab": "openai",
-        "model": "gpt-6.3-astra",
-        "options": {"reasoningEffort": "high"},
-        "provider": "codex",
-    },
-}
-ROLES = {
-    "architecture": [
-        ["gpt-6.3-astra", "conserving"],
-        ["claude-fable-5-2", "conserving"],
-    ],
-    "complex_judgment": [["claude-opus-5-5", "on_pace"], ["gpt-6.3-astra", "on_pace"]],
-    "critical_merge_gates": [
-        ["claude-opus-5-5", "conserving"],
-        ["gpt-6.3-astra", "conserving"],
-        ["gemini-4-neon", "conserving"],
-    ],
-    "critical_security_gates": [
-        ["claude-opus-5-5", "conserving"],
-        ["gpt-6.3-astra", "conserving"],
-        ["gemini-4-neon", "conserving"],
-    ],
-    "cross-lab-review": [
-        ["claude-opus-5-5", "conserving"],
-        ["gpt-6.3-astra", "conserving"],
-        ["gemini-4-neon", "conserving"],
-    ],
-    "fable": [["claude-fable-5-2", "on_pace"]],
-    "implementation": [
-        ["gemini-4-neon", "conserving"],
-        ["claude-sonnet-5-5", "conserving"],
-        ["gpt-6.3-astra", "surplus"],
-    ],
-    "independent_review": [
-        ["claude-opus-5-5", "conserving"],
-        ["gpt-6.3-astra", "conserving"],
-        ["gemini-4-neon", "conserving"],
-    ],
-    "notion-direct-mcp": [["claude-sonnet-5-5", "conserving"]],
-    "research": [
-        ["gemini-4-neon", "conserving"],
-        ["claude-sonnet-5-5", "conserving"],
-        ["gpt-6.3-astra", "surplus"],
-    ],
-    "review": [
-        ["claude-opus-5-5", "conserving"],
-        ["gpt-6.3-astra", "conserving"],
-        ["gemini-4-neon", "conserving"],
-    ],
-    "routine-execution": [
-        ["gemini-4-neon", "conserving"],
-        ["claude-sonnet-5-5", "conserving"],
-        ["gpt-6.3-astra", "surplus"],
-    ],
-    "security_and_high_blast_radius": [
-        ["claude-opus-5-5", "on_pace"],
-        ["gpt-6.3-astra", "on_pace"],
-    ],
-    "security_contracts": [
-        ["claude-opus-5-5", "surplus"],
-        ["gpt-6.3-astra", "on_pace"],
-    ],
-}
+# Ship the same frozen Intercore export used for compatibility replay.
+# The digest pins the catalog independently of host settings and caller data.
+CONTRACT_SHA256 = "f9e81861a6c2218c4a3aaaea1672c21e741658d4bb23ea798e3935662de818b2"
+
+
+def contract():
+    path = Path(__file__).resolve().parents[2] / "tests/fixtures/quota/pick-v1.json"
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65537)
+    except OSError:
+        return {}, {}
+    if digest(data) != CONTRACT_SHA256:
+        # Owner revocation must still work when the catalog is unavailable.
+        return {}, {}
+    export = loads(data)
+    return export["models"], export["roles"]
+
+
+MODELS, ROLES = contract()
 
 
 def validate(intent):

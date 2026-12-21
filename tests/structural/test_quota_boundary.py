@@ -15,6 +15,17 @@ def test_contract():
     f = wire()
     assert picker.MODELS == f["models"]
     assert picker.ROLES == f["roles"]
+    assert len(picker.ROLES) == 14 and len(picker.MODELS) == 5
+    import yaml
+    from quota_helpers import ROOT
+
+    catalog = yaml.safe_load((ROOT / "config/routing.yaml").read_bytes())["dispatch"][
+        "models"
+    ]
+    for model, row in picker.MODELS.items():
+        assert catalog[model]["status"] == "active"
+        assert catalog[model]["lab"] == row["lab"]
+        assert catalog[model]["backend"] == row["provider"]
     for exit_code, key in enumerate(["selected", "held"]):
         row = f[key]
         assert (
