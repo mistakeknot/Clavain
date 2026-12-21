@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from clavain_selector import quota_telemetry as telemetry
 from clavain_selector.quota_io import Hold, dumps, loads
-from clavain_selector.quota_picker import PIN, decode
+from clavain_selector.quota_picker import decode
 from clavain_selector.quota_snapshot import assemble
 from clavain_selector.quota_state import Store
 from quota_helpers import T, profile, wire
@@ -163,7 +163,7 @@ def test_range(value):
         telemetry.fixed(value)
 
 
-# Optional, offline compatibility gate for an explicitly provisioned #83 build.
+# Optional, offline compatibility gate for an explicitly provisioned v1.8 build.
 @pytest.mark.skipif(
     not os.getenv("QUOTA_TEST_IC"), reason="requires pinned Intercore replay kit"
 )
@@ -186,7 +186,6 @@ def test_range(value):
 )
 def test_replay(tmp_path, lab, case):
     p = profile(tmp_path, case == "bb", lab)
-    p["pin"] = PIN
     if lab == "google":
         source = wire()["neon"]
         flag = "neon-status-file"
@@ -213,8 +212,8 @@ def test_replay(tmp_path, lab, case):
         if lab == "google":
             w["remaining"] = {
                 "low": "0.1",
-                "reserve": "0.3",
-                "above": "0.300000000000000001",
+                "reserve": "0.2",
+                "above": "0.100000000000000001",
             }[case]
         else:
             for a in source["accounts"]:
@@ -245,17 +244,13 @@ def test_replay(tmp_path, lab, case):
         timeout=2,
     )
     r = decode(
-        proc.stdout, proc.returncode, {"role": "implementation"}, {lab}, PIN, T, T
+        proc.stdout, proc.returncode, {"role": "implementation"}, {lab}, T, T
     )
     if case == "missing" and lab == "google":
         assert r["reason"] == "invalid_input"
         return
     h = r["headroom"][lab]
-    ok = (
-        case in ("fresh", "expiry", "above", "bb")
-        or case == "reserve"
-        and lab != "google"
-    )
+    ok = case in ("fresh", "expiry", "above", "bb", "reserve")
     assert h["eligible"] == ok
     assert (h["pace_band"] == "hard_floor") == (
         not ok and (lab != "google" or case in ("low", "governor"))

@@ -6,7 +6,9 @@ from clavain_selector.quota_picker import MODELS
 from clavain_selector.quota_router import respond
 from clavain_selector.quota_state import Store
 from clavain_selector.quota_switch import decide
-from quota_helpers import T, authority, fake, profile, selected
+from quota_helpers import T, authority, fake, profile, selected, synthetic_policy
+
+pytestmark = pytest.mark.usefixtures("synthetic_policy")
 
 
 def boundary():

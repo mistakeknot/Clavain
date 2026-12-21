@@ -8,7 +8,9 @@ from clavain_selector.quota_authority import bind
 from clavain_selector.quota_io import Hold
 from clavain_selector.quota_picker import REVIEWS
 from clavain_selector.quota_router_mcp import handle
-from quota_helpers import ROOT, T, authority, wire
+from quota_helpers import ROOT, T, authority, synthetic_policy, wire
+
+pytestmark = pytest.mark.usefixtures("synthetic_policy")
 
 
 @pytest.mark.parametrize("target", [None, {}, {"options": {}}, "{}", ""])
@@ -135,7 +137,7 @@ def test_no_custody():
     paths = (
         list((ROOT / "scripts/clavain_selector").glob("quota*.py"))
         + list((ROOT / "tests/structural").glob("*quota*.py"))
-        + list((ROOT / "tests/fixtures/quota").glob("*"))
+        + list((ROOT / "config/quota").glob("*"))
     )
     assert paths and all("bal" + "veda" not in p.read_text().lower() for p in paths)
 
