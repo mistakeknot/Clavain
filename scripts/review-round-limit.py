@@ -342,6 +342,9 @@ def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
     Class, round, approved and replaces are what the caller declares. They are
     recorded, not verified.
     """
+    if client_request_id and re.fullmatch(r"@[0-9]+", client_request_id):
+        raise LaunchRefused(f"clientRequestId {client_request_id} is reserved: @<n> names a review "
+                            "launched without one. Use another request ID.")
     # Read before locking: a large ledger takes seconds, and queued launches
     # must not run into the hook's timeout.
     failures, rounds, _, _ = read_history(bead, ledger, reviews)

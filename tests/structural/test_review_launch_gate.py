@@ -210,6 +210,13 @@ def test_a_launch_without_a_request_id_can_be_replaced(tmp_path):
     assert launch(tmp_path, cls="prototype", request="req-4", extra="replaces=@2") is not None
 
 
+@pytest.mark.parametrize("extra", ["", "replaces=@1"])
+def test_a_request_id_cannot_pose_as_an_unnamed_launch(tmp_path, extra):
+    assert launch(tmp_path, cls="prototype", request=None) is None
+    assert "reserved" in launch(tmp_path, cls="prototype", request="@1", extra=extra)
+    assert len(records(tmp_path)) == 1
+
+
 def test_the_declared_round_is_recorded(tmp_path):
     assert launch(tmp_path, cls="protected", round=9) is None
     assert records(tmp_path)[0]["declared_round"] == 9
