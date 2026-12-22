@@ -301,15 +301,22 @@ def test_build_command_transports_and_model_denylist():
     assert "--tools=" in claude_cmd and "--setting-sources=" in claude_cmd
     assert "--strict-mcp-config" in claude_cmd and "--max-turns" in claude_cmd
     assert claude_cmd[claude_cmd.index("--model") + 1] == "claude-sonnet-5-6"
+    # Sonnet 5.6 may not run above medium, so neither transport leaves it to the host.
+    assert claude_cmd[claude_cmd.index("--effort") + 1] == "medium"
     assert "pool" not in claude_cmd
 
     t3_cmd = m.build_command("sonnet", transport="t3", provider="claudeAgent", t3_project="/tmp/empty", schema_path="/tmp/s.json")
     assert t3_cmd[1:3] == ["thread", "start"]
     assert "--provider" in t3_cmd and t3_cmd[t3_cmd.index("--provider") + 1] == "claudeAgent"
     assert "--model" in t3_cmd and t3_cmd[t3_cmd.index("--model") + 1] == "claude-sonnet-5-6"
+    assert t3_cmd[t3_cmd.index("--option") + 1] == "effort=medium"
     assert "--output-schema" in t3_cmd and t3_cmd[t3_cmd.index("--output-schema") + 1] == "/tmp/s.json"
     assert "--wait" in t3_cmd and "--json" in t3_cmd and t3_cmd[-2:] == ["/tmp/empty", "-"]
     assert "pool" not in t3_cmd and "exec" not in t3_cmd
+
+    for transport in ("claude", "t3"):
+        uncapped = m.build_command("opus", transport=transport, t3_project="/tmp/empty")
+        assert "claude-opus-5-6" in uncapped and not {"--effort", "--option"} & set(uncapped)
 
     # Denylist precision: catch variants of 6.2 without false-positiving 6.20 or dates.
     for bad in ("gpt-6.2-astra", "openai/gpt-6.2", "gpt6.2", "gpt-06.2-sol"):

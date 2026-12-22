@@ -75,10 +75,11 @@ def _load_model_catalog():
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod  # dataclasses look their module up here
     spec.loader.exec_module(mod)
-    return mod.load_catalog()
+    return mod
 
 
-MODEL_CATALOG = _load_model_catalog()
+_CATALOG_MODULE = _load_model_catalog()
+MODEL_CATALOG = _CATALOG_MODULE.load_catalog()
 CLAUDE_MODEL_SLOTS = {
     "sonnet": "anthropic_fast",
     "opus": "anthropic_frontier",
@@ -267,7 +268,8 @@ def build_command(
     t3_project: str | None = None,
     schema_path: str | None = None,
 ) -> list[str]:
-    resolved = resolve_model(model, transport, provider)
+    # The host's default effort may be above the model's cap, so name the effort.
+    resolved, effort = _CATALOG_MODULE.claude_launch_args(resolve_model(model, transport, provider))
     if transport == "claude":
         return [
             os.environ.get("CLAUDE_CLI", "claude"),
@@ -282,6 +284,7 @@ def build_command(
             "--disable-slash-commands",
             "--no-chrome",
             "--model", resolved,
+            *(["--effort", effort] if effort else []),
         ]
     if transport == "t3":
         if not t3_project:
@@ -292,6 +295,7 @@ def build_command(
             "--title", "Clavain skill routing eval",
             "--provider", provider,
             "--model", resolved,
+            *(["--option", f"effort={effort}"] if effort else []),
         ]
         if schema_path:
             cmd += ["--output-schema", schema_path]

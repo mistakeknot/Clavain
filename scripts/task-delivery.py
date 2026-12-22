@@ -285,17 +285,42 @@ def require_reviewer_native_evidence(enrollment, reviewer, bindings):
         raise ValueError("independent acceptance requires valid matching reviewer native evidence")
 
 
-def _same_lab(left, right):
-    """True if one lab made both models. Raises ValueError if a lab is unknown."""
+def _catalog():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from model_catalog import load_catalog
     finally:
         sys.path.pop(0)
+    return load_catalog()
+
+
+def _same_lab(left, right):
+    """True if one lab made both models. Raises ValueError if a lab is unknown."""
     try:
-        return load_catalog().same_lab(left, right)
+        return _catalog().same_lab(left, right)
     except ValueError as exc:
         raise ValueError(f"independent review cannot be shown: {exc}") from exc
+
+
+def require_review_seat(reviewer, producers):
+    """Refuse a reviewer that the current policy does not seat for this review."""
+    catalog = _catalog()
+    for producer in producers:
+        try:
+            catalog.review_seat(reviewer["role"], reviewer["model"], producer)
+        except ValueError as exc:
+            raise ValueError(f"acceptance requires an eligible independent reviewer: {exc}") from exc
+
+
+def require_one_served_model(binding):
+    """Refuse a binding whose own fields say another model answered, or may have."""
+    served = binding.get("observed_models")
+    if (binding.get("evidence_incomplete") or binding.get("mixed_models", False) is not False
+            or binding.get("observed_model_matches_requested", True) is not True
+            or binding.get("provider_fallback") or binding.get("model_mismatch")
+            or (served is not None and served != [binding["model"]])
+            or binding.get("observed_model", binding["model"]) != binding["model"]):
+        raise ValueError("acceptance requires evidence that only the reviewer's model answered")
 
 
 def validate_record(kind, value, records, *, verify_native=True):
@@ -411,6 +436,8 @@ def validate_record(kind, value, records, *, verify_native=True):
                 if producer.get("role") != "plan-review" and _same_lab(value["reviewer_model"], producer["model"]):
                     raise ValueError("acceptance requires an independent reviewer: "
                                      "a model from another lab than every producer's")
+            require_review_seat(reviewer, {p["model"] for p in producers if p.get("role") != "plan-review"})
+            require_one_served_model(reviewer)
             require_reviewer_native_evidence(enrollment, reviewer, bindings)
     elif kind == "execution":
         required(value, "execution_status", "attempt_id")
@@ -544,7 +571,8 @@ def export_manifest(records, cohort):
             # `model` is the request. These say what answered, so a run that
             # another model joined is not counted as evidence about `model`.
             **{key: execution[key] for key in ("observed_model", "observed_models", "mixed_models",
-                                               "provider_fallback", "model_mismatch") if key in execution},
+                                               "provider_fallback", "model_mismatch", "evidence_incomplete",
+                                               "observed_model_matches_requested") if key in execution},
             configuration_sha256=execution.get("configuration_sha256"),
             executable=execution.get("executable"), executable_sha256=execution.get("executable_sha256"),
             parent_session_id=value.get("parent_session_id"), evidence_path=execution.get("event_log") or None,

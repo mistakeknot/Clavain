@@ -815,6 +815,26 @@ def claude_launch_model(model: str, policy_path: str | Path | None = None) -> st
     return load_catalog(policy_path).claude_launch_model(model)
 
 
+def claude_launch_args(
+    model: str, effort: str = "", policy_path: str | Path | None = None
+) -> tuple[str, str]:
+    """The concrete model and the effort that a direct Claude launch must name.
+
+    A capped model gets its cap, or high if that is lower, when the caller names
+    no effort, because the host's own default may be above the cap. The effort is empty for a model that may
+    run at any effort. Raise ValueError if the model or the effort is refused.
+    """
+    resolved = claude_launch_model(model, policy_path)
+    effort, cap = (effort or "").strip().lower(), effort_cap(resolved, policy_path)
+    if effort and effort not in _EFFORT_ORDER:
+        raise ValueError(f"unknown effort {effort!r}")
+    if _above_cap(effort, cap):
+        raise ValueError(f"{resolved} may not run above {cap} effort, asked for {effort}")
+    if not effort and cap and cap != _EFFORT_ORDER[-1]:
+        effort = _lowest_effort([cap, "high"])
+    return resolved, effort
+
+
 def forbidden_models(policy_path: str | Path | None = None) -> frozenset[str]:
     return load_catalog(policy_path).forbidden_models()
 
@@ -881,6 +901,10 @@ def _main(argv: list[str] | None = None) -> int:
     p_launch = sub.add_parser("check-claude-launch", parents=[common], help="Print the concrete ID to launch, or exit 1 with the reason the launch is refused")
     p_launch.add_argument("model")
 
+    p_args = sub.add_parser("claude-launch-args", parents=[common], help="Print the --model and --effort arguments for a direct Claude launch, one word per line, or exit 1 with the reason it is refused")
+    p_args.add_argument("model")
+    p_args.add_argument("effort", nargs="?", default="")
+
     p_seat = sub.add_parser("review-seat", parents=[common], help="Exit 0 if the current policy lets the model review the producer's work, else print the reason")
     p_seat.add_argument("role")
     p_seat.add_argument("model")
@@ -908,6 +932,10 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "check-claude-launch":
             print(catalog.claude_launch_model(args.model))
+            return 0
+        if args.cmd == "claude-launch-args":
+            model, effort = claude_launch_args(args.model, args.effort, args.policy)
+            print("\n".join(["--model", model, *(["--effort", effort] if effort else [])]))
             return 0
         if args.cmd == "review-seat":
             print(catalog.review_seat(args.role, args.model, args.producer))
