@@ -42,6 +42,10 @@ MODELS = {"anthropic": "claude-", "openai": "gpt-", "google": "gemini-"}
 NEGATIVE = ("FAIL", "UNKNOWN", "SAFETY_REFUSAL")
 VERDICTS = ("PASS", "PASS WITH NOTES", *NEGATIVE)
 UNATTESTED = "pinned_adapter_identity"
+# Where the served model and effort of a passing review come from. A receipt
+# without this field predates it: it stays readable but cannot clear a merge.
+EVIDENCE_SCHEMA = 1
+EVIDENCE_SOURCES = ("provider-record", "custom-adapter")
 INVARIANTS = {
     "no_unapproved_paid_spend", "independent_review_before_live",
     "reversible_backup_before_live_swap", "honor_provider_safety_refusals",
@@ -865,23 +869,28 @@ def verified_receipts(args, commit):
     return result
 
 
+def model_catalog():
+    # Isolated Python omits the script directory. Import only from the trusted
+    # gate installation, never from the candidate checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import model_catalog as module
+    finally:
+        sys.path.pop(0)
+    return module
+
+
 def active_reviewer(family, model):
     """Require the model the installed catalog names for this lab's reviews.
 
     For new admissions only: a recorded review stays readable after its model
     is retired.
     """
-    # Isolated Python omits the script directory. Import only from the trusted
-    # gate installation, never from the candidate checkout.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        import model_catalog
-        reviewers = model_catalog.ModelCatalog.load(
+        reviewers = model_catalog().ModelCatalog.load(
             Path(__file__).resolve().parent.parent / "config/routing.yaml").required_reviewers()
     except (OSError, ValueError, ImportError):
         reviewers = {}
-    finally:
-        sys.path.pop(0)
     require(reviewers.get(family) == model, "reviewer_model_not_active")
 
 
@@ -1622,6 +1631,10 @@ def record_receipt(args, commit):
     data.update(verdict=args.verdict, observed_family=args.observed_family,
                 observed_model=args.observed_model, evidence_sha256=args.evidence_sha256,
                 notes=args.notes, recorded_utc=timestamp(now))
+    if args.verdict not in NEGATIVE:
+        data["served_evidence"] = dict(schema=EVIDENCE_SCHEMA, source=args.evidence_source,
+                                       effort=args.observed_effort)
+        require(counts(data), "reviewer_evidence_required")
     receipt = sealed(data, "receipt_sha256")
     negative = tree / "negative.json"
     if present(negative):
@@ -1640,6 +1653,21 @@ def record_receipt(args, commit):
     return receipt
 
 
+def counts(receipt):
+    """Whether a pass has sealed evidence of the served model and its effort."""
+    evidence = receipt.get("served_evidence")
+    if (receipt["verdict"] not in ("PASS", "PASS WITH NOTES") or receipt["notes"] == UNATTESTED
+            or not isinstance(evidence, dict) or evidence.get("schema") != EVIDENCE_SCHEMA
+            or evidence.get("source") not in EVIDENCE_SOURCES
+            or not DIGEST.fullmatch(receipt.get("evidence_sha256") or "")):
+        return False
+    try:
+        required = model_catalog().REVIEW_EFFORT.get(receipt["reviewer_family"])
+    except ImportError:
+        return False
+    return required is None or evidence.get("effort") == required
+
+
 def check_merge(args, commit, policy, tier):
     receipts = verified_receipts(args, commit)
     require(args.ci_passed == "true", "ci_required")
@@ -1650,8 +1678,7 @@ def check_merge(args, commit, policy, tier):
     if tier["tier"] == "TIER_2":
         return {"decision": "ALLOW", "reason": "TIER_2_NO_REVIEW_REQUIRED"}
     for r in matching:
-        # No provider record shows which model gave this answer, so it cannot clear a merge.
-        if r["verdict"] in ("PASS", "PASS WITH NOTES") and r["notes"] != UNATTESTED:
+        if counts(r):
             decision = "ALLOW_HUMAN_MERGE_ONLY" if tier["human_enforcer_change"] else "ALLOW"
             return dict(decision=decision, receipt_sha256=r["receipt_sha256"])
     raise Denied("passing_review_required")
@@ -1694,7 +1721,10 @@ def arguments(argv):
             p.add_argument("--verdict", choices=VERDICTS, required=True)
             p.add_argument("--observed-family", choices=MODELS, required=True)
             p.add_argument("--observed-model", required=True)
-            p.add_argument("--evidence-sha256")
+            p.add_argument("--evidence-sha256", help="Required for a pass")
+            p.add_argument("--evidence-source", choices=EVIDENCE_SOURCES,
+                           help="Required for a pass: what named the served model")
+            p.add_argument("--observed-effort", help="Required for a pass by a Claude reviewer")
             p.add_argument("--notes", help="Up to 1024 printable characters, no secrets")
         else:
             p.add_argument("--ci-passed", choices=("true", "false"), default="false")

@@ -116,13 +116,17 @@ printf '%s\n' "$@" > "$CONTRACT_ARGS"
 cat > "$CONTRACT_PROMPT"
 model=""; prev=""
 for arg in "$@"; do [[ "$prev" == "--model" ]] && model="$arg"; prev="$arg"; done
-jq -cn --arg m "$model" '{type:"assistant",message:{id:"m",model:$m,content:[]}}'
+jq -cn --arg m "$model" '{type:"assistant",session_id:"11111111-2222-4333-8444-555555555555",message:{id:"m",model:$m,content:[]}}'
+# A review counts only with proof of its effort, which the transcript holds.
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/p"
+jq -cn --arg m "$model" '{type:"assistant",sessionId:"11111111-2222-4333-8444-555555555555",message:{id:"m",model:$m},effort:"high",perTurnEffort:"high"}' \
+  > "$CLAUDE_CONFIG_DIR/projects/p/11111111-2222-4333-8444-555555555555.jsonl"
 jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: CLEAN"}'
 FIXTURE
 chmod +x "$work/bin/claude"
 (cd "$work" && ic init >/dev/null)
 PATH="$work/bin:$PATH" CONTRACT_PROMPT="$work/child-prompt.md" CONTRACT_ARGS="$work/child-args.txt" \
-  CLAVAIN_CONTEXT_GATEWAY_MODE=off bash "$ROOT/scripts/dispatch.sh" --role plan-review \
+  CLAUDE_CONFIG_DIR="$work/claude" CLAVAIN_CONTEXT_GATEWAY_MODE=off bash "$ROOT/scripts/dispatch.sh" --role plan-review \
   --producer-identity gpt-6.3-astra --context-file "$work/context.json" -C "$work" \
   -o "$work/answer.md" 'Replay the admission criteria.' >/dev/null
 grep -q 'project,local' "$work/child-args.txt"
@@ -224,9 +228,9 @@ python3 - "$ROOT/config/routing.yaml" "$work/unsupported-adapter.yaml" <<'PYFIXT
 from pathlib import Path
 import sys
 text = Path(sys.argv[1]).read_text()
-needle = '      fallbacks: [validation-sonnet, validation-sol, validation-kimi]\n'
+needle = '      fallbacks: [validation-sol, validation-kimi]\n'
 assert text.count(needle) == 1
-text = text.replace(needle, '      fallbacks: [validation-sonnet, pilot-opus, validation-sol, validation-kimi]\n')
+text = text.replace(needle, '      fallbacks: [pilot-opus, validation-sol, validation-kimi]\n')
 Path(sys.argv[2]).write_text(text)
 PYFIXTURE
 ic --json route dispatch --policy="$work/unsupported-adapter.yaml" --role=validation \
@@ -255,10 +259,10 @@ jq -e '.profile_ref == "crosslab-sol"
 # An override matching the already-resolved effort is still receipted, with
 # applied true and changed false -- a no-op override is not silently dropped.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=gpt-6.3-astra --context-file="$work/routine.json" --effort-override=medium \
+  --producer-identity=gpt-6.3-astra --context-file="$work/routine.json" --effort-override=high \
   > "$work/override-noop.json"
-jq -e '.effort_override.requested == "medium" and .effort_override.applied == true
-  and .effort_override.changed == false and .effort_override.from == "medium" and .effort_override.to == "medium"' \
+jq -e '.effort_override.requested == "high" and .effort_override.applied == true
+  and .effort_override.changed == false and .effort_override.from == "high" and .effort_override.to == "high"' \
   "$work/override-noop.json" >/dev/null \
   || { echo 'FAIL: no-op override not receipted correctly'; exit 1; }
 
@@ -268,8 +272,10 @@ python3 - "$ROOT/config/routing.yaml" "$work/claude-propagation.yaml" <<'PYFIXTU
 from pathlib import Path
 import sys
 text = Path(sys.argv[1]).read_text()
-needle = '    review-opus:\n      role: plan-review\n      backend: claude\n      model: anthropic_required_review\n      reasoning_effort: medium\n'
-assert text.count(needle) == 1  # review-opus ships at medium (mk-42j9.20); the floor must raise it
+head, seat, rest = text.partition('    review-opus:\n')
+assert seat and rest.count('      reasoning_effort: high\n') > 1
+# The seat ships at high, so lower the fixture's copy: the floor must raise it.
+text = head + seat + rest.replace('      reasoning_effort: high\n', '      reasoning_effort: medium\n', 1)
 Path(sys.argv[2]).write_text(text)
 PYFIXTURE
 out="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role plan-review --policy "$work/claude-propagation.yaml" \

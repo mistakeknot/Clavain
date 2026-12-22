@@ -222,6 +222,7 @@ NEON_CODE_SLICE=false
 REVIEW_CODEX_TMPDIR=""
 ROLE_RESOLVED=false
 DISPATCH_RESULT_READY=false
+DISPATCH_OBSERVED_JSON=""  # never inherited: it is this run's evidence
 CODEX_CAPTURE_FAILURE=""
 RESOLVED_PROFILE_REF=""
 RESOLVED_ROUTE_JSON=""
@@ -2218,8 +2219,9 @@ _review_launch_check() {
   policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
   # The same check guards bb-seat.py, which can also be started directly.
   launch="$(printf '%s\n%s\n' "${RESOLVED_ROUTE_JSON:-null}" "${RESOLVED_PROFILE_JSON:-null}" |
-    jq -cs --arg role "$ROLE" --arg model "$MODEL" --arg producer "$PRODUCER_IDENTITY" --arg ref "$RESOLVED_PROFILE_REF" '
-      if length == 2 then {role:$role,model:$model,producer:$producer,profile_ref:$ref,decision:.[0],profile:.[1]}
+    jq -cs --arg role "$ROLE" --arg model "$MODEL" --arg effort "$REASONING_EFFORT" \
+      --arg producer "$PRODUCER_IDENTITY" --arg ref "$RESOLVED_PROFILE_REF" '
+      if length == 2 then {role:$role,model:$model,effort:$effort,producer:$producer,profile_ref:$ref,decision:.[0],profile:.[1]}
       else error("one decision and one profile expected") end' 2>/dev/null)" || {
     _review_launch_refuse 'the resolved decision could not be read'; return 1; }
   answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" admit-launch --policy "$policy" 2>&1 <<< "$launch")" || {
@@ -7582,6 +7584,42 @@ _dispatch_process_capacity_recheck() {
   fi
 }
 
+# Say why the finished run's evidence does not support its result, else nothing.
+# Every engine ends here, so no provider can publish a required review without
+# proof. The served model must be the routed one, or for ordinary work a fallback
+# that the provider made and the catalog lists. A required review needs proof
+# that the routed model answered, and for Claude proof that every answer ran at
+# the routed effort, which _review_launch_check already held to the required one.
+# Kimi reports neither, so its review stays readable but never passes.
+_served_evidence_error() {
+  local required=false effort="" error
+  case "${ROLE:-}" in
+    plan-review|validation|cross-lab-review)
+      required=true
+      [[ "$ENGINE" != claude ]] || effort="${REASONING_EFFORT:-unset}" ;;
+  esac
+  # An experiment's output is never review evidence. Claude experiments keep
+  # their proof of the served model.
+  if [[ "${EXPERIMENT_VALIDATED:-false}" == true ]]; then
+    effort=""; [[ "$ENGINE" == claude ]] || required=false
+  fi
+  if error="$(jq -ser --argjson required "$required" --arg engine "$ENGINE" --arg model "$MODEL" --arg effort "$effort" '
+    if length != 1 or (.[0] | type) != "object" then error("no evidence") else .[0] end
+    | if .model_mismatch == true then "\($engine) served \(.observed_model), not the routed \($model)"
+      elif $required | not then ""
+      elif .provider_fallback != null then
+        "provider fallback served \(.provider_fallback.served); a required review needs the routed \($model)"
+      elif .observed_model_matches_requested != true then
+        "the served model is unknown (\(.observed_reason // "no reason given")); a required review needs proof of the routed \($model)"
+      elif $effort != "" and .observed_effort != $effort then
+        "the session effort is \(.observed_effort // "unknown") (\(.observed_effort_reason // "not the routed effort")); a required review needs proof of \($effort) throughout"
+      else "" end' <<< "${DISPATCH_OBSERVED_JSON:-}" 2>/dev/null)"; then
+    printf '%s' "$error"
+  elif [[ "$required" == true ]]; then
+    printf '%s' "the served model could not be checked; a required review needs proof of the routed $MODEL"
+  fi
+}
+
 _finalize_dispatch_result() {
   local exit_code="$1" failure_class
   local -a classifier_cmd
@@ -7686,6 +7724,26 @@ _finalize_dispatch_result() {
   fi
   if [[ -n "$CODEX_CAPTURE_FAILURE" && -n "$OUTPUT" ]]; then
     _write_error_verdict "$OUTPUT" error "$failure_class"
+  fi
+  # Judge the evidence once and keep it, so the receipts record what was judged.
+  local bb_receipt=null evidence_error=""
+  if [[ "$VIA" == bb && -f "${OUTPUT}.receipt.json" ]]; then
+    bb_receipt="$(jq -c --arg attempt "$ATTEMPT_ID" 'select(.attempt_id == $attempt)' "${OUTPUT}.receipt.json" 2>/dev/null || true)"
+  fi
+  DISPATCH_OBSERVED_JSON="$(_dispatch_observed_model completed "${bb_receipt:-null}" || true)"
+  if [[ "$exit_code" == 0 ]]; then
+    evidence_error="$(_served_evidence_error)"
+    if [[ -n "$evidence_error" ]]; then
+      # terminal_error, set last: no other text may turn this into a reason to
+      # send the same request to another seat.
+      exit_code=1
+      failure_class=terminal_error
+      [[ -z "$OUTPUT" ]] || _write_error_verdict "$OUTPUT" error "$evidence_error"
+      echo "Warning: dispatch: $evidence_error — verdict is an error" >&2
+    else
+      jq -r '.provider_fallback // empty | "dispatch: provider fallback: requested \(.requested), served \(.served)"' \
+        <<< "$DISPATCH_OBSERVED_JSON" >&2 2>/dev/null || true
+    fi
   fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
@@ -7921,40 +7979,10 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
     [[ "$KIMI_EXIT" != "0" ]] || KIMI_EXIT=1
   fi
 
-  # The served model must be the routed one, or a fallback that the provider
-  # made and the catalog lists. A required review needs proof that the routed
-  # model answered: neither a fallback nor missing evidence satisfies it.
-  SEAT_MODEL_ERROR=""
-  if [[ "$ENGINE" == claude && "$KIMI_EXIT" == 0 ]]; then
-    _claude_served="$(_dispatch_claude_observed_model)"
-    if ! SEAT_MODEL_ERROR="$(jq -er --arg role "${ROLE:-}" --arg model "$MODEL" '
-      ($role | IN("plan-review","validation","cross-lab-review")) as $required
-      | if type != "object" then error("no evidence")
-        elif .model_mismatch then "claude served \(.observed_model), not the routed \($model)"
-        elif $required and .provider_fallback != null then
-          "provider fallback served \(.provider_fallback.served); a required review needs the routed \($model)"
-        elif $required and .observed_model_matches_requested != true then
-          "the served model is unknown (\(.observed_reason // "no reason given")); a required review needs proof of the routed \($model)"
-        else "" end' <<< "$_claude_served" 2>/dev/null)"; then
-      case "${ROLE:-}" in
-        plan-review|validation|cross-lab-review)
-          SEAT_MODEL_ERROR="the served model could not be checked; a required review needs proof of the routed $MODEL" ;;
-        *) SEAT_MODEL_ERROR="" ;;
-      esac
-    fi
-    if [[ -n "$SEAT_MODEL_ERROR" ]]; then
-      [[ -n "$OUTPUT" ]] && _write_error_verdict "$OUTPUT" "error" "$SEAT_MODEL_ERROR"
-      echo "Warning: dispatch: $SEAT_MODEL_ERROR — verdict is an error" >&2
-      KIMI_EXIT=1
-    elif _claude_served="$(jq -er '.provider_fallback // empty | "requested \(.requested), served \(.served)"' <<< "${_claude_served:-null}" 2>/dev/null)"; then
-      echo "dispatch: provider fallback: $_claude_served" >&2
-    fi
-  fi
-
   # Surface a failed run in the verdict sidecar. The codex error heuristics
   # (HTTP status lines, zero-turn state) don't apply to kimi -p / claude -p,
   # which exit non-zero on failure.
-  if [[ "$KIMI_EXIT" != "0" && -n "$OUTPUT" && -z "$SEAT_MUTATED" && -z "$SEAT_NO_RULING" && -z "$SEAT_MODEL_ERROR" ]]; then
+  if [[ "$KIMI_EXIT" != "0" && -n "$OUTPUT" && -z "$SEAT_MUTATED" && -z "$SEAT_NO_RULING" ]]; then
     _auth_note=""
     if [[ "$ENGINE" == claude ]] && _claude_auth_failure "$STDERR_FILE"; then
       _auth_note="; claude reported an authentication failure"

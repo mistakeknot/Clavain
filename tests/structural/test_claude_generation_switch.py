@@ -155,11 +155,13 @@ REVIEWER, AUTHOR = "claude-opus-5-5", "gpt-6.3-astra"
 
 
 def _admit(role="validation", model=REVIEWER, producer=AUTHOR, **changes):
-    launch = {"role": role, "model": model, "producer": producer,
+    launch = {"role": role, "model": model, "producer": producer, "effort": "high",
               "decision": {"requested_role": "validation", "producer_identity": AUTHOR,
                            "producer_model": AUTHOR, "policy_hash": sha256(POLICY.read_bytes()).hexdigest(),
                            "profile": {"role": "validation", "model": REVIEWER}}}
     launch["decision"] |= changes.pop("decision", {})
+    for key in changes.pop("drop", ()):
+        del launch["decision"][key]
     return subprocess.run(["python3", str(ROOT / "scripts/model_catalog.py"), "admit-launch",
                            "--policy", str(POLICY)], input=json.dumps(launch | changes),
                           capture_output=True, text=True)
@@ -173,6 +175,9 @@ def _admit(role="validation", model=REVIEWER, producer=AUTHOR, **changes):
     {"decision": {"producer_model": "openai/gpt-6.3-astra"}},
     # A review role may resolve to another review role's seat.
     {"role": "cross-lab-review", "decision": {"requested_role": "cross-lab-review"}},
+    # Every place that names the producer agrees.
+    {"profile": {"producer_identity": AUTHOR, "producer_lab": "openai", "profile": {"producer_model": AUTHOR}},
+     "decision": {"producer_lab": "openai", "profile": {"role": "validation", "producer_identity": AUTHOR}}},
 ])
 def test_launch_check_admits(launch):
     run = _admit(**launch)
@@ -198,6 +203,19 @@ def test_launch_check_admits(launch):
     ({"decision": {"producer_model": "claude-sonnet-5-6"}}, "names another producer"),
     ({"profile": {"producer_identity": "claude-sonnet-5-6"}}, "names another producer"),
     ({"decision": {"producer_lab": "anthropic"}}, "another producer lab"),
+    # A profile cannot stand in for the decision's own producer, or contradict it.
+    ({"drop": ("producer_identity", "producer_model"),
+      "profile": {"producer_identity": AUTHOR, "producer_model": AUTHOR}}, "does not name a producer"),
+    ({"drop": ("producer_identity", "producer_model"),
+      "decision": {"profile": {"role": "validation", "producer_identity": AUTHOR}}}, "does not name a producer"),
+    ({"decision": {"profile": {"role": "validation", "producer_model": "claude-sonnet-5-6"}}},
+     "names another producer"),
+    ({"profile": {"profile": {"producer_identity": "claude-sonnet-5-6"}}}, "names another producer"),
+    ({"profile": {"producer_lab": "anthropic"}}, "another producer lab"),
+    ({"profile": {"profile": {"producer_lab": "anthropic"}}}, "another producer lab"),
+    ({"decision": {"profile": {"role": "validation", "producer_lab": "anthropic"}}}, "another producer lab"),
+    # A Claude review counts at one effort only.
+    *(({"effort": effort}, "must review at effort high") for effort in ("low", "medium", "xhigh", "max", "")),
     ({"producer": "mystery-model"}, "mystery-model"),
     # One lab, an old policy, no seat, unreadable evidence.
     ({"producer": "claude-sonnet-5-6",
@@ -211,3 +229,24 @@ def test_launch_check_admits(launch):
 def test_launch_check_refuses(launch, problem):
     run = _admit(**launch)
     assert run.returncode != 0 and problem in run.stderr, (run.stdout, run.stderr)
+
+
+@pytest.mark.parametrize("effort", ["", "medium", "xhigh"])
+def test_the_exact_effort_rule_is_for_claude_reviewers_only(effort):
+    author = {"producer_identity": "claude-opus-5-6", "producer_model": "claude-opus-5-6",
+              "profile": {"role": "validation", "model": "gpt-6.1-sol"}}
+    run = _admit(model="gpt-6.1-sol", producer="claude-opus-5-6", effort=effort, decision=author)
+    assert (run.returncode, run.stdout.strip()) == (0, "gpt-6.1-sol"), run.stderr
+
+
+def test_every_claude_review_seat_is_routed_at_the_effort_reviews_require():
+    policy = yaml.safe_load(POLICY.read_text())
+    models, aliases = policy["dispatch"]["models"], policy["dispatch"]["model_aliases"]
+    seats = {}
+    for name, tier in policy["dispatch"]["tiers"].items():
+        model = aliases.get(tier.get("model"), tier.get("model"))
+        if tier.get("role") in ("validation", "cross-lab-review", "plan-review") \
+                and models.get(model, {}).get("lab") == "anthropic":
+            seats[name] = tier["reasoning_effort"]
+    assert {"review-opus", "validation-opus", "crosslab-opus"} <= set(seats)
+    assert set(seats.values()) == {"high"}, seats

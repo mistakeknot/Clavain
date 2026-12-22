@@ -18,12 +18,26 @@ setup() {
 #!/usr/bin/env bash
 echo called >> "$T/calls"
 cat > /dev/null
+# One answer per served model. The transcript records an effort for each: line n
+# of the efforts file, or its last line. An empty file means no transcript.
+session=11111111-2222-4333-8444-\$(printf '%012d' \$\$)
+mkdir -p "$T/claude/projects/p"
+n=0
 for model in \$SERVED; do
-  jq -cn --arg m "\$model" '{type:"assistant",message:{id:"m",model:\$m,content:[]}}'
+  n=\$((n + 1))
+  effort="\$(head -n "\$n" "$T/efforts" | tail -n 1)"
+  jq -cn --arg s "\$session" --arg m "\$model" --arg i "m\$n" \
+    '{type:"assistant",session_id:\$s,message:{id:\$i,model:\$m,content:[]}}'
+  [ -z "\$effort" ] || jq -cn --arg s "\$session" --arg m "\$model" --arg i "\$(cat "$T/prefix")m\$n" --arg e "\$effort" \
+    '{type:"assistant",sessionId:\$s,message:{id:\$i,model:\$m},effort:\$e,perTurnEffort:\$e}' \
+    >> "$T/claude/projects/p/\$session.jsonl"
 done
 jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: PASS\nCRITERION: none"}'
 EOF
     chmod +x "$T/bin/claude"
+    echo high > "$T/efforts"
+    : > "$T/prefix"
+    export CLAUDE_CONFIG_DIR="$T/claude"
     export PATH="$T/bin:$PATH" CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     unset CLAVAIN_CLAUDE_PERMISSION_MODE CLAVAIN_ROUTING_POLICY CLAVAIN_ROUTING_CONFIG
 }
@@ -44,7 +58,7 @@ review_seat() {
       producer_identity:"gpt-6.3-astra", producer_model:"gpt-6.3-astra", validator_relationship:"different-lab",
       requested_role:"validation", profile_ref:"validation-opus", fallback_chain:[],
       profile:{model_identity:$model, role:"validation", backend:"claude", model:$model,
-               reasoning_effort:"medium", service_tier:"standard"},
+               reasoning_effort:"high", service_tier:"standard"},
       policy_source:$source, policy_hash:$hash, policy_profile:"default", classification_reasons:[],
       review_requirement:"existing-gates", frontier_required:false,
       decision_context:{reasons:[], rationale:"served model fixture"}}' > "$T/route.json"
@@ -124,10 +138,43 @@ EOF
     ! grep -q "STATUS: pass" "$T/out.md.verdict"
 }
 
+@test "served effort: a required review passes only at high on every answer" {
+    export SERVED="claude-opus-5-5 claude-opus-5-5"
+    review_seat "$POLICY"
+    [ "$status" -eq 0 ]
+    grep -q "STATUS: pass" "$T/out.md.verdict"
+    # medium throughout, above high, raised partway, dropped partway, no transcript
+    for efforts in medium xhigh $'medium\nhigh' $'high\nmedium' ""; do
+        printf '%s' "$efforts" > "$T/efforts"
+        rm -f "$T/calls" "$T"/out.md*
+        review_seat "$POLICY"
+        [ "$status" -ne 0 ] || { echo "passed at: $efforts"; return 1; }
+        [[ "$output" == *"the session effort is "*"a required review needs proof of high throughout"* ]]
+        [ "$(wc -l < "$T/calls")" -eq 1 ]
+        grep -q "STATUS: error" "$T/out.md.verdict"
+        [ "$(head -1 "$T/out.md")" = "VERDICT: PASS" ]
+    done
+}
+
+@test "served effort: a transcript of other answers proves nothing" {
+    echo other- > "$T/prefix"
+    SERVED="claude-opus-5-5" review_seat "$POLICY"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the session effort is unknown (the session transcript and the retained output differ)"* ]]
+    grep -q "STATUS: error" "$T/out.md.verdict"
+}
+
+@test "served effort: ordinary work needs no proof of effort" {
+    : > "$T/efforts"
+    SERVED="claude-opus-5-6" seat claude-opus-5-6
+    [ "$status" -eq 0 ]
+    grep -q "STATUS: pass" "$T/out.md.verdict"
+}
+
 # Replay the decision that review_seat left in $T/route.json. Run review_seat first.
 replay() { # role, or "" to leave it to the decision
     rm -f "$T/calls" "$T"/out.md*
-    run bash "$DISPATCH" --role-resolved ${1:+--role "$1"} --to claude --model claude-opus-5-5 \
+    run bash "$DISPATCH" --role-resolved ${1:+--role "$1"} --to claude --model claude-opus-5-5 --reasoning-effort high \
         --producer-identity gpt-6.3-astra --resolved-route-json "$(cat "$T/route.json")" \
         --resolved-profile-json "$(jq -c .profile "$T/route.json")" -C "$T/repo" -o "$T/out.md" "prompt"
 }

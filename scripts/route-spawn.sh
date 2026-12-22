@@ -362,7 +362,7 @@ def main():
     import model_catalog
     try:
         model_catalog.admit_launch({"role": resolved_role, "model": seat["model_identity"],
-                                    "producer": producer, "decision": route}, policy)
+                                    "effort": seat.get("reasoning_effort"), "producer": producer, "decision": route}, policy)
     except ValueError as exc:
         fail(f"review launch refused: {exc}")
     model = seat["model_identity"]

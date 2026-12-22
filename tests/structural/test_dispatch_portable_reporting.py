@@ -119,6 +119,10 @@ exec "$REAL_AWK" "$@"
         if ledger:
             env["CLAVAIN_REVIEW_EVENTS"] = str(tmp_path / "ledger")
         (tmp_path / "payload").write_text(payload)
+        if receipt not in (None, "fallback"):  # a required review must prove its served model
+            events = subprocess.check_output(
+                ["bash", str(ROOT / "tests/fixtures/served-evidence.sh"), "codex", "gpt-6.1-sol"],
+                env={**env, "CODEX_HOME": str(tmp_path / ".codex")}, text=True) + events
         (tmp_path / "events").write_text(events)
         args = ["--to", "codex"]
         if receipt is not None:

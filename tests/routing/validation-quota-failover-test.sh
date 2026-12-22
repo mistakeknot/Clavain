@@ -35,6 +35,7 @@ done
 printf '%s\n' "$model" >> "$FAKE_CODEX_LOG"
 if [[ "${FAKE_CODEX_MODE:-quota}" == success ]]; then
   [[ -z "$outfile" ]] || printf 'VERDICT: PASS\nCRITERION: none\n' > "$outfile"
+  "$SERVED_EVIDENCE" codex "$model"
   echo '{"type":"task_complete","last_agent_message":"VERDICT: PASS"}'
   exit 0
 fi
@@ -58,12 +59,15 @@ if [[ " ${FAKE_CLAUDE_QUOTA:-} " == *" $model "* ]]; then
   jq -cn --arg t "$text" '{type:"result",subtype:"success",is_error:true,result:$t}'
   exit 1
 fi
-jq -cn --arg m "$model" '{type:"assistant",message:{id:"m",model:$m,content:[]}}'
+"$SERVED_EVIDENCE" claude "$model"
 jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: PASS\nCRITERION: none"}'
 FAKE_CLAUDE
 chmod +x "$TMP_ROOT/bin/codex" "$TMP_ROOT/bin/claude"
 
 export PATH="$TMP_ROOT/bin:$PATH"
+# The fake CLIs leave the evidence that a required review needs.
+export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh"
+export CODEX_HOME="$TMP_ROOT/codex-home" CLAUDE_CONFIG_DIR="$TMP_ROOT/claude-home"
 export FAKE_CODEX_LOG="$TMP_ROOT/codex.log"
 export FAKE_CLAUDE_LOG="$TMP_ROOT/claude.log"
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off

@@ -264,7 +264,8 @@ def supervise(args):
     # dispatch.sh asks the same question, but this entry point can be started
     # without it, so a review must show its producer and seat here too.
     try:
-        _cat_mod.admit_launch({'role':args.role,'model':args.model,'producer':args.producer_identity,
+        _cat_mod.admit_launch({'role':args.role,'model':args.model,'effort':args.effort,
+                               'producer':args.producer_identity,
                                'decision':route,'profile_ref':args.profile_ref},policy)
     except (OSError,ValueError) as error: raise SeatError(f'review launch refused: {error}') from error
     host=host_module.bb_host()

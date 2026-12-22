@@ -30,10 +30,10 @@ def stub(body):
 
 
 def answer(verdict="PASS"):
-    # A trusted adapter names the lab and model that answered.
+    # A trusted adapter names the lab, model and effort that answered.
     return (f"import json, os\nprint(json.dumps(dict({dict(PASS, verdict=verdict)!r}, "
             "observed_family=os.environ['CLAVAIN_REVIEWER_FAMILY'], "
-            "observed_model=os.environ['CLAVAIN_REVIEWER_MODEL'])))")
+            "observed_model=os.environ['CLAVAIN_REVIEWER_MODEL'], observed_effort='high')))")
 
 
 def unattested(verdict="PASS"):
@@ -199,7 +199,8 @@ sys.exit(9)""")
         self.head = self.change("app.py", b"# content policy violation\n")
         self.invoke(0, """print('SAFETY_REFUSAL', file=sys.stderr)
 print(json.dumps(dict(verdict="PASS",findings=[],summary="Checked SAFETY_REFUSAL handling",
-                      observed_family="anthropic",observed_model="claude-opus-5-5")))""",
+                      observed_family="anthropic",observed_model="claude-opus-5-5",
+                      observed_effort="high")))""",
                     head=self.head)
         self.completed("PASS")
 
@@ -340,20 +341,41 @@ subprocess.Popen([sys.executable, '-IB', '-c',
             import clavain_run_review as runner
         finally:
             sys.path.pop(0)
-        receipt = dict(base_sha="b", policy_sha256="p", producer_family="openai", receipt_sha256="r")
+        proven = dict(base_sha="b", policy_sha256="p", producer_family="openai", receipt_sha256="r",
+                      reviewer_family="anthropic", verdict="PASS", evidence_sha256="a" * 64,
+                      notes="structured_observed_identity",
+                      served_evidence=dict(schema=1, source="provider-record", effort="high"))
+        legacy = {k: v for k, v in proven.items() if k != "served_evidence"}
+        medium = dict(proven, served_evidence=dict(proven["served_evidence"], effort="medium"))
         a = check = type("Args", (), dict(base_sha="b", producer_family="openai", strict_identity=False))
-        for notes, reused in (("pinned_adapter_identity", False), ("structured_observed_identity", True)):
-            with patch.object(runner.gate, "check_merge", return_value=dict(receipt_sha256="r")), \
-                    patch.object(runner.gate, "verified_receipts", return_value=[dict(receipt, notes=notes)]):
+        for receipt, reused in ((proven, True), (legacy, False), (medium, False),
+                                (dict(proven, notes="pinned_adapter_identity"), False)):
+            with self.subTest(receipt=receipt), \
+                    patch.object(runner.gate, "check_merge", return_value=dict(receipt_sha256="r")), \
+                    patch.object(runner.gate, "verified_receipts", return_value=[receipt]):
                 self.assertEqual(
                     bool(runner.merge_status(a, check, None, dict(policy_sha256="p"), None)), reused)
+
+    def test_custom_claude_adapter_must_report_the_required_effort(self):
+        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5")
+        for extra in ({}, dict(observed_effort="medium"), dict(observed_effort="max")):
+            with self.subTest(extra=extra):
+                self.head = self.change("app.py", json.dumps(extra).encode())
+                self.unknown(f"print({json.dumps(dict(payload, **extra))!r})", head=self.head)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], "reviewer_effort_unproven")
+
+    def test_a_failing_review_blocks_without_effort_evidence(self):
+        payload = dict(PASS, verdict="FAIL", observed_family="anthropic", observed_model="claude-opus-5-5")
+        self.invoke(1, f"print({json.dumps(payload)!r})")
+        self.completed("FAIL")
 
     def test_custom_adapter_requires_explicit_observations(self):
         payload = dict(PASS, metadata=dict(family="anthropic", model="claude-opus-5-5"))
         self.unknown(f"print({json.dumps(payload)!r})")
 
     def test_strict_identity(self):
-        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5")
+        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5",
+                       observed_effort="high")
         self.invoke(0, f"print({json.dumps(payload)!r})", extra=["--strict-identity"])
         self.assertEqual(self.completed("PASS")["observed_model"], payload["observed_model"])
 
@@ -582,14 +604,49 @@ sys.exit(1)""")
                     reviewer_model="gpt-6.3-astra", producer_family="anthropic", quota=self.codex)
         self.completed("UNKNOWN")
 
+    def claude_session(self, *answers):
+        """Claude names the effort of an answer only in the session record it keeps."""
+        sid = "01234567-89ab-cdef-0123-456789abcdef"
+        records = [dict(type="user", sessionId=sid)]
+        for n, (model, effort) in enumerate(answers):
+            records.append(dict(type="assistant", sessionId=sid, message=dict(id=f"msg_{n}", model=model),
+                                **({} if effort is None else dict(effort=effort, perTurnEffort=effort))))
+        return sid, f"""
+day = Path.home() / '.claude/projects/x'
+day.mkdir(parents=True, exist_ok=True)
+(day / '{sid}.jsonl').write_text({chr(10).join(map(json.dumps, records))!r})
+"""
+
     def test_claude_stdio(self):
+        sid, record = self.claude_session(("claude-opus-5-5", "high"))
         self.install_fixture("claude", """assert '--restricted' in args
 assert args[args.index('--model')+1] == 'claude-opus-5-5'
+assert args[args.index('--effort')+1] == 'high'
+assert '--no-session-persistence' not in args
 assert args[args.index('--output-format')+1] == 'json'
 assert json.load(sys.stdin)['changed_files'] == ['app.py']
-""" + f"print(json.dumps(dict(type='result',result={json.dumps(PASS)!r},modelUsage={{'claude-opus-5-5': {{}}}})))")
+""" + record + f"print(json.dumps(dict(type='result',session_id={sid!r},result={json.dumps(PASS)!r},modelUsage={{'claude-opus-5-5': {{}}}})))")
         self.invoke(0, executor="claude", executor_cmd=None)
         self.completed("PASS")
+
+    def test_a_claude_pass_needs_every_answer_at_the_required_effort(self):
+        opus = "claude-opus-5-5"
+        for answers, notes in ((((opus, "medium"),), "reviewer_effort_unproven"),
+                               (((opus, "max"),), "reviewer_effort_unproven"),
+                               (((opus, "high"), (opus, "medium")), "reviewer_effort_unproven"),
+                               (((opus, "high"), (opus, None)), "reviewer_effort_unproven"),
+                               ((), "reviewer_effort_unproven"),
+                               (None, "reviewer_effort_unproven"),
+                               (((opus, "high"), ("claude-opus-4-8", "high")), "reviewer_mismatch")):
+            with self.subTest(answers=answers):
+                self.head = self.change("app.py", repr(answers).encode())
+                sid, record = self.claude_session(*(answers or ()))
+                stdout = dict(type="result", session_id=sid, result=json.dumps(PASS), modelUsage={opus: {}})
+                (self.root / ".claude/projects/x" / f"{sid}.jsonl").unlink(missing_ok=True)
+                self.install_fixture("claude", ("" if answers is None else record)
+                                     + f"print({json.dumps(stdout)!r})")
+                self.invoke(1, executor="claude", executor_cmd=None, head=self.head)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], notes)
 
     def test_a_reviewers_own_claim_is_not_served_model_evidence(self):
         claim = json.dumps(dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5"))
@@ -1068,7 +1125,8 @@ Path(args[args.index('--output-last-message')+1]).write_text({claim!r})
             sys.path.pop(0)
 
         self.quota.write_text(json.dumps(self.q))
-        attested = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5")
+        attested = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5",
+                        observed_effort="high")
         fixture_body = f"import sys\nprint({json.dumps(attested)!r})\nsys.exit(42)\n"
         fixture_cmd = json.loads(stub(fixture_body))
         for mode in ("immediate_echild", "echild_after_pass_stdout"):

@@ -309,7 +309,7 @@ if FAKE_ROUTE_REVIEW_SEAT=1 FAKE_ROUTE_PRODUCER=gpt-6.2-astra bash "$ROOT/script
 fi
 grep -q "review launch refused: .* come from the same lab" "$TMP_ROOT/same-lab.out" || fail "same-lab validator refused for the wrong reason: $(cat "$TMP_ROOT/same-lab.out")"
 [[ ! -s "$FAKE_CODEX_LOG" ]] || fail "same-lab validator launched: $(cat "$FAKE_CODEX_LOG")"
-FAKE_ROUTE_REVIEW_SEAT=1 FAKE_ROUTE_PRODUCER=claude-opus-5-6 bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity claude-opus-5-6 -C "$TMP_ROOT/work" "hi" >"$TMP_ROOT/other-lab.out" 2>&1 \
+CODEX_HOME="$TMP_ROOT/review-codex-home" FAKE_CODEX_ROLLOUT_MODEL=gpt-6.1-sol FAKE_ROUTE_REVIEW_SEAT=1 FAKE_ROUTE_PRODUCER=claude-opus-5-6 bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity claude-opus-5-6 -C "$TMP_ROOT/work" "hi" >"$TMP_ROOT/other-lab.out" 2>&1 \
   || fail "a validator from another lab failed: $(cat "$TMP_ROOT/other-lab.out")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] \
   || fail "expected the validation seat, got: $(cat "$FAKE_CODEX_LOG")"

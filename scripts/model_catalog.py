@@ -323,6 +323,9 @@ def _parse_provider_fallbacks(raw: Any) -> dict[str, tuple[str, ...]] | None:
 
 # These judge another producer's work, so the producer's lab may not fill them.
 REVIEW_ROLES = ("validation", "cross-lab-review", "plan-review")
+# Fleet policy: a Claude review counts only at this effort, neither lower nor
+# higher. A lab without an entry has no such rule.
+REVIEW_EFFORT = {"anthropic": "high"}
 
 
 class ModelCatalog:
@@ -636,6 +639,7 @@ class ModelCatalog:
         profile: Any = None,
         profile_ref: str = "",
         policy_sha256: str = "",
+        effort: str = "",
     ) -> str:
         """Check a launch against its resolved decision; every launcher asks here.
 
@@ -646,9 +650,11 @@ class ModelCatalog:
           the served model and the review prompt all depend on it, so a role
           that only the decision names must not start a review;
         * every other role in the evidence reachable from that role;
-        * a decision that names a producer, with every producer field the same
-          model as `producer`, made under the current policy;
-        * a current seat for the model, from another lab than the producer.
+        * a decision that itself names a producer, made under the current
+          policy, and no producer model or lab anywhere in the evidence, nested
+          profiles included, that differs from `producer`;
+        * a current seat for the model, from another lab than the producer;
+        * the effort in REVIEW_EFFORT, if the reviewer's lab has one.
         """
         decision = {} if decision is None else decision
         profile = {} if profile is None else profile
@@ -687,19 +693,24 @@ class ModelCatalog:
         if not producer:
             raise ValueError("--producer-identity is required")
         producer_lab = self.lab_of(producer)
-        named_producers = [record.get(key) for record in (decision, profile)
-                           for key in ("producer_identity", "producer_model")]
-        named_producers = [p for p in named_producers if p not in (None, "")]
-        if not decision or not named_producers:
+        # A profile is not proof of who the decision was made for.
+        if not any(decision.get(key) for key in ("producer_identity", "producer_model")):
             raise ValueError("the resolved decision does not name a producer; resolve the role again")
-        for named in named_producers:
-            if not isinstance(named, str) or self._canonical(named) != self._canonical(producer):
-                raise ValueError(f"the decision names another producer: {named}")
-        if decision.get("producer_lab") not in (None, "", producer_lab):
-            raise ValueError(f"the decision names another producer lab: {decision['producer_lab']}")
+        for record in (decision, profile, decision.get("profile") or {}, profile.get("profile") or {}):
+            for key in ("producer_identity", "producer_model"):
+                named = record.get(key)
+                if named not in (None, "") and (
+                        not isinstance(named, str) or self._canonical(named) != self._canonical(producer)):
+                    raise ValueError(f"the decision names another producer: {named}")
+            if record.get("producer_lab") not in (None, "", producer_lab):
+                raise ValueError(f"the decision names another producer lab: {record['producer_lab']}")
         if policy_sha256 and decision.get("policy_hash") != policy_sha256:
             raise ValueError("the routing policy changed after this decision; resolve the role again")
-        return self.review_seat(role, model, producer)
+        reviewer = self.review_seat(role, model, producer)
+        required = REVIEW_EFFORT.get(self.lab_of(reviewer))
+        if required and effort != required:
+            raise ValueError(f"{reviewer} must review at effort {required}, not {effort or 'unset'}")
+        return reviewer
 
     def provider_fallback_problems(self) -> list[str]:
         """Return each dispatch.provider_fallbacks entry that cannot be used."""
@@ -864,6 +875,7 @@ def admit_launch(launch: Any, policy_path: str | Path | None = None) -> str:
         profile=launch.get("profile"),
         profile_ref=launch.get("profile_ref") or "",
         policy_sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest(),
+        effort=launch.get("effort") or "",
     )
 
 

@@ -65,6 +65,7 @@ if [[ -n "${FAKE_CODEX_PROMPT_LOG:-}" ]]; then
 fi
 if [[ "${FAKE_CODEX_MODE:-quota}" == success ]]; then
   [[ -z "$outfile" ]] || printf '%s\n' "${FAKE_CODEX_ANSWER:-VERDICT: CLEAN}" > "$outfile"
+  "$SERVED_EVIDENCE" codex "$model"
   echo '{"type":"task_complete","last_agent_message":"VERDICT: CLEAN"}'
   exit 0
 fi
@@ -105,7 +106,7 @@ if [[ " ${FAKE_CLAUDE_QUOTA:-} " == *" $model "* ]]; then
   jq -cn --arg t "$text" '{type:"result",subtype:"success",is_error:true,result:$t}'
   exit 1
 fi
-jq -cn --arg m "$model" '{type:"assistant",message:{id:"m",model:$m,content:[]}}'
+"$SERVED_EVIDENCE" claude "$model"
 jq -cn --arg t "${FAKE_CLAUDE_ANSWER:-VERDICT: CLEAN}" '{type:"result",subtype:"success",is_error:false,result:$t}'
 FAKE_CLAUDE
 
@@ -155,6 +156,9 @@ jq --arg p "\$producer" '.producer_identity=\$p | .producer_model=\$p | .validat
 EOF
 chmod +x "$TMP_ROOT/bin/ic"
 export PATH="$TMP_ROOT/bin:$PATH"
+# The fake CLIs leave the evidence that a required review needs.
+export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh"
+export CODEX_HOME="$TMP_ROOT/codex-home" CLAUDE_CONFIG_DIR="$TMP_ROOT/claude-home"
 export FAKE_CODEX_LOG="$TMP_ROOT/codex.log"
 export FAKE_CLAUDE_LOG="$TMP_ROOT/claude.log"
 export FAKE_CLAUDE_PROMPT_LOG="$TMP_ROOT/claude-prompt.log"
@@ -261,11 +265,12 @@ echo "PASS: plan review degrades to another lab's frontier model, or holds when 
 # Cross-lab review of Sol work, Opus out of quota. crosslab-opus and the
 # validation-opus seat it reaches through validation-sol are both Opus 5.5;
 # once that seat failed on capacity the walk must not retry it
-# under the second profile_ref, and goes on to Sonnet.
+# under the second profile_ref. Kimi cannot prove its served model, so the review
+# holds.
 REVIEW_ROLE=cross-lab-review FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.1-sol
-[[ "$rc" == 0 ]] || fail "cross-lab, Opus out: expected review to reach Sonnet, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
-[[ "$(paste -sd' ' "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5 claude-sonnet-5-5" ]] \
-  || fail "cross-lab, Opus out: expected one Opus attempt then Sonnet, got: $(paste -sd' ' "$FAKE_CLAUDE_LOG")"
+[[ "$rc" != 0 ]] || fail "cross-lab, Opus out: expected a blocked review, got success"
+[[ "$(paste -sd' ' "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] \
+  || fail "cross-lab, Opus out: expected one Opus attempt, got: $(paste -sd' ' "$FAKE_CLAUDE_LOG")"
 grep -q "reuses claude/claude-opus-5-5, already unavailable" "$TMP_ROOT/err" \
   || fail "cross-lab, Opus out: the repeated Opus seat was not skipped by name"
 never_reviewed_by "cross-lab, Opus out" gpt-6.1-sol

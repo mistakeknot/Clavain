@@ -517,16 +517,15 @@ dispatch:
       role: plan-review
       backend: claude
       model: anthropic_required_review
-      reasoning_effort: medium
+      # Exactly high: fleet policy counts a Claude review at no other effort, and
+      # model_catalog.admit_launch refuses one. This ends the medium cut of
+      # mk-42j9.20 for this seat.
+      reasoning_effort: high
       service_tier: standard
       # Declared plan-review head (was review-fable).
       # A Claude-authored plan excludes this seat by lab and reaches review-astra.
       # When Astra is also out there is no routed reviewer: routing fails closed
       # and the review holds until another lab is available.
-      # token-efficiency cut (bead mk-42j9.20): review/planning seat,
-      # high -> medium (revert ceiling high, its pre-PR value — not xhigh, which
-      # this seat never ran at), same mandatory escalation/48h-revert terms as
-      # planning-astra above.
       fallbacks: [review-astra]
     # bead mk-f0z9d: one-shot author seats. Fable 5.2 first; Opus and then
     # Astra only when the Fable lane is out (capacity, not a capability call).
@@ -837,9 +836,11 @@ dispatch:
       role: validation
       backend: claude
       model: anthropic_required_review
-      reasoning_effort: medium
+      # Exactly high, for the reason given at review-opus.
+      reasoning_effort: high
       service_tier: standard
-      # sonnet before sol before kimi: kimi stays the third provider. Its
+      # sol before kimi: kimi stays the third provider. No Sonnet seat: fleet
+      # policy accepts only Opus for a Claude review (mk-cc1kp). Its
       # role-resolved seat now gets Bash and read tools (bead mk-1rbg), so it
       # can run a plan's Verification. It runs in a disposable copy of the
       # checkout at HEAD with a copy of the plan directory; a change to either
@@ -850,22 +851,8 @@ dispatch:
       # by scratch copies discarded after the run; without bwrap nothing stops
       # writes outside the copy. Reads and network are open either way. It
       # is last because the earlier seats are the better-measured ones.
-      # token-efficiency cut (bead mk-42j9.20): review/planning seat,
-      # high -> medium (revert ceiling high, its pre-PR value — not xhigh), same
-      # mandatory escalation/48h-revert terms as planning-astra above.
-      fallbacks: [validation-sonnet, validation-sol, validation-kimi]
-      description: Independent validator for Codex-produced work (mk ruling 2026-09-08)
-    validation-sonnet:
-      role: validation
-      backend: claude
-      model: anthropic_fast_previous
-      reasoning_effort: medium
-      service_tier: standard
-      # token-efficiency cut (bead mk-42j9.20): validation seat,
-      # high -> medium (revert ceiling high, its pre-PR value — not xhigh), same
-      # mandatory escalation/48h-revert terms as planning-astra above.
       fallbacks: [validation-sol, validation-kimi]
-      description: Validation fallback when Opus is unavailable or is the producer
+      description: Independent validator for Codex-produced work (mk ruling 2026-09-08)
     validation-kimi:
       role: validation
       backend: kimi
@@ -880,7 +867,7 @@ dispatch:
       model: openai_fast
       reasoning_effort: medium
       service_tier: standard
-      fallbacks: [validation-opus, validation-sonnet]
+      fallbacks: [validation-opus]
       description: Codex validation fallback when its resolved model differs from the producer
     release-sol:
       role: release-preparation
@@ -939,7 +926,8 @@ dispatch:
       role: cross-lab-review
       backend: claude
       model: anthropic_required_review
-      reasoning_effort: medium
+      # Exactly high, for the reason given at review-opus.
+      reasoning_effort: high
       service_tier: standard
       fallbacks: [validation-kimi]
       description: Sealed first-pass review by a provider/model other than the producer

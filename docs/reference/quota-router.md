@@ -8,19 +8,37 @@ Leave the adapter disabled until the host qualifies the exporter, status reader,
 
 A trusted launcher must supply a connected Unix sequenced-packet descriptor 3 with a root peer. Each invocation consumes one assertion packet for that exact operation. The operator-managed file `~/.config/sylveste/route-authority.json` must be private to a dedicated routing user. Its canonical JSON digest must match the packet's `configDigest`. The two objects must have disjoint fields. An agent with unrestricted write access as the routing user defeats this separation. Do not deploy in that setting. The host launcher and proof issuers are external prerequisites.
 
-Retain the installation tree with `scripts/clavain_selector/` and the exact companion export `config/quota/pick-v1.json` under a common root. The decoder checks the export digest before using its roles and model tuples. Missing or changed data disables routing and leaves revocation available.
+Retain the installation tree with `scripts/clavain_selector/` and both companion exports under a common root. The decoder checks each export's digest before using its roles and model tuples.
+
+| File | SHA-256 | If it is missing or changed |
+| --- | --- | --- |
+| `config/quota/pick-v1.json` | `e4df8e8f456878562bf4233253a86b1a24c810b2f1715c905dbadb20097081b1` | Routing is disabled. Revocation still works. |
+| `config/quota/pick-v1-previous.json` | `481aa405a7962e0129cdc60b71ead5f2c78314a29ab554b325199d2a228d0685` | Current receipts still work. Receipts that name a model only the previous `ic` offers, such as Sonnet 5.5, hold with `provider_unavailable`. |
 
 Upgrade in this order:
 
-1. Stop new review launches and replays of earlier review decisions, and disable the adapter. Disabling the adapter alone does not stop either one.
+1. Stop new review launches, replays of earlier review decisions and merges that rely on an earlier passing receipt, and disable the adapter. Disabling the adapter alone stops none of these.
 2. Install the new `ic`, then the new Clavain. The routing policy names the capabilities it needs, and dispatch refuses an `ic` that lacks one.
 3. Drain or discard every review decision made before the upgrade, and resolve it again. An older Clavain replays such a decision without checking the author's lab, even with the new `ic` installed.
 4. Confirm that a fresh review of one lab's work goes to another lab, and that a replayed same-lab decision is refused.
-5. Allow reviews again, then enable the adapter.
+5. Check the conditions in "Before reviews reopen", then allow only the reviews that meet them.
+6. Confirm from the installed copy that the decoder accepts one receipt from the current `ic` and one that names Sonnet 5.5 from the previous `ic`. Then enable the adapter.
+
+### Before reviews reopen
+
+Installing these two programs does not by itself reopen reviews. Someone other than the installer confirms all three of these on the host, against the fleet policy in force there:
+
+* **Model.** The policy names the model that the review role resolves to.
+* **Effort.** A Claude review seat resolves to exactly `high`, and a launch at any other effort is refused with no provider started.
+* **Evidence.** A review whose served model is unknown, or a Claude review whose effort is unknown or changed, is held. A pass without that sealed evidence clears no merge, whenever it was recorded.
+
+This version supplies the effort and evidence checks. It leaves the required Claude review seats on Opus 5.5, and a separate change moves them to the model that the current policy names. Until that change is installed and confirmed the same way, reopen reviews of Claude-authored work only. Every Claude seat is excluded from those, so they go to another lab. Keep reviews of all other work stopped, because they can resolve to a Claude seat.
+
+An earlier pass that has no sealed evidence stays in the history but needs a new review before a merge can use it. A valid admission that has not been used stays valid for its exact inputs, and every other hold stays in force.
 
 The decoder reads the current export and the one before it, so it accepts receipts from the previous `ic`. An older decoder cannot read receipts that name a newer model.
 
-To return general Claude work to the previous models, disable the adapter, change the four general slots in `config/routing.yaml` (`anthropic_frontier`, `opus`, `anthropic_fast` and `sonnet`), and keep both programs installed. If Clavain itself must go back to a version without the launch checks, stop reviews and replays first and keep them stopped until it is upgraded again. Do not restore an `ic` without `producer_lab_exclusion` together with a policy that does not require it, because that pair can choose a reviewer from the author's own lab.
+To return general Claude work to the previous models, disable the adapter, change the four general slots in `config/routing.yaml` (`anthropic_frontier`, `opus`, `anthropic_fast` and `sonnet`), and keep both programs installed. The edit changes the policy hash, so resolve review decisions again. The conditions in "Before reviews reopen" apply after a rollback too: reviews that were stopped before it stay stopped. If Clavain itself must go back to a version without the launch checks, stop reviews, replays and merges that rely on a passing receipt first. Keep them stopped until it is upgraded again and those conditions are confirmed again, because the older version checks neither effort nor evidence. Do not restore an `ic` without `producer_lab_exclusion` together with a policy that does not require it, because that pair can choose a reviewer from the author's own lab.
 
 A minimal disabled profile contains `{"enabled":false}`. For an enabled profile provision the following through trusted administration.
 
@@ -53,6 +71,6 @@ Recommendations never change the switch watermark. The host must supply complete
 
 ## Verification and rollback
 
-From `tests/`, run `uv run pytest -q structural/test_quota_*.py`. For real synthetic replay set `QUOTA_TEST_IC` to an absolute path to a qualified Intercore build and `QUOTA_TEST_POLICY` to the matching v1.8 policy. The runtime catalog is the exact [Intercore #84 export](https://github.com/mistakeknot/intercore/blob/37351101d5557df63184f0085b75e69f148f6912/internal/routing/testdata/pick-v1.json) with SHA-256 `e4df8e8f456878562bf4233253a86b1a24c810b2f1715c905dbadb20097081b1`. It includes role preferences, model tuples and both v1.8 receipts. The synthetic Neon input stays in the test tree. These checks do not qualify production telemetry or a live switch.
+From `tests/`, run `uv run pytest -q structural/test_quota_*.py`. For real synthetic replay set `QUOTA_TEST_IC` to an absolute path to a qualified Intercore build and `QUOTA_TEST_POLICY` to the matching v1.8 policy. The runtime catalog is the exact [Intercore #84 export](https://github.com/mistakeknot/intercore/blob/37351101d5557df63184f0085b75e69f148f6912/internal/routing/testdata/pick-v1.json). The [export before it](https://github.com/mistakeknot/intercore/blob/438d06acc71bcb388282704fe9dd12a68a3bf9f9/internal/routing/testdata/pick-v1.json) is shipped as `pick-v1-previous.json`. The digests are in the table above. Each includes role preferences, model tuples and both v1.8 receipts. The synthetic Neon input stays in the test tree. These checks do not qualify production telemetry or a live switch.
 
 To roll back, disable new decisions at the authority. Retain the journal, revocation fence, prior state, unresolved uses and holds. Leave native threads untouched. See the [coordinator procedure](quota-routing/SKILL.md).

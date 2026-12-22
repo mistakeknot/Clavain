@@ -20,6 +20,8 @@ setup() {
     unset CLAVAIN_BEAD_ID CLAVAIN_REQUIRE_USAGE CLAVAIN_REVIEW_EVENTS CLAVAIN_ROUTING_POLICY
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CODEX_POOL_AUTH_TOKEN CODEX_OPENAI_BASE_URL
     export FIXTURE_DIR="$T"
+    export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh"
+    export CODEX_HOME="$T/codex-home" CLAUDE_CONFIG_DIR="$T/claude-home"
     export FIXTURE_HOST_ID="$(jq -r '.allowed_host_ids[0]' "$ROOT/config/bb-integration.json")"
     printf '%s\n' thr_fixture "$T/caller" fixture-context proj_fixture unrelated > "$T/caller-env"
     cat > "$T/bin/record-fixture-env" <<'SH'
@@ -41,13 +43,13 @@ SH
     cat > "$T/bin/claude" <<'SH'
 #!/bin/sh
 record-fixture-env > "$FIXTURE_DIR/child"
-# Like the real CLI, name the model that answered: a required review checks it.
+# Like the real CLI, record the model that answered: a required review checks it.
 model=
 while [ "$#" -gt 0 ]; do
   [ "$1" != --model ] || model="$2"
   shift
 done
-printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "$model"
+"$SERVED_EVIDENCE" claude "$model"
 printf '%s\n' '{"type":"result","is_error":false,"result":"VERDICT: PASS"}'
 SH
     cat > "$T/bin/codex" <<'SH'
@@ -56,9 +58,14 @@ case "$1" in
   sandbox|exec)
     record-fixture-env > "$FIXTURE_DIR/$1"
     if [ "$1" = exec ]; then
-      while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
-      [ "$1" = -o ] || exit 2
-      printf '%s\n' 'VERDICT: PASS' > "$2"
+      model= output=
+      while [ "$#" -gt 1 ]; do
+        case "$1" in -m) model="$2" ;; -o) output="$2" ;; esac
+        shift
+      done
+      [ -n "$output" ] || exit 2
+      printf '%s\n' 'VERDICT: PASS' > "$output"
+      "$SERVED_EVIDENCE" codex "$model"
       printf '%s\n' '{"type":"turn.completed"}'
     fi ;;
   *) echo 'codex-cli 9.9.9' ;;
@@ -120,12 +127,12 @@ SH
 }
 
 dispatch_resolved() {
-    local model=claude-opus-5-5 producer=gpt-6.1-sol
+    local model=claude-opus-5-5 producer=gpt-6.1-sol effort=high
     case "$2" in
         codex) model=gpt-6.1-sol producer=claude-sonnet-5-5 ;;
-        kimi) model=kimi-code/k3 ;;
+        kimi) model=kimi-code/k3 effort= ;; # it cannot set an effort
     esac
-    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model "$model" \
+    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model "$model" ${effort:+--reasoning-effort "$effort"} \
         --producer-identity "$producer" \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"$producer\"}" \
         -C "$T/repo" -o "$T/out" "${@:3}"

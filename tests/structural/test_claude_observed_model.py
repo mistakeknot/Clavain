@@ -146,3 +146,61 @@ def test_oversized_names_do_not_hide_a_mismatch(tmp_path):
         result = observe_text(tmp_path, "".join(map(answer_line, names)))
         assert result["model_mismatch"] is True
         assert result["observed_model"] != "unknown"
+
+
+SESSION = "11111111-2222-4333-8444-555555555555"
+
+
+def observe_effort(tmp_path, streamed, recorded, sessions=(SESSION,)):
+    """streamed: answer IDs in the output; recorded: (answer ID, effort) in the transcript."""
+    model = "claude-opus-5-5"
+    stream = tmp_path / "events.jsonl"
+    stream.write_text("".join(json.dumps({
+        "type": "assistant", "session_id": sessions[n % len(sessions)],
+        "message": {"id": i, "model": model, "content": []}}) + "\n" for n, i in enumerate(streamed)))
+    folder = tmp_path / "claude/projects/p"
+    folder.mkdir(parents=True)
+    if recorded is not None:
+        (folder / f"{SESSION}.jsonl").write_text("".join(json.dumps({
+            "type": "assistant", "sessionId": SESSION, "message": {"id": i, "model": model},
+            **({"effort": e, "perTurnEffort": e} if e else {})}) + "\n" for i, e in recorded))
+    run = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "scripts/claude-observed-model.py"), str(stream),
+         "--requested-model", model, "--policy", str(ROOT / "config/routing.yaml")],
+        capture_output=True, text=True, check=True, env={"CLAUDE_CONFIG_DIR": str(tmp_path / "claude")})
+    result = json.loads(run.stdout)
+    assert result["observed_model_matches_requested"] is True
+    return result["observed_effort"], result.get("observed_effort_reason", "")
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "max"])
+def test_effort_is_read_from_the_session_transcript(tmp_path, effort):
+    assert observe_effort(tmp_path, ["a", "a", "b"], [("a", effort), ("a", effort), ("b", effort)]) == (effort, "")
+
+
+@pytest.mark.parametrize("streamed,recorded,effort,reason", [
+    ("ab", [("a", "high"), ("b", "medium")], "mixed", "more than one effort: high, medium"),
+    ("a", [("a", "high"), ("a", "medium")], "unknown", "conflicting efforts"),
+    ("ab", [("a", "high"), ("b", None)], "unknown", "an answer without an effort"),
+    ("ab", [("a", "high")], "unknown", "differ"),
+    ("a", [("a", "high"), ("b", "high")], "unknown", "differ"),
+    ("a", [], "unknown", "no answer"),
+    ("a", None, "unknown", "no single session transcript"),
+])
+def test_effort_that_is_not_proved_for_every_answer_is_never_one_effort(tmp_path, streamed, recorded, effort, reason):
+    observed, why = observe_effort(tmp_path, list(streamed), recorded)
+    assert observed == effort and reason in why
+
+
+def test_output_of_two_sessions_has_no_single_effort(tmp_path):
+    observed, why = observe_effort(tmp_path, ["a", "b"], [("a", "high"), ("b", "high")],
+                                   sessions=(SESSION, SESSION.replace("5", "6")))
+    assert observed == "unknown" and "one readable session" in why
+
+
+def test_the_listed_stretches_are_the_first_and_the_listed_models_the_last(tmp_path):
+    names = [f"claude-opus-5-6-{20261200 + n}" for n in range(21)]
+    result = observe(tmp_path, "claude-opus-5-6", [(str(n), m) for n, m in enumerate(names)])
+    assert [t["model"] for t in result["observed_model_turns"]] == names[:20]
+    assert result["observed_models"] == names[1:]
+    assert result["observed_model_stretches"] == 21

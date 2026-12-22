@@ -58,7 +58,6 @@ ALLOWED_UNREPRESENTABLE_FLOOR_SEATS = frozenset({
 # enters at validation-sol, and crosslab-opus falls through to validation-kimi.
 VALIDATION_CAPACITY_RING = frozenset({
     "validation-opus",
-    "validation-sonnet",
     "validation-sol",
     "validation-kimi",
 })
@@ -86,11 +85,10 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     "cross-lab-review": [
         ("crosslab-sol", "codex", "openai_fast", "medium"),
         ("crosslab-astra", "codex", "openai_frontier", "xhigh"),
-        ("crosslab-opus", "claude", "anthropic_required_review", "medium"),
+        ("crosslab-opus", "claude", "anthropic_required_review", "high"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
         ("validation-sol", "codex", "openai_fast", "medium"),
-        ("validation-opus", "claude", "anthropic_required_review", "medium"),
-        ("validation-sonnet", "claude", "anthropic_fast_previous", "medium"),
+        ("validation-opus", "claude", "anthropic_required_review", "high"),
     ],
     "deep-execution": [
         ("deep-exec-sol", "codex", "openai_fast", "high"),
@@ -132,7 +130,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("one-shot-astra", "codex", "openai_frontier", "high"),
     ],
     "plan-review": [
-        ("review-opus", "claude", "anthropic_required_review", "medium"),
+        ("review-opus", "claude", "anthropic_required_review", "high"),
         ("review-astra", "codex", "openai_frontier", "medium"),
     ],
     "planning": [
@@ -158,8 +156,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("scout-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "validation": [
-        ("validation-opus", "claude", "anthropic_required_review", "medium"),
-        ("validation-sonnet", "claude", "anthropic_fast_previous", "medium"),
+        ("validation-opus", "claude", "anthropic_required_review", "high"),
         ("validation-sol", "codex", "openai_fast", "medium"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
     ],

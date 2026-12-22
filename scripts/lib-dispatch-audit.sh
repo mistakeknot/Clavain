@@ -138,7 +138,7 @@ _dispatch_claude_observed_model() {
   jq -ces '
     def text: type == "string" and test("\\S");
     select(length == 1) | .[0]
-    | select(type == "object" and (.observed_model | text)
+    | select(type == "object" and (.observed_model | text) and (.observed_effort | text)
         and (.model_mismatch | type == "boolean")
         and has("provider_fallback") and has("observed_model_matches_requested")
         and (.provider_fallback == null
@@ -155,6 +155,10 @@ _dispatch_observed_model() {
   # The requested model is not evidence of the model that ran. On a finished
   # codex run record the observed one: from the bb seat receipt on the bb path,
   # else from the session rollout named by the captured thread.started event.
+  # The finalizer keeps the evidence it judged; every receipt records that copy.
+  if [[ -n "${DISPATCH_OBSERVED_JSON:-}" && ( "$state" == completed || "$state" == failed ) ]]; then
+    printf '%s\n' "$DISPATCH_OBSERVED_JSON"; return 0
+  fi
   local observed=null
   if [[ ( "$ENGINE" == codex || ( "$ENGINE" == claude && "${VIA:-}" == bb ) ) && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
     if [[ "${VIA:-}" == bb ]]; then

@@ -43,7 +43,7 @@ decision() { # role model producer [policy hash]
 }
 
 replay() { # role model decision [args...]
-    run bash "$DISPATCH" --role-resolved ${1:+--role "$1"} --to claude --model "$2" \
+    run bash "$DISPATCH" --role-resolved ${1:+--role "$1"} --to claude --model "$2" --reasoning-effort high \
         --resolved-route-json "$3" -C "$T/repo" -o "$T/out.md" "${@:4}" "prompt"
 }
 
@@ -133,7 +133,7 @@ refused() {
 }
 
 @test "tier: a review tier is refused for every engine, with or without a producer" {
-    for tier in review-opus review-astra validation-opus validation-sonnet validation-sol validation-kimi crosslab-sol crosslab-astra crosslab-opus; do
+    for tier in review-opus review-astra validation-opus validation-sol validation-kimi crosslab-sol crosslab-astra crosslab-opus; do
         run bash "$DISPATCH" --tier "$tier" --producer-identity claude-sonnet-5-6 -C "$T/repo" "prompt"
         refused "use --role"
     done

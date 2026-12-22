@@ -32,8 +32,10 @@ while the primaries are up.
 newest Claude models take the general seats, with 5.5 still routable for provider
 fallback, comparison and rollback. `anthropic_frontier` and `anthropic_fast` name
 the 5.6 models. Required Claude review seats (`review-opus`, `validation-opus`,
-`crosslab-opus`) use `anthropic_required_review`, which stays on Opus 5.5 until the
-fleet policy text names 5.6; `validation-sonnet` uses `anthropic_fast_previous`.
+`crosslab-opus`) use `anthropic_required_review`, which stays on Opus 5.5 until a
+follow-up change moves it to 5.6. These seats run at exactly `high`, and the launch check
+refuses any other effort. The Sonnet validation seat was removed: the fleet policy
+accepts only Opus for a Claude review.
 Models from one lab are not independent reviewers, so no Claude model reviews
 Claude-authored work in a review role. Immediately before every review launch,
 including a replayed route, dispatch checks the seat against the current policy and
@@ -44,8 +46,12 @@ higher effort floor skips it, and is held if no other seat is left. When the pro
 listed in `dispatch.provider_fallbacks`, the receipt records `provider_fallback`
 with the requested and served models, and `observed_model_turns` lists which model
 answered each stretch of turns. It is not retried, and it does not satisfy a
-required review. To roll back, point the slot aliases at their `_previous` slots'
-models. Dated entries below describe the seats as they were on their date.
+required review. A review result counts only with proof of the model that served it
+and, for Claude, of the effort that every turn ran at. Dispatch reads that from the
+session's own transcript, so a review session must keep one (no
+`--no-session-persistence`). Kimi and BB threads report no served model, so their
+review results are held as errors, a clean run included. To roll back, point the slot
+aliases at their `_previous` slots' models. Dated entries below describe the seats as they were on their date.
 
 One role deliberately has no capacity substitute. `release-authority` belongs to
 the running main session; substituting it is an authority change rather than a
@@ -74,15 +80,14 @@ Opus terminus. These tier names are resolved by bare `--tier <name>` (not
 `scripts/tier-fallback-chain.py`) and retries through the same
 `quota_exhausted`/`model_unavailable`/... classes as role dispatch.
 
-`validation-sol` gained the same terminal fallback: `[validation-opus,
-validation-sonnet]`. Before this it was the one Codex seat in the `validation`
+`validation-sol` gained the same terminal fallback: `[validation-opus]`. Before this it was the one Codex seat in the `validation`
 chain with no declared exit — reachable as the *first* candidate whenever
 `cross_lab_first` reorders a Claude producer's chain ahead of `validation-opus`
 (see below), so a Codex outage on a Claude-authored review had nothing to fall
-to in that reordered position. For a Claude producer those two seats are now
+to in that reordered position. For a Claude producer that seat is now
 removed as `producer_lab_conflict`, so the fallback serves other producers only.
 `producer_model_conflict` and the existing
-`validation-opus -> validation-sonnet -> validation-sol -> validation-kimi`
+`validation-opus -> validation-sol -> validation-kimi`
 chain are unaffected: Intercore dedupes an already-visited profile_ref, so the
 new edge cannot reintroduce a seat the walk already excluded or already used.
 
@@ -257,7 +262,7 @@ and `cross_lab_reorder` is null.
 | Producer | `validation` | `cross-lab-review` | `plan-review` |
 |---|---|---|---|
 | Claude | Sol, then Kimi | Sol, then Astra, then Kimi | Astra |
-| Sol or Astra | Opus, then Sonnet, then Kimi | Opus, then Sonnet, then Kimi | Opus |
+| Sol or Astra | Opus, then Kimi | Opus, then Kimi | Opus |
 
 When every remaining seat is out, the review holds. Do not run a same-lab review in
 its place. This replaces the 2026-09-24 rule, which let Opus or Sonnet review

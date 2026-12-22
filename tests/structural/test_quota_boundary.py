@@ -32,8 +32,62 @@ def test_guide_names_the_export_in_use():
     from quota_helpers import ROOT
 
     guide = (ROOT / "docs/reference/quota-router.md").read_text()
-    assert re.findall(r"SHA-256 `([0-9a-f]{64})`", guide) == [picker.CONTRACT_SHA256]
-    assert re.search(r"/intercore/blob/[0-9a-f]{40}/internal/routing/testdata/pick-v1\.json", guide)
+    assert dict(_guide_exports(guide)) == {
+        "config/quota/pick-v1.json": picker.CONTRACT_SHA256,
+        "config/quota/pick-v1-previous.json": picker.PREVIOUS_CONTRACT_SHA256,
+    }
+    link = r"/intercore/blob/[0-9a-f]{40}/internal/routing/testdata/pick-v1\.json"
+    assert len(set(re.findall(link, guide))) == 2
+
+
+def _guide_exports(guide):
+    return re.findall(r"^\| `(config/quota/[^`]+)` \| `([0-9a-f]{64})` \|", guide, re.M)
+
+
+_READ_RECEIPTS = """
+import json, sys
+from clavain_selector import quota_picker as picker
+from clavain_selector.quota_io import Hold
+for receipt in json.load(sys.stdin):
+    at = picker.stamp(receipt["evaluated_at"])
+    try:
+        picker.decode(json.dumps(receipt).encode(), 0, {"role": receipt["role"]},
+                      {"anthropic": {}}, at, at)
+        print("read")
+    except Hold as held:
+        print(held)
+"""
+
+
+@pytest.mark.parametrize("missing,expected", [
+    (None, ["read", "read"]),
+    ("config/quota/pick-v1-previous.json", ["read", "provider_unavailable"]),
+])
+def test_the_installed_layout_in_the_guide_reads_both_contracts(tmp_path, missing, expected):
+    """Copy only what the guide says to retain, then read receipts from that copy."""
+    import shutil
+    import subprocess
+    import sys
+
+    from quota_helpers import ROOT
+
+    shutil.copytree(ROOT / "scripts/clavain_selector", tmp_path / "scripts/clavain_selector",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    guide = (ROOT / "docs/reference/quota-router.md").read_text()
+    for name, _ in _guide_exports(guide):
+        if name != missing:
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, tmp_path / name)
+    receipts = []
+    for entry, model in zip(picker.CONTRACTS, ("claude-sonnet-5-6", "claude-sonnet-5-5")):
+        role = next(r for r, seats in entry[1].items()
+                    if r not in picker.REVIEWS and model in dict(seats))
+        receipts.append(_receipt(entry, role, model))
+    code = f"import sys; sys.path.insert(0, {str(tmp_path / 'scripts')!r})\n{_READ_RECEIPTS}"
+    done = subprocess.run([sys.executable, "-I", "-c", code], input=json.dumps(receipts),
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == expected
 
 
 def test_both_reviewed_contracts_load():

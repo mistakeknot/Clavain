@@ -21,6 +21,9 @@ holds the first MAX_LISTED; `observed_model_stretches` is the full count, and
 `observed_models` holds the last MAX_LISTED. `evidence_incomplete` is true when
 an event could not be read or an answer names no model. Such a run may show a
 mismatch, but it is never a match.
+`observed_effort` comes from the session transcript (claude_session_effort.py).
+It is one effort only when every answer in the stream ran at it, else "mixed" or
+"unknown" with `observed_effort_reason`.
 Missing evidence is "unknown", never a match. Always exits 0.
 """
 from __future__ import annotations
@@ -32,6 +35,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_session_effort  # noqa: E402
 import model_catalog  # noqa: E402
 
 # dispatch keeps 8 KiB of this output, and cut-off JSON would hide a mismatch.
@@ -56,8 +60,11 @@ def records(path, unreadable):
                 unreadable.append("line")
 
 
-def served_turns(path, unreadable):
-    """Stretches of consecutive main-loop answers: [{model, turns}, ...]."""
+def served_turns(path, unreadable, sessions=None, answers=None):
+    """Stretches of consecutive main-loop answers: [{model, turns}, ...].
+
+    Fills `sessions` with each session ID and `answers` with {answer ID: model}.
+    """
     stretches = []
     last_id = None
     for event in records(path, unreadable):
@@ -76,6 +83,9 @@ def served_turns(path, unreadable):
         message_id = message.get("id")
         same_answer = message_id is not None and message_id == last_id
         last_id = message_id
+        if sessions is not None:
+            sessions.add(str(event.get("session_id")))
+            answers[message_id if isinstance(message_id, str) else None] = model
         if not stretches or stretches[-1]["model"] != model:
             stretches.append({"model": model, "turns": 1})
         elif not same_answer:
@@ -106,7 +116,8 @@ def unknown(reason, incomplete=False):
 
 
 def observe(path, requested, policy, unreadable):
-    turns = served_turns(path, unreadable)
+    sessions, answers = set(), {}
+    turns = served_turns(path, unreadable, sessions, answers)
     # Each model once, ordered by its latest answer.
     models = list(dict.fromkeys(t["model"] for t in reversed(turns)))[::-1]
     if not models:
@@ -118,6 +129,10 @@ def observe(path, requested, policy, unreadable):
             wanted = catalog.claude_launch_model(requested)
         except ValueError:
             pass  # An ID that the catalog refuses can only match itself.
+    if len(sessions) == 1 and not unreadable:
+        effort, why = claude_session_effort.session_effort(*sessions, expected=answers)
+    else:
+        effort, why = "unknown", "the retained output does not name one readable session"
     same = model_catalog.same_model
     other = [m for m in models if not same(m, wanted)]
     unlisted = [m for m in other if not catalog.is_provider_fallback(wanted, m)]
@@ -126,12 +141,14 @@ def observe(path, requested, policy, unreadable):
               "observed_models": [printable(m) for m in models[-MAX_LISTED:]],
               "observed_model_turns": [{**t, "model": printable(t["model"])} for t in turns[:MAX_LISTED]],
               "observed_model_stretches": len(turns),
-              "observed_effort": "unknown", "observed_source": "claude-stream",
+              "observed_effort": effort, "observed_source": "claude-stream",
               "observed_model_matches_requested": not other if requested else None,
               "mixed_models": len(models) > 1,
               "provider_fallback": {"requested": printable(wanted), "served": printable(fallback)} if fallback else None,
               "model_mismatch": bool(requested and unlisted),
               "evidence_incomplete": bool(unreadable)}
+    if why:
+        result["observed_effort_reason"] = why
     if unreadable:
         # An event that cannot be read may name another model.
         result["observed_reason"] = f"{len(unreadable)} event(s) could not be read"

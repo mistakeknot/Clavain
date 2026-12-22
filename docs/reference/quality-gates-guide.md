@@ -5,7 +5,7 @@ Full shell helpers and background rationale extracted from `commands/quality-gat
 ## Policy & Admission CLI Reference
 
 - **Tiering:** `scripts/clavain_verify_tier.py --repo <repo> --base <base-sha> --head <head-sha> --policy config/fleet-policy.yaml`
-- **Admission & merge gate:** `scripts/clavain_review_gate.py {admit|consume|record-receipt|check-merge}` requires `--state-dir`, `--repo-id`, and `--head-sha` on every subcommand, plus `--work-key`, `--policy`, `--base-sha`, and `--repo-dir` for `admit`/`check-merge`, `--admission-id` for `consume`/`record-receipt`, `--producer-family`/`--reviewer-family`/`--reviewer-provider`/`--reviewer-model`/`--quota-json` for `admit`, and `--verdict`/`--observed-family`/`--observed-model` for `record-receipt`. Run `python3 scripts/clavain_review_gate.py <subcommand> --help` for the exact parser contract.
+- **Admission & merge gate:** `scripts/clavain_review_gate.py {admit|consume|record-receipt|check-merge}` requires `--state-dir`, `--repo-id`, and `--head-sha` on every subcommand, plus `--work-key`, `--policy`, `--base-sha`, and `--repo-dir` for `admit`/`check-merge`, `--admission-id` for `consume`/`record-receipt`, `--producer-family`/`--reviewer-family`/`--reviewer-provider`/`--reviewer-model`/`--quota-json` for `admit`, and `--verdict`/`--observed-family`/`--observed-model` for `record-receipt`. A pass also needs `--evidence-sha256` and `--evidence-source` (what named the served model), plus `--observed-effort` for a Claude reviewer. `check-merge` accepts a pass only when its receipt seals that evidence, so a pass recorded before this rule needs a new review. Run `python3 scripts/clavain_review_gate.py <subcommand> --help` for the exact parser contract.
 
 ## Phase 1: Analyze Changes
 
