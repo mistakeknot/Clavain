@@ -400,6 +400,24 @@ func TestDaemon_SpawnAgentRefusesCoordinatorOrInvalidActorWithoutDispatching(t *
 		}
 	})
 
+	t.Run("rejects daemon PID actor even without policy", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+		withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+			return "daemon-999", nil
+		})
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil || !strings.Contains(err.Error(), "daemon PID") {
+			t.Fatalf("expected daemon PID rejection error, got: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
+			t.Errorf("must not claim or dispatch on daemon PID; events:\n%s", string(events))
+		}
+	})
+
 	t.Run("refusal from policy stops before dispatch and does not inherit coordinator env", func(t *testing.T) {
 		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
 		// Even with a valid coordinator thread ID in env, an invalid worker actor
@@ -407,7 +425,7 @@ func TestDaemon_SpawnAgentRefusesCoordinatorOrInvalidActorWithoutDispatching(t *
 		// and dispatch.sh must not run.
 		t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
 		withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
-			return "daemon-999", nil
+			return "invalid-actor-name", nil
 		})
 
 		state := &daemonState{active: make(map[string]*agentInfo)}
@@ -418,6 +436,103 @@ func TestDaemon_SpawnAgentRefusesCoordinatorOrInvalidActorWithoutDispatching(t *
 		events, _ := os.ReadFile(eventLog)
 		if strings.Contains(string(events), "dispatch:") {
 			t.Errorf("dispatch.sh must not run after claim refusal; events:\n%s", string(events))
+		}
+	})
+}
+
+func TestDaemon_SpawnAgentSurfacesRollbackErrorWithWorkerActor(t *testing.T) {
+	t.Run("failed reopen surfaces both errors and does not mark claimed_by released", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		binDir := t.TempDir()
+		bdScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog + `"
+for tok in "$@"; do
+  if [[ "$tok" == "--status=open" ]]; then
+    echo "rollback update denied" >&2
+    exit 1
+  fi
+done
+exit 0
+`
+		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
+			t.Fatalf("write failing-rollback bd: %v", err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+		t.Setenv("CLAVAIN_DIR", filepath.Join(t.TempDir(), "missing-clavain"))
+		t.Setenv("CLAVAIN_SOURCE_DIR", "")
+		t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+
+		withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+			return "thr_worker0005", nil
+		})
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil {
+			t.Fatal("expected combined dispatch + rollback error, got nil")
+		}
+		for _, want := range []string{"Clavain role dispatcher unavailable", "rollback failed", "rollback update denied"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing %q", err.Error(), want)
+			}
+		}
+		events, _ := os.ReadFile(eventLog)
+		logStr := string(events)
+		if !strings.Contains(logStr, "bd:--actor thr_worker0005 update iv-d1 --status=open --assignee=") {
+			t.Errorf("expected worker-attributed reopen call in log:\n%s", logStr)
+		}
+		if strings.Contains(logStr, "claimed_by=released") {
+			t.Errorf("must not mark claimed_by=released when reopen failed; log:\n%s", logStr)
+		}
+	})
+
+	t.Run("successful reopen clears advisory claim markers with worker actor and surfaces set-state errors", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		binDir := t.TempDir()
+		bdScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog + `"
+for tok in "$@"; do
+  if [[ "$tok" == "claimed_by=released" ]]; then
+    echo "set-state denied" >&2
+    exit 1
+  fi
+done
+exit 0
+`
+		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
+			t.Fatalf("write failing-set-state bd: %v", err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+		t.Setenv("CLAVAIN_DIR", filepath.Join(t.TempDir(), "missing-clavain"))
+		t.Setenv("CLAVAIN_SOURCE_DIR", "")
+		t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+
+		withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+			return "thr_worker0006", nil
+		})
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil {
+			t.Fatal("expected combined dispatch + set-state rollback error, got nil")
+		}
+		for _, want := range []string{"Clavain role dispatcher unavailable", "rollback failed", "set-state denied"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing %q", err.Error(), want)
+			}
+		}
+		events, _ := os.ReadFile(eventLog)
+		logStr := string(events)
+		for _, want := range []string{
+			"bd:--actor thr_worker0006 update iv-d1 --status=open --assignee=",
+			"bd:--actor thr_worker0006 set-state iv-d1 claimed_by=released",
+			"bd:--actor thr_worker0006 set-state iv-d1 claimed_at=0",
+		} {
+			if !strings.Contains(logStr, want) {
+				t.Errorf("expected worker-attributed rollback call %q in log:\n%s", want, logStr)
+			}
 		}
 	})
 }

@@ -297,7 +297,7 @@ FAKEBD
 
     unset T3CODE_THREAD_ID BB_THREAD_ID BD_ACTOR BEADS_ACTOR
     run bead_claim "iv-policy3" "session-unattributed"
-    assert_failure
+    [ "$status" -eq 2 ]
     assert_output --partial "Claim needs thread id"
     [[ "$output" != *"lock contention"* ]]
 
@@ -332,6 +332,201 @@ FAKEBD
     run bead_claim "iv-lock1" "session-lock"
     assert_success
     [[ "$(cat "$attempt_file")" -eq 2 ]]
+}
+
+# ═══════════════════════════════════════════════════════════════════
+# Self-dispatch refusal propagation (lib-dispatch.sh + auto-stop-actions.sh)
+# ═══════════════════════════════════════════════════════════════════
+
+@test "dispatch_attempt_claim: stops immediately on policy refusal, refunds cap, and propagates stderr" {
+    _install_policy_fake_bd
+    unset _DISPATCH_LOADED _SPRINT_LOADED _GATES_LOADED _PHASE_LOADED _DISCOVERY_LOADED _LIB_LOADED
+    source "$HOOKS_DIR/lib-dispatch.sh"
+
+    local cap_file="$TEST_PROJECT/dispatch_cap"
+    echo "0" > "$cap_file"
+    export DISPATCH_LOG="$TEST_PROJECT/dispatch-log.jsonl"
+
+    intercore_remote_authority() { return 1; }
+    _dispatch_review_pressure() { echo "0"; }
+    _dispatch_counter_get() {
+        if [[ "$1" == "dispatch_count" ]]; then
+            cat "$cap_file"
+        else
+            echo "0"
+        fi
+    }
+    intercore_state_set() {
+        if [[ "$1" == "dispatch_count" ]]; then
+            echo "$3" | jq -r '.count' > "$cap_file"
+        fi
+        return 0
+    }
+    discovery_scan_beads() {
+        echo '[{"id":"iv-c1","score":90},{"id":"iv-c2","score":80},{"id":"iv-c3","score":70}]'
+    }
+    dispatch_rescore() { echo "$1"; }
+
+    unset T3CODE_THREAD_ID BB_THREAD_ID BD_ACTOR BEADS_ACTOR
+    run dispatch_attempt_claim "session-self"
+    [ "$status" -eq 2 ]
+    assert_output --partial "Claim needs thread id"
+
+    # Must stop after the first refusal (1 bd update --claim, not 6).
+    local claim_calls
+    claim_calls=$(grep -c -- "--claim" "$BD_CALL_LOG")
+    [[ "$claim_calls" -eq 1 ]]
+
+    # Must log claim_refused, never race_lost or exhausted, and refund cap to 0.
+    grep -q '"outcome":"claim_refused"' "$DISPATCH_LOG"
+    ! grep -q '"outcome":"race_lost"' "$DISPATCH_LOG"
+    ! grep -q '"outcome":"exhausted"' "$DISPATCH_LOG"
+    [[ "$(cat "$cap_file")" -eq 0 ]]
+}
+
+@test "dispatch_attempt_claim: succeeds under policy when thread env is set" {
+    _install_policy_fake_bd
+    unset _DISPATCH_LOADED _SPRINT_LOADED _GATES_LOADED _PHASE_LOADED _DISCOVERY_LOADED _LIB_LOADED
+    source "$HOOKS_DIR/lib-dispatch.sh"
+
+    local cap_file="$TEST_PROJECT/dispatch_cap"
+    echo "0" > "$cap_file"
+    export DISPATCH_LOG="$TEST_PROJECT/dispatch-log.jsonl"
+
+    intercore_remote_authority() { return 1; }
+    _dispatch_review_pressure() { echo "0"; }
+    _dispatch_counter_get() {
+        if [[ "$1" == "dispatch_count" ]]; then
+            cat "$cap_file"
+        else
+            echo "0"
+        fi
+    }
+    intercore_state_set() {
+        if [[ "$1" == "dispatch_count" ]]; then
+            echo "$3" | jq -r '.count' > "$cap_file"
+        fi
+        return 0
+    }
+    discovery_scan_beads() {
+        echo '[{"id":"iv-c1","score":90},{"id":"iv-c2","score":80}]'
+    }
+    dispatch_rescore() { echo "$1"; }
+
+    unset BB_THREAD_ID BD_ACTOR BEADS_ACTOR
+    export T3CODE_THREAD_ID="11111111-1111-4111-8111-111111111111"
+    run dispatch_attempt_claim "session-self"
+    assert_success
+    assert_output "iv-c1|90"
+    [[ "$(cat "$cap_file")" -eq 1 ]]
+}
+
+@test "auto-stop-actions: surfaces self-dispatch claim refusal instead of hiding it" {
+    local fake_bin="$TEST_PROJECT/fake_bin"
+    mkdir -p "$fake_bin"
+
+    # Fake bd: empty WIP list, 3 ready candidates, refuses --claim without thread id.
+    cat > "$fake_bin/bd" <<'FAKEBD'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "bd $*" >> "$BD_CALL_LOG"
+case "${1:-}" in
+    list)
+        if [[ "$*" == *"--status=in_progress"* ]]; then
+            echo '[]'
+        else
+            echo '[{"id":"iv-sd1","title":"One","priority":1,"status":"open"},{"id":"iv-sd2","title":"Two","priority":2,"status":"open"},{"id":"iv-sd3","title":"Three","priority":3,"status":"open"}]'
+        fi
+        ;;
+    dep)
+        echo '[]'
+        ;;
+    show)
+        echo '{"labels":[]}'
+        ;;
+    state)
+        echo "(no ${3:-state} state set)"
+        ;;
+    update)
+        for tok in "$@"; do
+            if [[ "$tok" == "--claim" ]]; then
+                tid="${T3CODE_THREAD_ID:-${BB_THREAD_ID:-}}"
+                if [[ ! "$tid" =~ ^(thr_[a-z0-9]{10}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$ ]]; then
+                    echo "Claim needs thread id. Set T3CODE_THREAD_ID or BB_THREAD_ID." >&2
+                    exit 1
+                fi
+            fi
+        done
+        ;;
+esac
+FAKEBD
+    chmod +x "$fake_bin/bd"
+
+    # Fake ic: healthy, tracks dispatch_count state, allows sentinels.
+    local ic_state_dir="$TEST_PROJECT/ic_state"
+    mkdir -p "$ic_state_dir"
+    cat > "$fake_bin/ic" <<FAKEIC
+#!/usr/bin/env bash
+set -euo pipefail
+case "\${1:-}" in
+    health) exit 0 ;;
+    sentinel) exit 0 ;;
+    state)
+        case "\${2:-}" in
+            get)
+                f="$ic_state_dir/\${3}_\${4}"
+                if [[ -f "\$f" ]]; then cat "\$f"; exit 0; else exit 1; fi
+                ;;
+            set)
+                cat > "$ic_state_dir/\${3}_\${4}"
+                exit 0
+                ;;
+            list) exit 0 ;;
+        esac
+        ;;
+esac
+exit 0
+FAKEIC
+    chmod +x "$fake_bin/ic"
+
+    local fake_interphase="$TEST_PROJECT/fake_interphase"
+    mkdir -p "$fake_interphase/hooks"
+    cat > "$fake_interphase/hooks/lib-discovery.sh" <<'DISCEOF'
+discovery_scan_beads() {
+    echo '[{"id":"iv-sd1","score":90,"status":"open"},{"id":"iv-sd2","score":80,"status":"open"},{"id":"iv-sd3","score":70,"status":"open"}]'
+}
+DISCEOF
+
+    local transcript="$TEST_PROJECT/transcript.jsonl"
+    printf '{"type":"assistant","message":{"content":"bd close iv-prev1 completed."}}\n' > "$transcript"
+    mkdir -p "$TEST_PROJECT/.claude"
+    touch "$TEST_PROJECT/.claude/clavain.no-goalcadence" "$TEST_PROJECT/.claude/clavain.no-autocompound" "$TEST_PROJECT/.claude/clavain.no-driftcheck"
+
+    local hook_input
+    hook_input=$(jq -n --arg sid "sess-stop-refusal" --arg tp "$transcript" '{session_id:$sid, transcript_path:$tp}')
+
+    local out_file="$TEST_PROJECT/stop.out"
+    local err_file="$TEST_PROJECT/stop.err"
+    (
+        cd "$TEST_PROJECT"
+        unset T3CODE_THREAD_ID BB_THREAD_ID BD_ACTOR BEADS_ACTOR CLAUDE_CODE_ENTRYPOINT
+        export PATH="$fake_bin:$PATH"
+        export INTERPHASE_ROOT="$fake_interphase"
+        export CLAVAIN_SELF_DISPATCH="true"
+        export DISCOVERY_PROJECT_DIR="$TEST_PROJECT"
+        export INTERCORE_BIN="$fake_bin/ic"
+        bash "$HOOKS_DIR/auto-stop-actions.sh" <<< "$hook_input" >"$out_file" 2>"$err_file"
+    )
+
+    # Stop hook emits block JSON reporting the refusal AND stderr contains the refusal.
+    grep -q "Self-dispatch halted: bead claim refused" "$out_file"
+    grep -q "Claim needs thread id" "$out_file"
+    grep -q "Claim needs thread id" "$err_file"
+
+    # Only one refused claim attempt (not 6 retries).
+    local claim_calls
+    claim_calls=$(grep -c -- "--claim" "$BD_CALL_LOG")
+    [[ "$claim_calls" -eq 1 ]]
 }
 
 # ═══════════════════════════════════════════════════════════════════

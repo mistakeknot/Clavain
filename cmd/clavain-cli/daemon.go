@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ import (
 // the daemon claims it. When nil (the default), no worker-thread allocator is
 // wired and live daemon claims stay disabled.
 var workerThreadIDForBead func(cfg daemonConfig, bead bdReadyEntry) (string, error)
+
+var daemonPIDActorPattern = regexp.MustCompile(`^daemon-[0-9]+$`)
 
 // daemonConfig holds daemon runtime configuration.
 type daemonConfig struct {
@@ -41,6 +44,23 @@ type agentInfo struct {
 	Cmd       *exec.Cmd
 	StartTime time.Time
 	LogFile   string
+
+	mu       sync.Mutex
+	exited   bool
+	exitCode int
+}
+
+func (a *agentInfo) markExited(code int) {
+	a.mu.Lock()
+	a.exited = true
+	a.exitCode = code
+	a.mu.Unlock()
+}
+
+func (a *agentInfo) status() (exited bool, exitCode int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.exited, a.exitCode
 }
 
 // daemonState holds the daemon's runtime state.
@@ -232,7 +252,7 @@ func cmdDaemon(args []string) error {
 
 	completed := 0
 	for _, a := range state.allAgents() {
-		if a.Cmd.ProcessState != nil {
+		if exited, _ := a.status(); exited {
 			completed++
 		}
 	}
@@ -433,11 +453,33 @@ func runBDClaimAsActor(actor string, args ...string) error {
 	return nil
 }
 
-// releaseUnstartedClaim returns a bead to open when dispatch fails after
-// claiming but before the worker process starts.
-func releaseUnstartedClaim(beadID, actor string) {
-	_ = runBDClaimAsActor(actor, "update", beadID, "--status=open", "--assignee=")
-	releaseClaim(beadID)
+// releaseUnstartedClaim returns a bead to open and clears its advisory claim
+// state as the worker actor when dispatch fails after claiming but before the
+// worker process starts. If reopening fails, advisory claim markers are left
+// intact so the still-in-progress bead is not marked released. Any rollback
+// error is returned so callers surface both the dispatch failure and rollback failure.
+func releaseUnstartedClaim(beadID, actor string) error {
+	if err := runBDClaimAsActor(actor, "update", beadID, "--status=open", "--assignee="); err != nil {
+		return fmt.Errorf("rollback failed (reopen bead %s; advisory claim state left intact): %w", beadID, err)
+	}
+	var errs []string
+	if err := runBDClaimAsActor(actor, "set-state", beadID, "claimed_by=released"); err != nil {
+		errs = append(errs, fmt.Sprintf("clear claimed_by for %s: %v", beadID, err))
+	}
+	if err := runBDClaimAsActor(actor, "set-state", beadID, "claimed_at=0"); err != nil {
+		errs = append(errs, fmt.Sprintf("clear claimed_at for %s: %v", beadID, err))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("rollback failed (%s)", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func failAfterClaim(beadID, actor string, cause error) error {
+	if rbErr := releaseUnstartedClaim(beadID, actor); rbErr != nil {
+		return fmt.Errorf("%w; %v", cause, rbErr)
+	}
+	return cause
 }
 
 // spawnAgent obtains a worker thread ID, claims a bead as that actor, and
@@ -454,6 +496,9 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 	if workerThreadID == "" {
 		return fmt.Errorf("daemon claim path disabled for %s: empty worker thread ID", bead.ID)
 	}
+	if daemonPIDActorPattern.MatchString(workerThreadID) {
+		return fmt.Errorf("cannot claim %s with daemon PID identity %q; a dedicated worker thread ID is required", bead.ID, workerThreadID)
+	}
 	if isCoordinatorThreadID(workerThreadID) {
 		return fmt.Errorf("cannot claim %s with inherited coordinator thread ID %q; a dedicated worker thread ID is required", bead.ID, workerThreadID)
 	}
@@ -469,15 +514,13 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 
 	script, err := reviewDispatchScript()
 	if err != nil {
-		releaseUnstartedClaim(bead.ID, workerThreadID)
-		return err
+		return failAfterClaim(bead.ID, workerThreadID, err)
 	}
 
 	prompt := fmt.Sprintf("Read project guidance and Beads work %s in this project. Execute its approved scope through Clavain's workflow and required checks. Preserve blockers and human approval gates.", bead.ID)
 	promptPath := filepath.Join(logDir, bead.ID+".prompt.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0600); err != nil {
-		releaseUnstartedClaim(bead.ID, workerThreadID)
-		return err
+		return failAfterClaim(bead.ID, workerThreadID, err)
 	}
 	cmd := governedReviewCommand(script, cfg.ProjectDir, promptPath, filepath.Join(logDir, bead.ID+".response.md"), bead.ID, "routine-execution")
 
@@ -495,8 +538,7 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 	logFile := filepath.Join(logDir, fmt.Sprintf("%s.log", bead.ID))
 	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		releaseUnstartedClaim(bead.ID, workerThreadID)
-		return fmt.Errorf("cannot create log file: %w", err)
+		return failAfterClaim(bead.ID, workerThreadID, fmt.Errorf("cannot create log file: %w", err))
 	}
 
 	fmt.Fprintf(f, "\n=== Daemon dispatch: %s at %s ===\n", bead.ID, time.Now().Format(time.RFC3339))
@@ -505,8 +547,7 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 
 	if err := cmd.Start(); err != nil {
 		f.Close()
-		releaseUnstartedClaim(bead.ID, workerThreadID)
-		return fmt.Errorf("start failed: %w", err)
+		return failAfterClaim(bead.ID, workerThreadID, fmt.Errorf("start failed: %w", err))
 	}
 
 	info := &agentInfo{
@@ -521,10 +562,21 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 	log.Printf("daemon: dispatched %s — %s (PID %d, log: %s)",
 		bead.ID, sanitizeTitle(bead.Title), cmd.Process.Pid, logFile)
 
-	// Start goroutine to wait for completion and close log file
+	// Wait for completion in background and publish exit status safely.
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
+		code := 0
+		if err != nil {
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				code = exitErr.ExitCode()
+			} else {
+				code = -1
+			}
+		} else if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
 		f.Close()
+		info.markExited(code)
 	}()
 
 	return nil
@@ -539,9 +591,7 @@ func releaseClaim(beadID string) {
 // reapCompleted checks for finished agents and removes them from active state.
 func reapCompleted(state *daemonState, cfg daemonConfig) {
 	for _, agent := range state.allAgents() {
-		if agent.Cmd.ProcessState != nil {
-			// Process has exited
-			exitCode := agent.Cmd.ProcessState.ExitCode()
+		if exited, exitCode := agent.status(); exited {
 			duration := time.Since(agent.StartTime).Round(time.Second)
 			if exitCode == 0 {
 				log.Printf("daemon: completed %s — %s (exit=0, duration=%s)",
@@ -584,7 +634,7 @@ func shutdownAgents(state *daemonState) {
 
 	// Send SIGTERM
 	for _, a := range agents {
-		if a.Cmd.Process != nil && a.Cmd.ProcessState == nil {
+		if exited, _ := a.status(); !exited && a.Cmd.Process != nil {
 			_ = a.Cmd.Process.Signal(syscall.SIGTERM)
 		}
 	}
@@ -594,7 +644,7 @@ func shutdownAgents(state *daemonState) {
 
 	// Kill remaining
 	for _, a := range state.allAgents() {
-		if a.Cmd.Process != nil && a.Cmd.ProcessState == nil {
+		if exited, _ := a.status(); !exited && a.Cmd.Process != nil {
 			log.Printf("daemon: killing %s (PID %d) — did not exit gracefully",
 				a.BeadID, a.Cmd.Process.Pid)
 			_ = a.Cmd.Process.Kill()

@@ -16,7 +16,7 @@ Auto-dispatch to `/sprint` or `/work`. New project? → `/clavain:project-onboar
 
 **claim-identity:** `bd set-state "$CLAVAIN_BEAD_ID" "claimed_by=${CLAUDE_SESSION_ID:-unknown}" 2>/dev/null||true; bd set-state "$CLAVAIN_BEAD_ID" "claimed_at=$(date +%s)" 2>/dev/null||true`
 
-**claim-bead:** `bd update "$CLAVAIN_BEAD_ID" --claim`. Failure: "already claimed"→re-run discovery; "lock"/"timeout"→retry once then re-run. Never fall back to `--status=in_progress`. Success: run claim-identity then token-attribution.
+**claim-bead:** `bd update "$CLAVAIN_BEAD_ID" --claim`. Failure: "already claimed"→re-run discovery; "lock"/"timeout"→retry once then re-run; policy refusal (e.g. missing thread attribution / `--actor` required) or any other non-contention error→stop immediately and report the refusal without retrying or falling back to `--status=in_progress`. Success: run claim-identity then token-attribution.
 
 ## Step 1: Check Active Sprints (Resume)
 
@@ -174,7 +174,7 @@ Never wait for the observer or read its return to affect behavior. Continue to 4
 
 1. If dispatching to `/clavain:sprint` and no `CLAVAIN_BEAD_ID`: `SPRINT_ID=$(clavain-cli sprint-create "<title>")`, set as `CLAVAIN_BEAD_ID`, cache complexity.
 2. Cache complexity: `bd set-state "$CLAVAIN_BEAD_ID" "complexity=$complexity"`
-3. Run PATTERN: claim-bead. On failure: re-run discovery. Add TaskCreate.
+3. Run PATTERN: claim-bead. On contention ("already claimed" or lock/timeout): re-run discovery; on policy refusal or other non-contention failure: stop immediately and report the refusal without retrying. Add TaskCreate.
 4. Display: `Route: /work (0.92) — Plan exists and scope is clear` or `Route: /sprint (heuristic, 0.9) — Needs brainstorm first`. If budget data available (`clavain-cli sprint-budget-remaining "$CLAVAIN_BEAD_ID"` returns non-zero), append: `(budget: Nk remaining)`.
 5. Auto-dispatch via Skill tool. Pass bead ID or plan path. **Do not ask for confirmation.**
 6. **Stop after dispatch.**

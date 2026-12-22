@@ -110,11 +110,25 @@ class RuleError(WayfindError):
 # ---------------------------------------------------------------------------
 
 
+_THREAD_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"
+THREAD_ID_RE = re.compile(
+    rf"^(?:thr_[a-z0-9]{{10}}|{_THREAD_UUID}|mcp:{_THREAD_UUID}(?::fork)?|mcp:launch:[a-f0-9]{{64}}"
+    rf"|thread:subagent:[a-f0-9]{{16}}|thread:project:{_THREAD_UUID}:{_THREAD_UUID}"
+    rf"|thread:delegated-task:command%3Amcp%3A{_THREAD_UUID}%3Adelegate-task%3A[a-zA-Z0-9][a-zA-Z0-9.-]*)$"
+)
+_ACTOR_ENV_KEYS = ("T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR")
+
+
+def is_thread_id(value: str) -> bool:
+    """Return True when value matches a recognized working-thread ID format."""
+    return bool(value and THREAD_ID_RE.fullmatch(value))
+
+
 def default_actor() -> str | None:
-    """Working thread id from the environment when --actor is not given."""
-    for name in ("T3CODE_THREAD_ID", "BB_THREAD_ID"):
+    """First valid working-thread id from the environment when --actor is not given."""
+    for name in _ACTOR_ENV_KEYS:
         value = (os.environ.get(name) or "").strip()
-        if value:
+        if is_thread_id(value):
             return value
     return None
 
@@ -126,6 +140,7 @@ class Bd:
         self.binary = binary or os.environ.get("WAYFIND_BD", "bd")
         self.directory = directory
         explicit = (actor or "").strip() if actor is not None else ""
+        self.explicit_actor = bool(explicit)
         self.actor = explicit or default_actor()
         self.workspace: str | None = None  # the beads workspace identity, read once (see workspace_root)
 
@@ -136,8 +151,13 @@ class Bd:
         if self.actor:
             cmd += ["--actor", self.actor]
         cmd += list(args)
+        env = None
+        if self.explicit_actor:
+            # Explicit --actor must be authoritative; strip inherited thread/actor
+            # env vars so a policy cannot substitute another identity behind wayfind's back.
+            env = {k: v for k, v in os.environ.items() if k not in _ACTOR_ENV_KEYS}
         try:
-            proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120, env=env)
         except FileNotFoundError as exc:
             raise WayfindError(f"bd not found: {self.binary}") from exc
         except subprocess.TimeoutExpired as exc:
@@ -904,6 +924,26 @@ def frontier(bd: Bd, map_id: str, map_issue: dict, me: str) -> tuple[list[dict],
     return ready, in_flight, in_progress, holder
 
 
+def _release_on_failure(bd: Bd, map_id: str, original: WayfindError) -> WayfindError:
+    """Release map_id after an error without masking the original error."""
+    try:
+        bd.release(map_id)
+    except WayfindError as cleanup_exc:
+        return WayfindError(f"{original}; also failed to release map lease {map_id}: {cleanup_exc}")
+    return original
+
+
+def _verify_claimed_owner(bd: Bd, issue_id: str, expected: str) -> str:
+    """Ensure the assignee bd recorded on --claim matches wayfind's actor."""
+    recorded = (bd.show(issue_id).get("assignee") or "").strip()
+    if expected and recorded and recorded != expected:
+        raise WayfindError(
+            f"{issue_id}: bd recorded assignee {recorded!r}, not expected actor {expected!r}; "
+            f"rerun with --actor {recorded} or align T3CODE_THREAD_ID/BB_THREAD_ID"
+        )
+    return recorded or expected
+
+
 def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str | None]:
     """Claim the first frontier ticket. Returns (claimed, held_reason).
 
@@ -915,6 +955,7 @@ def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str 
         return None, None
     ticket = ready[0]
     hitl = ticket_type(ticket) in HITL_TYPES
+    me = bd.whoami()
     if hitl:
         try:
             bd.claim(map_id)
@@ -923,20 +964,45 @@ def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str 
                 raise
             holder = bd.show(map_id).get("assignee") or "someone else"
             return None, f"map {map_id} is leased to {holder} for a HITL ticket in flight; rerun ready later"
-        current = bd.show(ticket["id"])
-        rivals = [t["id"] for t in map_tickets(bd, map_id)
-                  if t.get("status") == "in_progress" and ticket_type(t) in HITL_TYPES]
+        try:
+            _verify_claimed_owner(bd, map_id, me)
+            current = bd.show(ticket["id"])
+            rivals = [t["id"] for t in map_tickets(bd, map_id)
+                      if t.get("status") == "in_progress" and ticket_type(t) in HITL_TYPES]
+        except WayfindError as exc:
+            raise _release_on_failure(bd, map_id, exc) from None
         if current.get("status") != "open" or current.get("assignee") or rivals:
             bd.release(map_id)
             return None, f"{ticket['id']} or another HITL ticket changed since the frontier was read; rerun ready"
     try:
         bd.claim(ticket["id"])
+        _verify_claimed_owner(bd, ticket["id"], me)
     except WayfindError as exc:
+        if "already claimed" in str(exc).lower():
+            if hitl:
+                try:
+                    bd.release(map_id)
+                except WayfindError as cleanup_exc:
+                    raise WayfindError(
+                        f"{ticket['id']} was claimed by someone else first; "
+                        f"also failed to release map lease {map_id}: {cleanup_exc}"
+                    ) from None
+            return None, f"{ticket['id']} was claimed by someone else first; rerun ready"
         if hitl:
-            bd.release(map_id)
-        if "already claimed" not in str(exc).lower():
-            raise
-        return None, f"{ticket['id']} was claimed by someone else first; rerun ready"
+            try:
+                after = bd.show(ticket["id"])
+            except WayfindError as probe_exc:
+                raise WayfindError(
+                    f"{exc}; could not verify whether {ticket['id']} committed "
+                    f"(leaving map lease {map_id} in place): {probe_exc}"
+                ) from None
+            if after.get("status") == "in_progress" and (not me or after.get("assignee") == me):
+                raise WayfindError(
+                    f"{exc}; {ticket['id']} is already in_progress (assignee {after.get('assignee') or 'unknown'}), "
+                    f"so map lease {map_id} was kept"
+                ) from None
+            raise _release_on_failure(bd, map_id, exc) from None
+        raise
     return ticket, None
 
 
@@ -953,6 +1019,10 @@ def cmd_ready(bd: Bd, args) -> int:
             if ticket_type(claimed) in HITL_TYPES and holder != me:
                 try:
                     bd.claim(args.map)
+                    try:
+                        _verify_claimed_owner(bd, args.map, me)
+                    except WayfindError as exc:
+                        raise _release_on_failure(bd, args.map, exc) from None
                     holder = me
                 except WayfindError as exc:
                     if "already claimed" not in str(exc).lower():

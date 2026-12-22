@@ -1737,7 +1737,8 @@ sprint_close_parent_if_done() {
 # Usage: bead_claim <bead_id> [session_id] [--soft]
 # --soft: skip atomic bd update --claim, write advisory state only
 #         (used by sprint_claim which has its own intercore lock)
-# Returns: 0 if claimed, 1 if already claimed or lock contention exhausted
+# Returns: 0 if claimed, 1 if already claimed or lock contention exhausted,
+#          2 if permanently refused (e.g. missing thread attribution)
 bead_claim() {
     local bead_id="${1:?bead_id required}"
     local session_id="${2:-${CLAUDE_SESSION_ID:-unknown}}"
@@ -1784,17 +1785,18 @@ bead_claim() {
             return 1
         fi
         # Only retry genuine lock/timeout contention; propagate policy refusals
-        # (such as missing thread attribution) and other errors immediately.
-        if echo "$output" | grep -qiE '(^|[^a-zA-Z])(lock(ed|ing)?|sqlite_busy|busy|time(d )?out|contention|deadlock)([^a-zA-Z]|$)' \
-                && ! echo "$output" | grep -qiE 'thread[_ -]?id|T3CODE_THREAD_ID|BB_THREAD_ID|unattributed'; then
+        # (such as missing thread attribution) and other errors immediately with
+        # exit code 2 so callers can distinguish refusal from contention.
+        if printf '%s\n' "$output" | grep -qiE '(^|[^a-zA-Z])(lock(ed|ing)?|sqlite_busy|busy|time(d )?out|contention|deadlock)([^a-zA-Z]|$)' \
+                && ! printf '%s\n' "$output" | grep -qiE 'thread[_ -]?id|T3CODE_THREAD_ID|BB_THREAD_ID|unattributed'; then
             if (( i < retries-1 )); then
                 sleep "$delay"
                 delay=$(( delay * 2 ))
             fi
             continue
         fi
-        echo "Bead $bead_id: claim failed: ${output:-unknown error}" >&2
-        return 1
+        echo "Bead $bead_id: claim refused: ${output:-unknown error}" >&2
+        return 2
     done
 
     echo "Bead $bead_id: could not acquire claim after $retries attempts (lock contention)" >&2
