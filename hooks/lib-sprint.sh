@@ -146,7 +146,12 @@ sprint_create() {
             return 1
         fi
         bd set-state "$sprint_id" "sprint=true" >/dev/null 2>&1 || true
-        bd update "$sprint_id" --status=in_progress >/dev/null 2>&1 || true
+        local status_err=""
+        if ! status_err=$(bd update "$sprint_id" --status=in_progress 2>&1); then
+            echo "sprint_create: failed to mark sprint epic $sprint_id in_progress (epic remains open): ${status_err:-unknown error}" >&2
+            echo ""
+            return 1
+        fi
         # Tag with lane label if specified
         if [[ -n "$lane" ]]; then
             bd label add "$sprint_id" "lane:${lane}" >/dev/null 2>&1 || true
@@ -1732,7 +1737,8 @@ sprint_close_parent_if_done() {
 # Usage: bead_claim <bead_id> [session_id] [--soft]
 # --soft: skip atomic bd update --claim, write advisory state only
 #         (used by sprint_claim which has its own intercore lock)
-# Returns: 0 if claimed, 1 if already claimed or lock contention exhausted
+# Returns: 0 if claimed, 1 if already claimed or lock contention exhausted,
+#          2 if permanently refused (e.g. missing thread attribution)
 bead_claim() {
     local bead_id="${1:?bead_id required}"
     local session_id="${2:-${CLAUDE_SESSION_ID:-unknown}}"
@@ -1774,15 +1780,25 @@ bead_claim() {
             return 0
         fi
         # Check if actual claim conflict (not lock contention)
-        if echo "$output" | grep -qi "already claimed"; then
+        if printf '%s\n' "$output" | grep -qiE '(^|: )(issue )?already claimed( by .+)?[.]?$'; then
             echo "Bead $bead_id already claimed by another agent" >&2
             return 1
         fi
-        # Lock contention — retry (do NOT fall back to soft claim)
-        if (( i < retries-1 )); then
-            sleep "$delay"
-            delay=$(( delay * 2 ))
+        # Only retry genuine lock/timeout contention; propagate policy refusals
+        # (such as missing thread attribution) and other errors immediately with
+        # exit code 2 so callers can distinguish refusal from contention.
+        if printf '%s\n' "$output" | grep -qiE \
+                -e '(^|: )(database (table )?is (locked|busy)|SQLITE_BUSY|lock contention)$' \
+                -e '(^|: )lock wait timeout exceeded(; try restarting transaction)?$' \
+                -e '(^|: )timed out waiting for claim lock([.] Check running bd writers and retry[.])?$'; then
+            if (( i < retries-1 )); then
+                sleep "$delay"
+                delay=$(( delay * 2 ))
+            fi
+            continue
         fi
+        echo "Bead $bead_id: claim refused: ${output:-unknown error}" >&2
+        return 2
     done
 
     echo "Bead $bead_id: could not acquire claim after $retries attempts (lock contention)" >&2

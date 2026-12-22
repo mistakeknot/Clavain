@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -150,9 +152,13 @@ func cmdSprintCreate(args []string) error {
 		}
 		sprintID = match
 
-		// Set sprint state and status (non-fatal)
+		// Set sprint state (non-fatal) and transition epic to in_progress (fatal).
 		runBD("set-state", sprintID, "sprint=true")
-		runBD("update", sprintID, "--status=in_progress")
+		if err := setSprintEpicInProgress(sprintID); err != nil {
+			fmt.Fprintf(os.Stderr, "sprint_create: failed to mark sprint epic %s in_progress (epic remains open): %v\n", sprintID, err)
+			fmt.Print("")
+			return fmt.Errorf("failed to mark sprint epic %s in_progress (epic remains open): %w", sprintID, err)
+		}
 
 		// Tag with lane label if specified
 		if lane != "" {
@@ -565,6 +571,30 @@ func cmdSprintInvalidateCaches(args []string) error {
 			continue
 		}
 		runIC("state", "delete", "discovery_brief", scope)
+	}
+	return nil
+}
+
+// setSprintEpicInProgress transitions a newly created sprint epic to
+// in_progress and surfaces any bd refusal detail instead of hiding it.
+func setSprintEpicInProgress(sprintID string) error {
+	path, err := exec.LookPath("bd")
+	if err != nil {
+		return fmt.Errorf("bd binary not found on PATH")
+	}
+	cmd := exec.Command(path, "update", sprintID, "--status=in_progress")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(string(out))
+		}
+		if detail != "" {
+			return fmt.Errorf("bd update %s --status=in_progress: %s: %w", sprintID, detail, err)
+		}
+		return fmt.Errorf("bd update %s --status=in_progress: %w", sprintID, err)
 	}
 	return nil
 }

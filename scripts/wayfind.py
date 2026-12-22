@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
@@ -110,13 +111,38 @@ class RuleError(WayfindError):
 # ---------------------------------------------------------------------------
 
 
+_THREAD_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"
+THREAD_ID_RE = re.compile(
+    rf"^(?:thr_[a-z0-9]{{10}}|{_THREAD_UUID}|mcp:{_THREAD_UUID}(?::fork)?|mcp:launch:[a-f0-9]{{64}}"
+    rf"|thread:subagent:[a-f0-9]{{16}}|thread:project:{_THREAD_UUID}:{_THREAD_UUID}"
+    rf"|thread:delegated-task:command%3Amcp%3A{_THREAD_UUID}%3Adelegate-task%3A[a-zA-Z0-9][a-zA-Z0-9.-]*)$"
+)
+_ACTOR_ENV_KEYS = ("T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR")
+
+
+def is_thread_id(value: str) -> bool:
+    """Return True when value matches a recognized working-thread ID format."""
+    return bool(value and THREAD_ID_RE.fullmatch(value))
+
+
+def default_actor() -> str | None:
+    """First valid working-thread id from the environment when --actor is not given."""
+    for name in _ACTOR_ENV_KEYS:
+        value = (os.environ.get(name) or "").strip()
+        if is_thread_id(value):
+            return value
+    return None
+
+
 class Bd:
     """Thin wrapper over the bd CLI. Every write goes through bd itself."""
 
     def __init__(self, binary: str | None = None, directory: str | None = None, actor: str | None = None):
         self.binary = binary or os.environ.get("WAYFIND_BD", "bd")
         self.directory = directory
-        self.actor = actor
+        explicit = (actor or "").strip() if actor is not None else ""
+        self.explicit_actor = bool(explicit)
+        self.actor = explicit or None
         self.workspace: str | None = None  # the beads workspace identity, read once (see workspace_root)
 
     def run(self, *args: str, stdin: str | None = None) -> str:
@@ -126,8 +152,13 @@ class Bd:
         if self.actor:
             cmd += ["--actor", self.actor]
         cmd += list(args)
+        env = None
+        if self.explicit_actor:
+            # Explicit --actor must be authoritative; strip inherited thread/actor
+            # env vars so a policy cannot substitute another identity behind wayfind's back.
+            env = {k: v for k, v in os.environ.items() if k not in _ACTOR_ENV_KEYS}
         try:
-            proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120, env=env)
         except FileNotFoundError as exc:
             raise WayfindError(f"bd not found: {self.binary}") from exc
         except subprocess.TimeoutExpired as exc:
@@ -206,15 +237,36 @@ class Bd:
     def release(self, issue_id: str) -> None:
         self.run("update", issue_id, "--status", "open", "--assignee", "")
 
+    def select_actor(self, owners) -> None:
+        """Pin the thread only when bd has actually recorded it as an owner.
+
+        On the first implicit claim, let bd handle the environment. Stock bd
+        ignores thread variables, while a claim policy can select a thread.
+        Never adopt an arbitrary assignee from a reread.
+        """
+        if not self.actor:
+            thread = default_actor()
+            if thread and thread in owners:
+                self.actor = thread
+
     def whoami(self) -> str:
-        """The name bd records as assignee on --claim: --actor, $BEADS_ACTOR, git user.name, $USER."""
-        if self.actor:
-            return self.actor
-        if os.environ.get("BEADS_ACTOR"):
-            return os.environ["BEADS_ACTOR"]
-        cmd = ["git"] + (["-C", self.directory] if self.directory else []) + ["config", "user.name"]
+        """Explicit or observed actor, otherwise the stock bd identity."""
+        return self.actor or self._stock_actor
+
+    @functools.cached_property
+    def _stock_actor(self) -> str:
+        # bd config includes BD_ACTOR and the target tracker's local actor.
+        # Its Git fallback uses the caller's cwd even when bd receives -C.
         try:
-            name = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
+            config = self.json("config", "get", "actor")
+        except WayfindError:
+            config = {}  # Older clients may not expose config as JSON.
+        configured = config.get("value") if isinstance(config, dict) else None
+        for value in (os.environ.get("BD_ACTOR"), configured, os.environ.get("BEADS_ACTOR")):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        try:
+            name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, timeout=10).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             name = ""
         return name or os.environ.get("USER", "")
@@ -878,7 +930,7 @@ def cmd_adopt(bd: Bd, args) -> int:
 # ---------------------------------------------------------------------------
 
 
-def frontier(bd: Bd, map_id: str, map_issue: dict, me: str) -> tuple[list[dict], list[dict], list[dict], str | None]:
+def frontier(bd: Bd, map_id: str, map_issue: dict) -> tuple[list[dict], list[dict], list[dict], str | None]:
     """Return (unclaimed frontier, HITL tickets in flight, all in-progress tickets, lease holder)."""
     tickets = map_tickets(bd, map_id)
     by_id = {t["id"]: t for t in tickets}
@@ -886,10 +938,37 @@ def frontier(bd: Bd, map_id: str, map_issue: dict, me: str) -> tuple[list[dict],
     in_flight = [t for t in in_progress if ticket_type(t) in HITL_TYPES]
     ready = [by_id[i] for i in bd.ready_ids(map_id) if i in by_id and ticket_type(by_id[i])]
     holder = (map_issue.get("assignee") or None) if map_issue.get("status") == "in_progress" else None
-    if in_flight or (holder is not None and holder != me):
+    bd.select_actor([holder, *(t.get("assignee") for t in in_progress)])
+    if in_flight or (holder is not None and holder != bd.whoami()):
         # One HITL ticket per map at a time: parallel grilling repeats questions.
         ready = [t for t in ready if ticket_type(t) not in HITL_TYPES]
     return ready, in_flight, in_progress, holder
+
+
+def _release_on_failure(bd: Bd, map_id: str, original: WayfindError) -> WayfindError:
+    """Release map_id after an error without masking the original error."""
+    try:
+        if not release_lease(bd, map_id):
+            return WayfindError(f"{original}; cleanup left the lease state of {map_id} unchanged")
+    except WayfindError as cleanup_exc:
+        return WayfindError(f"{original}; also failed to release map lease {map_id}: {cleanup_exc}")
+    return original
+
+
+def _verify_claimed_owner(bd: Bd, issue_id: str) -> str:
+    """Ensure the assignee bd recorded on --claim matches wayfind's actor."""
+    current = bd.show(issue_id)
+    recorded = (current.get("assignee") or "").strip()
+    if current.get("status") != "in_progress" or not recorded:
+        raise WayfindError(f"{issue_id}: bd did not confirm an active claim")
+    bd.select_actor([recorded])
+    expected = bd.whoami()
+    if recorded != expected:
+        raise WayfindError(
+            f"{issue_id}: bd recorded assignee {recorded!r}, not expected actor {expected!r}; "
+            f"rerun with --actor {recorded} or align T3CODE_THREAD_ID/BB_THREAD_ID"
+        )
+    return recorded
 
 
 def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str | None]:
@@ -907,31 +986,53 @@ def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str 
         try:
             bd.claim(map_id)
         except WayfindError as exc:
-            if "already claimed" not in str(exc):
-                raise
+            if "already claimed" not in str(exc).lower():
+                raise _release_on_failure(bd, map_id, exc) from None
             holder = bd.show(map_id).get("assignee") or "someone else"
             return None, f"map {map_id} is leased to {holder} for a HITL ticket in flight; rerun ready later"
-        current = bd.show(ticket["id"])
-        rivals = [t["id"] for t in map_tickets(bd, map_id)
-                  if t.get("status") == "in_progress" and ticket_type(t) in HITL_TYPES]
+        try:
+            _verify_claimed_owner(bd, map_id)
+            current = bd.show(ticket["id"])
+            rivals = [t["id"] for t in map_tickets(bd, map_id)
+                      if t.get("status") == "in_progress" and ticket_type(t) in HITL_TYPES]
+        except WayfindError as exc:
+            raise _release_on_failure(bd, map_id, exc) from None
         if current.get("status") != "open" or current.get("assignee") or rivals:
-            bd.release(map_id)
+            release_lease(bd, map_id)
             return None, f"{ticket['id']} or another HITL ticket changed since the frontier was read; rerun ready"
     try:
         bd.claim(ticket["id"])
+        _verify_claimed_owner(bd, ticket["id"])
     except WayfindError as exc:
+        if "already claimed" in str(exc).lower():
+            if hitl:
+                try:
+                    release_lease(bd, map_id)
+                except WayfindError as cleanup_exc:
+                    raise WayfindError(
+                        f"{ticket['id']} was claimed by someone else first; "
+                        f"also failed to release map lease {map_id}: {cleanup_exc}"
+                    ) from None
+            return None, f"{ticket['id']} was claimed by someone else first; rerun ready"
         if hitl:
-            bd.release(map_id)
-        if "already claimed" not in str(exc):
-            raise
-        return None, f"{ticket['id']} was claimed by someone else first; rerun ready"
+            raise _release_on_failure(bd, map_id, exc) from None
+        raise
     return ticket, None
 
 
 def cmd_ready(bd: Bd, args) -> int:
+    if args.claim:
+        # Same-actor claims are idempotent in bd. Serialize verification and
+        # rollback with other local claims and resolves on this map.
+        with map_lock(bd, args.map):
+            return _ready(bd, args)
+    return _ready(bd, args)
+
+
+def _ready(bd: Bd, args) -> int:
     map_issue = load_map(bd, args.map)
+    ready, in_flight, in_progress, holder = frontier(bd, args.map, map_issue)
     me = bd.whoami()
-    ready, in_flight, in_progress, holder = frontier(bd, args.map, map_issue, me)
     mine = [t for t in in_progress if me and t.get("assignee") == me]
     claimed, resumed, held = None, False, None
     if args.claim:
@@ -941,15 +1042,15 @@ def cmd_ready(bd: Bd, args) -> int:
             if ticket_type(claimed) in HITL_TYPES and holder != me:
                 try:
                     bd.claim(args.map)
-                    holder = me
+                    holder = _verify_claimed_owner(bd, args.map)
                 except WayfindError as exc:
-                    if "already claimed" not in str(exc):
+                    if "already claimed" not in str(exc).lower():
                         raise
                     held = f"you hold {claimed['id']} but the map lease is held by {holder}; settle it with them"
         else:
             claimed, held = claim_one(bd, args.map, ready)
             if claimed and ticket_type(claimed) in HITL_TYPES:
-                holder = me  # claim_one took the lease with the ticket
+                holder = me = bd.whoami()  # claim_one verified the lease
     if args.json:
         print(json.dumps({"map": args.map,
                           "frontier": [{"id": t["id"], "type": ticket_type(t), "title": t.get("title")} for t in ready],
@@ -1086,20 +1187,20 @@ def check_supersedes(bd: Bd, old_id: str, ticket_id: str, map_id: str) -> dict:
     return old
 
 
-def release_lease(bd: Bd, map_id: str, ticket_id: str, me: str | None) -> bool:
-    """Free the map lease when the caller holds it and holds no other HITL ticket of the map.
+def release_lease(bd: Bd, map_id: str) -> bool:
+    """Free only our own lease, with no committed HITL work on the map.
 
     Only the holder frees its own lease. Another session cannot tell the lease taken for this
     ticket from one the holder took a moment ago for its next ticket, so it leaves the lease
     alone; the holder's next `ready` reuses it, and lint warns while it sits idle.
     """
-    if not me:
+    if any(t.get("status") == "in_progress" and ticket_type(t) in HITL_TYPES
+           for t in map_tickets(bd, map_id)):
         return False
     current = bd.show(map_id)
-    if current.get("status") != "in_progress" or current.get("assignee") != me:
-        return False
-    if any(t["id"] != ticket_id and t.get("status") == "in_progress" and ticket_type(t) in HITL_TYPES
-           and t.get("assignee") == me for t in map_tickets(bd, map_id)):
+    owner = current.get("assignee")
+    bd.select_actor([owner])
+    if current.get("status") != "in_progress" or not owner or owner != bd.whoami():
         return False
     bd.release(map_id)
     return True
@@ -1218,7 +1319,7 @@ def _resolve(bd: Bd, args) -> int:
         if SUPERSEDED_LABEL not in (old.get("labels") or []):
             bd.add_label(old["id"], SUPERSEDED_LABEL)
             steps += 1
-    if kind in HITL_TYPES and release_lease(bd, map_id, args.ticket, bd.whoami()):
+    if kind in HITL_TYPES and release_lease(bd, map_id):
         steps += 1
 
     verb = "invalidated" if args.invalidated else "resolved"
@@ -1599,7 +1700,7 @@ def cmd_render(bd: Bd, args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wayfind", description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("-C", dest="directory", help="run bd in this directory")
-    parser.add_argument("--actor", help="name bd records as the claimant (default: as bd resolves it)")
+    parser.add_argument("--actor", help="explicit claimant (default: let bd resolve the caller)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     chart = sub.add_parser("chart", help="create a map, add tickets, or retarget a map")
