@@ -2211,43 +2211,19 @@ _review_tier_refuse() {
 # decision or a held submission. It asks the current policy, so a decision made
 # by an older policy, or by an `ic` without lab exclusion, does not pass.
 _review_launch_check() {
-  local role="" requested="" value answer="" rc=0 policy hash
+  local answer="" launch policy
   # A validated experiment was resolved by `ic` against the current policy just
   # before this point, and its output never counts as review evidence.
   [[ "${EXPERIMENT_VALIDATED:-false}" != true ]] || return 0
-  local -a named=("$ROLE")
   policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
-  if [[ -n "$RESOLVED_ROUTE_JSON$RESOLVED_PROFILE_JSON" ]]; then
-    value="$(printf '%s\n%s\n' "${RESOLVED_ROUTE_JSON:-null}" "${RESOLVED_PROFILE_JSON:-null}" | jq -rs '
-      [.[0].requested_role, .[0].profile.role, .[1].role, .[1].profile.role] | .[] | . // "" | tostring')" || {
-      _review_launch_refuse 'the resolved decision could not be read'; return 1; }
-    requested="${value%%$'\n'*}"
-    while IFS= read -r answer; do named+=("$answer"); done <<< "$value"
-  fi
-  if [[ -n "$RESOLVED_PROFILE_REF" ]]; then
-    value="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" tier-role "$RESOLVED_PROFILE_REF" --policy "$policy" 2>&1)" || {
-      _review_launch_refuse "$value"; return 1; }
-    named+=("$value")
-  fi
-  for value in "${named[@]}"; do
-    case "$value" in validation|cross-lab-review|plan-review) role="$value"; break ;; esac
-  done
-  [[ -n "$role" ]] || return 0
-
-  [[ -z "$ROLE" || -z "$requested" || "$ROLE" == "$requested" ]] || {
-    _review_launch_refuse "--role $ROLE does not match the decision's role $requested"; return 1; }
-  [[ -n "$PRODUCER_IDENTITY" ]] || {
-    _review_launch_refuse '--producer-identity is required'; return 1; }
-  if [[ -n "$RESOLVED_ROUTE_JSON" ]]; then
-    jq -e --arg p "$PRODUCER_IDENTITY" '[.producer_identity, .producer_model] | map(select(. != null and . != ""))
-      | length == 0 or index($p) != null' <<< "$RESOLVED_ROUTE_JSON" >/dev/null || {
-      _review_launch_refuse 'the decision names another producer'; return 1; }
-    hash="$(jq -r '.policy_hash // ""' <<< "$RESOLVED_ROUTE_JSON")"
-    [[ -z "$hash" || "$hash" == "$(sha256sum < "$policy" | awk '{print $1}')" ]] || {
-      _review_launch_refuse 'the routing policy changed after this decision; resolve the role again'; return 1; }
-  fi
-  answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" review-seat "$role" "$MODEL" "$PRODUCER_IDENTITY" --policy "$policy" 2>&1)" || rc=$?
-  [[ "$rc" == 0 ]] || { _review_launch_refuse "$answer"; return 1; }
+  # The same check guards bb-seat.py, which can also be started directly.
+  launch="$(printf '%s\n%s\n' "${RESOLVED_ROUTE_JSON:-null}" "${RESOLVED_PROFILE_JSON:-null}" |
+    jq -cs --arg role "$ROLE" --arg model "$MODEL" --arg producer "$PRODUCER_IDENTITY" --arg ref "$RESOLVED_PROFILE_REF" '
+      if length == 2 then {role:$role,model:$model,producer:$producer,profile_ref:$ref,decision:.[0],profile:.[1]}
+      else error("one decision and one profile expected") end' 2>/dev/null)" || {
+    _review_launch_refuse 'the resolved decision could not be read'; return 1; }
+  answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" admit-launch --policy "$policy" 2>&1 <<< "$launch")" || {
+    _review_launch_refuse "${answer#model_catalog: }"; return 1; }
 }
 _review_launch_refuse() {
   echo "Error: review launch refused: $1" >&2
@@ -7768,6 +7744,7 @@ if [[ "$VIA" == bb ]]; then
   BB_CANCELLED=0
   python3 "$DISPATCH_SCRIPT_DIR/bb-seat.py" --role "$ROLE" --backend "$ENGINE" \
     --resolved-route-json "${RESOLVED_ROUTE_JSON:-\{\}}" --profile-ref "$RESOLVED_PROFILE_REF" \
+    --producer-identity "$PRODUCER_IDENTITY" \
     --model "$MODEL" --effort "$REASONING_EFFORT" --service-tier "$SERVICE_TIER" \
     --workdir "${WORKDIR:-.}" --output "$OUTPUT" --attempt-id "$ATTEMPT_ID" \
     --dispatch-id "$DISPATCH_ID" --sandbox "$SANDBOX" \

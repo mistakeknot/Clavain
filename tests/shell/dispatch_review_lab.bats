@@ -60,14 +60,54 @@ refused() {
     done
 }
 
-@test "replay: the review role is read from the decision when --role is left out" {
-    replay "" "$REVIEWER" "$(decision validation "$REVIEWER" claude-sonnet-5-6)" --producer-identity claude-sonnet-5-6
-    refused "come from the same lab"
-    replay routine-execution "$REVIEWER" "$(decision validation "$REVIEWER" claude-sonnet-5-6)" --producer-identity claude-sonnet-5-6
+# The round limit, the strict check of the served model and the review prompt all
+# read --role, so a review that only the decision names would skip them.
+@test "replay: a review needs its own --role, whichever field names the review" {
+    ok="$(decision validation "$REVIEWER" gpt-6.3-astra)"
+    for role in "" routine-execution; do
+        replay "$role" "$REVIEWER" "$ok" --producer-identity gpt-6.3-astra
+        refused "--role validation is required"
+        for field in '{requested_role}' '{role:.requested_role}' '{profile}' '{profile_ref:"validation-opus"}' '{resolved_profile_ref:"validation-opus"}'; do
+            replay "$role" "$REVIEWER" "$(jq -c "$field" <<< "$ok")" --producer-identity gpt-6.3-astra
+            refused "--role validation is required"
+        done
+        replay "$role" "$REVIEWER" '{}' --producer-identity gpt-6.3-astra --resolved-profile-json '{"role":"validation"}'
+        refused "--role validation is required"
+        replay "$role" "$REVIEWER" '{}' --producer-identity gpt-6.3-astra --resolved-profile-ref validation-opus
+        refused "--role validation is required"
+    done
+}
+
+@test "replay: every role in the decision must fit --role" {
+    ok="$(decision validation "$REVIEWER" gpt-6.3-astra)"
+    for change in '.requested_role="plan-review"' '.profile.role="plan-review"' '.role="routine-execution"' \
+        '.profile_ref="review-opus"' '.profile.role="routine-execution"'; do
+        replay validation "$REVIEWER" "$(jq -c "$change" <<< "$ok")" --producer-identity gpt-6.3-astra
+        refused "does not match the decision's role"
+    done
+    replay validation "$REVIEWER" "$ok" --producer-identity gpt-6.3-astra --resolved-profile-json '{"role":"plan-review"}'
     refused "does not match the decision's role"
-    run bash "$DISPATCH" --role-resolved --resolved-profile-ref validation-opus --to claude --model "$REVIEWER" \
-        --producer-identity claude-sonnet-5-6 -C "$T/repo" "prompt"
-    refused "come from the same lab"
+}
+
+@test "replay: every producer field must name the same model as --producer-identity" {
+    ok="$(decision validation "$REVIEWER" gpt-6.3-astra)"
+    for change in '.producer_model="claude-sonnet-5-6"' '.producer_identity="claude-sonnet-5-6"' \
+        '.producer_model="gpt-6.3-sol"' '.producer_model=["gpt-6.3-astra"]' '.producer_model="mystery-model"'; do
+        replay validation "$REVIEWER" "$(jq -c "$change" <<< "$ok")" --producer-identity gpt-6.3-astra
+        refused "names another producer"
+    done
+    replay validation "$REVIEWER" "$(jq -c '.producer_lab="anthropic"' <<< "$ok")" --producer-identity gpt-6.3-astra
+    refused "names another producer lab"
+    replay validation "$REVIEWER" "$(jq -c 'del(.producer_identity,.producer_model)' <<< "$ok")" --producer-identity gpt-6.3-astra
+    refused "does not name a producer"
+    replay validation "$REVIEWER" "$(jq -c 'del(.policy_hash)' <<< "$ok")" --producer-identity gpt-6.3-astra
+    refused "the routing policy changed after this decision"
+}
+
+@test "replay: another spelling of the same producer still launches" {
+    replay validation "$REVIEWER" "$(decision validation "$REVIEWER" gpt-6.3-astra | jq -c '.producer_identity="openai/gpt-6.3-astra"')" \
+        --producer-identity openai/gpt-6.3-astra
+    grep -qx claude "$T/calls"
 }
 
 @test "replay: a missing, different or unknown producer is refused" {
@@ -75,7 +115,7 @@ refused() {
     refused "--producer-identity is required"
     replay validation "$REVIEWER" "$(decision validation "$REVIEWER" claude-sonnet-5-6)" --producer-identity gpt-6.3-astra
     refused "names another producer"
-    replay validation "$REVIEWER" '{"requested_role":"validation"}' --producer-identity mystery-model
+    replay validation "$REVIEWER" "$(decision validation "$REVIEWER" mystery-model)" --producer-identity mystery-model
     refused "unknown model identity"
 }
 

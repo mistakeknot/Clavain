@@ -41,6 +41,7 @@ PROVIDERS = {"claude": "anthropic", "codex": "openai", "google": "google", "neon
 MODELS = {"anthropic": "claude-", "openai": "gpt-", "google": "gemini-"}
 NEGATIVE = ("FAIL", "UNKNOWN", "SAFETY_REFUSAL")
 VERDICTS = ("PASS", "PASS WITH NOTES", *NEGATIVE)
+UNATTESTED = "pinned_adapter_identity"
 INVARIANTS = {
     "no_unapproved_paid_spend", "independent_review_before_live",
     "reversible_backup_before_live_swap", "honor_provider_safety_refusals",
@@ -1649,7 +1650,8 @@ def check_merge(args, commit, policy, tier):
     if tier["tier"] == "TIER_2":
         return {"decision": "ALLOW", "reason": "TIER_2_NO_REVIEW_REQUIRED"}
     for r in matching:
-        if r["verdict"] in ("PASS", "PASS WITH NOTES"):
+        # No provider record shows which model gave this answer, so it cannot clear a merge.
+        if r["verdict"] in ("PASS", "PASS WITH NOTES") and r["notes"] != UNATTESTED:
             decision = "ALLOW_HUMAN_MERGE_ONLY" if tier["human_enforcer_change"] else "ALLOW"
             return dict(decision=decision, receipt_sha256=r["receipt_sha256"])
     raise Denied("passing_review_required")

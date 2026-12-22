@@ -361,7 +361,7 @@ def parse_answer(obj):
     return obj["verdict"].replace("PASS_WITH_NOTES", "PASS WITH NOTES")
 
 
-def identity(records, family, model, strict):
+def identity(records, family, model):
     """Check every identity assertion, including conflicts across envelopes."""
     families, models = [], []
     for record in records:
@@ -379,7 +379,6 @@ def identity(records, family, model, strict):
         # Native model names uniquely identify the lab. Custom adapters must
         # explicitly attest both fields in strict mode (checked by the caller).
         gate.model_check(ROUTES[family][0], models[0])
-    gate.require(not strict or models, "missing_reviewer_identity")
     return (families[0] if families else None, models[0] if models else None)
 
 
@@ -536,6 +535,15 @@ def codex_evidence(stdout, env, scratch):
     return {"modelUsage": dict.fromkeys(models)} if models else {}
 
 
+def served_model(launcher, events, stdout, env, scratch):
+    """What the provider's own records say answered. Text the reviewer wrote never counts."""
+    if launcher == "codex":
+        return codex_evidence(stdout, env, scratch)
+    if launcher == "claude" and events[0].get("type") == "result" and "modelUsage" in events[0]:
+        return {"modelUsage": events[0]["modelUsage"]}
+    return {}
+
+
 def review(a, spec, scratch, prompt, interrupt, family, model):
     cmd, env, output, launcher = spec
     with prompt.open("rb") as stdin:
@@ -591,14 +599,15 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
     if interrupt.stopped:
         return "UNKNOWN", "interrupted", digest, (None, None)
     try:
-        records = [*events, diagnostic, obj]
-        if launcher == "codex":
-            records.append(codex_evidence(stdout, env, scratch))
-        observed = identity(records, family, model, a.strict_identity)
-        attested = bool(observed[1])
+        evidence = served_model(launcher, events, stdout, env, scratch)
+        observed = identity([*events, diagnostic, obj, evidence], family, model)
         if launcher == "custom-cmd":
             attested = any("observed_family" in data and "observed_model" in data
                            for data in (obj, obj.get("metadata", {})))
+        else:
+            # What the reviewer says about itself can contradict the evidence, never replace it.
+            observed = identity([evidence], family, model)
+            attested = bool(observed[1])
         gate.require(attested or (verdict == "FAIL" and not a.strict_identity),
                      "missing_reviewer_identity")
     except gate.Denied as exc:
@@ -607,7 +616,7 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
         return "UNKNOWN", str(exc), digest, (None, None)
     if interrupt.stopped:
         return "UNKNOWN", "interrupted", digest, (None, None)
-    notes = "structured_observed_identity" if attested else "pinned_adapter_identity"
+    notes = "structured_observed_identity" if attested else gate.UNATTESTED
     return verdict, notes, digest, observed
 
 

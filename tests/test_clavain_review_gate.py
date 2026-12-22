@@ -240,6 +240,12 @@ class GateTests(unittest.TestCase):
                       head_sha=changes.get("head_sha", HEAD))
         return aid
 
+    def test_a_pass_without_served_model_evidence_cannot_clear_a_merge(self):
+        aid = self.consumed()
+        self.run_gate("record-receipt", admission_id=aid, verdict="PASS", notes="pinned_adapter_identity")
+        self.assertEqual(self.run_gate("check-merge", ci_passed="true", denied=True)["reason"],
+                         "passing_review_required")
+
     def test_same_lab_unknown_and_disguised_models(self):
         for patch in (dict(producer_family="anthropic"), dict(producer_family="claude"),
                       dict(reviewer_family="google"), dict(producer_family="unknown"),

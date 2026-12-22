@@ -1,4 +1,5 @@
 """Seat transport tests use a fake BB CLI and real Git/Intercore state."""
+import hashlib
 import itertools
 import importlib.util
 import json
@@ -12,6 +13,13 @@ from types import SimpleNamespace
 import pytest
 
 ROOT=Path(__file__).resolve().parents[2]
+REVIEW_ROLES=('plan-review','validation','cross-lab-review')
+
+
+def review_decision(role,producer='gpt-6.3-astra',**changes):
+    """The parts of a resolved review decision that a launch is checked against."""
+    policy=hashlib.sha256((ROOT/'config/routing.yaml').read_bytes()).hexdigest()
+    return {'requested_role':role,'producer_model':producer,'policy_hash':policy} | changes
 
 
 @pytest.fixture
@@ -96,7 +104,7 @@ print(json.dumps(value))
             context.write_text(json.dumps({'reasons':[], 'rationale':'fixture'}))
             command=['bash',str(ROOT/'scripts/dispatch.sh'),'--role',role,
                 '--via','bb','--context-file',str(context),'-C',str(work),'-o',str(tmp_path/'result')]
-            if role in ('plan-review','validation','cross-lab-review'):
+            if role in REVIEW_ROLES:
                 command += ['--producer-identity',producer_identity]
             if sandbox is not None:
                 command += ['--sandbox',sandbox]
@@ -114,6 +122,10 @@ print(json.dumps(value))
                  '--timeout','0.6' if mode in ('timeout','waiting') else '10']
         if sandbox is not None:
             command += ['--sandbox',sandbox]
+        if role in REVIEW_ROLES:
+            if producer_identity: command += ['--producer-identity',producer_identity]
+            if '--resolved-route-json' not in extra_args:
+                command += ['--resolved-route-json',json.dumps(review_decision(role))]
         command += list(extra_args)
         return subprocess.run(command,input='Scratch fixture',text=True,capture_output=True,env=env | {'MODE':mode} | (extra_env or {}),timeout=15)
     return tmp_path,run
@@ -291,6 +303,26 @@ def test_completion_accepts_the_served_model_only_for_ordinary_listed_fallbacks(
 def test_unknown_evidence(seat):
     root,run=seat; p=run('unknown'); assert p.returncode!=0
     r=json.loads((root/'result.receipt.json').read_text()); assert r['actual_model']=='unknown'
+
+
+@pytest.mark.requires_ic
+@pytest.mark.parametrize('role,producer,decision,message',[
+    ('validation','',review_decision('validation'),'--producer-identity is required'),
+    ('validation','gpt-6.3-astra',{},'does not name a producer'),
+    ('validation','gpt-6.3-astra',{'requested_role':'validation'},'does not name a producer'),
+    ('validation','gpt-6.3-astra',review_decision('validation','claude-opus-5-6'),'names another producer'),
+    ('validation','claude-opus-5-6',review_decision('validation','claude-opus-5-6'),'same lab'),
+    ('validation','gpt-6.3-astra',review_decision('validation',policy_hash='0'*64),'policy changed'),
+    ('validation','gpt-6.3-astra',review_decision('plan-review'),'does not match'),
+    ('deep-execution','gpt-6.3-astra',review_decision('validation'),'--role validation is required'),
+])
+def test_a_review_without_a_matching_decision_never_reaches_bb(seat,role,producer,decision,message):
+    root,run=seat
+    result=run(role=role,sandbox='read-only' if role in REVIEW_ROLES else None,backend='claude',
+               model='claude-opus-5-5',effort='high',producer_identity=producer,extra_args=['--resolved-route-json',json.dumps(decision)])
+    assert result.returncode!=0
+    assert 'review launch refused' in result.stderr and message in result.stderr
+    assert not (root/'calls').exists()
 
 
 @pytest.mark.requires_ic

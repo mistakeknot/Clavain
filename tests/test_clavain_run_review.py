@@ -591,6 +591,31 @@ assert json.load(sys.stdin)['changed_files'] == ['app.py']
         self.invoke(0, executor="claude", executor_cmd=None)
         self.completed("PASS")
 
+    def test_a_reviewers_own_claim_is_not_served_model_evidence(self):
+        claim = json.dumps(dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5"))
+        wrong = json.dumps(dict(PASS, observed_model="claude-opus-4-8"))
+        usage = {"claude-opus-5-5": {}}
+        for stdout, notes in ((dict(type="result", result=claim), "missing_reviewer_identity"),
+                              (dict(type="result", result=claim, modelUsage={}), "missing_reviewer_identity"),
+                              (json.loads(claim), "missing_reviewer_identity"),
+                              (dict(type="result", result=wrong, modelUsage=usage), "reviewer_mismatch"),
+                              (dict(type="result", result=claim, modelUsage={"claude-opus-4-8": {}}),
+                               "reviewer_mismatch")):
+            with self.subTest(stdout=stdout):
+                self.head = self.change("app.py", json.dumps(stdout).encode())
+                self.install_fixture("claude", f"print({json.dumps(stdout)!r})")
+                self.invoke(1, executor="claude", executor_cmd=None, head=self.head)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], notes)
+
+    def test_a_codex_answer_cannot_name_its_own_model(self):
+        claim = json.dumps(dict(PASS, observed_family="openai", observed_model="gpt-6.3-astra"))
+        self.install_fixture("codex", f"""print(json.dumps(dict(type="item", model="gpt-6.3-astra")))
+Path(args[args.index('--output-last-message')+1]).write_text({claim!r})
+""")
+        self.invoke(1, executor="codex", executor_cmd=None, reviewer_family="openai",
+                    reviewer_model="gpt-6.3-astra", producer_family="anthropic", quota=self.codex)
+        self.assertEqual(self.completed("UNKNOWN")["notes"], "missing_reviewer_identity")
+
     def test_blinding(self):
         result = self.invoke(0, "assert Path.cwd().stat().st_mode & 0o777 == 0o700\n"
                              "assert not set(os.environ) & {'OPENAI_API_KEY','ANTHROPIC_AUTH_TOKEN',"

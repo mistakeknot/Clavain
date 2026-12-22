@@ -255,11 +255,18 @@ def supervise(args):
     _cat_mod=importlib.util.module_from_spec(_cat_spec)
     sys.modules[_cat_spec.name]=_cat_mod  # dataclasses look their module up here
     _cat_spec.loader.exec_module(_cat_mod)
-    catalog=_cat_mod.load_catalog(os.environ.get('CLAVAIN_ROUTING_POLICY') or None)
+    policy=os.environ.get('CLAVAIN_ROUTING_POLICY') or None
+    catalog=_cat_mod.load_catalog(policy)
     if args.backend=='claude':
         # Before BB is asked anything: only an active catalog model, by its ID.
         try: args.model=catalog.claude_launch_model(args.model)
         except ValueError as error: raise SeatError(f'Claude launch refused: {error}') from error
+    # dispatch.sh asks the same question, but this entry point can be started
+    # without it, so a review must show its producer and seat here too.
+    try:
+        _cat_mod.admit_launch({'role':args.role,'model':args.model,'producer':args.producer_identity,
+                               'decision':route,'profile_ref':args.profile_ref},policy)
+    except (OSError,ValueError) as error: raise SeatError(f'review launch refused: {error}') from error
     host=host_module.bb_host()
     if not host: raise SeatError('BB seat requires an enrolled host')
     work=Path(args.workdir).resolve(strict=True)
@@ -438,6 +445,7 @@ def main():
     parser.add_argument('--sandbox',default='workspace-write')
     parser.add_argument('--resolved-route-json',default='{}')
     parser.add_argument('--profile-ref',default='')
+    parser.add_argument('--producer-identity',default='')
     parser.add_argument('--timeout',type=float,default=300)
     args=parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout<=0:

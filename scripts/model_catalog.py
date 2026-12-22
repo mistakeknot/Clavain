@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -612,6 +613,94 @@ class ModelCatalog:
             raise ValueError(f"{identity} and producer {producer} come from the same lab")
         return identity
 
+    def _review_roles_reachable(self, role: str) -> set[str]:
+        """Roles of the tiers that `role` may resolve to, itself included."""
+        found, seen = {role}, set()
+        pending = [self._roles.get(role), *(t for t in self._tiers if self.tier_role(t) == role)]
+        while pending:
+            tier = pending.pop()
+            if not tier or tier in seen:
+                continue
+            seen.add(tier)
+            found.add(self.tier_role(tier))
+            pending.extend((self._tiers.get(tier) or {}).get("fallbacks") or [])
+        return found
+
+    def admit_launch(
+        self,
+        role: str,
+        model: str,
+        producer: str = "",
+        *,
+        decision: Any = None,
+        profile: Any = None,
+        profile_ref: str = "",
+        policy_sha256: str = "",
+    ) -> str:
+        """Check a launch against its resolved decision; every launcher asks here.
+
+        Return "" if nothing about the launch names a review role. Otherwise
+        return the reviewer's concrete ID, or raise ValueError. A review needs:
+
+        * the review role given as `role`: the round limit, the strict check of
+          the served model and the review prompt all depend on it, so a role
+          that only the decision names must not start a review;
+        * every other role in the evidence reachable from that role;
+        * a decision that names a producer, with every producer field the same
+          model as `producer`, made under the current policy;
+        * a current seat for the model, from another lab than the producer.
+        """
+        decision = {} if decision is None else decision
+        profile = {} if profile is None else profile
+        if not isinstance(decision, dict) or not isinstance(profile, dict):
+            raise ValueError("the resolved decision could not be read")
+        requested: list[Any] = []
+        selected: list[Any] = []
+        for record in (decision, profile):
+            requested.append(record.get("requested_role"))
+            selected.append(record.get("role"))
+            nested = record.get("profile")
+            if nested is not None and not isinstance(nested, dict):
+                raise ValueError("the resolved decision could not be read")
+            selected.append((nested or {}).get("role"))
+        for ref in (profile_ref, decision.get("profile_ref"), decision.get("resolved_profile_ref"),
+                    profile.get("profile_ref")):
+            if ref is not None and not isinstance(ref, str):
+                raise ValueError("the resolved decision could not be read")
+            selected.append(self.tier_role(ref or ""))
+        requested = [r for r in requested if r not in (None, "")]
+        selected = [r for r in selected if r not in (None, "")]
+        if any(not isinstance(r, str) for r in requested + selected):
+            raise ValueError("the resolved decision could not be read")
+        reviews = [r for r in [role, *requested, *selected] if r in REVIEW_ROLES]
+        if not reviews:
+            return ""
+        if role not in REVIEW_ROLES:
+            raise ValueError(f"the decision is for a review; --role {reviews[0]} is required"
+                             + (f", not {role}" if role else ""))
+        for named in requested:
+            if named != role:
+                raise ValueError(f"--role {role} does not match the decision's role {named}")
+        for named in selected:
+            if named not in REVIEW_ROLES or named not in self._review_roles_reachable(role):
+                raise ValueError(f"--role {role} does not match the decision's role {named}")
+        if not producer:
+            raise ValueError("--producer-identity is required")
+        producer_lab = self.lab_of(producer)
+        named_producers = [record.get(key) for record in (decision, profile)
+                           for key in ("producer_identity", "producer_model")]
+        named_producers = [p for p in named_producers if p not in (None, "")]
+        if not decision or not named_producers:
+            raise ValueError("the resolved decision does not name a producer; resolve the role again")
+        for named in named_producers:
+            if not isinstance(named, str) or self._canonical(named) != self._canonical(producer):
+                raise ValueError(f"the decision names another producer: {named}")
+        if decision.get("producer_lab") not in (None, "", producer_lab):
+            raise ValueError(f"the decision names another producer lab: {decision['producer_lab']}")
+        if policy_sha256 and decision.get("policy_hash") != policy_sha256:
+            raise ValueError("the routing policy changed after this decision; resolve the role again")
+        return self.review_seat(role, model, producer)
+
     def provider_fallback_problems(self) -> list[str]:
         """Return each dispatch.provider_fallbacks entry that cannot be used."""
         problems = []
@@ -742,6 +831,22 @@ def required_capabilities(policy_path: str | Path | None = None) -> tuple[str, .
     return load_catalog(policy_path).required_capabilities()
 
 
+def admit_launch(launch: Any, policy_path: str | Path | None = None) -> str:
+    """`ModelCatalog.admit_launch` for the policy file in use, bound to its hash."""
+    if not isinstance(launch, dict):
+        raise ValueError("the launch could not be read")
+    path = resolve_policy_path(policy_path)
+    return load_catalog(path).admit_launch(
+        launch.get("role") or "",
+        launch.get("model") or "",
+        launch.get("producer") or "",
+        decision=launch.get("decision"),
+        profile=launch.get("profile"),
+        profile_ref=launch.get("profile_ref") or "",
+        policy_sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest(),
+    )
+
+
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", default=None, help="Explicit routing.yaml path")
@@ -781,6 +886,8 @@ def _main(argv: list[str] | None = None) -> int:
     p_seat.add_argument("model")
     p_seat.add_argument("producer")
 
+    p_admit = sub.add_parser("admit-launch", parents=[common], help="Check a launch, given as a JSON object on stdin, against its resolved decision; print the reviewer's ID if it is a review")
+
     p_tier = sub.add_parser("tier-role", parents=[common], help="Print the role a dispatch tier belongs to; nothing for an unknown tier")
     p_tier.add_argument("tier")
 
@@ -804,6 +911,9 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "review-seat":
             print(catalog.review_seat(args.role, args.model, args.producer))
+            return 0
+        if args.cmd == "admit-launch":
+            print(admit_launch(json.load(sys.stdin), args.policy))
             return 0
         if args.cmd == "tier-role":
             print(catalog.tier_role(args.tier))
