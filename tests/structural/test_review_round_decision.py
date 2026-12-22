@@ -312,9 +312,11 @@ def test_outer_dispatch_forwards_head_to_actual_child(tmp_path, decision, role, 
         stream.write("\n_review_receipt_prepare() { return " +
                      ("88" if round_head else "0") + "; }\n")
     dummy_python(tmp_path, decision[1])
-    # A real reviewer from another lab, so the review launch check passes. The
-    # fake CLI keeps a regression from starting a real reviewer.
-    route = dict(profile_ref="dummy", profile=dict(backend="claude", model="claude-opus-5-5"))
+    # A real reviewer from another lab, in a decision that names the producer but
+    # no policy, so only the launch check's policy test stops it. The fake CLI
+    # keeps a regression from starting a real reviewer.
+    route = dict(profile_ref="dummy", producer_model="gpt-6.2-sol",
+                 profile=dict(backend="claude", model="claude-opus-5-5"))
     (tmp_path / "bin/claude").write_text("#!/bin/sh\nexit 98\n")
     (tmp_path / "bin/claude").chmod(0o755)
     ic = tmp_path / "bin/ic"
@@ -339,7 +341,7 @@ def test_outer_dispatch_forwards_head_to_actual_child(tmp_path, decision, role, 
         "--prompt", "dummy"], env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 1, result.stderr
     assert f"head {HEAD} decision dummy-decision" in result.stderr
-    assert "requires an immutable policy hash" in result.stderr
+    assert "the routing policy changed after this decision" in result.stderr
     assert gate(tmp_path, decision).returncode == 25
 
 
@@ -372,7 +374,7 @@ def test_head_only_decision_consumed_once(tmp_path, decision, role):
     child = invoke(tmp_path, rows, role=role, review_head=HEAD, child=True)
     assert child.returncode == 1, child.stderr
     assert "accepting one extra review round" in child.stderr
-    assert "requires an immutable policy hash" in child.stderr
+    assert "the routing policy changed after this decision" in child.stderr
     second = invoke(tmp_path, rows, role=role, review_head=HEAD, child=True)
     assert second.returncode == 25, second.stderr
     assert "consumed" in second.stderr
@@ -432,7 +434,7 @@ def test_round_head_consumes_once_then_refuses(tmp_path, decision, role):
     first = invoke(tmp_path, rows, role=role, round_head=HEAD, child=True)
     assert first.returncode == 1, first.stderr
     assert "accepting one extra review round" in first.stderr
-    assert "requires an immutable policy hash" in first.stderr
+    assert "the routing policy changed after this decision" in first.stderr
     second = invoke(tmp_path, rows, role=role, round_head=HEAD, child=True)
     assert second.returncode == 25, second.stderr
     assert "consumed" in second.stderr

@@ -117,7 +117,7 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
         subprocess.run(['ic', 'init'], cwd=tmp_path, check=True, capture_output=True)
         policy_hash = hashlib.sha256((ROOT/'config/routing.yaml').read_bytes()).hexdigest()
         cmd += ['--role', 'validation', '--role-resolved', '--producer-identity', 'claude-opus-5-5',
-                '--resolved-route-json', json.dumps(dict(policy_hash=policy_hash))]
+                '--resolved-route-json', json.dumps(dict(policy_hash=policy_hash, producer_model='claude-opus-5-5'))]
         env.update({f'BB_THREAD_{suffix}': 'fixture' for suffix in ('STORAGE', 'FUTURE_CONTEXT')})
         env.update(BB_PROJECT_ID='proj_fixture', BB_THREADING_FIXTURE='unrelated',
                    CLAVAIN_DISPATCH_RECEIPT_FILE=str(receipt_file))

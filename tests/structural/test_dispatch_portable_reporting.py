@@ -126,7 +126,7 @@ exec "$REAL_AWK" "$@"
             env["FIXTURE_POLICY_HASH"] = policy
             role = "cross-lab-review" if receipt == "review" else "validation"
             args += ["--role", role, "--role-resolved", "--resolved-profile-ref", "fixture",
-                    "--resolved-route-json", json.dumps({"policy_hash": policy}),
+                    "--resolved-route-json", json.dumps({"policy_hash": policy, "producer_model": "claude-opus-5-5"}),
                     "--resolved-profile-json", '{"profile_ref":"fixture"}',
                     "--producer-identity", "claude-opus-5-5", "--model", "gpt-6.1-sol"]
             env["CLAVAIN_DISPATCH_RECEIPT_FILE"] = str(tmp_path / "receipt.jsonl")

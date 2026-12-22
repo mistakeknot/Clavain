@@ -14,6 +14,8 @@ setup() {
     printf 'prompt\n' > "$T/prompt.md"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off
     unset UV_NO_SYNC CLAVAIN_CODEX_UV_NO_SYNC
+    ROUTE_JSON="$(jq -n --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" \
+        '{policy_hash:$h, producer_model:"claude-sonnet-5-5"}')"
 }
 
 teardown() {
@@ -21,7 +23,7 @@ teardown() {
 }
 
 @test "a codex validation seat runs uv without syncing" {
-    run bash "$DISPATCH" --role validation --role-resolved --producer-identity claude-sonnet-5-5 --to codex --model gpt-6.1-sol --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --role validation --role-resolved --producer-identity claude-sonnet-5-5 --resolved-route-json "$ROUTE_JSON" --to codex --model gpt-6.1-sol --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [[ "$output" == *"UV_NO_SYNC=1"* ]]
 }
@@ -33,7 +35,7 @@ teardown() {
 }
 
 @test "CLAVAIN_CODEX_UV_NO_SYNC=0 turns it off" {
-    CLAVAIN_CODEX_UV_NO_SYNC=0 run bash "$DISPATCH" --role validation --role-resolved --producer-identity claude-sonnet-5-5 --to codex --model gpt-6.1-sol --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    CLAVAIN_CODEX_UV_NO_SYNC=0 run bash "$DISPATCH" --role validation --role-resolved --producer-identity claude-sonnet-5-5 --resolved-route-json "$ROUTE_JSON" --to codex --model gpt-6.1-sol --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [[ "$output" != *"UV_NO_SYNC"* ]]
 }

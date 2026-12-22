@@ -36,7 +36,7 @@ invoke() {
     for arg in "$@"; do [[ "$previous" != --to ]] || selected="$arg"; previous="$arg"; done
     [[ "$selected" == kimi ]] || effort_args=(--reasoning-effort high)
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-      --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
+      --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
       --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
 }
 hold() { invoke --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" "$@"; }
@@ -97,8 +97,12 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     printf '{"a":2}' > "$T/context"
     CLAVAIN_DECISION_CONTEXT="$T/context" run submit
     [ "$status" = 2 ]; [ ! -e "$T/count" ]
-    run submit --producer-identity gpt-6.3-astra --bead mk-other
+    run submit --bead mk-other
     [ "$status" = 2 ]
+    # Another producer than the decision names stops at the launch check.
+    run submit --producer-identity gpt-6.3-astra
+    [ "$status" -ne 0 ]; [ ! -e "$T/count" ]
+    [[ "$output" == *'the decision names another producer'* ]]
 }
 @test "5 passthrough cannot change resolved command" {
     for config in model_reasoning_effort=high model_provider=x; do
@@ -135,7 +139,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     mkdir -p "$T/rel-holds"; chmod 700 "$T/rel-holds"
     run bash -c 'cd "$1" && CDPATH=. ANTHROPIC_AUTH_TOKEN=dummy-token-0000 bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$3\"}" --resolved-profile-json '\''{"profile_ref":"p1"}'\'' \
+        --resolved-route-json "{\"policy_hash\":\"$3\",\"producer_model\":\"gpt-6.1-sol\"}" --resolved-profile-json '\''{"profile_ref":"p1"}'\'' \
         --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 --reasoning-effort high \
         -C "$1/repo" -o "$1/out" --prompt-file "$1/prompt" --hold-prompt "rel-holds/p"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
@@ -315,7 +319,7 @@ FAKE
     digest="$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
     setsid bash "$DISPATCH" \
       --role validation --role-resolved --resolved-profile-ref p1 \
-      --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
+      --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
       --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" -o "$T/out" \
       --submit-held "$T/holds/p" --held-manifest-sha256 "$digest" >"$T/killed" 2>&1 & pid=$!
     for _ in $(seq 1 100); do [ -e "$T/ready" ] && break; sleep .1; done
@@ -388,15 +392,17 @@ FAKE
 }
 @test "4 every governing decision field is authenticated" {
     hold >/dev/null
-    for args in '--producer-identity gpt-6.3-astra' '--validator-relationship adversarial' '--bead mk-other' '--policy-profile other'; do
+    # The same producer under another spelling passes the launch check, so the
+    # manifest has to catch it.
+    for args in '--producer-identity codex/gpt-6.1-sol' '--validator-relationship adversarial' '--bead mk-other' '--policy-profile other'; do
         read -r -a flags <<< "$args"
         run submit "${flags[@]}"
         [ "$status" = 2 ]; [ ! -e "$T/count" ]
     done
     # A stale policy hash is refused by the launch check, before the manifest is compared.
-    run submit --resolved-route-json "{\"policy_hash\":\"$(printf '%064d' 0)\"}"
+    run submit --resolved-route-json "{\"policy_hash\":\"$(printf '%064d' 0)\",\"producer_model\":\"gpt-6.1-sol\"}"
     [ "$status" -ne 0 ]; [ ! -e "$T/count" ]
-    [[ "$output" == *'review launch refused'* ]]
+    [[ "$output" == *'the routing policy changed after this decision'* ]]
 }
 @test "9 resigned capacity provenance cannot disagree with held paragraph" {
     # Authenticated provenance cannot invent a contract absent from held bytes.
@@ -451,7 +457,7 @@ FAKE
 @test "3 inherited cwd drift refuses even without a -C argument" {
     without_cd() {
         bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-          --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
+          --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
           --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 --reasoning-effort high -o "$T/out" "$@"
     }
     ( cd "$T/repo" && without_cd --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" ) >/dev/null
@@ -663,7 +669,7 @@ FAKE
     [ "$status" = 1 ]; [ "$(wc -l < "$T/count")" = 1 ]; [ ! -e "$T/pool" ]
 }
 @test "4 actual resolved policy profile is recorded even without caller override" {
-    run hold --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"policy_profile\":\"default\"}"
+    run hold --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\",\"policy_profile\":\"default\"}"
     [ "$status" = 0 ]
     [ "$(jq -r .decision.policy_profile "$T/holds/p.manifest.json")" = default ]
     [ "$(jq -r .policy_profile "$T/receipts")" = default ]

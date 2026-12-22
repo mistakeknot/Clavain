@@ -53,7 +53,7 @@ teardown() { rm -rf "$T"; }
 
 @test "the codex sandbox preflight child sees none of the bearer tokens" {
     [[ "$(uname -s)" == Linux ]] || skip 'Linux sandbox only'
-    route="$(jq -n --arg h "$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
+    route="$(jq -n --arg h "$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,producer_model:"claude-sonnet-5-5",profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
     run bash "$DISPATCH" --role cross-lab-review --role-resolved --producer-identity claude-sonnet-5-5 --to codex --model gpt-6.1-sol \
         --resolved-route-json "$route" -C "$T/repo" -o "$T/out" 'Review it'
     [ "$status" -eq 0 ]

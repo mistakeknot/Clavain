@@ -87,7 +87,7 @@ governed() { _governed bash "$@"; }
 governed_exec() { _governed exec "$@"; }
 _governed() {
     "$1" "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "${@:2}"
@@ -488,7 +488,7 @@ open(out + ".receipt.json", "w").write('{"note":"' + os.environ["LEAKVAL"] + '"}
 W
     export LEAKVAL="$DUMMY"
     run bash "$MOCK_DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to claude --via bb --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
@@ -529,7 +529,7 @@ W
 
 review() {
     bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" \
@@ -842,7 +842,7 @@ SPY
 @test "ordinary --role validation preserves physical-only TMPDIR guard across re-entry and refuses direct token TMPDIR before helpers" {
     mkdir -p "$T/spy"
     cat > "$T/route.json" <<JSON
-{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"claude-opus-5-5","reasoning_effort":"high"},"fallback_chain":[]}
+{"policy_hash":"$POLICY_HASH","producer_model":"gpt-6.1-sol","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"claude-opus-5-5","reasoning_effort":"high"},"fallback_chain":[]}
 JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
@@ -965,7 +965,7 @@ SPY
     mkdir -p "$T/cwd/-nested"
     run bash -c 'cd "$1/cwd" && CLAVAIN_DISPATCH_FAILURE_FILE="-nested/absent.json" bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$3\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$3\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity gpt-6.1-sol \
         --to claude --model claude-opus-5-5 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-ok.md"' \
@@ -976,7 +976,7 @@ SPY
     printf 'leak %s\n' "$DUMMY" > "$T/cwd/-nested/hit.json"
     run bash -c 'cd "$1/cwd" && CLAVAIN_DISPATCH_FAILURE_FILE="-nested/hit.json" bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$3\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$3\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity gpt-6.1-sol \
         --to claude --model claude-opus-5-5 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-hit.md"' \
@@ -1397,7 +1397,7 @@ EOF2
 
 governed_kimi_seat() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to kimi --model kimi-code/k3 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
 }

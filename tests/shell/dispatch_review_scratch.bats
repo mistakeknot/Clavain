@@ -32,7 +32,7 @@ SH
     OUT="$T/out.md"
     POLICY_HASH="$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)"
     ROUTE_JSON="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
+        '{policy_hash:$h, producer_model:"claude-sonnet-5-5", profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
     RECEIPT_FLAGS=(--repo o/r --repo-id R_abc123 --pr 7 --head "$HEAD_SHA" --base "$BASE")
 }
 
@@ -150,7 +150,7 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
     printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 0\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
     local claude_route
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
+        '{policy_hash:$h, producer_model:"gpt-6.1-sol", profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role-resolved --role cross-lab-review \
         --to claude --producer-identity gpt-6.1-sol --model claude-opus-5-5 --resolved-route-json "$claude_route" \
         --review-scratch "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
@@ -218,7 +218,7 @@ SH
     chmod +x "$T/bin/claude"
     local claude_route
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
+        '{policy_hash:$h, producer_model:"gpt-6.1-sol", profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
     REVIEW_CODEX_TMPDIR=/dev/shm PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role cross-lab-review \
         --to claude --model claude-opus-5-5 --resolved-route-json "$claude_route" \
         --producer-identity gpt-6.1-sol "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"

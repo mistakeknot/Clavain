@@ -78,7 +78,7 @@ EOF
     OUT="$T/out.md"
     POLICY_HASH="$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)"
     ROUTE_JSON="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
+        '{policy_hash:$h, producer_model:"claude-sonnet-5-5", profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
 }
 
 teardown() { rm -rf "$T"; }
