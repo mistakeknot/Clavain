@@ -110,9 +110,10 @@ func (s *daemonState) allAgents() []*agentInfo {
 	return agents
 }
 
-// bdReadyEntry represents a bead from `bd ready --json` output.
+// bdReadyEntry represents a bead from `bd ready --unassigned --json` output.
 type bdReadyEntry struct {
 	ID       string   `json:"id"`
+	Assignee string   `json:"assignee"`
 	Title    string   `json:"title"`
 	Priority int      `json:"priority"`
 	Labels   []string `json:"labels"`
@@ -228,8 +229,8 @@ func cmdDaemon(args []string) error {
 				failure = fmt.Errorf("daemon: poll: %w", err)
 				break
 			}
-			for _, b := range beads[:min(slots, len(beads))] {
-				if ctx.Err() != nil {
+			for _, b := range beads {
+				if slots == 0 || ctx.Err() != nil {
 					break
 				}
 				if cfg.DryRun {
@@ -237,7 +238,11 @@ func cmdDaemon(args []string) error {
 				} else if err := spawnAgentContext(ctx, state, cfg, b, logDir); err != nil {
 					failure = fmt.Errorf("daemon: spawn %s: %w", b.ID, err)
 					break
+				} else if !state.isActive(b.ID) {
+					// A lost claim race leaves the slot free for this poll.
+					continue
 				}
+				slots--
 			}
 		}
 		if cfg.Once || failure != nil {
@@ -270,7 +275,7 @@ func parseDaemonFlags(args []string) (daemonConfig, error) {
 	dryRun := fs.Bool("dry-run", false, "log what would be dispatched without spawning")
 	once := fs.Bool("once", false, "run one poll cycle then exit")
 	workerThreadCmd := fs.String("worker-thread-cmd", "", "required for live claims, prints one dedicated ID within 30s (one daemon per tracker, cross-host daemons unsupported)")
-	workerDispatchCmd := fs.String("worker-dispatch-cmd", "", "foreground worker after claim, write the thread ID to --ack-file on start and stay in the group (shutdown sends TERM before KILL)")
+	workerDispatchCmd := fs.String("worker-dispatch-cmd", "", "foreground worker after claim, write the thread ID to --ack-file on start and stay in the group. Wrapper scripts should exec their supervisor or trap TERM for cleanup")
 
 	if err := fs.Parse(args); err != nil {
 		return daemonConfig{}, err
@@ -292,7 +297,8 @@ func parseDaemonFlags(args []string) (daemonConfig, error) {
 
 // pollEligible fetches eligible beads from `bd ready`.
 func pollEligible(state *daemonState, cfg daemonConfig) ([]bdReadyEntry, error) {
-	out, err := runBD("ready", "--json")
+	// Filter before the tracker's result limit as well as before allocation.
+	out, err := runBD("ready", "--unassigned", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -310,8 +316,7 @@ func pollEligible(state *daemonState, cfg daemonConfig) ([]bdReadyEntry, error) 
 		if hasLabel(b.Labels, "autarch-review-managed") {
 			continue
 		}
-		// Skip already-active
-		if state.isActive(b.ID) {
+		if b.Assignee != "" || state.isActive(b.ID) {
 			continue
 		}
 

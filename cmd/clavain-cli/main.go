@@ -447,6 +447,7 @@ Daemon:
                   Windows supports dry runs only. Cross-host daemons are unsupported.
                   Hooks must stay in the foreground and clean up separate sessions
                   on TERM. Shutdown allows up to 2s before killing the group.
+                  Dispatch scripts should exec their supervisor or trap TERM.
                   Write the worker ID to --ack-file on startup within 30s.
                   Resolve reported pending claims manually before restarting.
 

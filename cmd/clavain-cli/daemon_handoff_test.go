@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -119,6 +121,45 @@ exit 0
 }
 
 const manualRelease = "bd --actor thr_worker0001 update iv-d1 --status=open --assignee="
+
+func TestDaemonFillsSlotInSamePoll(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, allocations string }{
+		{"already assigned", `{"id":"busy-1","assignee":"other"},{"id":"busy-2","assignee":"other"},`, "free\n"},
+		{"lost race", `{"id":"raced"},`, "raced\nfree\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _, _ := setupDaemonPolicyFixture(t)
+			bin := t.TempDir()
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			writeExecutableScript(t, bin, "bd", `#!/bin/sh
+case "$1" in
+ where) printf '{"path":"%s/.beads"}\n' "$PWD";;
+ ready) echo poll >> polls; echo '[`+tc.prefix+`{"id":"free"},{"id":"later"}]';;
+ list) echo '[]';;
+ --actor) if [ "$5" = --claim ] && [ "$4" != free ]; then exit 1; fi;;
+ show)
+   owner=other
+   if [ "$2" = free ]; then owner=worker-free; fi
+   printf '{"id":"%s","status":"in_progress","assignee":"%s"}\n' "$2" "$owner";;
+esac
+`)
+			allocator := writeExecutableScript(t, bin, "alloc", `#!/bin/sh
+echo "$CLAVAIN_BEAD_ID" >> allocations
+echo "worker-$CLAVAIN_BEAD_ID"
+`)
+			worker := writeExecutableScript(t, bin, "run", "#!/bin/sh\n"+writeAck+"echo \"$CLAVAIN_BEAD_ID\" >> dispatches\n")
+			if err := cmdDaemon([]string{"--once", "--max-concurrent=1", "--project-dir", project,
+				"--worker-thread-cmd", allocator, "--worker-dispatch-cmd", worker}); err != nil {
+				t.Fatal(err)
+			}
+			for file, want := range map[string]string{"polls": "poll\n", "allocations": tc.allocations, "dispatches": "free\n"} {
+				if got, err := os.ReadFile(filepath.Join(project, file)); err != nil || string(got) != want {
+					t.Errorf("%s = %q, want %q (err %v)", file, got, want, err)
+				}
+			}
+		})
+	}
+}
 
 func TestDaemonLostClaimRace(t *testing.T) {
 	project, pending, events := handoffFixture(t, "echo unexpected >> \"$EVENTS\"")
