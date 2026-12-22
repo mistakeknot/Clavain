@@ -100,7 +100,8 @@ def test_analyze_falls_back_when_claude_missing():
 
 @patch("clavain_sync.resolve.shutil.which", return_value="/usr/bin/claude")
 @patch("clavain_sync.resolve.subprocess.run")
-def test_analyze_names_an_admitted_model_and_effort(mock_run, mock_which):
+def test_analyze_names_an_admitted_model_and_effort(mock_run, mock_which, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "max")  # the CLI puts it above --effort
     mock_run.return_value = MagicMock(returncode=0, stdout=_mock_claude_result())
     sides = dict(local_path="skills/foo.md", local_content="local", upstream_content="upstream",
                  ancestor_content="ancestor", blocklist=[])
@@ -108,6 +109,8 @@ def test_analyze_names_an_admitted_model_and_effort(mock_run, mock_which):
     command = mock_run.call_args.args[0]
     assert command[command.index("--model") + 1] == "claude-sonnet-5-6"
     assert command[command.index("--effort") + 1] == "medium"
+    env = mock_run.call_args.kwargs["env"]
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in env and "PATH" in env
 
     mock_run.reset_mock()
     with patch("clavain_sync.resolve._model_args", side_effect=ValueError("not admitted")):
@@ -126,7 +129,8 @@ PROJECT_ROOT={tmp_path}; SCRIPT_DIR="$1"; BLOCKLIST_TERMS=(x)
 get_ancestor_content() {{ echo ancestor; }}
 apply_namespace_replacements() {{ echo "$1"; }}
 apply_namespace_replacements_to_file() {{ :; }}
-claude() {{ printf '%s\\n' "$@" > {tmp_path}/argv; echo '{{"decision":"keep_local"}}'; }}
+export CLAUDE_CODE_EFFORT_LEVEL=max
+claude() {{ printf '%s\\n' "$@" "inherited=${{CLAUDE_CODE_EFFORT_LEVEL-none}}" > {tmp_path}/argv; echo '{{"decision":"keep_local"}}'; }}
 {body}
 analyze_conflict local.md {tmp_path}/upstream.md c l b f
 """
@@ -139,6 +143,7 @@ analyze_conflict local.md {tmp_path}/upstream.md c l b f
     argv = (tmp_path / "argv").read_text().splitlines()
     assert argv[argv.index("--model") + 1] == "claude-sonnet-5-6"
     assert argv[argv.index("--effort") + 1] == "medium"
+    assert argv[-1] == "inherited=none"
     (tmp_path / "argv").unlink()
     assert run(tmp_path / "no-catalog") == "needs_human"
     assert not (tmp_path / "argv").exists()

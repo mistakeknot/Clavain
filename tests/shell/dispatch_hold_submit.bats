@@ -33,8 +33,8 @@ invoke() {
     local selected=claude previous='' arg
     local -a effort_args=()
     for arg in "$@"; do [[ "$previous" != --to ]] || selected="$arg"; previous="$arg"; done
-    # Kimi takes no effort. It cannot prove its model, so its required reviews
-    # hold; tests that need a Kimi run to succeed use a role that is not a review.
+    # The Kimi adapter cannot enforce a reasoning effort, so a governed role that
+    # states one is refused there. Kimi cases here state none.
     if [[ "$selected" == kimi ]]; then effort_args=(--model kimi-code/k3); else effort_args=(--reasoning-effort high); fi
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
@@ -412,6 +412,16 @@ FAKE
     run submit
     [ "$status" = 2 ]; [[ "$output" == *'capacity contract mismatch'* ]]
     [ ! -e "$T/count" ]
+}
+@test "9 a held capacity substitute from an older launcher is refused" {
+    # An older launcher held the mark together with the paragraph that explains
+    # it, so the two agree and only the refusal of substitutes stops the launch.
+    printf '%s\n' 'The preferred other-lab reviewer was out of capacity (a capacity-substitute' >> "$T/prompt"
+    hold >/dev/null
+    jq '.capacity_substitute_json={failure_class:"quota_exhausted"}' "$T/holds/p.manifest.json" > "$T/m"; cp "$T/m" "$T/holds/p.manifest.json"
+    run submit
+    [ "$status" = 2 ]; [[ "$output" == *'a capacity substitute is not an independent review'* ]]
+    [ ! -e "$T/count" ]; [ ! -e "$T/out" ]; [ ! -e "$T/out.recheck.md" ]
 }
 @test "7 backend failure completes a claimed hold and never retries quota" {
     cat > "$T/bin/claude" <<'FAKE'

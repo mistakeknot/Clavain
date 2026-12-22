@@ -93,6 +93,7 @@ SCRUBBED_CLAUDE_ENV_VARS = (
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+    "CLAUDE_CODE_EFFORT_LEVEL",  # the CLI puts it above --effort
 )
 
 FORBIDDEN_MODEL_RE = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)

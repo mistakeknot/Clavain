@@ -299,8 +299,10 @@ def live_session(case, workdir, claude_args=()):
            "--setting-sources", "project,local", "--plugin-dir", str(plugin),
            "--permission-mode", "bypassPermissions",
            "--max-turns", str(case.get("max_turns", 10)), *binding, *claude_args]
+    # The CLI puts this variable above --effort.
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}
     try:
-        r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=case.get("timeout", 900))
+        r = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, timeout=case.get("timeout", 900))
     except subprocess.TimeoutExpired:
         raise NotRun("session timed out")
     finally:

@@ -51,6 +51,19 @@ as `model-changed`. Other runs, `--via zaka` among them, record what they can ob
 but do not stop. Required Claude reviews stay on Opus 5.5 until a separate change
 moves them.
 
+A direct `--to claude` launch always names its model. `--tier` accepts only `fast`
+(the `sonnet` alias, or `CLAVAIN_CLAUDE_MODEL_FAST`) and `deep` (the `opus` alias, or
+`CLAVAIN_CLAUDE_MODEL_DEEP`). Any other tier name, `fast-clavain` included, is refused;
+earlier it printed a warning and used the host's default model. Without `--model` or
+`--tier`, the launch uses the `deep` model, so the catalog and effort checks apply to
+it too.
+
+The Claude CLI puts `CLAUDE_CODE_EFFORT_LEVEL` above `--effort`. Dispatch therefore
+removes it from the Claude child and, when no effort was given, treats its value as the
+requested effort. That does not reach a launch through `--via zaka` or a BB seat, whose
+process gets its environment elsewhere, or an effort set in the target repository's own
+Claude settings. Check the session record there.
+
 To roll back, point `anthropic_frontier` and `opus` at `claude-opus-5-5`, and
 `anthropic_fast` and `sonnet` at `claude-sonnet-5-5`. Dated entries below describe the seats as they were on their date.
 
@@ -278,11 +291,10 @@ instead of admitting a same-lab reviewer.
 ### Same-lab capacity substitutes (superseded)
 
 With `producer_lab_exclusion` required, dispatch gets no same-lab review seat, so
-the marking below does not trigger under the shipped policy. It can trigger only
-under a policy override that drops that requirement and runs an older `ic`. The code
-stays until it is removed separately, so that such a review is at least labelled
-PROVISIONAL. The label is not an exemption: policy v1.9 still requires a reviewer
-from another lab.
+the marking below does not trigger under the shipped policy. If an older decision, a
+held submission or a policy override still carries the mark, dispatch refuses the
+review before anything starts. The marking code stays until it is removed separately.
+Readers of old receipts still accept the mark.
 
 A `plan-review`, `validation` or
 `cross-lab-review` candidate counts as a capacity substitute when an *earlier*

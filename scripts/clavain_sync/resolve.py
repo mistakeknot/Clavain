@@ -6,6 +6,7 @@ resolved deterministically. The LLM is only called when both sides diverge.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -172,6 +173,8 @@ Check for blocklist terms in the upstream changes."""
                 "--max-turns", "1",
             ],
             input=prompt,
+            # The CLI puts this variable above --effort.
+            env={k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"},
             capture_output=True,
             text=True,
             timeout=120,

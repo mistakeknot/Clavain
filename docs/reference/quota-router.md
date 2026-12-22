@@ -27,13 +27,21 @@ Upgrade in this order:
 
 ### Before reviews reopen
 
-Installing these two programs does not by itself reopen reviews. Someone other than the installer confirms all three of these on the host, against the fleet policy in force there:
+Installing these two programs does not by itself reopen reviews. This section covers reviews that Clavain starts. Someone other than the installer confirms the first two of these on the host, against the fleet policy in force there. The third applies to each review:
 
 * **Model.** The policy names the model that the review role resolves to.
-* **Effort.** A Claude review seat resolves to exactly `high`, and a launch at any other effort is refused with no provider started.
-* **Served model.** This version does not prove which model answered a review. Whoever relies on a review confirms that from the session's own record. If the record does not show it, the review does not count.
+* **Launch path.** The launch names the author's model as the work's own record gives it, a reviewer from the author's lab is refused, and the model and effort that start are those of the resolved seat. A Claude review seat resolves to exactly `high`, and a launch at any other effort is refused with no provider started. Check this on the host for each path before reopening it.
+* **Session record.** This version does not prove which model answered a review or that its effort stayed the same. Before a Claude review counts, someone confirms both from the session's own record: the model that answered every turn, and the effort for the whole session, including any change to it. If the record does not show either one, the review does not count.
 
-This version supplies the effort check. It leaves the required Claude review seats on Opus 5.5, and a separate change moves them to the model that the current policy names. Until that change is installed and confirmed the same way, reopen reviews of Claude-authored work only. Every Claude seat is excluded from those, so they go to another lab. Keep reviews of all other work stopped, because they can resolve to a Claude seat.
+Only one path is meant to reopen with this version: `scripts/dispatch.sh --role <plan-review|cross-lab-review|validation> --producer-identity <author's model>`, started directly. The caller must copy the author's model from the work's record, because dispatch cannot tell whether the given name is true. Keep these stopped until each one is confirmed to meet the same conditions:
+
+* reviews that `scripts/orchestrate.py` starts, because they pass no review role or author and their exit code is ignored
+* `--via zaka`, which does not check the answering model
+* `scripts/clavain_run_review.py`, whose Codex launch sets no effort
+* seats started through `scripts/route-spawn.sh` or `scripts/bb-seat.py`
+* any other launch that names no review role or no author
+
+This version leaves the required Claude review seats on Opus 5.5, and a separate change moves them to the model that the current policy names. Until that change is installed and confirmed the same way, reopen reviews of Claude-authored work only, on the path above. That path removes every Claude seat from those reviews, so they go to another lab. Keep reviews of all other work stopped, because they can resolve to a Claude seat.
 
 A valid admission that has not been used stays valid for its exact inputs, and every other hold stays in force.
 

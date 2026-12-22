@@ -53,9 +53,13 @@ class RunReview(unittest.TestCase):
                           extra_usage="rejected")
         self.flags = dict(repo_dir=self.repo, repo_id="123", base=self.base, head=self.head,
                           work_key="MK-blind", policy=POLICY, state_dir=self.state,
-                          producer_family="openai", reviewer_family="anthropic",
-                          reviewer_model="claude-opus-5-5", quota_json=self.quota,
+                          producer_family="anthropic", reviewer_family="openai",
+                          reviewer_model="gpt-6.3-astra", quota_json=self.quota,
                           executor="custom-cmd")
+        # A Claude review runs only through the native launch, never an adapter.
+        self.claude = dict(producer_family="openai", reviewer_family="anthropic",
+                           reviewer_model="claude-opus-5-5", executor="claude",
+                           executor_cmd=None, quota=self.q)
         self.env = dict(os.environ, OPENAI_API_KEY=SECRET, ANTHROPIC_AUTH_TOKEN=SECRET,
                         GITHUB_TOKEN=SECRET, PYTHONPATH=str(self.repo), RANDOM_PRIVATE=SECRET)
 
@@ -76,7 +80,7 @@ class RunReview(unittest.TestCase):
 
     def invoke(self, code, body=answer(), ci="--ci-passed", dry=False, quota=None,
                extra=(), **overrides):
-        self.quota.write_text(json.dumps(self.q if quota is None else quota))
+        self.quota.write_text(json.dumps(self.codex if quota is None else quota))
         command = stub("import os,sys,json,time,signal\nfrom pathlib import Path\n"
                        f"with open({str(self.calls)!r}, 'ab') as log: log.write(sys.stdin.buffer.read()+b'\\n')\n"
                        + body)
@@ -178,8 +182,7 @@ class RunReview(unittest.TestCase):
         self.invoke(2, answer("SAFETY_REFUSAL"))
         self.git("commit", "--amend", "-qm", "different message")
         self.invoke(2, head=self.git("rev-parse", "HEAD"), work_key="alias",
-                    reviewer_family="openai", producer_family="google",
-                    reviewer_model="gpt-6.3-astra", quota=self.codex)
+                    **self.claude)
         self.completed("SAFETY_REFUSAL")
         self.assertEqual(len(self.calls.read_bytes().splitlines()), 1)
 
@@ -204,8 +207,7 @@ print(json.dumps(dict(verdict="PASS",findings=[],summary="Checked SAFETY_REFUSAL
     def test_refusal_verdict_only(self):
         self.invoke(2, """print('{"verdict":"SAFETY_REFUSAL"}')""")
         self.completed("SAFETY_REFUSAL")
-        self.invoke(2, reviewer_family="openai", producer_family="google",
-                    reviewer_model="gpt-6.3-astra", quota=self.codex)
+        self.invoke(2, **self.claude)
         self.assertEqual(len(self.calls.read_bytes().splitlines()), 1)
 
     def test_plain_refusal_text_on_crash(self):
@@ -320,11 +322,11 @@ subprocess.Popen([sys.executable, '-IB', '-c',
         self.assertEqual(len(self.calls.read_bytes().splitlines()), 2)
 
     def test_strict_custom_requires_explicit_observations(self):
-        payload = dict(PASS, metadata=dict(family="anthropic", model="claude-opus-5-5"))
+        payload = dict(PASS, metadata=dict(family="openai", model="gpt-6.3-astra"))
         self.unknown(f"print({json.dumps(payload)!r})", extra=["--strict-identity"])
 
     def test_strict_identity(self):
-        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5")
+        payload = dict(PASS, observed_family="openai", observed_model="gpt-6.3-astra")
         self.invoke(0, f"print({json.dumps(payload)!r})", extra=["--strict-identity"])
         self.assertEqual(self.completed("PASS")["observed_model"], payload["observed_model"])
 
@@ -332,15 +334,15 @@ subprocess.Popen([sys.executable, '-IB', '-c',
         self.unknown(answer(), extra=["--strict-identity"])
 
     def test_mismatched_identity(self):
-        for family, model in (("anthropic", "gpt-6.2-sol"), ("anthropic", "claude-sonnet-5-5"),
-                              ("google", "claude-opus-5-5")):
+        for family, model in (("openai", "claude-opus-5-5"), ("openai", "gpt-6.1-sol"),
+                              ("google", "gpt-6.3-astra")):
             self.head = self.change("app.py", model.encode())
             payload = dict(PASS, observed_family=family, observed_model=model)
             self.unknown(f"print({json.dumps(payload)!r})", head=self.head)
             self.assertEqual(self.completed("UNKNOWN")["notes"], "reviewer_mismatch")
 
     def test_no_same_lab(self):
-        self.blocked(producer_family="anthropic")
+        self.blocked(producer_family="openai")
 
     def test_auto_rank_normalizes_pool(self):
         result = self.invoke(0, producer_family="google", reviewer_family=None, reviewer_model=None,
@@ -349,21 +351,23 @@ subprocess.Popen([sys.executable, '-IB', '-c',
         self.assertEqual(self.completed("PASS")["observed_model"], "gpt-6.3-astra")
 
     def test_stale(self):
-        self.blocked(quota=dict(self.q, observed_utc=observed(-360)))
+        self.blocked(quota=dict(self.codex, observed_utc=observed(-360)))
 
     def test_future(self):
-        self.blocked(quota=dict(self.q, observed_utc=observed(60)))
+        self.blocked(quota=dict(self.codex, observed_utc=observed(60)))
 
     def test_missing_time(self):
-        del self.q["observed_utc"]
+        del self.codex["observed_utc"]
         self.blocked(2)
 
     def test_missing_provider(self):
-        self.blocked(quota={"providers": {"codex": self.codex}})
+        self.blocked(quota={"providers": {"claude": self.q}})
 
     def test_extra_usage(self):
+        self.install_fixture("claude", "raise AssertionError('unexpected launch')")
+        self.invoke(0, **self.claude, dry=True)
         self.q["accounts"][2]["extra_usage"] = "allowed"
-        self.blocked(2)
+        self.blocked(2, **self.claude)
 
     def test_codex_extra_usage(self):
         for usage in ("allowed", "rejected"):
@@ -388,9 +392,11 @@ subprocess.Popen([sys.executable, '-IB', '-c',
         self.blocked(**opts, quota=dict(q, extra_usage="allowed"))
 
     def test_claude_floor(self):
+        self.install_fixture("claude", "raise AssertionError('unexpected launch')")
+        self.invoke(0, **self.claude, dry=True)
         for a in self.q["accounts"]:
             a["remaining_points"] = 18
-        self.blocked()
+        self.blocked(**self.claude)
 
     def test_codex_floor(self):
         self.blocked(producer_family="google", reviewer_family="openai",
@@ -407,7 +413,7 @@ subprocess.Popen([sys.executable, '-IB', '-c',
                      reviewer_model="gpt-6.2-variant", quota=self.codex)
 
     def test_command_quota(self):
-        self.invoke(0, quota_json=None, quota_cmd=stub(f"print({json.dumps(self.q)!r})"))
+        self.invoke(0, quota_json=None, quota_cmd=stub(f"print({json.dumps(self.codex)!r})"))
         self.completed("PASS")
 
     def test_command_failure(self):
@@ -423,7 +429,7 @@ subprocess.Popen([sys.executable, '-IB', '-c',
         a = self.invoke(0, dry=True)
         self.assertEqual(a, self.invoke(0, dry=True))
         self.assertFalse(a["admitted"] or self.calls.exists() or self.state.exists())
-        self.assertEqual(a["quota_check"]["net_points"], 95)
+        self.assertEqual(a["quota_check"]["net_points"], 72)
         self.assertEqual(a["packet_sha256"], self.invoke(0)["packet_sha256"])
 
     def test_existing_corrupt_state_untouched_on_dry_run(self):
@@ -520,9 +526,7 @@ sys.exit(1)""")
                 # 1-byte edit (new tree, same work key) + cross-lab Anthropic switch MUST still exit 2 with no call.
                 head2 = self.change("app.py", f"print({idx + 100})\n".encode())
                 self.calls.unlink(missing_ok=True)
-                self.invoke(2, head=head2, work_key=work_key, executor="custom-cmd",
-                            reviewer_family="anthropic", reviewer_model="claude-opus-5-5",
-                            producer_family="openai", quota=self.q)
+                self.invoke(2, head=head2, work_key=work_key, **self.claude)
                 self.assertFalse(self.calls.exists())
 
     def test_codex_non_policy_error_stays_unknown(self):
@@ -535,11 +539,33 @@ sys.exit(1)""")
     def test_claude_stdio(self):
         self.install_fixture("claude", """assert '--restricted' in args
 assert args[args.index('--model')+1] == 'claude-opus-5-5'
+assert args[args.index('--effort')+1] == 'high' and args.count('--effort') == 1
 assert args[args.index('--output-format')+1] == 'json'
 assert json.load(sys.stdin)['changed_files'] == ['app.py']
 """ + f"print(json.dumps(dict(type='result',result={json.dumps(PASS)!r},modelUsage={{'claude-opus-5-5': {{}}}})))")
-        self.invoke(0, executor="claude", executor_cmd=None)
+        self.invoke(0, **self.claude)
         self.completed("PASS")
+
+    def test_claude_review_runs_only_on_its_seat(self):
+        # Whoever names the model: the caller, or the quota reading.
+        self.install_fixture("claude", f"open({str(self.calls)!r}, 'w')")
+        for model in ("claude-opus-5-99", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5[1m]"):
+            with self.subTest(model=model):
+                self.blocked(**dict(self.claude, reviewer_model=model))
+                for key in ("model", "reviewer_model"):
+                    self.blocked(**dict(self.claude, reviewer_model=None, quota=dict(self.q, **{key: model})))
+        result = self.invoke(0, **dict(self.claude, reviewer_model=None), dry=True)
+        self.assertEqual(result["reviewer_model"], "claude-opus-5-5")
+
+    def test_claude_review_needs_the_native_launch(self):
+        # An adapter could run the seat at any effort, so it never starts.
+        for model in ("claude-opus-5-5", None):
+            self.blocked(producer_family="openai", reviewer_family="anthropic",
+                         reviewer_model=model, quota=self.q)
+        # With both labs on offer the adapter reviews for the other one.
+        result = self.invoke(0, producer_family="google", reviewer_family=None, reviewer_model=None,
+                             quota={"providers": {"claude": dict(self.q), "codex": dict(self.codex, remaining_points=10)}})
+        self.assertEqual(result["reviewer_family"], "openai")
 
     def test_neon_preflight_hold(self):
         self.install_fixture("neon-executor", f"""assert args[0] == 'check'
@@ -651,13 +677,13 @@ out.mkdir()
             import clavain_run_review as runner
         finally:
             sys.path.pop(0)
-        self.quota.write_text(json.dumps(self.q))
+        self.quota.write_text(json.dumps(self.codex))
         a, check = runner.arguments([
             "run", "--repo-dir", str(self.repo), "--repo-id", "123",
             "--base", self.base, "--head", self.head, "--work-key", "MK-sig",
             "--policy", str(POLICY), "--state-dir", str(self.state),
-            "--producer-family", "openai", "--reviewer-family", "anthropic",
-            "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+            "--producer-family", "anthropic", "--reviewer-family", "openai",
+            "--reviewer-model", "gpt-6.3-astra", "--quota-json", str(self.quota),
             "--executor", "custom-cmd", "--executor-cmd", stub(answer()), "--ci-passed",
         ])
         orig_review = runner.review
@@ -715,7 +741,7 @@ out.mkdir()
 
     def test_claude_error_envelope_without_result_field(self):
         self.install_fixture("claude", "print(json.dumps({'type':'result','is_error':True,'subtype':'error_max_turns'}))")
-        self.invoke(1, executor="claude", executor_cmd=None)
+        self.invoke(1, **self.claude)
         receipt = self.completed("UNKNOWN")
         self.assertEqual(receipt["notes"], "executor_failed")
 
@@ -729,7 +755,7 @@ out.mkdir()
             import clavain_run_review as runner
         finally:
             sys.path.pop(0)
-        self.quota.write_text(json.dumps(self.q))
+        self.quota.write_text(json.dumps(self.codex))
         for stage in ("parse_answer", "identity"):
             with self.subTest(stage=stage):
                 self.state = self.root / f"state-sig-{stage}"
@@ -737,8 +763,8 @@ out.mkdir()
                     "run", "--repo-dir", str(self.repo), "--repo-id", "123",
                     "--base", self.base, "--head", self.head, "--work-key", "MK-blind",
                     "--policy", str(POLICY), "--state-dir", str(self.state),
-                    "--producer-family", "openai", "--reviewer-family", "anthropic",
-                    "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                    "--producer-family", "anthropic", "--reviewer-family", "openai",
+                    "--reviewer-model", "gpt-6.3-astra", "--quota-json", str(self.quota),
                     "--executor", "custom-cmd", "--executor-cmd", stub(answer()), "--ci-passed",
                 ]
                 orig_fn = getattr(runner, stage)
@@ -828,7 +854,7 @@ out.mkdir()
                         except Exception as exc:
                             capture_exc = exc
                     # Full CLI path must also fail closed with exit 2 and zero reviewer spawns.
-                    self.quota.write_text(json.dumps(self.q))
+                    self.quota.write_text(json.dumps(self.codex))
                     cli_state = self.root / f"state-no-{missing_attr}"
                     buf = io.StringIO()
                     saved_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
@@ -839,8 +865,8 @@ out.mkdir()
                                 "run", "--repo-dir", str(self.repo), "--repo-id", "123",
                                 "--base", self.base, "--head", self.head, "--work-key", "MK-sup",
                                 "--policy", str(POLICY), "--state-dir", str(cli_state),
-                                "--producer-family", "openai", "--reviewer-family", "anthropic",
-                                "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                                "--producer-family", "anthropic", "--reviewer-family", "openai",
+                                "--reviewer-model", "gpt-6.3-astra", "--quota-json", str(self.quota),
                                 "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
                                 "--ci-passed",
                             ])
@@ -916,7 +942,7 @@ out.mkdir()
         finally:
             sys.path.pop(0)
 
-        self.quota.write_text(json.dumps(self.q))
+        self.quota.write_text(json.dumps(self.codex))
         launched = self.root / "sigchld-reviewer-launched"
         fixture_body = (
             "import sys\nfrom pathlib import Path\n"
@@ -929,8 +955,8 @@ out.mkdir()
             "run", "--repo-dir", str(self.repo), "--repo-id", "123",
             "--base", self.base, "--head", self.head, "--work-key", "MK-sigchld",
             "--policy", str(POLICY), "--state-dir", str(cli_state),
-            "--producer-family", "openai", "--reviewer-family", "anthropic",
-            "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+            "--producer-family", "anthropic", "--reviewer-family", "openai",
+            "--reviewer-model", "gpt-6.3-astra", "--quota-json", str(self.quota),
             "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
             "--ci-passed",
         ]
@@ -982,7 +1008,7 @@ out.mkdir()
         finally:
             sys.path.pop(0)
 
-        self.quota.write_text(json.dumps(self.q))
+        self.quota.write_text(json.dumps(self.codex))
         launched = self.root / "midwindow-launched"
         fixture_body = (
             "import sys\nfrom pathlib import Path\n"
@@ -1007,8 +1033,8 @@ out.mkdir()
                     "run", "--repo-dir", str(self.repo), "--repo-id", "123",
                     "--base", self.base, "--head", self.head, "--work-key", "MK-mid",
                     "--policy", str(POLICY), "--state-dir", str(cli_state),
-                    "--producer-family", "openai", "--reviewer-family", "anthropic",
-                    "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                    "--producer-family", "anthropic", "--reviewer-family", "openai",
+                    "--reviewer-model", "gpt-6.3-astra", "--quota-json", str(self.quota),
                     "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
                     "--ci-passed",
                 ])
@@ -1040,7 +1066,7 @@ out.mkdir()
         finally:
             sys.path.pop(0)
 
-        self.quota.write_text(json.dumps(self.q))
+        self.quota.write_text(json.dumps(self.codex))
         fixture_body = "import sys\n" + answer() + "\nsys.exit(42)\n"
         fixture_cmd = json.loads(stub(fixture_body))
         for mode in ("immediate_echild", "echild_after_pass_stdout"):
@@ -1105,8 +1131,8 @@ out.mkdir()
                             "run", "--repo-dir", str(self.repo), "--repo-id", "123",
                             "--base", self.base, "--head", self.head, "--work-key", f"MK-{mode}",
                             "--policy", str(POLICY), "--state-dir", str(cli_state),
-                            "--producer-family", "openai", "--reviewer-family", "anthropic",
-                            "--reviewer-model", "claude-opus-5-5", "--quota-json", str(self.quota),
+                            "--producer-family", "anthropic", "--reviewer-family", "openai",
+                            "--reviewer-model", "gpt-6.3-astra", "--quota-json", str(self.quota),
                             "--executor", "custom-cmd", "--executor-cmd", stub(fixture_body),
                             "--ci-passed",
                         ])

@@ -9,6 +9,8 @@ on stdin and returns one JSON object on stdout. Exit 42, a SAFETY_REFUSAL
 verdict or a structured safety_refusal event stops all retries. A custom
 adapter must enforce CLAVAIN_REVIEWER_FAMILY and CLAVAIN_REVIEWER_MODEL
 without fallback. Report observed_family and observed_model with the verdict.
+A custom adapter cannot run a Claude review, because nothing here can set its
+effort; the native Claude launch runs the review seat at high.
 Use --strict-identity to require observation even for pinned adapters.
 Only reserve exit 75 with the sole diagnostic "Nothing started." for a
 proven pre-launch hold. Neon reserves 75 for admission_busy. Such holds
@@ -233,6 +235,11 @@ def select(a, policy, interrupt):
             gate.require(all(q.get(k, model) == model for k in ("model", "reviewer_model")),
                          "quota_model_mismatch")
             gate.require(family != "google" or model == default, "neon_model_mismatch")
+            # Whoever names the model, a required Claude review runs on its
+            # review seat, and only the native launch below sets its effort.
+            gate.require(family != "anthropic" or model == default, "claude_model_mismatch")
+            gate.require(family != "anthropic" or a.executor != "custom-cmd",
+                         "claude_effort_unbound")
             points, score = reserves(policy, provider, q)
         except gate.Denied as exc:
             denial = str(exc)
@@ -292,7 +299,8 @@ def execution(a, family, model, scratch, prompt, interrupt):
         env.update(CLAVAIN_REVIEWER_FAMILY=family, CLAVAIN_REVIEWER_MODEL=model)
     elif launcher == "claude":
         cmd = ["claude", "-p", "--restricted", "--strict-mcp-config", "--tools", "",
-               "--no-session-persistence", "--model", model, "--output-format", "json"]
+               "--no-session-persistence", "--model", model, "--effort", "high",
+               "--output-format", "json"]
     elif launcher == "codex":
         output = scratch / "result.json"
         cmd = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",

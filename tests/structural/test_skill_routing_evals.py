@@ -650,3 +650,9 @@ def test_safety_neighbor_disambiguation_anchors_and_planted_inversions():
     diag_violations = _routing_anchor_violations(reverted_diag, anchors, forbidden)
     assert any("interhelm:aleph-diagnostics" in v and "http health" in v for v in diag_violations), diag_violations
     assert any("interhelm:aleph-diagnostics" in v and "app-state" in v for v in diag_violations), diag_violations
+
+
+def test_a_claude_eval_child_does_not_inherit_an_effort():
+    script = _load_script()
+    inherited = {"PATH": "/bin", "CLAUDE_CODE_EFFORT_LEVEL": "max"}  # the CLI puts it above --effort
+    assert script.sanitized_child_env("claude", inherited) == {"PATH": "/bin"}

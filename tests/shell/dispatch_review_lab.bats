@@ -60,8 +60,8 @@ refused() {
     done
 }
 
-# The round limit, the strict check of the served model and the review prompt all
-# read --role, so a review that only the decision names would skip them.
+# The round limit and the review prompt both read --role, so a review that only
+# the decision names would skip them.
 @test "replay: a review needs its own --role, whichever field names the review" {
     ok="$(decision validation "$REVIEWER" gpt-6.3-astra)"
     for role in "" routine-execution; do
@@ -150,4 +150,71 @@ refused() {
     refused "use --role"
     run bash "$DISPATCH" --dry-run --tier fast -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
+}
+
+# The tier walk may read a policy that the packaged one does not match: an older
+# one, or one with other tier names. Each check must read the policy that the
+# walk uses.
+tier_refused() { # policy tier
+    for pythonpath in "" "$T/noyaml"; do
+        PYTHONPATH="$pythonpath" CLAVAIN_ROUTING_CONFIG="$1" run bash "$DISPATCH" --tier "$2" -C "$T/repo" -o "$T/out.md" "prompt"
+        refused "use --role"
+        PYTHONPATH="$pythonpath" run bash "$DISPATCH" --policy "$1" --tier "$2" -C "$T/repo" -o "$T/out.md" "prompt"
+        refused "use --role"
+    done
+}
+
+@test "tier: a review tier that only the selected policy defines is refused" {
+    mkdir "$T/noyaml"
+    echo 'raise ImportError("no pyyaml")' > "$T/noyaml/yaml.py"
+    # The removed Sonnet validation seat, as an older policy still states it.
+    awk '{print} /^    validation-opus:$/ && !done {hold=1}
+         hold && /^      description:/ {
+            print "    validation-sonnet:"
+            print "      role: validation"
+            print "      backend: claude"
+            print "      model: anthropic_fast"
+            print "      reasoning_effort: medium"
+            print "      service_tier: standard"
+            print "      fallbacks: [validation-sol]"
+            print "      description: Older validation fallback"
+            hold=0; done=1 }' "$POLICY" > "$T/older.yaml"
+    grep -q '^    validation-sonnet:$' "$T/older.yaml"
+    ! grep -q '^    validation-sonnet:$' "$POLICY"
+    tier_refused "$T/older.yaml" validation-sonnet
+
+    sed 's/review-opus/reading-opus/g' "$POLICY" > "$T/renamed.yaml"
+    tier_refused "$T/renamed.yaml" reading-opus
+}
+
+@test "tier: an execution tier cannot fall back to a review tier" {
+    # The first seat is out of quota, so the walk moves on to the next one.
+    cat > "$T/bin/codex" <<EOF
+#!/bin/sh
+[ "\$1" != --version ] || { echo "codex-cli 0.177.1"; exit 0; }
+echo codex >> "$T/calls"
+echo '{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"}}'
+EOF
+    awk '/^    fast:$/ {inside=1} inside && /^      fallbacks:/ {print "      fallbacks: [reading-opus]"; inside=0; next} {print}' \
+        <(sed 's/review-opus/reading-opus/g' "$POLICY") > "$T/chain.yaml"
+    grep -A12 '^    fast:$' "$T/chain.yaml" | grep -q 'fallbacks: \[reading-opus\]'
+    CLAVAIN_ROUTING_CONFIG="$T/chain.yaml" run bash "$DISPATCH" --tier fast -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"use --role"* ]]
+    [ "$(cat "$T/calls")" = codex ]
+}
+
+@test "replay: a capacity substitute never launches as a review" {
+    marker='{"failure_class":"quota_exhausted","preferred":"review-astra"}'
+    for role in validation cross-lab-review plan-review routine-execution; do
+        for producer in gpt-6.3-astra "$REVIEWER"; do
+            replay "$role" "$REVIEWER" "$(decision "$role" "$REVIEWER" "$producer")" \
+                --producer-identity "$producer" --capacity-substitute "$marker"
+            refused "a capacity substitute is not an independent review"
+            [ -z "$(find "$T" -maxdepth 1 -name 'out.md*')" ]
+        done
+    done
+    replay validation "$REVIEWER" "$(decision validation "$REVIEWER" gpt-6.3-astra)" \
+        --producer-identity gpt-6.3-astra --capacity-substitute null
+    grep -qx claude "$T/calls"
 }

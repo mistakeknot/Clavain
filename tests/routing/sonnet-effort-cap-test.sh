@@ -66,6 +66,27 @@ done
 bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-6 "x" >"$WORK/try.out" 2>&1 \
   || fail "dispatch refused Sonnet 5.6 without an effort"
 grep -q -- "--effort medium" "$WORK/try.out" || fail "Sonnet 5.6 was left at the CLI's own effort: $(cat "$WORK/try.out")"
+# The CLI puts CLAUDE_CODE_EFFORT_LEVEL above --effort, so dispatch removes it from
+# the child and reads it as the requested effort when none is given.
+inherited() { # inherited <variable's value> <expected --effort> <args...>
+  local value="$1" want="$2"; shift 2
+  CLAUDE_CODE_EFFORT_LEVEL="$value" bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude "$@" "x" >"$WORK/inherited.out" 2>&1 \
+    || fail "dispatch refused $* with an inherited effort of $value: $(cat "$WORK/inherited.out")"
+  if [[ -n "$want" ]]; then
+    grep -q -- "--effort $want" "$WORK/inherited.out" || fail "$* with an inherited $value did not launch at $want: $(cat "$WORK/inherited.out")"
+  else
+    ! grep -q -- "--effort" "$WORK/inherited.out" || fail "$* with an inherited $value set an effort: $(cat "$WORK/inherited.out")"
+  fi
+}
+inherited max medium --model claude-sonnet-5-6
+inherited max medium --model claude-sonnet-5-6 --reasoning-effort medium
+inherited max high --model claude-opus-5-6 --reasoning-effort high
+inherited low low --model claude-opus-5-6
+inherited auto "" --model claude-opus-5-6
+if CLAUDE_CODE_EFFORT_LEVEL=max bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-5 "x" >"$WORK/inherited.out" 2>&1; then
+  fail "an inherited max passed Sonnet 5.5's cap"
+fi
+grep -q "capped at xhigh" "$WORK/inherited.out" || fail "the inherited max was refused for another reason: $(cat "$WORK/inherited.out")"
 # No --model: dispatch names the catalog's deep-tier model, so the host default
 # (which may be a Sonnet) never runs at max.
 bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --reasoning-effort max "x" >"$WORK/max.out" 2>&1 \
