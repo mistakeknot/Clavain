@@ -8,6 +8,11 @@
 
 set -euo pipefail
 
+# Explicit offline replay. Never scan session logs or contact a backend here.
+if [[ $# == 1 && "$1" == --tasks ]]; then
+  exec python3 "$(dirname "${BASH_SOURCE[0]}")/clavain_selector/b5_shadow.py" --shadow
+fi
+
 DAYS=7
 while [[ $# -gt 0 ]]; do
   case "$1" in
