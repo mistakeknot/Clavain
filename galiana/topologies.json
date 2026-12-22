@@ -1,37 +1,37 @@
 {
   "T2": {
-    "agents": ["interflux:review:fd-architecture", "interflux:review:fd-quality"],
+    "agents": ["interflux:fd-architecture", "interflux:fd-quality"],
     "label": "Core structural pair"
   },
   "T4": {
     "agents": [
-      "interflux:review:fd-architecture",
-      "interflux:review:fd-quality",
-      "interflux:review:fd-safety",
-      "interflux:review:fd-correctness"
+      "interflux:fd-architecture",
+      "interflux:fd-quality",
+      "interflux:fd-safety",
+      "interflux:fd-correctness"
     ],
     "label": "Trust + data integrity"
   },
   "T6": {
     "agents": [
-      "interflux:review:fd-architecture",
-      "interflux:review:fd-quality",
-      "interflux:review:fd-safety",
-      "interflux:review:fd-correctness",
-      "interflux:review:fd-performance",
-      "interflux:review:fd-user-product"
+      "interflux:fd-architecture",
+      "interflux:fd-quality",
+      "interflux:fd-safety",
+      "interflux:fd-correctness",
+      "interflux:fd-performance",
+      "interflux:fd-user-product"
     ],
     "label": "Full cross-cutting"
   },
   "T8": {
     "agents": [
-      "interflux:review:fd-architecture",
-      "interflux:review:fd-quality",
-      "interflux:review:fd-safety",
-      "interflux:review:fd-correctness",
-      "interflux:review:fd-performance",
-      "interflux:review:fd-user-product",
-      "interflux:review:fd-game-design",
+      "interflux:fd-architecture",
+      "interflux:fd-quality",
+      "interflux:fd-safety",
+      "interflux:fd-correctness",
+      "interflux:fd-performance",
+      "interflux:fd-user-product",
+      "interflux:fd-game-design",
       "clavain:review:data-migration-expert"
     ],
     "label": "Maximum coverage"

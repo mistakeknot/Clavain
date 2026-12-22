@@ -75,7 +75,7 @@ If NOT in a sprint: skip classification, run all phases normally.
 #### 1.1 Repository Research
 
 ```
-Task interflux:research:repo-research-analyst("Understand existing patterns related to: <feature_description>")
+Task interflux:repo-research-analyst("Understand existing patterns related to: <feature_description>")
 ```
 
 Focus: similar features, established patterns, CLAUDE.md guidance.

@@ -648,3 +648,11 @@ YAML
     [[ "$output" == *"advisory"* ]]
     [[ "$output" == *"L2"* ]]
 }
+
+@test "config/fleet-registry.yaml has no invalid interflux:(review|research): subagent_type values" {
+    local real_registry="$BATS_TEST_DIRNAME/../../config/fleet-registry.yaml"
+    run grep -nE 'interflux:(review|research):' "$real_registry"
+    [[ "$status" -eq 1 ]]
+    [[ "$(yq -r '.agents["fd-safety"].runtime.subagent_type' "$real_registry")" == "interflux:fd-safety" ]]
+    [[ "$(yq -r '.agents["repo-research-analyst"].runtime.subagent_type' "$real_registry")" == "interflux:repo-research-analyst" ]]
+}

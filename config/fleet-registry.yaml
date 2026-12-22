@@ -52,7 +52,7 @@ agents:
       - fd-architecture
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-architecture"
+      subagent_type: "interflux:fd-architecture"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -71,7 +71,7 @@ agents:
       - fd-correctness
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-correctness"
+      subagent_type: "interflux:fd-correctness"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -90,7 +90,7 @@ agents:
       - fd-quality
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-quality"
+      subagent_type: "interflux:fd-quality"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -109,7 +109,7 @@ agents:
       - fd-safety
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-safety"
+      subagent_type: "interflux:fd-safety"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -128,7 +128,7 @@ agents:
       - fd-performance
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-performance"
+      subagent_type: "interflux:fd-performance"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -148,7 +148,7 @@ agents:
       - fd-user-product
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-user-product"
+      subagent_type: "interflux:fd-user-product"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -167,7 +167,7 @@ agents:
       - fd-game-design
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-game-design"
+      subagent_type: "interflux:fd-game-design"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -187,7 +187,7 @@ agents:
       - fd-decisions
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-decisions"
+      subagent_type: "interflux:fd-decisions"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -207,7 +207,7 @@ agents:
       - fd-people
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-people"
+      subagent_type: "interflux:fd-people"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -227,7 +227,7 @@ agents:
       - fd-perception
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-perception"
+      subagent_type: "interflux:fd-perception"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -247,7 +247,7 @@ agents:
       - fd-resilience
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-resilience"
+      subagent_type: "interflux:fd-resilience"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -267,7 +267,7 @@ agents:
       - fd-systems
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-systems"
+      subagent_type: "interflux:fd-systems"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -288,7 +288,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:best-practices-researcher"
+      subagent_type: "interflux:best-practices-researcher"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -307,7 +307,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:framework-docs-researcher"
+      subagent_type: "interflux:framework-docs-researcher"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -325,7 +325,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:git-history-analyzer"
+      subagent_type: "interflux:git-history-analyzer"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -343,7 +343,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:learnings-researcher"
+      subagent_type: "interflux:learnings-researcher"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -362,7 +362,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:repo-research-analyst"
+      subagent_type: "interflux:repo-research-analyst"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
