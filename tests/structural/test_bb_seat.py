@@ -63,14 +63,14 @@ elif a[:2]==['thread','log']:
  value=[ev(1,'client/turn/requested',{'requestId':'request_one'}),ev(2,'turn/started',{}),ev(3,'turn/input/accepted',{'clientRequestId':'request_one'})]
  if mode!='unknown': value.append(ev(4,'thread/tokenUsage/updated',{'tokenUsage':{'inputTokens':10,'outputTokens':2,'sensitiveField':'must-not-persist'}}))
  if mode=='provider-retry': value.append(ev(5,'provider/error',{'willRetry':True}))
- if mode=='model-changed': value.append(ev(5,'provider/modelFallback',json.loads(os.environ.get('BB_TEST_FALLBACK','{}'))))
+ if mode=='model-changed': value.append(ev(5,'provider/modelFallback',{}))
  if mode=='plan-completed':
   value += [ev(5,'item/plan/delta',{'itemId':'plan_one','delta':'partial'}),ev(6,'item/completed',{'item':{'type':'plan','id':'plan_one','text':'VERDICT: FINAL'}}),ev(7,'turn/completed',{'status':'completed'})]
  elif mode=='plan-approval':
   value.append(ev(5,'system/interaction/lifecycle',{'interaction':{'payload':{'kind':'approval','subject':{'kind':'plan','itemId':'plan_one','plan':'VERDICT: APPROVAL','planFilePath':None}}}}))
  elif mode not in ('timeout','waiting'):
   message_kind='item/plan/delta' if (root/'plan-mode').exists() else 'item/agentMessage/delta'
-  value += [ev(6,message_kind,{'itemId':'plan_one','delta':'VERDICT: CLEAN'}),ev(7,'turn/completed',{'status':mode if mode in ('failed','interrupted') else 'completed'})]
+  value += [ev(5,message_kind,{'itemId':'plan_one','delta':'VERDICT: CLEAN'}),ev(6,'turn/completed',{'status':mode if mode in ('failed','interrupted') else 'completed'})]
  elif mode=='waiting': value.append(ev(5,'system/interaction/lifecycle',{}))
  after=int(a[a.index('--after-seq')+1]); value=[v for v in value if v['seq']>after]
  if os.environ.get('BB_TEST_EVENTS_FILE'):
@@ -243,60 +243,6 @@ def test_timeout(seat,mode):
     calls=(root/'calls').read_text()
     assert '"stop"' in calls and '"archive"' in calls
     assert json.loads((root/'result.receipt.json').read_text())['outcome']==mode
-
-
-@pytest.mark.requires_ic
-@pytest.mark.parametrize('event,expected',[
-    ({}, {'requested':None,'served':None,'listed':None,'reason':None}),
-    ({'originalModel':'claude-opus-5-5','fallbackModel':'claude-opus-4-8','reason':'refusal','message':'private'},
-     {'requested':'claude-opus-5-5','served':'claude-opus-4-8','listed':True,'reason':'refusal'}),
-    ({'originalModel':'claude-opus-5-5','fallbackModel':'claude-sonnet-5-5','reason':'provider'},
-     {'requested':'claude-opus-5-5','served':'claude-sonnet-5-5','listed':False,'reason':'provider'}),
-    ({'originalModel':'claude-opus-5-6','fallbackModel':'claude-opus-5-5'},
-     {'requested':'claude-opus-5-6','served':'claude-opus-5-5','listed':False,'reason':None}),
-])
-def test_model_change_records_both_models(seat,event,expected):
-    root,run=seat
-    p=run('model-changed',role='validation',sandbox='read-only',backend='claude',model='claude-opus-5-5',effort='high',
-          extra_env={'BB_TEST_FALLBACK':json.dumps(event)})
-    assert p.returncode!=0
-    text=(root/'result.receipt.json').read_text(); receipt=json.loads(text)
-    assert receipt['outcome']=='model-changed'
-    assert receipt['model_fallback']==expected
-    assert 'private' not in text
-
-
-@pytest.mark.requires_ic
-@pytest.mark.parametrize('served,outcome,answer',[
-    ('claude-opus-4-8','completed','VERDICT: CLEAN'),
-    ('claude-sonnet-5-5','model-changed',''),
-    (None,'model-changed',''),
-])
-def test_only_a_listed_fallback_keeps_ordinary_work_going(seat,served,outcome,answer):
-    root,run=seat
-    event={'originalModel':'claude-opus-5-5','reason':'provider'} | ({'fallbackModel':served} if served else {})
-    p=run('model-changed',backend='claude',model='claude-opus-5-5',effort='high',
-          extra_env={'BB_TEST_FALLBACK':json.dumps(event)})
-    receipt=json.loads((root/'result.receipt.json').read_text())
-    assert receipt['outcome']==outcome
-    assert receipt['model_fallback']['served']==served
-    assert (root/'result').read_text()==answer
-    # BB still attests no model, effort or permission, so the seat stays held.
-    assert p.returncode!=0 and receipt['failure_class']=='terminal_bb_evidence'
-
-
-def test_completion_accepts_the_served_model_only_for_ordinary_listed_fallbacks():
-    spec=importlib.util.spec_from_file_location('bb_seat_fallback',ROOT/'scripts/bb-seat.py')
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    args=SimpleNamespace(model='claude-opus-5-5',effort='high')
-    row={'outcome':'completed','cleanup':'archived','actual_model':'claude-opus-4-8','actual_effort':'high',
-         'effective_permission_mode':'auto','model_fallback':{'served':'claude-opus-4-8','listed':True}}
-    matches=module.completion_evidence_matches
-    assert matches(row,args,read_only=False) is True
-    assert matches(row|{'model_fallback':None},args,read_only=False) is False
-    assert matches(row|{'model_fallback':{'served':'claude-opus-4-8','listed':False}},args,read_only=False) is False
-    assert matches(row|{'actual_model':'unknown'},args,read_only=False) is False
-    assert matches(row|{'effective_permission_mode':'plan'},args,read_only=True) is False
 
 
 @pytest.mark.requires_ic

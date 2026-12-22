@@ -104,8 +104,7 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
            'CLAVAIN_DISPATCH_FAILURE_FILE': str(tmp_path/'failure-class'),
            'CLAVAIN_REQUIRE_USAGE': '0' if mode == 'unbudgeted' else '1', 'CLAVAIN_REVIEW_EVENTS': str(ledger),
            'CLAVAIN_TOKEN_BUDGET': '1' if mode == 'budget' else '10000',
-           'CLAVAIN_CONTEXT_GATEWAY_MODE': 'off', 'MODE': mode,
-           'CODEX_HOME': str(tmp_path/'codex-home')}
+           'CLAVAIN_CONTEXT_GATEWAY_MODE': 'off', 'MODE': mode, 'REVIEW_FIXTURE': '1' if review else '0'}
     if source == 'borrowed':
         env.pop('CODEX_POOL_AUTH_TOKEN', None)
         env.pop('CODEX_OPENAI_BASE_URL', None)

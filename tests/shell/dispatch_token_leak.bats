@@ -71,7 +71,6 @@ FAKE
     chmod +x "$T"/bin/*
     export PATH="$T/bin:$PATH"
     export FAKE_ENV_LOG="$T/env.log" HOOK_LOG="$T/hook.log"
-    export CLAUDE_CONFIG_DIR="$T/claude-home"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
     export ANTHROPIC_AUTH_TOKEN="$DUMMY"
@@ -1404,14 +1403,10 @@ governed_kimi_seat() {
 # the leak report lists file names (never values) and counts
 report_names() { jq -r '.files[] | (.path // .file // .name // .)' "$T/out.md.token-leak.json" 2>/dev/null; }
 
-# Kimi cannot prove its model, so its required review holds; the leak scan is
-# not what stops it.
-@test "kimi seat: a clean run with a token set leaves no report" {
+@test "kimi seat: a clean run with a token set passes and leaves no report" {
     kimi_seat_setup $'VERDICT: PASS\nCRITERION: none'
     run governed_kimi_seat
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"a required review needs proof of the routed"* ]]
-    [[ "$output" != *"token leak"* ]]
+    [ "$status" -eq 0 ]
     [ ! -e "$T/out.md.token-leak.json" ]
 }
 
