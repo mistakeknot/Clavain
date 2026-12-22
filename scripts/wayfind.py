@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
@@ -250,15 +251,22 @@ class Bd:
 
     def whoami(self) -> str:
         """Explicit or observed actor, otherwise the stock bd identity."""
-        if self.actor:
-            return self.actor
-        for name in ("BD_ACTOR", "BEADS_ACTOR"):
-            value = (os.environ.get(name) or "").strip()
-            if value:
-                return value
-        cmd = ["git"] + (["-C", self.directory] if self.directory else []) + ["config", "user.name"]
+        return self.actor or self._stock_actor
+
+    @functools.cached_property
+    def _stock_actor(self) -> str:
+        # bd config includes BD_ACTOR and the target tracker's local actor.
+        # Its Git fallback uses the caller's cwd even when bd receives -C.
         try:
-            name = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
+            config = self.json("config", "get", "actor")
+        except WayfindError:
+            config = {}  # Older clients may not expose config as JSON.
+        configured = config.get("value") if isinstance(config, dict) else None
+        for value in (os.environ.get("BD_ACTOR"), configured, os.environ.get("BEADS_ACTOR")):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        try:
+            name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, timeout=10).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             name = ""
         return name or os.environ.get("USER", "")
@@ -941,7 +949,7 @@ def _release_on_failure(bd: Bd, map_id: str, original: WayfindError) -> WayfindE
     """Release map_id after an error without masking the original error."""
     try:
         if not release_lease(bd, map_id):
-            return WayfindError(f"{original}; map lease {map_id} was kept")
+            return WayfindError(f"{original}; cleanup left the lease state of {map_id} unchanged")
     except WayfindError as cleanup_exc:
         return WayfindError(f"{original}; also failed to release map lease {map_id}: {cleanup_exc}")
     return original
