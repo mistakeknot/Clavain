@@ -310,7 +310,7 @@ FAKE
         --prompt-file "$T/prompt.md" -o "$T/out.md"
     # Another model answered: the receipt says so and the review does not count.
     [ "$status" -ne 0 ]
-    [[ "$output" == *"codex served gpt-6.2-astra, not the routed gpt-6.1-sol"* ]]
+    [[ "$output" == *"codex served gpt-6.2-astra, not only the routed gpt-6.1-sol"* ]]
     [ "$(jq -r .observed_model "$T/state/receipts.jsonl")" = gpt-6.2-astra ]
     [ "$(jq -r .observed_model_matches_requested "$T/state/receipts.jsonl")" = false ]
     [ "$(jq -r .observed_thread_id "$T/state/receipts.jsonl")" = "$tid" ]

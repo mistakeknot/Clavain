@@ -7609,6 +7609,8 @@ _served_evidence_error() {
       elif $required | not then ""
       elif .provider_fallback != null then
         "provider fallback served \(.provider_fallback.served); a required review needs the routed \($model)"
+      elif .observed_model_matches_requested == false then
+        "\($engine) served \([.observed_models[]?] | if . == [] then "another model" else join(", ") end), not only the routed \($model)"
       elif .observed_model_matches_requested != true then
         "the served model is unknown (\(.observed_reason // "no reason given")); a required review needs proof of the routed \($model)"
       elif $effort != "" and .observed_effort != $effort then
