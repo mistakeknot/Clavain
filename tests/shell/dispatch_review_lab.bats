@@ -15,6 +15,17 @@ setup() {
         printf '#!/bin/sh\necho %s >> "%s/calls"\nexit 1\n' "$cli" "$T" > "$T/bin/$cli"
         chmod +x "$T/bin/$cli"
     done
+    # A launch is refused when its routing decision cannot be recorded, so the
+    # result must not depend on which `ic` this machine has.
+    cat > "$T/bin/ic" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *"route capabilities"*) echo '{"capabilities":["dispatch_models","producer_lab_exclusion"]}' ;;
+  *"route record"*) exit 0 ;;
+  *) exit 3 ;;
+esac
+EOF
+    chmod +x "$T/bin/ic"
     export PATH="$T/bin:$PATH" CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     unset CLAVAIN_ROUTING_POLICY CLAVAIN_ROUTING_CONFIG
     REVIEWER="$(sed -n 's/^    anthropic_required_review: //p' "$POLICY")"
