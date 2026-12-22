@@ -95,7 +95,9 @@ case "$1" in
  list)
    if [ "$BLOCK" = list ]; then kill -TERM "$PPID"; sleep .1; fi
    echo '[]';;
- show) printf '[{"id":"iv-d1","status":"%s","assignee":"%s","metadata":{"thread_id":"thr_worker0001"}}]\n' "${STATUS:-in_progress}" "${OWNER:-thr_worker0001}";;
+ show)
+   if [ "$OWNER" = unreadable ]; then exit 1; fi
+   printf '[{"id":"iv-d1","status":"%s","assignee":"%s","metadata":{"thread_id":"thr_worker0001"}}]\n' "${STATUS:-in_progress}" "${OWNER-thr_worker0001}";;
  --actor)
    case "$5" in
     --claim)
@@ -117,6 +119,37 @@ exit 0
 }
 
 const manualRelease = "bd --actor thr_worker0001 update iv-d1 --status=open --assignee="
+
+func TestDaemonLostClaimRace(t *testing.T) {
+	project, pending, events := handoffFixture(t, "echo unexpected >> \"$EVENTS\"")
+	for attempt := 1; attempt <= 2; attempt++ {
+		r := startDaemonTest(t, project, "BLOCK=loser", "OWNER=someone-else")
+		if err := r.Wait(); err != nil {
+			t.Errorf("attempt %d: %v\n%s", attempt, err, r.output.String())
+		}
+		if _, err := os.Stat(pending); !os.IsNotExist(err) {
+			t.Errorf("lost race left a record: %v", err)
+		}
+	}
+	b, _ := os.ReadFile(events)
+	if strings.Count(string(b), "--claim\nshow iv-d1 --json") != 2 ||
+		strings.Contains(string(b), "unexpected") || strings.Contains(string(b), "--status=open") {
+		t.Fatalf("expected only fresh ownership checks after losing claims:\n%s", b)
+	}
+}
+
+func TestDaemonAmbiguousClaim(t *testing.T) {
+	for _, owner := range []string{"", "thr_worker0001", "unreadable"} {
+		t.Run("owner="+owner, func(t *testing.T) {
+			project, pending, events := handoffFixture(t, "exit 0")
+			startDaemonTest(t, project, "BLOCK=lost", "OWNER="+owner).wantFailure(t, manualRelease)
+			checkRetained(t, pending, events)
+			if b, _ := os.ReadFile(events); !strings.Contains(string(b), "--claim\nshow iv-d1 --json") {
+				t.Fatalf("missing post-failure ownership check:\n%s", b)
+			}
+		})
+	}
+}
 
 func checkRetained(t *testing.T, pending, events string) {
 	t.Helper()
@@ -294,4 +327,40 @@ while [ ! -s child ]; do sleep .01; done
 			}
 		})
 	}
+}
+
+// Start a separate session without relying on a platform-specific setsid CLI.
+func TestDaemonSessionChild(t *testing.T) {
+	if os.Getenv("DAEMON_TEST_HELPER") != "1" {
+		return
+	}
+	if _, err := syscall.Setsid(); err != nil {
+		t.Fatal(err)
+	}
+	t.Fatal(syscall.Exec("/bin/sh", []string{"sh", "-c", "echo $$ > session-child; exec sleep 10"}, os.Environ()))
+}
+
+func TestDaemonShutdownAllowsHookCleanup(t *testing.T) {
+	project, pending, events := handoffFixture(t, `
+"$TEST_BINARY" -test.run='^TestDaemonSessionChild$' &
+child=$!
+trap 'kill "$child"; wait "$child"; echo done > cleaned; exit 0' TERM
+`+writeAck+"wait")
+	r := startDaemonTest(t, project, "TEST_BINARY="+os.Args[0])
+	pid, err := strconv.Atoi(awaitDaemonFile(t, filepath.Join(project, "session-child")))
+	if err != nil || pid <= 0 {
+		t.Fatal("invalid session child PID")
+	}
+	if err := r.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	r.wantFailure(t, manualRelease)
+	if syscall.Kill(pid, 0) == nil {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Error("separate-session child survived shutdown")
+	}
+	if _, err := os.Stat(filepath.Join(project, "cleaned")); err != nil {
+		t.Error("worker TERM handler did not finish")
+	}
+	checkRetained(t, pending, events)
 }

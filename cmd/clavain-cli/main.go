@@ -444,8 +444,9 @@ Daemon:
                   --worker-thread-cmd=<path>  --worker-dispatch-cmd=<path>
                   --dry-run  --once
                   Live claims require an allocator and one daemon per tracker.
-                  Cross-host daemons are unsupported. Hooks must stay in the
-                  foreground. Exit or shutdown kills the whole process group.
+                  Windows supports dry runs only. Cross-host daemons are unsupported.
+                  Hooks must stay in the foreground and clean up separate sessions
+                  on TERM. Shutdown allows up to 2s before killing the group.
                   Write the worker ID to --ack-file on startup within 30s.
                   Resolve reported pending claims manually before restarting.
 
