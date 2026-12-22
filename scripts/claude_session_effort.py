@@ -36,9 +36,17 @@ def session_answers(session_id: str, env=None) -> tuple[dict, str]:
     """({message id: (model, effort)}, "") for the main loop, or ({}, reason)."""
     try:
         path = transcript(session_id, env)
-        if path is None:
-            return {}, "no single session transcript was found"
-        answers: dict = {}
+    except OSError:
+        path = None
+    if path is None:
+        return {}, "no single session transcript was found"
+    return file_answers(path, session_id)
+
+
+def file_answers(path, session_id: str) -> tuple[dict, str]:
+    """session_answers for a transcript whose path is already known."""
+    answers: dict = {}
+    try:
         with open(path, encoding="utf-8") as handle:
             for line in handle:
                 if not line.strip():

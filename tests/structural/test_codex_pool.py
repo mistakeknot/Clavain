@@ -61,7 +61,7 @@ def test_budgeted_codex_pool(tmp_path, mode, source, no_gawk=False, review=False
     bin_dir.mkdir()
     codex = bin_dir / 'codex'
     codex.write_text('''#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 if '--version' in sys.argv:
     print('codex-cli 0.167.0'); sys.exit(0)
@@ -76,7 +76,10 @@ if os.environ['MODE'] == 'forged':
 if os.environ['MODE'] == 'leak-stdout': print(json.dumps(dict(type='item.completed', text=os.environ['CODEX_POOL_AUTH_TOKEN'])), flush=True)
 if os.environ['MODE'] == 'leak-stderr': print(os.environ['CODEX_POOL_AUTH_TOKEN'], file=sys.stderr, flush=True)
 
-print(json.dumps(dict(type='thread.started', thread_id='fixture-session')), flush=True)
+if os.environ['REVIEW_FIXTURE'] == '1':  # a required review must prove its model
+    subprocess.run(['bash', os.environ['SERVED_EVIDENCE'], 'codex', 'gpt-6.1-sol'], check=True)
+else:
+    print(json.dumps(dict(type='thread.started', thread_id='fixture-session')), flush=True)
 print(json.dumps(dict(type='turn.started')), flush=True)
 usage = dict(input_tokens=40, cached_input_tokens=30, output_tokens=9)
 if os.environ['MODE'] == 'missing-cache': del usage['cached_input_tokens']
@@ -104,7 +107,9 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
            'CLAVAIN_DISPATCH_FAILURE_FILE': str(tmp_path/'failure-class'),
            'CLAVAIN_REQUIRE_USAGE': '0' if mode == 'unbudgeted' else '1', 'CLAVAIN_REVIEW_EVENTS': str(ledger),
            'CLAVAIN_TOKEN_BUDGET': '1' if mode == 'budget' else '10000',
-           'CLAVAIN_CONTEXT_GATEWAY_MODE': 'off', 'MODE': mode, 'REVIEW_FIXTURE': '1' if review else '0'}
+           'CLAVAIN_CONTEXT_GATEWAY_MODE': 'off', 'MODE': mode, 'REVIEW_FIXTURE': '1' if review else '0',
+           'CODEX_HOME': str(tmp_path/'codex-home'),
+           'SERVED_EVIDENCE': str(ROOT/'tests/fixtures/served-evidence.sh')}
     if source == 'borrowed':
         env.pop('CODEX_POOL_AUTH_TOKEN', None)
         env.pop('CODEX_OPENAI_BASE_URL', None)

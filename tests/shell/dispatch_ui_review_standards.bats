@@ -12,7 +12,8 @@ setup() {
     export CLAVAIN_BB_DIRECT_POOL=0
     export LC_ALL=C
     mkdir -p "$T/bin" "$T/home"
-    export HOME="$T/home"
+    export HOME="$T/home" CODEX_HOME="$T/codex-home"
+    export SERVED_EVIDENCE="$BATS_TEST_DIRNAME/../fixtures/served-evidence.sh"
     unset CLAVAIN_UI_REVIEW CLAVAIN_UI_REVIEW_STANDARDS CLAVAIN_UI_CRAFT_DIR CLAUDE_CONFIG_DIR
 
     # A stand-in ui-craft skill directory, with the two companion files.
@@ -70,6 +71,7 @@ printf '%s\n' "\$@" > "$T/codex.argv"
 cat > "$T/codex.stdin"
 outfile=""
 while [[ \$# -gt 0 ]]; do case "\$1" in -o) outfile="\$2"; shift 2 ;; *) shift ;; esac; done
+bash "\$SERVED_EVIDENCE" codex gpt-6.1-sol
 printf 'Findings: none\n\nVERDICT: PASS\n' > "\$outfile"
 exit 0
 EOF
@@ -153,6 +155,7 @@ touch "$PANEL_STARTED/${outfile##*/}"
 for ((attempt=0; attempt<400; attempt++)); do
     if [[ -f "$PANEL_STARTED/lens-general.md" && -f "$PANEL_STARTED/lens-safety.md" \
         && -f "$PANEL_STARTED/lens-correctness.md" ]]; then
+        bash "$SERVED_EVIDENCE" codex gpt-6.1-sol
         printf 'Findings: none\n\nVERDICT: PASS\n' > "$outfile"
         exit 0
     fi

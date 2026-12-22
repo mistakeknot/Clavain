@@ -75,9 +75,9 @@ if '-o' in sys.argv: Path(sys.argv[sys.argv.index('-o')+1]).write_text('VERDICT:
 print('{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}')
 ''',
         'claude': '''#!/usr/bin/env python3
-import sys
+import os, subprocess, sys
 sys.stdin.read()
-print('{"type":"assistant","message":{"model":"%s","content":[]}}' % sys.argv[sys.argv.index('--model')+1])
+subprocess.run(['bash', os.environ['SERVED_EVIDENCE'], 'claude', sys.argv[sys.argv.index('--model')+1]], check=True)
 print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: CLEAN"}')
 ''',
     }
@@ -105,7 +105,8 @@ print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: 
                    POOL_FIXTURE=json.dumps({'accounts': accounts}), POOL_CALLS=str(calls),
                    RECEIPTS=str(receipt), CLAVAIN_CONTEXT_GATEWAY_MODE='off',
                    CLAVAIN_BB_DIRECT_POOL='0', CLAVAIN_POOL_HEADROOM='0' if disabled else '1',
-                   CLAVAIN_REQUIRE_USAGE='0', **(extra_env or {}))
+                   CLAVAIN_REQUIRE_USAGE='0', CLAUDE_CONFIG_DIR=str(tmp_path/'claude-home'),
+                   SERVED_EVIDENCE=str(ROOT/'tests/fixtures/served-evidence.sh'), **(extra_env or {}))
         args = ['bash', str(ROOT/'scripts/dispatch.sh'), '--role', role, '--context-file', str(context),
                 '-C', str(work), '-o', str(tmp_path/'out')]
         if role in ('plan-review', 'validation', 'cross-lab-review'):

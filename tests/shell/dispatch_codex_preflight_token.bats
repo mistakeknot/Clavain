@@ -27,7 +27,7 @@ rec() {
 }
 case "$1" in
   sandbox) rec sandbox; exit 0 ;;
-  exec) rec exec; echo '{"type":"turn.completed"}'; exit 0 ;;
+  exec) rec exec; bash "$SERVED_EVIDENCE" codex gpt-6.1-sol; echo '{"type":"turn.completed"}'; exit 0 ;;
   *) rec version; echo 'codex-cli 9.9.9' ;;
 esac
 SH
@@ -42,6 +42,7 @@ SH
     done
     chmod +x "$T"/bin/*
     export PATH="$T/bin:$PATH"
+    export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh" CODEX_HOME="$T/codex-home"
     export FAKE_ENV_LOG="$T/env.log" FAKE_HELPER_LOG="$T/helper.log"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export ANTHROPIC_AUTH_TOKEN="$DUMMY" CODEX_POOL_AUTH_TOKEN="$DUMMY"

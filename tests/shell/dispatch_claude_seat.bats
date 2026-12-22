@@ -159,7 +159,7 @@ EOF
 
 @test "no-tools: enforced on the resolved profile when dispatched with --role" {
     route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "gpt-6.1-sol" '{policy_hash:$h,producer_model:$p}')"
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$route" --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$route" --to claude --model claude-opus-5-5 --reasoning-effort high --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     [[ "$output" == *"--tools "* ]]
     [[ "$output" == *"--disallowedTools"* ]]

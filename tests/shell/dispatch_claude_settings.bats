@@ -41,7 +41,7 @@ dry() {
 
 @test "claude role seat excludes user settings despite operator opt-out" {
     route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "gpt-6.1-sol" '{policy_hash:$h,producer_model:$p}')"
-    CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 run dry --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$route" --to claude --model claude-opus-5-5
+    CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 run dry --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$route" --to claude --model claude-opus-5-5 --reasoning-effort high
     [ "$status" -eq 0 ]
     normalized="${output//\\/}"
     [[ "$normalized" == *"--setting-sources project,local -p"* ]]

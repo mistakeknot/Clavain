@@ -530,18 +530,20 @@ def test_audit_envelope_must_match_authoritative_dispatch_request(field):
         subject().export_manifest(records, "c")
 
 
-@pytest.mark.parametrize("gap", [None, "missing", "identity", "invalid", "configuration", "conflict"])
+@pytest.mark.parametrize("gap", [None, "missing", "identity", "invalid", "configuration", "conflict", "effort", "no effort"])
 def test_acceptance_record_requires_native_reviewer_proof(tmp_path, gap):
     core = dict(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
     entries = [dict(type="user", uuid="u", parentUuid=None, sessionId="reviewer", promptId="p",
         timestamp="2026-09-05T12:00:01Z", message=dict(role="user", content="fixture")),
         dict(type="assistant", uuid="a", parentUuid="u", sessionId="reviewer", requestId="q", apiBlockIndex=0,
-        timestamp="2026-09-05T12:00:02Z", message=dict(role="assistant", id="r", model="claude-opus-5-5",
+        effort="high", timestamp="2026-09-05T12:00:02Z", message=dict(role="assistant", id="r", model="claude-opus-5-5",
         stop_reason="end_turn", content=[dict(type="text", text="fixture")],
         usage=core | dict(iterations=[core | dict(type="message")], output_tokens_details=dict(thinking_tokens=0),
             cache_creation=dict(ephemeral_1h_input_tokens=0, ephemeral_5m_input_tokens=0))))]
     if gap == "identity": entries[1]["message"]["model"] = "gpt-6.2-astra"
     if gap == "invalid": entries[1]["message"]["usage"]["output_tokens"] = -1
+    if gap == "effort": entries[1]["effort"] = "medium"
+    if gap == "no effort": del entries[1]["effort"]
     path = tmp_path / "reviewer.jsonl"
     if gap != "missing": path.write_text("\n".join(json.dumps(e) for e in entries) + "\n")
     reviewer = binding() | dict(session_id="reviewer", thread_id="reviewer", provider="claude", model="claude-opus-5-5",
@@ -557,6 +559,9 @@ def test_acceptance_record_requires_native_reviewer_proof(tmp_path, gap):
     else:
         with pytest.raises(ValueError, match="native evidence"):
             subject().validate_record("acceptance", receipt, records)
+    if gap in ("effort", "no effort"):  # A rejection stands without proof of effort.
+        rejected = receipt | dict(status="rejected")
+        assert subject().validate_record("acceptance", rejected, records) == rejected
     result = subject().export_manifest(records + [decision("acceptance", receipt, 551)], "c")
     assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
 

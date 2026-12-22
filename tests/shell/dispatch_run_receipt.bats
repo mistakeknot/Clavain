@@ -25,18 +25,19 @@ setup() {
 #!/usr/bin/env bash
 cat > /dev/null
 if [[ -n "${FAKE_SLEEP:-}" ]]; then echo $$ > "$FAKE_PIDFILE"; sleep "$FAKE_SLEEP" & wait $!; fi
-# Like the real CLI, name the model that answered: a required review checks it.
+# Like the real CLI, leave proof of the model and effort: a required review checks it.
 model=
 while [ "$#" -gt 0 ]; do
   [ "$1" != --model ] || model="$2"
   shift
 done
-jq -cn --arg m "$model" '{type:"assistant",message:{id:"m",model:$m,content:[]}}'
+bash "$SERVED_EVIDENCE" claude "$model"
 jq -cn --arg body "${FAKE_BODY:-done}" --argjson u "${FAKE_USAGE:-null}" '{type:"result",subtype:"success",is_error:false,result:$body} + (if $u then {usage:$u} else {} end)'
 exit "${FAKE_EXIT:-0}"
 FAKE
     chmod +x "$T/bin/ic" "$T/bin/claude"
     export PATH="$T/bin:$PATH"
+    export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh" CLAUDE_CONFIG_DIR="$T/claude-home"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
     unset CLAVAIN_BEAD_ID BB_THREAD_ID BB_ENVIRONMENT_ID BB_PROJECT_ID BB_CLI
@@ -307,7 +308,9 @@ FAKE
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity claude-sonnet-5-5 \
         --to codex --model gpt-6.1-sol --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
-    [ "$status" -eq 0 ]
+    # Another model answered: the receipt says so and the review does not count.
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"codex served gpt-6.2-astra, not the routed gpt-6.1-sol"* ]]
     [ "$(jq -r .observed_model "$T/state/receipts.jsonl")" = gpt-6.2-astra ]
     [ "$(jq -r .observed_model_matches_requested "$T/state/receipts.jsonl")" = false ]
     [ "$(jq -r .observed_thread_id "$T/state/receipts.jsonl")" = "$tid" ]

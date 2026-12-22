@@ -12,6 +12,9 @@ setup() {
     REAL_CODEX="$(command -v codex || true)"
     mkdir -p "$T/bin" "$T/scratchroot" "$T/home"
     export TMPDIR="$T/scratchroot"
+    export CODEX_HOME="$T/codex-home" CLAUDE_CONFIG_DIR="$T/claude-home"
+    export SERVED_EVIDENCE="$BATS_TEST_DIRNAME/../fixtures/served-evidence.sh"
+    mkdir -p "$CODEX_HOME" "$CLAUDE_CONFIG_DIR"
     R="$T/repo"; git init -q -b main "$R"
     git -C "$R" config user.email t@t; git -C "$R" config user.name t
     echo a > "$R/a"; git -C "$R" add a; git -C "$R" commit -qm base
@@ -63,6 +66,7 @@ echo "\$cd_dir" > "$T/codex.cwd"
 echo "\$TMPDIR" > "$T/codex.tmpdir"
 cd "\$cd_dir"
 "$REAL_CODEX" sandbox -c sandbox_mode=workspace-write "\${cfg[@]}" -- env "TMPDIR=\$tool_tmp" bash "$T/probe.sh" > "$T/probe.out" 2>&1
+bash "\$SERVED_EVIDENCE" codex gpt-6.1-sol
 printf 'Findings: none\n\nVERDICT: PASS\n' > "\$outfile"
 exit 0
 EOF
@@ -81,6 +85,7 @@ cd_dir=""
 while [[ \$# -gt 0 ]]; do case "\$1" in -o) outfile="\$2"; shift 2 ;; -C) cd_dir="\$2"; shift 2 ;; *) shift ;; esac; done
 echo "\$cd_dir" > "$T/codex.cwd"
 [[ -d "\$cd_dir/.git" ]] && git -C "\$cd_dir" rev-parse HEAD > "$T/codex.clone_head"
+bash "\$SERVED_EVIDENCE" codex gpt-6.1-sol
 printf 'Findings: none\n\nVERDICT: PASS\n' > "\$outfile"
 exit 0
 EOF
@@ -152,7 +157,7 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
         '{policy_hash:$h, producer_model:"gpt-6.1-sol", profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role-resolved --role cross-lab-review \
-        --to claude --producer-identity gpt-6.1-sol --model claude-opus-5-5 --resolved-route-json "$claude_route" \
+        --to claude --producer-identity gpt-6.1-sol --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$claude_route" \
         --review-scratch "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
     [ "$status" -ne 0 ]
     [[ "$output" == *"codex engine only"* ]]
@@ -213,14 +218,15 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
     cat > "$T/bin/claude" <<'SH'
 #!/usr/bin/env bash
 cat >/dev/null
-printf '{"type":"assistant","message":{"id":"m","model":"claude-opus-5-5","content":[{"type":"text","text":"Findings: none\\n\\nVERDICT: PASS"}]}}\n{"type":"result","result":"Findings: none\\n\\nVERDICT: PASS"}\n'
+bash "$SERVED_EVIDENCE" claude claude-opus-5-5
+printf '{"type":"result","result":"Findings: none\\n\\nVERDICT: PASS"}\n'
 SH
     chmod +x "$T/bin/claude"
     local claude_route
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
         '{policy_hash:$h, producer_model:"gpt-6.1-sol", profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
     REVIEW_CODEX_TMPDIR=/dev/shm PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role cross-lab-review \
-        --to claude --model claude-opus-5-5 --resolved-route-json "$claude_route" \
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$claude_route" \
         --producer-identity gpt-6.1-sol "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
     f="$T/reviews/o__r/7-$HEAD_SHA.json"
     [ -f "$f" ]
@@ -288,6 +294,7 @@ cat > /dev/null
 outfile=""
 while [[ \$# -gt 0 ]]; do case "\$1" in -o) outfile="\$2"; shift 2 ;; *) shift ;; esac; done
 echo dirty > "$R/dirty-file"
+bash "\$SERVED_EVIDENCE" codex gpt-6.1-sol
 printf 'Findings: none\n\nVERDICT: PASS\n' > "\$outfile"
 exit 0
 EOF
@@ -733,6 +740,7 @@ cat > /dev/null
 outfile=""
 while [[ \$# -gt 0 ]]; do case "\$1" in -o) outfile="\$2"; shift 2 ;; *) shift ;; esac; done
 $1
+bash "\$SERVED_EVIDENCE" codex gpt-6.1-sol
 printf 'Findings: none\n\nVERDICT: PASS\n' > "\$outfile"
 exit 0
 EOF

@@ -326,7 +326,6 @@ dispatch:
     anthropic_fast: claude-sonnet-5-6
     # Previous release, kept routable for fallback, shadow runs and rollback.
     anthropic_frontier_previous: claude-opus-5-5
-    anthropic_fast_previous: claude-sonnet-5-5
     # Required independent reviews. Moves only with ratified policy text.
     anthropic_required_review: claude-opus-5-5
     anthropic_oneshot: claude-fable-5-2

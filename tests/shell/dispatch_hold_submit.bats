@@ -19,7 +19,7 @@ printf 'launch\n' >> "$T/count"
 cat > "$T/received"
 stat -c %d:%i . > "$T/cwd"
 served=""; prev=""; for a in "$@"; do [[ "$prev" != --model ]] || served="$a"; prev="$a"; done
-printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "$served"
+bash "$SERVED_EVIDENCE" claude "$served"
 jq -cn --arg body "${FAKE_BODY:-done}" '{type:"result",subtype:"success",is_error:false,result:$body}' 
 FAKE
     printf '#!/bin/bash\nexit 99\n' > "$T/bin/codex"
@@ -27,6 +27,8 @@ FAKE
     chmod +x "$T/bin/"*
     export T PATH="$T/bin:$PATH" CLAVAIN_BB_DIRECT_POOL=0 CLAVAIN_CONTEXT_GATEWAY_MODE=off
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/receipts"
+    export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh"
+    export CLAUDE_CONFIG_DIR="$T/claude-home" CODEX_HOME="$T/codex-home"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)"
 }
 teardown() { [[ -z "${golden:-}" ]] || rm -f "$golden"; rm -rf "$T"; }
@@ -34,7 +36,9 @@ invoke() {
     local selected=claude previous='' arg
     local -a effort_args=()
     for arg in "$@"; do [[ "$previous" != --to ]] || selected="$arg"; previous="$arg"; done
-    [[ "$selected" == kimi ]] || effort_args=(--reasoning-effort high)
+    # Kimi takes no effort. It cannot prove its model, so its required reviews
+    # hold; tests that need a Kimi run to succeed use a role that is not a review.
+    if [[ "$selected" == kimi ]]; then effort_args=(--model kimi-code/k3); else effort_args=(--reasoning-effort high); fi
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
       --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
@@ -248,6 +252,7 @@ for ((i=0;i<$#;i++)); do
 done
 printf '%s' "$prompt" > "$T/received"
 [[ -z "$out" ]] || echo done > "$out"
+bash "$SERVED_EVIDENCE" codex claude-opus-5-5
 echo '{"type":"turn.completed"}'
 FAKE
     cat > "$T/bin/kimi" <<'FAKE'
@@ -439,15 +444,15 @@ FAKE
     fake_engines; export CLAVAIN_SEAT_BWRAP=0
     for engine in codex kimi; do
         mkdir -p "$T/repo" "$T/other"; ln -sfn "$T/repo" "$T/link"
-        hold --to "$engine" -C "$T/link" >/dev/null
+        hold --to "$engine" --role routine-execution -C "$T/link" >/dev/null
         printf 'ln -sfn "$T/other" "$T/link"\n' > "$T/hook"
-        CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit --to "$engine" -C "$T/link"
+        CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit --to "$engine" --role routine-execution -C "$T/link"
         [ "$status" = 0 ]
         [ "$(cat "$T/cwd")" = "$(stat -c %d:%i "$T/repo")" ]
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"
-        hold --to "$engine" >/dev/null; rm "$T/count"
+        hold --to "$engine" --role routine-execution >/dev/null; rm "$T/count"
         printf 'mv "$T/repo" "$T/old"; mkdir "$T/repo"\n' > "$T/hook"
-        CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit --to "$engine"
+        CLAVAIN_TEST_MODE=1 CLAVAIN_TEST_PRELAUNCH_HOOK="$T/hook" run submit --to "$engine" --role routine-execution
         [ "$status" = 2 ]; [ ! -e "$T/count" ]
         [ "$(jq -r .state "$T/holds/p.state")" = completed:refused ]
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"

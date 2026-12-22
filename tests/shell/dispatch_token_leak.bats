@@ -38,7 +38,7 @@ body="${BODY:-clean answer}"
 [[ "${LEAK:-}" != *event* ]] || jq -cn --arg t "${ANTHROPIC_AUTH_TOKEN}" '{type:"system",note:$t}'
 if [[ -n "${SLOW:-}" ]]; then : > "$SLOW"; sleep 3; fi
 served=""; prev=""; for a in "$@"; do [[ "$prev" != --model ]] || served="$a"; prev="$a"; done
-printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "$served"
+bash "$SERVED_EVIDENCE" claude "$served"
 jq -cn --arg body "$body" '{type:"result",subtype:"success",is_error:false,result:$body}'
 FAKE
     cat > "$T/bin/kimi" <<'FAKE'
@@ -73,6 +73,7 @@ FAKE
     chmod +x "$T"/bin/*
     export PATH="$T/bin:$PATH"
     export FAKE_ENV_LOG="$T/env.log" HOOK_LOG="$T/hook.log"
+    export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh" CLAUDE_CONFIG_DIR="$T/claude-home"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
     export ANTHROPIC_AUTH_TOKEN="$DUMMY"
@@ -1405,10 +1406,14 @@ governed_kimi_seat() {
 # the leak report lists file names (never values) and counts
 report_names() { jq -r '.files[] | (.path // .file // .name // .)' "$T/out.md.token-leak.json" 2>/dev/null; }
 
-@test "kimi seat: a clean run with a token set passes and leaves no report" {
+# Kimi cannot prove its model, so its required review holds; the leak scan is
+# not what stops it.
+@test "kimi seat: a clean run with a token set leaves no report" {
     kimi_seat_setup $'VERDICT: PASS\nCRITERION: none'
     run governed_kimi_seat
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"a required review needs proof of the routed"* ]]
+    [[ "$output" != *"token leak"* ]]
     [ ! -e "$T/out.md.token-leak.json" ]
 }
 

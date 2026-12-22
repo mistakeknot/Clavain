@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -272,8 +273,12 @@ def invoke_profiler(profiler, manifest):
     return report, result.returncode
 
 
-def require_reviewer_native_evidence(enrollment, reviewer, bindings):
-    """Ask the strict producer to verify native identity before recording a verdict."""
+def require_reviewer_native_evidence(enrollment, reviewer, bindings, status):
+    """Ask the strict producer to verify native identity before recording a verdict.
+
+    An acceptance also needs proof of the effort that the reviewer's lab must
+    review at. A rejection stands without it.
+    """
     task = context(enrollment) | dict(decision_id=enrollment["id"])
     manifest = dict(schema_version=1, cohort_id=task["cohort_id"], tasks=[task], bindings=bindings)
     with tempfile.TemporaryDirectory(prefix="task-delivery-reviewer-") as temp:
@@ -283,15 +288,32 @@ def require_reviewer_native_evidence(enrollment, reviewer, bindings):
     if not any(p.get("binding_decision_id") == reviewer["binding_decision_id"] and
                p.get("native_identity_verified") is True for p in report.get("binding_identity_evidence", [])):
         raise ValueError("independent acceptance requires valid matching reviewer native evidence")
+    if status == "accepted":
+        require_review_effort(reviewer)
+
+
+def _sibling(name):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.pop(0)
 
 
 def _catalog():
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    try:
-        from model_catalog import load_catalog
-    finally:
-        sys.path.pop(0)
-    return load_catalog()
+    return _sibling("model_catalog").load_catalog()
+
+
+def require_review_effort(reviewer):
+    """Refuse a pass whose session record does not show the required effort throughout."""
+    required_effort = _sibling("model_catalog").REVIEW_EFFORT.get(_catalog().lab_of(reviewer["model"]))
+    if required_effort is None:
+        return
+    answers, reason = _sibling("claude_session_effort").file_answers(
+        reviewer.get("evidence_path") or "", reviewer.get("session_id") or reviewer.get("thread_id"))
+    if reason or set(answers.values()) != {(reviewer["model"], required_effort)}:
+        raise ValueError(f"acceptance requires native evidence that every answer ran on {reviewer['model']} "
+                         f"at effort {required_effort}" + (f": {reason}" if reason else ""))
 
 
 def _same_lab(left, right):
@@ -438,7 +460,7 @@ def validate_record(kind, value, records, *, verify_native=True):
                                      "a model from another lab than every producer's")
             require_review_seat(reviewer, {p["model"] for p in producers if p.get("role") != "plan-review"})
             require_one_served_model(reviewer)
-            require_reviewer_native_evidence(enrollment, reviewer, bindings)
+            require_reviewer_native_evidence(enrollment, reviewer, bindings, value["status"])
     elif kind == "execution":
         required(value, "execution_status", "attempt_id")
         if value["execution_status"] not in {"started", "running", "completed", "failed", "abandoned", "cancelled"}:

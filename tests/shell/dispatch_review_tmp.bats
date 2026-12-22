@@ -53,7 +53,8 @@ SH
 
 @test "dispatch temp root passes the real sandbox ancestor guard" {
     [[ "$(uname -s)" == Linux ]] || skip 'Linux sandbox only'
-    mkdir "$T/hosttmp"
+    mkdir "$T/hosttmp" "$T/codex-home"
+    export CODEX_HOME="$T/codex-home"
     real_codex="$(command -v codex || true)"
     [[ -n "$real_codex" ]] || skip 'codex is not installed'
     cat > "$T/bin/codex" <<SH
@@ -78,6 +79,7 @@ with tempfile.TemporaryDirectory() as d:
     assert str(p).startswith("/dev/shm/")
     assert not any((a/".git").exists() for a in [p,*p.parents])
 ' || exit 1
+bash "$BATS_TEST_DIRNAME/../fixtures/served-evidence.sh" codex gpt-6.1-sol
 printf 'VERDICT: PASS\n' > "\$out"
 SH
     chmod +x "$T/bin/codex"
