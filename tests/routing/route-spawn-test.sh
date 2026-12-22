@@ -179,6 +179,27 @@ jq -e '.arm == null and .route.requested_role == "validation" and .producer_iden
   || fail "validation receipt must keep its role, record the producer and carry no arm"
 # Same-producer exclusion: an Opus producer never gets an Opus validator.
 [[ "$base" != *claude-opus-5-6* ]] || fail "validation for an Opus producer must not resolve Opus: $base"
+
+# An ic that does not exclude the producer's lab must not get its reviewer
+# spawned. The stub returns the decision such an ic makes.
+mkdir -p "$TMP_ROOT/samelabic"
+cat > "$TMP_ROOT/samelabic/ic" <<'FAKE_IC'
+#!/usr/bin/env bash
+printf '{"requested_role":"%s","producer_identity":"%s","profile_ref":"%s","policy_hash":"%s","fallback_reason":"","profile":{"role":"%s","backend":"%s","model":"%s","model_identity":"%s","reasoning_effort":"high"}}\n' \
+  "$FAKE_ROLE" "$FAKE_PRODUCER" "$FAKE_REF" "$FAKE_HASH" "$FAKE_ROLE" "$FAKE_BACKEND" "$FAKE_MODEL" "$FAKE_MODEL"
+FAKE_IC
+chmod +x "$TMP_ROOT/samelabic/ic"
+old_ic() { # <backend> <model> <profile ref> [role asked for]
+  RC=0
+  OUT="$(PATH="$TMP_ROOT/samelabic:$PATH" FAKE_ROLE=cross-lab-review FAKE_PRODUCER=claude-opus-5-6 \
+    FAKE_BACKEND="$1" FAKE_MODEL="$2" FAKE_REF="$3" FAKE_HASH="$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" \
+    bash "$SCRIPT" --role "${4:-cross-lab-review}" --producer-identity claude-opus-5-6 2>"$TMP_ROOT/stderr")" || RC=$?
+}
+old_ic claude claude-opus-5-5 crosslab-opus
+expect 3 "" "a reviewer from the producer's lab"
+grep -q "review launch refused: .*same lab" "$TMP_ROOT/stderr" || fail "a same-lab reviewer must say why it is refused"
+old_ic codex gpt-6.3-astra crosslab-astra routine-execution
+expect 3 "" "a review decision for a role that is not a review"
 [[ "$base" == codex\ * ]] || fail "a Codex seat must map to the bb codex provider: $base"
 
 # A synthetic fixture re-adding a coordinator-seat override for "clavain"
