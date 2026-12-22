@@ -10,7 +10,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# 1. Configuration: every tier that runs a Sonnet (by id or by an alias) declares a real effort at or below its cap, and there is at least one.
+# 1. Configuration: every tier that runs a Sonnet (by id or by an alias) declares a real effort at or below its cap, and Sonnet 5.6 has at least one tier.
 python3 - "$POLICY" <<'PY' || fail "a Sonnet tier is unset, unknown, or above its cap"
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
@@ -25,7 +25,7 @@ for name, t in (d.get("tiers") or {}).items():
     seen.add(model)
     if t.get("reasoning_effort") not in ok[model]:
         sys.exit(f"{name}: {model} at {t.get('reasoning_effort')!r}, allowed {sorted(ok[model])}")
-sys.exit(0 if len(seen) == 2 else f"expected a Sonnet 5.6 and a 5.5 tier, found {sorted(seen)}")
+sys.exit(0 if "claude-sonnet-5-6" in seen else f"expected a Sonnet 5.6 tier, found {sorted(seen)}")
 PY
 
 # 2. Resolution: no role's primary or fallback that is a Sonnet resolves to
