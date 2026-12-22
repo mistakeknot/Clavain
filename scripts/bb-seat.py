@@ -276,7 +276,7 @@ def supervise(args):
         raise SeatError('Requested model/effort unsupported')
     # mk-hpwq: the routing catalog's effort cap holds whatever BB advertises.
     if _cat_mod.is_effort_capped(args.model, args.effort):
-        raise SeatError(f'Claude model {args.model} is capped at xhigh; effort max is refused')
+        raise SeatError(f'Claude model {args.model} is capped at {_cat_mod.effort_cap(args.model)}; effort {args.effort} is refused')
     tier='default' if args.service_tier=='standard' else args.service_tier
     if tier not in [t['id'] for t in available[0].get('serviceTiers',[])]:
         raise SeatError('Requested service tier unsupported by BB provider')

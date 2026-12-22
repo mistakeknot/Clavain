@@ -35,7 +35,12 @@ the 5.6 models. Required Claude review seats (`review-opus`, `validation-opus`,
 `crosslab-opus`) use `anthropic_required_review`, which stays on Opus 5.5 until the
 fleet policy text names 5.6; `validation-sonnet` uses `anthropic_fast_previous`.
 Models from one lab are not independent reviewers, so no Claude model reviews
-Claude-authored work in a review role. When the provider hands an Opus 5.6 or Sonnet 5.6 request to a model
+Claude-authored work in a review role. Immediately before every review launch,
+including a replayed route, dispatch checks the seat against the current policy and
+the producer's lab. It refuses a same-lab seat, an unknown producer, and a review
+tier used without its role, so a review with only the producer's lab left is held.
+Sonnet 5.6 never runs above medium effort (`dispatch.model_effort_caps`); work with a
+higher effort floor skips it, and is held if no other seat is left. When the provider hands an Opus 5.6 or Sonnet 5.6 request to a model
 listed in `dispatch.provider_fallbacks`, the receipt records `provider_fallback`
 with the requested and served models, and `observed_model_turns` lists which model
 answered each stretch of turns. It is not retried, and it does not satisfy a

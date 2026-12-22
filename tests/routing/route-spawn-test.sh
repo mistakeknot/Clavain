@@ -205,7 +205,7 @@ expect 0 "$SONNET" "campaign profile with a project that has no profile"
 jq -e '.project == "autosigil" and .policy_profile == "ci-campaign-pilot" and .route.policy_profile == "ci-campaign-pilot"' <<< "$(latest_receipt)" >/dev/null \
   || fail "campaign receipt must record the project and the campaign profile"
 RC=0; OUT="$(CLAVAIN_POLICY_PROFILE=ci-campaign-pilot bash "$SCRIPT" --role routine-execution --project clavain --context-file "$TMP_ROOT/campaign.json" 2>"$TMP_ROOT/stderr")" || RC=$?
-expect 0 "claude-code claude-sonnet-5-6 high" "campaign keeps precedence for other roles"
+expect 0 "claude-code claude-sonnet-5-6 medium" "campaign keeps precedence for other roles"
 jq -e '.project == "clavain" and .route.decision_context.scope == "mk-ag2s"' <<< "$(latest_receipt)" >/dev/null \
   || fail "campaign scope must be preserved for non-coordination roles"
 cmp -s "$TMP_ROOT/campaign.json" "$TMP_ROOT/campaign.orig.json" || fail "the caller's context file must never be modified"

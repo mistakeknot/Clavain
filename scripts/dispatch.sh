@@ -2137,24 +2137,33 @@ _dispatch_check_ic_capabilities() {
   return 0
 }
 
-# Effort `max` is refused for every Claude model that config/routing.yaml does
-# not state may run there (dispatch.model_effort_caps), so a new release is held
-# to xhigh until someone lifts it. mk-hpwq: Anthropic reports that Sonnet 5.5
-# review subagents time out or make out-of-scope edits at max; Sonnet 5.6 keeps
-# that cap. _claude_launch_model_bind has already named a model for a Claude
-# launch; if a caller gets here without one, max is refused.
-_claude_effort_cap() {
-  [[ "$2" == max ]] || return 0
-  if [[ -z "$1" ]]; then
-    echo "Error: effort 'max' requires an explicit --model; the host default may be a Claude Sonnet model, capped at xhigh (mk-hpwq)" >&2
+# No Claude model runs above the effort that config/routing.yaml states for it
+# (dispatch.model_effort_caps). A model without an entry is held to xhigh, so a
+# new release cannot reach max until someone lifts it. mk-z0lht.5: Sonnet 5.6
+# stops at medium. mk-hpwq: Anthropic reports that Sonnet 5.5 review subagents
+# time out or make out-of-scope edits at max.
+# With no effort given the CLI picks its own, which may be higher, so a model
+# capped below high is launched at its cap. _claude_launch_model_bind has already
+# named a model for a Claude launch; a caller without one is held to xhigh.
+_claude_effort_bind() {
+  local cap="" rank="low medium high xhigh max "
+  cap="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" effort-cap "$MODEL" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>/dev/null)" || {
+    echo "Error: the effort cap of Claude model '$MODEL' could not be read" >&2
     return 1
+  }
+  if [[ -z "$REASONING_EFFORT" ]]; then
+    case "$cap" in low|medium) REASONING_EFFORT="$cap" ;; esac
+    return 0
   fi
-  local rc=0
-  python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" effort-capped "$1" "$2" \
-    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>/dev/null || rc=$?
-  # 3 is the only answer that allows max; a missing python3 or a crash refuses.
-  [[ "$rc" != 3 ]] || return 0
-  echo "Error: Claude model '$1' is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+  case "$REASONING_EFFORT" in
+    low|medium|high|xhigh|max) ;;
+    *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; return 1 ;;
+  esac
+  # The later of two efforts in the list has the shorter remainder after it.
+  local above_cap="${rank#*"$cap "}" above_effort="${rank#*"$REASONING_EFFORT "}"
+  [[ -n "$cap" && ${#above_effort} -lt ${#above_cap} ]] || return 0
+  echo "Error: Claude model '${MODEL:-unnamed}' is capped at $cap; effort '$REASONING_EFFORT' is refused" >&2
   return 1
 }
 
@@ -4675,17 +4684,16 @@ if [[ "$VIA" == "zaka" ]]; then
   if [[ -n "$WORKDIR" ]]; then
     ZAKA_SPAWN+=(--workdir "$WORKDIR")
   fi
-  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_bind || exit 1 ;; esac
+  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_bind && _claude_effort_bind || exit 1 ;; esac
   if [[ -n "$MODEL" ]]; then
     ZAKA_SPAWN+=(--model "$MODEL")
   fi
   if [[ "$ZAKA_AGENT" == "codex" && -n "$REASONING_EFFORT" ]]; then
     ZAKA_SPAWN+=(--agent-arg=-c --agent-arg="model_reasoning_effort=$REASONING_EFFORT")
   fi
-  if [[ "$ZAKA_AGENT" == "claude-code" && -n "$REASONING_EFFORT" ]]; then
-    case "$REASONING_EFFORT" in low|medium|high|xhigh|max) ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;; *) echo "Error: unsupported Claude effort" >&2; exit 1 ;; esac
-    _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
-  fi
+  case "$ZAKA_AGENT" in claude|claude-code)
+    [[ -z "$REASONING_EFFORT" ]] || ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;;
+  esac
   if [[ "$ZAKA_AGENT" != codex && -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: service tier unsupported by this host adapter" >&2; exit 1
   fi
@@ -5465,10 +5473,8 @@ elif [[ "$ENGINE" == "claude" ]]; then
     case "$ROLE" in routine-execution|deep-execution|escalation) CLAUDE_UNSAFE=true ;; esac
   fi
   CMD=(claude)
-  if [[ -n "$REASONING_EFFORT" ]]; then
-    case "$REASONING_EFFORT" in low|medium|high|xhigh|max) CMD+=(--effort "$REASONING_EFFORT") ;; *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; exit 1 ;; esac
-    _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
-  fi
+  _claude_effort_bind || exit 1
+  [[ -z "$REASONING_EFFORT" ]] || CMD+=(--effort "$REASONING_EFFORT")
   if [[ -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: Claude service tier '$SERVICE_TIER' is unsupported by this adapter" >&2; exit 1
   fi

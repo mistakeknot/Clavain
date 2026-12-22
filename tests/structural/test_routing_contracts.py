@@ -94,7 +94,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     ],
     "deep-execution": [
         ("deep-exec-sol", "codex", "openai_fast", "high"),
-        ("deep-sonnet", "claude", "anthropic_fast", "high"),
+        ("deep-sonnet", "claude", "anthropic_fast", "medium"),
         ("deep-astra", "codex", "openai_frontier", "high"),
         ("deep-sol", "codex", "openai_fast", "high"),
         ("deep-opus", "claude", "anthropic_frontier", "high"),
@@ -103,13 +103,13 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("planning-opus", "claude", "anthropic_frontier", "medium"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "frontier-planning": [
         ("planning-opus", "claude", "anthropic_frontier", "medium"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "lane": [
         ("lane-status-quo", "claude", "anthropic_frontier", "medium"),
@@ -139,7 +139,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("planning-opus", "claude", "anthropic_frontier", "medium"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "release-authority": [
         ("release-authority-main", "main", "openai_frontier", "xhigh"),
@@ -147,11 +147,11 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     ],
     "release-preparation": [
         ("release-sol", "codex", "openai_fast", "medium"),
-        ("release-sonnet", "claude", "anthropic_fast", "high"),
+        ("release-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "routine-execution": [
         ("routine-exec-sol", "codex", "openai_fast", "high"),
-        ("routine-exec-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-exec-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "scout": [
         ("scout-sol", "codex", "openai_fast", "medium"),
@@ -375,6 +375,10 @@ def test_invariant_3_effort_floors_and_fable_oneshot_retention(routing_cfg, cata
                     catalog, tier["backend"], model, tier["reasoning_effort"], floor
                 )
                 if err is not None:
+                    # Sonnet 5.6 is capped at medium, so every floor skips it.
+                    if catalog.resolve_slot(tier["model"]) == "claude-sonnet-5-6":
+                        assert catalog.effort_cap("claude-sonnet-5-6") == "medium"
+                        continue
                     observed_unrepresentable.add((role, ref))
                 else:
                     assert EFFORT_RANKS.index(final_effort) >= EFFORT_RANKS.index(floor)

@@ -65,7 +65,12 @@ def test_rollback_is_four_slot_edits_and_no_role_loses_its_last_seat(tmp_path):
     current = resolve_all(POLICY, tmp_path)
     previous = resolve_all(rolled_back(tmp_path), tmp_path)
     assert any(current.values())
-    assert {c for c, seats in current.items() if seats} == {c for c, seats in previous.items() if seats}
+    # Rolling back never costs a seat. It can add one: Sonnet 5.6 is held to
+    # medium effort and Sonnet 5.5 is not, so only 5.5 can meet an effort floor.
+    assert not [c for c, seats in current.items() if seats and not previous[c]]
+    gained = {c: seats for c, seats in previous.items() if seats and not current[c]}
+    assert all(level == "elevated" for _, (level, _), _ in gained)
+    assert all(seats == ["claude-sonnet-5-5"] for seats in gained.values()), gained
     assert not [c for c, seats in previous.items() if seats and any("-5-6" in s for s in seats)]
     left = {c[0] for c, seats in current.items() if seats and seats[0].startswith("claude-")
             and seats[0].endswith("-5-5")}

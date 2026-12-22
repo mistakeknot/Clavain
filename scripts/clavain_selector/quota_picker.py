@@ -29,7 +29,7 @@ REVIEWS = {
 }
 # Ship the same frozen Intercore exports used for compatibility replay.
 # The digests pin the catalogs independently of host settings and caller data.
-CONTRACT_SHA256 = "c7d9db008abc3aa0d9b390c20a0dbf61fb079ea04ae0f3f8eb221d4d1b4f9ad6"
+CONTRACT_SHA256 = "e4df8e8f456878562bf4233253a86b1a24c810b2f1715c905dbadb20097081b1"
 # `ic` and Clavain install separately, so either may be one contract behind the
 # other during an upgrade or a rollback. Drop this once no host runs that `ic`.
 PREVIOUS_CONTRACT_SHA256 = (

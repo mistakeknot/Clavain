@@ -31,7 +31,8 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_POLICY_PATH = ROOT / "config" / "routing.yaml"
 _VALID_STATUSES = frozenset({"active", "deprecated", "forbidden"})
-_EFFORT_CAP_VALUES = frozenset({"xhigh", "max"})
+_EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_CAP_DEFAULT = "xhigh"  # a Claude model with no stated cap
 # mk-hpwq: permanent per-model safety cap (Sonnet 5.5 is capped at xhigh; max refused
 # regardless of which model anthropic_fast currently targets, whether a policy has slots,
 # or what dispatch.model_effort_caps says). Every other cap is catalog data.
@@ -297,9 +298,9 @@ def _parse_effort_caps(raw: Any) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         raise ValueError("dispatch.model_effort_caps must be a mapping")
     for model, cap in raw.items():
-        if not isinstance(model, str) or cap not in _EFFORT_CAP_VALUES:
+        if not isinstance(model, str) or cap not in _EFFORT_ORDER:
             raise ValueError(
-                f"dispatch.model_effort_caps.{model} must be one of {sorted(_EFFORT_CAP_VALUES)}, got {cap!r}"
+                f"dispatch.model_effort_caps.{model} must be one of {list(_EFFORT_ORDER)}, got {cap!r}"
             )
     return {_normalize_model_id(model): cap for model, cap in raw.items()}
 
@@ -517,33 +518,38 @@ class ModelCatalog:
     def model_aliases(self) -> dict[str, str]:
         return dict(self._aliases)
 
-    def is_effort_capped(self, model: str, effort: str) -> bool:
-        """Return True if `model` may not run at `effort`.
+    def effort_cap(self, model: str) -> str:
+        """Highest effort `model` may run at, or "" if no cap applies.
 
-        Only `max` is ever capped, and only for Claude models. A Claude model
-        with no stated cap is capped, so a new release cannot reach `max` until
-        the catalog says it may.
+        Only Claude models have caps. One with no stated cap is held to xhigh,
+        so a new release cannot reach `max` until the catalog says it may.
         """
-        if (effort or "").strip().lower() != "max":
-            return False
         norm = _normalize_model_id(model or "")
         if not norm or "[" in norm:
-            return True
+            return _EFFORT_CAP_DEFAULT
         try:
             resolved = _normalize_model_id(self.resolve_slot(norm))
         except ValueError:
             resolved = norm
-        if any(m.startswith(p) for m in (norm, resolved) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
-            return True
-        if resolved == norm and norm in ("sonnet", "anthropic_fast"):
-            return True
-        spec = self._models.get(resolved)
-        if not _is_claude_id(resolved) and not (spec and spec["lab"] == "anthropic"):
-            return False
         caps = self._effort_caps
         if caps is None:
             caps = _packaged_catalog()._effort_caps or {}
-        return caps.get(resolved) != "max"
+        if resolved == norm and norm in ("sonnet", "anthropic_fast"):
+            # The CLI resolves a bare alias itself, to a Sonnet this policy does
+            # not name: hold it to the lowest cap any Sonnet has.
+            return _lowest_effort([c for m, c in caps.items() if m.startswith("claude-sonnet-")])
+        spec = self._models.get(resolved)
+        if not _is_claude_id(resolved) and not (spec and spec["lab"] == "anthropic"):
+            return ""
+        # A dated spelling is held to its model's cap and never above the default.
+        cap = caps.get(resolved) or _lowest_effort([caps.get(_undated(resolved), _EFFORT_CAP_DEFAULT)])
+        if any(m.startswith(p) for m in (norm, resolved) for p in _EFFORT_CAP_MAX_REFUSED_PREFIXES):
+            cap = _lowest_effort([cap])
+        return cap
+
+    def is_effort_capped(self, model: str, effort: str) -> bool:
+        """Return True if `model` may not run at `effort`."""
+        return _above_cap(effort, self.effort_cap(model))
 
     def _canonical(self, model: str) -> str:
         """Concrete undated ID for any spelling, alias or slot of a model."""
@@ -674,21 +680,34 @@ def _packaged_catalog() -> ModelCatalog:
     return ModelCatalog.load(DEFAULT_POLICY_PATH)
 
 
+def _lowest_effort(caps: list[str]) -> str:
+    """The lowest of `caps`, and never above the default cap."""
+    return min([*caps, _EFFORT_CAP_DEFAULT], key=_EFFORT_ORDER.index)
+
+
+def _above_cap(effort: str, cap: str) -> bool:
+    effort = (effort or "").strip().lower()
+    if not cap or effort not in _EFFORT_ORDER:
+        return False
+    return _EFFORT_ORDER.index(effort) > _EFFORT_ORDER.index(cap)
+
+
+def effort_cap(model: str, policy_path: str | Path | None = None) -> str:
+    """The model's cap, even if policy loading fails or slots move."""
+    for path in (policy_path, DEFAULT_POLICY_PATH):
+        try:
+            return load_catalog(path).effort_cap(model)
+        except (OSError, ValueError):
+            continue
+    norm = _normalize_model_id(model or "")
+    claude = not norm or "[" in norm or norm in ("sonnet", "anthropic_fast") or _is_claude_id(norm)
+    return _EFFORT_CAP_DEFAULT if claude else ""
+
+
 def is_effort_capped(
     model: str, effort: str, policy_path: str | Path | None = None
 ) -> bool:
-    """Enforce the effort cap even if policy loading fails or slots move."""
-    if (effort or "").strip().lower() != "max":
-        return False
-    norm = _normalize_model_id(model or "")
-    if not norm or "[" in norm:
-        return True
-    for path in (policy_path, DEFAULT_POLICY_PATH):
-        try:
-            return load_catalog(path).is_effort_capped(model, effort)
-        except (OSError, ValueError):
-            continue
-    return norm in ("sonnet", "anthropic_fast") or _is_claude_id(norm)
+    return _above_cap(effort, effort_cap(model, policy_path))
 
 
 def load_catalog(policy_path: str | Path | None = None) -> ModelCatalog:
@@ -751,6 +770,9 @@ def _main(argv: list[str] | None = None) -> int:
     p_cap.add_argument("model")
     p_cap.add_argument("effort")
 
+    p_capval = sub.add_parser("effort-cap", parents=[common], help="Print the highest effort the model may run at; nothing if it has no cap")
+    p_capval.add_argument("model")
+
     p_launch = sub.add_parser("check-claude-launch", parents=[common], help="Print the concrete ID to launch, or exit 1 with the reason the launch is refused")
     p_launch.add_argument("model")
 
@@ -769,6 +791,9 @@ def _main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "effort-capped":
         return 0 if is_effort_capped(args.model, args.effort, args.policy) else 3
+    if args.cmd == "effort-cap":
+        print(effort_cap(args.model, args.policy))
+        return 0
     try:
         catalog = load_catalog(args.policy)
         if args.cmd == "resolve-slot":

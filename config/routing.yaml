@@ -259,7 +259,7 @@ dispatch:
     claude-sonnet-5-6:
       lab: anthropic
       backend: claude
-      efforts: [medium, high]
+      efforts: [medium]  # never above medium (mk-z0lht.5)
       status: active
     claude-sonnet-5-5:
       lab: anthropic
@@ -290,14 +290,17 @@ dispatch:
       backend: codex
       status: forbidden
 
-  # Highest effort each Claude model may run at: xhigh or max. An Anthropic
-  # model that is missing here is held to xhigh, so a new release cannot run at
-  # max until someone states that it may. Sonnet rows: mk-hpwq.
+  # Highest effort each Claude model may run at. An Anthropic model that is
+  # missing here is held to xhigh, so a new release cannot run at max until
+  # someone states that it may. Sonnet 5.6: mk-z0lht.5; Sonnet 5.5: mk-hpwq.
+  # An effort floor cannot lift Sonnet 5.6 past this. A floored task skips the
+  # Sonnet seat, and holds if that was its last seat: scout, coordination,
+  # coordinator-seat, main-session and release-preparation when Codex is out.
   model_effort_caps:
     claude-opus-5-6: max
     claude-opus-5-5: max
     claude-fable-5-2: max
-    claude-sonnet-5-6: xhigh
+    claude-sonnet-5-6: medium
     claude-sonnet-5-5: xhigh
 
   # Models the provider may serve in place of the requested one. A listed pair
@@ -586,7 +589,7 @@ dispatch:
       role: routine-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
     fast:
       role: routine-execution
@@ -761,14 +764,14 @@ dispatch:
       # medium: routine-sol keeps its medium seat for the fast/scout-style
       # callers that name it; the default execution seat runs at high.
       fallbacks: [routine-exec-sonnet]
-      description: Default routine (mechanical) execution seat, Sol at high with Sonnet high behind it (bead mk-mhuo2.1)
+      description: Default routine (mechanical) execution seat, Sol at high with Sonnet medium behind it (bead mk-mhuo2.1)
     routine-exec-sonnet:
       role: routine-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
-      description: Routine-execution fallback when the Codex lane is out, Sonnet at high (mk-hpwq, mk-hpwq.1; fallback position since mk-mhuo2.1)
+      description: Routine-execution fallback when the Codex lane is out, Sonnet at medium (mk-hpwq, mk-hpwq.1; fallback position since mk-mhuo2.1)
     deep-exec-sol:
       role: deep-execution
       backend: codex
@@ -776,24 +779,24 @@ dispatch:
       reasoning_effort: high
       service_tier: standard
       # Default deep-execution seat when the context is not elevated (bead
-      # mk-mhuo2.1). Sonnet high is next; deep-sonnet keeps the Astra/Sol/Opus
+      # mk-mhuo2.1). Sonnet medium is next; deep-sonnet keeps the Astra/Sol/Opus
       # tail, which is what an elevated context reaches once the frontier_required
       # filter drops both non-frontier seats.
       fallbacks: [deep-sonnet]
-      description: Default deep-execution seat when the context is not elevated, Sol at high with Sonnet high behind it (bead mk-mhuo2.1)
+      description: Default deep-execution seat when the context is not elevated, Sol at high with Sonnet medium behind it (bead mk-mhuo2.1)
     deep-sonnet:
       role: deep-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
       fallbacks: [deep-astra]
-      description: Deep-execution fallback behind deep-exec-sol, Sonnet at high (mk-hpwq; fallback position since mk-mhuo2.1)
+      description: Deep-execution fallback behind deep-exec-sol, Sonnet at medium (mk-hpwq; fallback position since mk-mhuo2.1)
     routine-sonnet:
       role: routine-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
       # Same seat the ci-campaign-pilot profile already declares for this role
       # (pilot-sonnet), so the substitute is not a new quality claim. Non-frontier
@@ -890,7 +893,7 @@ dispatch:
       role: release-preparation
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
       # Preparation only. release-authority is a separate role and is unchanged:
       # commit/push/deploy authority stays with the main integrator.

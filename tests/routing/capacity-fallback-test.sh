@@ -4,7 +4,9 @@
 #
 # Guards three things at once:
 #   1. every role the bead names has a reachable non-Codex destination, so a
-#      Codex-lane capacity failure degrades instead of stalling;
+#      Codex-lane capacity failure degrades instead of stalling. One exception:
+#      scout and release-preparation hold on work with a high effort floor,
+#      because their only Claude seat is Sonnet 5.6, which stops at medium;
 #   2. a capacity fallback NEVER resolves to the bound producer — reviewer
 #      separation stays enforced structurally, below the policy layer;
 #   3. the default routes are unchanged while the primaries are up, so the
@@ -142,6 +144,14 @@ echo "$receipt" | jq -e '
 ctx "$WORK/routine.json" "$CLAUDE_LANE" "$WORK/c-routine-down.json"
 for role in routine-execution scout release-preparation deep-execution; do
   for context in "$WORK/c-routine-down.json" "$WORK/c-codex-down.json"; do
+    if [[ "$context" == *c-codex-down.json && "$role" =~ ^(scout|release-preparation)$ ]]; then
+      if receipt="$(resolve "$POLICY" "$role" "$context")"; then
+        fail "$role ran floored work on a seat capped at medium effort: $receipt"
+      fi
+      [[ "$receipt" == *"no eligible model satisfies reasoning contract"* ]] \
+        || fail "$role held floored work for the wrong reason: $receipt"
+      continue
+    fi
     receipt="$(resolve "$POLICY" "$role" "$context")" \
       || fail "$role has no destination outside the Codex lane ($(basename "$context")): $receipt"
     echo "$receipt" | jq -e '.profile.backend != "codex"' >/dev/null \

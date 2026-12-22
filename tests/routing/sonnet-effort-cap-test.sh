@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# mk-hpwq (mk ruling 2026-09-28), extended to Sonnet 5.6 (mk-cc1kp): every listed
-# Claude Sonnet is capped at xhigh. At max,
-# Anthropic reports its review subagents time out or make out-of-scope edits.
-# No Sonnet seat may configure or resolve to max, and dispatch refuses it.
+# mk-z0lht.5: Sonnet 5.6 never runs above medium. mk-hpwq (mk ruling 2026-09-28):
+# every other Claude Sonnet is capped at xhigh, because Anthropic reports that
+# its review subagents time out or make out-of-scope edits at max. No Sonnet seat
+# may configure or resolve to more than its cap, and dispatch refuses it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 POLICY="${CLAVAIN_ROUTING_POLICY:-$ROOT/config/routing.yaml}"
@@ -10,25 +10,27 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# 1. Configuration: every tier that runs a Sonnet (by id or by an alias) declares a real effort at or below xhigh, and there is at least one.
-python3 - "$POLICY" <<'PY' || fail "a Sonnet tier is unset, unknown, or at max"
+# 1. Configuration: every tier that runs a Sonnet (by id or by an alias) declares a real effort at or below its cap, and there is at least one.
+python3 - "$POLICY" <<'PY' || fail "a Sonnet tier is unset, unknown, or above its cap"
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
 d = cfg.get("dispatch") or {}
 aliases = d.get("model_aliases") or {}
-ok = {"low", "medium", "high", "xhigh"}
+ok = {"claude-sonnet-5-6": {"low", "medium"}, "claude-sonnet-5-5": {"low", "medium", "high", "xhigh"}}
 seen = set()
 for name, t in (d.get("tiers") or {}).items():
-    if aliases.get(t.get("model"), t.get("model")) not in {"claude-sonnet-5-6", "claude-sonnet-5-5"}:
+    model = aliases.get(t.get("model"), t.get("model"))
+    if model not in ok:
         continue
-    seen.add(aliases.get(t.get("model"), t.get("model")))
-    if t.get("reasoning_effort") not in ok:
-        sys.exit(f"{name}: reasoning_effort {t.get('reasoning_effort')!r} not in {sorted(ok)}")
+    seen.add(model)
+    if t.get("reasoning_effort") not in ok[model]:
+        sys.exit(f"{name}: {model} at {t.get('reasoning_effort')!r}, allowed {sorted(ok[model])}")
 sys.exit(0 if len(seen) == 2 else f"expected a Sonnet 5.6 and a 5.5 tier, found {sorted(seen)}")
 PY
 
 # 2. Resolution: no role's primary or fallback that is a Sonnet resolves to
-#    max, in a routine context and in an elevated one.
+#    more than its cap, in a routine context and in an elevated one whose effort
+#    floors raise other seats to high.
 printf '%s\n' '{"reasons":[],"rationale":"routine change"}' > "$WORK/routine.json"
 printf '%s\n' '{"reasons":["foundational-invariants","difficult-verification","capability-failure"],"rationale":"elevated"}' > "$WORK/elevated.json"
 roles="$(python3 -c 'import sys,yaml;print(*yaml.safe_load(open(sys.argv[1]))["dispatch"]["roles"])' "$POLICY")"
@@ -36,30 +38,39 @@ for role in $roles; do
   for ctx in routine elevated; do
     receipt="$(ic --json route dispatch --policy="$POLICY" --role="$role" --context-file="$WORK/$ctx.json" 2>/dev/null)" || continue
     jq -e '[.profile, (.fallback_chain[]?.profile)]
-           | map(select((.model_identity | startswith("claude-sonnet-")) and .reasoning_effort == "max")) | length == 0' \
-      <<< "$receipt" >/dev/null || fail "$role ($ctx) resolves a Sonnet at max"
+           | map(select((.model_identity | startswith("claude-sonnet-")) and .reasoning_effort == "max"
+                      or .model_identity == "claude-sonnet-5-6" and .reasoning_effort != "medium")) | length == 0' \
+      <<< "$receipt" >/dev/null || fail "$role ($ctx) resolves a Sonnet above its cap"
   done
 done
 
-# 3. Dispatch: max is refused for the model id and the alias; high is accepted.
+# 3. Dispatch: every effort above the cap is refused, for the model ID, the
+#    alias and a spelling with a provider or context tag; the cap is accepted.
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off
-for model in claude-sonnet-5-6 claude-sonnet-5-5 sonnet; do
-  if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
-    fail "dispatch accepted $model at max"
-  fi
-  grep -q "capped at xhigh" "$WORK/max.out" || fail "dispatch refused $model at max for the wrong reason: $(cat "$WORK/max.out")"
-  bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort high "x" >/dev/null 2>&1 \
-    || fail "dispatch refused $model at high"
+try() { # model effort
+  bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$1" --reasoning-effort "$2" "x" >"$WORK/try.out" 2>&1
+}
+refused() { # model effort cap
+  if try "$1" "$2"; then fail "dispatch accepted $1 at $2"; fi
+  grep -q "capped at $3" "$WORK/try.out" || fail "dispatch refused $1 at $2 for the wrong reason: $(cat "$WORK/try.out")"
+}
+for model in claude-sonnet-5-6 sonnet 'claude-sonnet-5-6[1m]' anthropic/claude-sonnet-5-6; do
+  for effort in high xhigh max; do refused "$model" "$effort" medium; done
+  try "$model" medium || fail "dispatch refused $model at medium"
 done
+refused claude-sonnet-5-5 max xhigh
+for effort in medium high xhigh; do
+  try claude-sonnet-5-5 "$effort" || fail "dispatch refused claude-sonnet-5-5 at $effort"
+done
+# No effort given: the CLI would pick its own, so Sonnet 5.6 is launched at its cap.
+bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-6 "x" >"$WORK/try.out" 2>&1 \
+  || fail "dispatch refused Sonnet 5.6 without an effort"
+grep -q -- "--effort medium" "$WORK/try.out" || fail "Sonnet 5.6 was left at the CLI's own effort: $(cat "$WORK/try.out")"
 # No --model: dispatch names the catalog's deep-tier model, so the host default
 # (which may be a Sonnet) never runs at max.
 bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --reasoning-effort max "x" >"$WORK/max.out" 2>&1 \
   || fail "dispatch refused the catalog's deep-tier model at max: $(cat "$WORK/max.out")"
 grep -q -- "--model claude-opus-5-6" "$WORK/max.out" || fail "dispatch left the model to the host default: $(cat "$WORK/max.out")"
-for model in claude-sonnet-5-6 claude-sonnet-5-5; do
-  bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort xhigh "x" >/dev/null 2>&1 \
-    || fail "dispatch refused $model at xhigh"
-done
 for model in claude-opus-5-6 claude-opus-5-5; do
   bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort max "x" >/dev/null 2>&1 \
     || fail "the Sonnet cap leaked onto $model"
@@ -77,4 +88,4 @@ CLAVAIN_ROUTING_POLICY="$WORK/listed.yaml" bash "$ROOT/scripts/dispatch.sh" --dr
   --model claude-sonnet-7-0 --reasoning-effort xhigh "x" >"$WORK/max.out" 2>&1 \
   || fail "dispatch refused a newly listed Sonnet at xhigh: $(tail -3 "$WORK/max.out")"
 
-echo "PASS: every Sonnet is capped at xhigh in policy, resolution and dispatch"
+echo "PASS: Sonnet 5.6 stops at medium and every other Sonnet at xhigh, in policy, resolution and dispatch"
