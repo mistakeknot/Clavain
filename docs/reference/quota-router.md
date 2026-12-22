@@ -10,7 +10,17 @@ A trusted launcher must supply a connected Unix sequenced-packet descriptor 3 wi
 
 Retain the installation tree with `scripts/clavain_selector/` and the exact companion export `config/quota/pick-v1.json` under a common root. The decoder checks the export digest before using its roles and model tuples. Missing or changed data disables routing and leaves revocation available.
 
-Keep the adapter disabled while `ic` or Clavain is upgraded or rolled back, and enable it again only when both are in place. The decoder reads the current export and the one before it, so it accepts receipts from the previous `ic`. An older decoder cannot read receipts that name a newer model. Install the new `ic` first: the routing policy names the capabilities it needs, and dispatch refuses an `ic` that lacks one. To return general Claude work to the previous models, change the four general slots in `config/routing.yaml` (`anthropic_frontier`, `opus`, `anthropic_fast` and `sonnet`) and keep both programs installed. Do not restore an `ic` without `producer_lab_exclusion` together with a policy that does not require it, because that pair can choose a reviewer from the author's own lab.
+Upgrade in this order:
+
+1. Stop new review launches and replays of earlier review decisions, and disable the adapter. Disabling the adapter alone does not stop either one.
+2. Install the new `ic`, then the new Clavain. The routing policy names the capabilities it needs, and dispatch refuses an `ic` that lacks one.
+3. Drain or discard every review decision made before the upgrade, and resolve it again. An older Clavain replays such a decision without checking the author's lab, even with the new `ic` installed.
+4. Confirm that a fresh review of one lab's work goes to another lab, and that a replayed same-lab decision is refused.
+5. Allow reviews again, then enable the adapter.
+
+The decoder reads the current export and the one before it, so it accepts receipts from the previous `ic`. An older decoder cannot read receipts that name a newer model.
+
+To return general Claude work to the previous models, disable the adapter, change the four general slots in `config/routing.yaml` (`anthropic_frontier`, `opus`, `anthropic_fast` and `sonnet`), and keep both programs installed. If Clavain itself must go back to a version without the launch checks, stop reviews and replays first and keep them stopped until it is upgraded again. Do not restore an `ic` without `producer_lab_exclusion` together with a policy that does not require it, because that pair can choose a reviewer from the author's own lab.
 
 A minimal disabled profile contains `{"enabled":false}`. For an enabled profile provision the following through trusted administration.
 
@@ -43,6 +53,6 @@ Recommendations never change the switch watermark. The host must supply complete
 
 ## Verification and rollback
 
-From `tests/`, run `uv run pytest -q structural/test_quota_*.py`. For real synthetic replay set `QUOTA_TEST_IC` to an absolute path to a qualified Intercore build and `QUOTA_TEST_POLICY` to the matching v1.8 policy. The runtime catalog is the exact [Intercore #84 export](https://github.com/mistakeknot/intercore/blob/cdacebe9055d1e3dbc43aaaf942db05145196756/internal/routing/testdata/pick-v1.json) with SHA-256 `43f6d884d4ee9b24c84503dd28f53fcea1837de9d562a48fe77a3ce665beaedb`. It includes role preferences, model tuples and both v1.8 receipts. The synthetic Neon input stays in the test tree. These checks do not qualify production telemetry or a live switch.
+From `tests/`, run `uv run pytest -q structural/test_quota_*.py`. For real synthetic replay set `QUOTA_TEST_IC` to an absolute path to a qualified Intercore build and `QUOTA_TEST_POLICY` to the matching v1.8 policy. The runtime catalog is the exact [Intercore #84 export](https://github.com/mistakeknot/intercore/blob/37351101d5557df63184f0085b75e69f148f6912/internal/routing/testdata/pick-v1.json) with SHA-256 `e4df8e8f456878562bf4233253a86b1a24c810b2f1715c905dbadb20097081b1`. It includes role preferences, model tuples and both v1.8 receipts. The synthetic Neon input stays in the test tree. These checks do not qualify production telemetry or a live switch.
 
 To roll back, disable new decisions at the authority. Retain the journal, revocation fence, prior state, unresolved uses and holds. Leave native threads untouched. See the [coordinator procedure](quota-routing/SKILL.md).

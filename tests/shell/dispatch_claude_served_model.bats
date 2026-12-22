@@ -124,6 +124,47 @@ EOF
     ! grep -q "STATUS: pass" "$T/out.md.verdict"
 }
 
+# Replay the decision that review_seat left in $T/route.json. Run review_seat first.
+replay() { # role, or "" to leave it to the decision
+    rm -f "$T/calls" "$T"/out.md*
+    run bash "$DISPATCH" --role-resolved ${1:+--role "$1"} --to claude --model claude-opus-5-5 \
+        --producer-identity gpt-6.3-astra --resolved-route-json "$(cat "$T/route.json")" \
+        --resolved-profile-json "$(jq -c .profile "$T/route.json")" -C "$T/repo" -o "$T/out.md" "prompt"
+}
+
+@test "replay: a review named only by its decision cannot pass on an Opus 4.8 fallback" {
+    export SERVED="claude-opus-5-5 claude-opus-4-8"
+    review_seat "$POLICY"
+    replay validation
+    [ "$status" -ne 0 ]
+    [ "$(wc -l < "$T/calls")" -eq 1 ]
+    ! grep -q "STATUS: pass" "$T/out.md.verdict"
+    replay ""
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--role validation is required"* ]]
+    [ ! -e "$T/calls" ]
+}
+
+@test "replay: a review named only by its decision cannot start after three failed rounds" {
+    export SERVED="claude-opus-5-5"
+    review_seat "$POLICY"
+    replay validation
+    [ "$status" -eq 0 ]
+    export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/runs.jsonl" CLAVAIN_REVIEW_RECEIPT_DIR="$T/reviews"
+    export CLAVAIN_BEAD_ID=test-1 CLAVAIN_BEAD_CONTEXT_RESOLVED=1
+    for i in 1 2 3; do
+        jq -cn --arg i "$i" '{schema_version:1,kind:"dispatch-run-receipt",role:"validation",bead_id:"test-1",
+          verdict_class:"FAIL",attempt_id:$i,dispatch_id:"d",outcome:"completed"}'
+    done > "$T/runs.jsonl"
+    replay validation
+    [ "$status" -eq 25 ]
+    [ ! -e "$T/calls" ]
+    replay ""
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--role validation is required"* ]]
+    [ ! -e "$T/calls" ]
+}
+
 @test "launch: an alias is bound to its concrete ID" {
     run bash "$DISPATCH" --dry-run --to claude --model opus -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]

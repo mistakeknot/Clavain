@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,6 +26,14 @@ def test_runtime_catalog_without_tests(tmp_path, monkeypatch):
     assert picker.contract() == picker.CONTRACTS[0]
     (tmp_path / path).write_bytes(data + b" ")
     assert picker.contract() == ({}, {})
+
+
+def test_guide_names_the_export_in_use():
+    from quota_helpers import ROOT
+
+    guide = (ROOT / "docs/reference/quota-router.md").read_text()
+    assert re.findall(r"SHA-256 `([0-9a-f]{64})`", guide) == [picker.CONTRACT_SHA256]
+    assert re.search(r"/intercore/blob/[0-9a-f]{40}/internal/routing/testdata/pick-v1\.json", guide)
 
 
 def test_both_reviewed_contracts_load():

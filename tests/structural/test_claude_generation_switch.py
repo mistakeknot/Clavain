@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ ROLLBACK = {
     "sonnet": "claude-sonnet-5-5",
 }
 CLAUDE_ONLY = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"]
+BEFORE_SWITCH = {"claude-opus-5-6": "claude-opus-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5"}
 # Previous-release seats that stay until the policy text naming them changes.
 PREVIOUS_SEATS = {"validation", "cross-lab-review", "plan-review"}
 
@@ -55,22 +57,33 @@ def resolve_all(policy, tmp_path):
         return case, [seat["model_identity"] for seat in seats]
 
     cases = [(role, key, producer) for role in roles for key in contexts
-             for producer in (None, "gpt-6.3-astra")]
+             for producer in (None, "gpt-6.3-astra", *CLAUDE_ONLY)]
     with ThreadPoolExecutor(8) as pool:
         return dict(pool.map(one, cases))
 
 
 @pytest.mark.requires_ic
-def test_rollback_is_four_slot_edits_and_no_role_loses_its_last_seat(tmp_path):
+def test_rollback_is_four_slot_edits_and_only_a_producer_conflict_costs_a_seat(tmp_path):
     current = resolve_all(POLICY, tmp_path)
     previous = resolve_all(rolled_back(tmp_path), tmp_path)
     assert any(current.values())
-    # Rolling back never costs a seat. It can add one: Sonnet 5.6 is held to
-    # medium effort and Sonnet 5.5 is not, so only 5.5 can meet an effort floor.
-    assert not [c for c, seats in current.items() if seats and not previous[c]]
+    # No model takes work it wrote itself, so the switch moves which Claude
+    # author collides with the seat. Rolling back holds exactly the work whose
+    # author is the model that the only seats roll back to, and nothing else.
+    lost = {c: seats for c, seats in current.items() if seats and not previous[c]}
+    assert lost
+    for (_, (_, lanes), producer), seats in lost.items():
+        assert lanes == "claude-only"
+        assert {BEFORE_SWITCH.get(seat) for seat in seats} == {producer}
+    # It frees the mirror cases. It also adds Sonnet 5.5 for an elevated effort
+    # floor: Sonnet 5.6 is held to medium effort and Sonnet 5.5 is not.
     gained = {c: seats for c, seats in previous.items() if seats and not current[c]}
-    assert all(level == "elevated" for _, (level, _), _ in gained)
-    assert all(seats == ["claude-sonnet-5-5"] for seats in gained.values()), gained
+    freed = {c for c, seats in gained.items() if BEFORE_SWITCH.get(c[2]) in seats}
+    assert freed
+    for case in gained.keys() - freed:
+        assert case[1][0] == "elevated" and gained[case] == ["claude-sonnet-5-5"], case
+    for seats in (current, previous):
+        assert not [c for c, s in seats.items() if s and c[2] in s]
     assert not [c for c, seats in previous.items() if seats and any("-5-6" in s for s in seats)]
     left = {c[0] for c, seats in current.items() if seats and seats[0].startswith("claude-")
             and seats[0].endswith("-5-5")}
@@ -136,3 +149,65 @@ def test_every_review_tier_is_named_with_or_without_pyyaml(bare):
         run = _catalog("tier-role", name, bare=bare)
         assert (run.returncode, run.stdout.strip()) == (0, tier["role"]), name
     assert _catalog("tier-role", "no-such-tier", bare=bare).stdout.strip() == ""
+
+
+REVIEWER, AUTHOR = "claude-opus-5-5", "gpt-6.3-astra"
+
+
+def _admit(role="validation", model=REVIEWER, producer=AUTHOR, **changes):
+    launch = {"role": role, "model": model, "producer": producer,
+              "decision": {"requested_role": "validation", "producer_identity": AUTHOR,
+                           "producer_model": AUTHOR, "policy_hash": sha256(POLICY.read_bytes()).hexdigest(),
+                           "profile": {"role": "validation", "model": REVIEWER}}}
+    launch["decision"] |= changes.pop("decision", {})
+    return subprocess.run(["python3", str(ROOT / "scripts/model_catalog.py"), "admit-launch",
+                           "--policy", str(POLICY)], input=json.dumps(launch | changes),
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("launch", [
+    {},
+    {"producer": "claude-x", "role": "routine-execution",
+     "decision": {"requested_role": "routine-execution", "profile": {"role": "routine-execution"}}},
+    # Any spelling of one model is that model.
+    {"decision": {"producer_model": "openai/gpt-6.3-astra"}},
+    # A review role may resolve to another review role's seat.
+    {"role": "cross-lab-review", "decision": {"requested_role": "cross-lab-review"}},
+])
+def test_launch_check_admits(launch):
+    run = _admit(**launch)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == ("" if launch.get("role") == "routine-execution" else REVIEWER)
+
+
+@pytest.mark.parametrize("launch,problem", [
+    # Each place that can name a review needs the explicit role.
+    ({"role": ""}, "--role validation is required"),
+    ({"role": "routine-execution"}, "--role validation is required"),
+    ({"role": "", "decision": {"requested_role": "", "profile": None}, "profile": {"role": "validation"}},
+     "--role validation is required"),
+    ({"role": "", "decision": {"requested_role": "", "profile": None}, "profile_ref": "validation-opus"},
+     "--role validation is required"),
+    # Conflicting roles.
+    ({"role": "plan-review"}, "does not match"),
+    ({"decision": {"profile": {"role": "routine-execution"}}}, "does not match"),
+    # Missing, conflicting or unknown authors.
+    ({"producer": ""}, "--producer-identity is required"),
+    ({"decision": {"producer_identity": None, "producer_model": ""}}, "does not name a producer"),
+    ({"decision": {"producer_identity": "claude-sonnet-5-6"}}, "names another producer"),
+    ({"decision": {"producer_model": "claude-sonnet-5-6"}}, "names another producer"),
+    ({"profile": {"producer_identity": "claude-sonnet-5-6"}}, "names another producer"),
+    ({"decision": {"producer_lab": "anthropic"}}, "another producer lab"),
+    ({"producer": "mystery-model"}, "mystery-model"),
+    # One lab, an old policy, no seat, unreadable evidence.
+    ({"producer": "claude-sonnet-5-6",
+      "decision": {"producer_identity": "claude-sonnet-5-6", "producer_model": "claude-sonnet-5-6"}}, "same lab"),
+    ({"decision": {"policy_hash": "0" * 64}}, "policy changed"),
+    ({"decision": {"policy_hash": None}}, "policy changed"),
+    ({"model": "claude-opus-5-6"}, "no validation seat"),
+    ({"profile": ["validation"]}, "could not be read"),
+    ({"decision": {"requested_role": ["validation"]}}, "could not be read"),
+])
+def test_launch_check_refuses(launch, problem):
+    run = _admit(**launch)
+    assert run.returncode != 0 and problem in run.stderr, (run.stdout, run.stderr)
