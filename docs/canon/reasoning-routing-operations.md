@@ -48,7 +48,8 @@ The provider can answer an Opus 5.6 or Sonnet 5.6 request with an older model. T
 change adds no new check for that. A budgeted or metered Claude run still fails when
 the served model differs from the routed one, and a run through a BB seat still ends
 as `model-changed`. Other runs, `--via zaka` among them, record what they can observe
-but do not stop. Required Claude reviews stay on Opus 5.5 for that reason.
+but do not stop. Required Claude reviews stay on Opus 5.5 until a separate change
+moves them.
 
 To roll back, point `anthropic_frontier` and `opus` at `claude-opus-5-5`, and
 `anthropic_fast` and `sonnet` at `claude-sonnet-5-5`. Dated entries below describe the seats as they were on their date.

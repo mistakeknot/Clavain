@@ -22,7 +22,8 @@ Upgrade in this order:
 3. Drain or discard every review decision made before the upgrade, and resolve it again. An older Clavain replays such a decision without checking the author's lab, even with the new `ic` installed.
 4. Confirm that a fresh review of one lab's work goes to another lab, and that a replayed same-lab decision is refused.
 5. Check the conditions in "Before reviews reopen", then allow only the reviews that meet them.
-6. Confirm from the installed copy that the decoder accepts one receipt from the current `ic` and one that names Sonnet 5.5 from the previous `ic`. Then enable the adapter.
+6. Confirm from the installed copy that the decoder accepts one receipt from the current `ic` and one that names Sonnet 5.5 from the previous `ic`.
+7. Keep the adapter disabled until the change that moves the remaining Opus 5.5 seats is installed and confirmed as well. Besides the reviews, the picker still offers Opus 5.5 for `complex_judgment`, `security_contracts` and `security_and_high_blast_radius`, and the adapter cannot leave out single roles. Then enable it.
 
 ### Before reviews reopen
 

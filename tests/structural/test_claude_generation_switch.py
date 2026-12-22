@@ -225,6 +225,10 @@ def test_launch_check_admits(launch):
     ({"model": "claude-opus-5-6"}, "no validation seat"),
     ({"profile": ["validation"]}, "could not be read"),
     ({"decision": {"requested_role": ["validation"]}}, "could not be read"),
+    # No decision nests a profile this deep, so nothing checks what one says there.
+    ({"decision": {"profile": {"role": "validation", "profile": {"producer_model": "claude-sonnet-5-6"}}}},
+     "could not be read"),
+    ({"profile": {"profile": {"profile": {"role": "plan-review"}}}}, "could not be read"),
 ])
 def test_launch_check_refuses(launch, problem):
     run = _admit(**launch)

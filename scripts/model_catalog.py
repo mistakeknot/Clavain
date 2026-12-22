@@ -628,8 +628,8 @@ class ModelCatalog:
           start a review;
         * every other role in the evidence reachable from that role;
         * a decision that itself names a producer, made under the current
-          policy, and no producer model or lab anywhere in the evidence, nested
-          profiles included, that differs from `producer`;
+          policy, and no other producer model or lab named in the decision, the
+          profile or the one profile that either may hold;
         * a current seat for the model, from another lab than the producer;
         * the effort in REVIEW_EFFORT, if the reviewer's lab has one.
         """
@@ -643,7 +643,8 @@ class ModelCatalog:
             requested.append(record.get("requested_role"))
             selected.append(record.get("role"))
             nested = record.get("profile")
-            if nested is not None and not isinstance(nested, dict):
+            # A profile inside that one would go unchecked, so it is refused.
+            if nested is not None and (not isinstance(nested, dict) or nested.get("profile") is not None):
                 raise ValueError("the resolved decision could not be read")
             selected.append((nested or {}).get("role"))
         for ref in (profile_ref, decision.get("profile_ref"), decision.get("resolved_profile_ref"),
