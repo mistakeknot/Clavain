@@ -27,16 +27,23 @@ func TestParseDaemonFlags(t *testing.T) {
 		},
 		{
 			name: "custom",
-			args: []string{"--poll=10s", "--max-concurrent=5", "--max-complexity=2", "--min-priority=1", "--label=mod:clavain", "--dry-run", "--once"},
+			args: []string{
+				"--poll=10s", "--max-concurrent=5", "--max-complexity=2", "--min-priority=1",
+				"--label=mod:clavain", "--dry-run", "--once",
+				"--worker-thread-cmd=/usr/local/bin/alloc-thread",
+				"--worker-dispatch-cmd=/usr/local/bin/run-thread",
+			},
 			want: daemonConfig{
-				PollInterval:  10 * time.Second,
-				MaxConcurrent: 5,
-				MaxComplexity: 2,
-				MinPriority:   1,
-				LabelFilter:   "mod:clavain",
-				ProjectDir:    ".",
-				DryRun:        true,
-				Once:          true,
+				PollInterval:      10 * time.Second,
+				MaxConcurrent:     5,
+				MaxComplexity:     2,
+				MinPriority:       1,
+				LabelFilter:       "mod:clavain",
+				ProjectDir:        ".",
+				DryRun:            true,
+				Once:              true,
+				WorkerThreadCmd:   "/usr/local/bin/alloc-thread",
+				WorkerDispatchCmd: "/usr/local/bin/run-thread",
 			},
 		},
 	}
@@ -67,6 +74,12 @@ func TestParseDaemonFlags(t *testing.T) {
 			}
 			if got.Once != tt.want.Once {
 				t.Errorf("Once = %v, want %v", got.Once, tt.want.Once)
+			}
+			if got.WorkerThreadCmd != tt.want.WorkerThreadCmd {
+				t.Errorf("WorkerThreadCmd = %q, want %q", got.WorkerThreadCmd, tt.want.WorkerThreadCmd)
+			}
+			if got.WorkerDispatchCmd != tt.want.WorkerDispatchCmd {
+				t.Errorf("WorkerDispatchCmd = %q, want %q", got.WorkerDispatchCmd, tt.want.WorkerDispatchCmd)
 			}
 		})
 	}
@@ -259,7 +272,7 @@ esac
 	dispatchScript := `#!/usr/bin/env bash
 set -euo pipefail
 echo "dispatch:$*" >> "` + eventLog + `"
-echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}" >> "` + eventLog + `"
+echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:WORKER=${CLAVAIN_WORKER_THREAD_ID:-}" >> "` + eventLog + `"
 `
 	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
 		t.Fatalf("write fake bd: %v", err)
@@ -376,8 +389,8 @@ func TestDaemon_SpawnAgentObtainsWorkerThreadBeforeClaimThenDispatches(t *testin
 	if !(obtainIdx < claimIdx && claimIdx < dispatchIdx) {
 		t.Errorf("wrong event ordering (want obtain < claim < dispatch) in log:\n%s", logStr)
 	}
-	if !strings.Contains(logStr, "dispatch_env:T3=:BB=") {
-		t.Errorf("expected coordinator thread env stripped from dispatched worker; log:\n%s", logStr)
+	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:WORKER=thr_worker0001") {
+		t.Errorf("expected worker thread env passed and coordinator env stripped; log:\n%s", logStr)
 	}
 }
 
@@ -533,6 +546,272 @@ exit 0
 			if !strings.Contains(logStr, want) {
 				t.Errorf("expected worker-attributed rollback call %q in log:\n%s", want, logStr)
 			}
+		}
+	})
+}
+
+func writeExecutableScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+func TestDaemon_WorkerThreadAndDispatchHooksEndToEnd(t *testing.T) {
+	projDir, _, eventLog := setupDaemonPolicyFixture(t)
+	hooksDir := t.TempDir()
+
+	allocScript := writeExecutableScript(t, hooksDir, "alloc-thread", `#!/usr/bin/env bash
+set -euo pipefail
+echo "alloc:$*:ENV_BEAD=${CLAVAIN_BEAD_ID:-}:ENV_DIR=${CLAVAIN_PROJECT_DIR:-}" >> "`+eventLog+`"
+echo "thr_worker0002"
+`)
+	customDispatch := writeExecutableScript(t, hooksDir, "run-worker", `#!/usr/bin/env bash
+set -euo pipefail
+echo "custom_dispatch:$*" >> "`+eventLog+`"
+echo "custom_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:WORKER=${CLAVAIN_WORKER_THREAD_ID:-}:BEAD=${CLAVAIN_BEAD_ID:-}" >> "`+eventLog+`"
+`)
+
+	// Verify relative command paths resolve before cmdDaemon chdirs to projDir,
+	// and verify CLAVAIN_DIR / dispatch.sh is not required when --worker-dispatch-cmd is set.
+	if err := os.Chdir(hooksDir); err != nil {
+		t.Fatalf("chdir %s: %v", hooksDir, err)
+	}
+	t.Setenv("CLAVAIN_DIR", filepath.Join(hooksDir, "nonexistent"))
+	t.Setenv("CLAVAIN_SOURCE_DIR", "")
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+	t.Setenv("BB_THREAD_ID", "")
+
+	err := cmdDaemon([]string{
+		"--once",
+		"--project-dir", projDir,
+		"--worker-thread-cmd", "./" + filepath.Base(allocScript),
+		"--worker-dispatch-cmd", "./" + filepath.Base(customDispatch),
+	})
+	if err != nil {
+		t.Fatalf("cmdDaemon with worker hooks failed: %v", err)
+	}
+
+	data, err := os.ReadFile(eventLog)
+	if err != nil {
+		t.Fatalf("read event log: %v", err)
+	}
+	logStr := string(data)
+
+	allocIdx := strings.Index(logStr, "alloc:--bead iv-d1 --project-dir "+projDir)
+	claimIdx := strings.Index(logStr, "bd:--actor thr_worker0002 update iv-d1 --claim")
+	claimedByIdx := strings.Index(logStr, "bd:--actor thr_worker0002 set-state iv-d1 claimed_by=thr_worker0002")
+	dispatchIdx := strings.Index(logStr, "custom_dispatch:--thread-id thr_worker0002 --bead iv-d1 --project-dir "+projDir)
+
+	if allocIdx < 0 || claimIdx < 0 || claimedByIdx < 0 || dispatchIdx < 0 {
+		t.Fatalf("missing expected hook events in log:\n%s", logStr)
+	}
+	if !(allocIdx < claimIdx && claimIdx < dispatchIdx) {
+		t.Errorf("wrong event order (want alloc < claim < custom_dispatch) in log:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, "custom_env:T3=:BB=:WORKER=thr_worker0002:BEAD=iv-d1") {
+		t.Errorf("unexpected custom dispatch env in log:\n%s", logStr)
+	}
+}
+
+func TestDaemon_WorkerThreadCmdWithDefaultDispatchScript(t *testing.T) {
+	projDir, _, eventLog := setupDaemonPolicyFixture(t)
+	hooksDir := t.TempDir()
+
+	allocScript := writeExecutableScript(t, hooksDir, "alloc-thread", `#!/usr/bin/env bash
+set -euo pipefail
+echo "alloc:thr_worker0003" >> "`+eventLog+`"
+echo "thr_worker0003"
+`)
+	t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+	t.Setenv("BB_THREAD_ID", "")
+
+	err := cmdDaemon([]string{
+		"--once",
+		"--project-dir", projDir,
+		"--worker-thread-cmd", allocScript,
+	})
+	if err != nil {
+		t.Fatalf("cmdDaemon with --worker-thread-cmd failed: %v", err)
+	}
+
+	data, err := os.ReadFile(eventLog)
+	if err != nil {
+		t.Fatalf("read event log: %v", err)
+	}
+	logStr := string(data)
+	allocIdx := strings.Index(logStr, "alloc:thr_worker0003")
+	claimIdx := strings.Index(logStr, "bd:--actor thr_worker0003 update iv-d1 --claim")
+	dispatchIdx := strings.Index(logStr, "dispatch:--role routine-execution")
+	if allocIdx < 0 || claimIdx < 0 || dispatchIdx < 0 {
+		t.Fatalf("missing expected default-dispatch events in log:\n%s", logStr)
+	}
+	if !(allocIdx < claimIdx && claimIdx < dispatchIdx) {
+		t.Errorf("wrong event order in log:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:WORKER=thr_worker0003") {
+		t.Errorf("expected worker thread env passed to default dispatch.sh; log:\n%s", logStr)
+	}
+}
+
+func TestDaemon_WorkerHookValidationAndFailureModes(t *testing.T) {
+	t.Run("worker-dispatch-cmd without worker-thread-cmd stays disabled", func(t *testing.T) {
+		projDir, _, _ := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		dispatchScript := writeExecutableScript(t, hooksDir, "run-worker", "#!/usr/bin/env bash\nexit 0\n")
+
+		err := cmdDaemon([]string{"--once", "--project-dir", projDir, "--worker-dispatch-cmd", dispatchScript})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "disabled") {
+			t.Fatalf("expected disabled error, got: %v", err)
+		}
+	})
+
+	t.Run("missing or non-executable worker-thread-cmd fails fast", func(t *testing.T) {
+		projDir, _, _ := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		nonExec := filepath.Join(hooksDir, "not-exec")
+		if err := os.WriteFile(nonExec, []byte("#!/usr/bin/env bash\necho thr_worker0009\n"), 0o644); err != nil {
+			t.Fatalf("write nonExec: %v", err)
+		}
+
+		err := cmdDaemon([]string{"--once", "--project-dir", projDir, "--worker-thread-cmd", nonExec})
+		if err == nil || !strings.Contains(err.Error(), "not executable") {
+			t.Fatalf("expected not-executable error, got: %v", err)
+		}
+		err = cmdDaemon([]string{"--once", "--project-dir", projDir, "--worker-thread-cmd", filepath.Join(hooksDir, "missing")})
+		if err == nil || !strings.Contains(err.Error(), "invalid --worker-thread-cmd") {
+			t.Fatalf("expected invalid --worker-thread-cmd error, got: %v", err)
+		}
+	})
+
+	t.Run("rejects malformed allocator output and failing allocator before claim", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			script  string
+			wantErr string
+		}{
+			{
+				name:    "nonzero exit",
+				script:  "#!/usr/bin/env bash\necho 'allocator quota exhausted' >&2\nexit 1\n",
+				wantErr: "allocator quota exhausted",
+			},
+			{
+				name:    "empty output",
+				script:  "#!/usr/bin/env bash\nprintf '   \\n'\n",
+				wantErr: "empty worker thread ID",
+			},
+			{
+				name:    "multiline output",
+				script:  "#!/usr/bin/env bash\nprintf 'thr_worker0001\\nextra\\n'\n",
+				wantErr: "single token",
+			},
+			{
+				name:    "flag-like output",
+				script:  "#!/usr/bin/env bash\necho '--claim'\n",
+				wantErr: "must not start with '-'",
+			},
+			{
+				name:    "daemon pid output",
+				script:  "#!/usr/bin/env bash\necho 'daemon-4242'\n",
+				wantErr: "daemon PID",
+			},
+			{
+				name:    "coordinator id output",
+				script:  "#!/usr/bin/env bash\necho 'thr_coord00001'\n",
+				wantErr: "coordinator thread ID",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+				hooksDir := t.TempDir()
+				allocScript := writeExecutableScript(t, hooksDir, "alloc", tc.script)
+				customDispatch := writeExecutableScript(t, hooksDir, "run", "#!/usr/bin/env bash\necho 'custom_dispatch' >> \""+eventLog+"\"\n")
+				t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+
+				state := &daemonState{active: make(map[string]*agentInfo)}
+				cfg := daemonConfig{
+					ProjectDir:        projDir,
+					WorkerThreadCmd:   allocScript,
+					WorkerDispatchCmd: customDispatch,
+				}
+				err := spawnAgent(state, cfg, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got: %v", tc.wantErr, err)
+				}
+				events, _ := os.ReadFile(eventLog)
+				if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "custom_dispatch") {
+					t.Errorf("must not claim or dispatch; events:\n%s", string(events))
+				}
+			})
+		}
+	})
+
+	t.Run("allocator timeout stops before claim", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		slowAlloc := writeExecutableScript(t, hooksDir, "slow-alloc", "#!/usr/bin/env bash\nsleep 2\necho thr_worker0008\n")
+		origTimeout := workerThreadCmdTimeout
+		workerThreadCmdTimeout = 100 * time.Millisecond
+		t.Cleanup(func() { workerThreadCmdTimeout = origTimeout })
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		err := spawnAgent(state, daemonConfig{ProjectDir: projDir, WorkerThreadCmd: slowAlloc}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("expected timeout error, got: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
+			t.Errorf("must not claim or dispatch after timeout; events:\n%s", string(events))
+		}
+	})
+
+	t.Run("policy claim refusal stops before worker-dispatch-cmd", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		badActorAlloc := writeExecutableScript(t, hooksDir, "bad-alloc", "#!/usr/bin/env bash\necho 'not-a-valid-thread-id'\n")
+		customDispatch := writeExecutableScript(t, hooksDir, "run-worker", "#!/usr/bin/env bash\necho 'custom_dispatch' >> \""+eventLog+"\"\n")
+		t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		cfg := daemonConfig{
+			ProjectDir:        projDir,
+			WorkerThreadCmd:   badActorAlloc,
+			WorkerDispatchCmd: customDispatch,
+		}
+		err := spawnAgent(state, cfg, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil || !strings.Contains(err.Error(), "Claim needs thread id") {
+			t.Fatalf("expected policy refusal error, got: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if strings.Contains(string(events), "custom_dispatch") {
+			t.Errorf("worker-dispatch-cmd must not run after claim refusal; events:\n%s", string(events))
+		}
+	})
+
+	t.Run("dispatch start failure releases unstarted claim back to open", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0007'\n")
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		cfg := daemonConfig{
+			ProjectDir:        projDir,
+			WorkerThreadCmd:   allocScript,
+			WorkerDispatchCmd: filepath.Join(hooksDir, "does-not-exist"),
+		}
+		err := spawnAgent(state, cfg, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil {
+			t.Fatal("expected error when worker-dispatch-cmd does not exist")
+		}
+		events, _ := os.ReadFile(eventLog)
+		logStr := string(events)
+		if !strings.Contains(logStr, "bd:--actor thr_worker0007 update iv-d1 --status=open --assignee=") {
+			t.Errorf("expected unstarted claim release back to open; events:\n%s", logStr)
 		}
 	})
 }

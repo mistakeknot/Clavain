@@ -436,6 +436,7 @@ Daemon:
   daemon          [flags]  Run continuous dispatch loop
                   --poll=30s  --max-concurrent=3  --max-complexity=3
                   --min-priority=3  --label=<filter>  --project-dir=.
+                  --worker-thread-cmd=<path>  --worker-dispatch-cmd=<path>
                   --dry-run  --once
 
 Intent Contract:

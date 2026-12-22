@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -18,32 +19,39 @@ import (
 	"time"
 )
 
-// workerThreadIDForBead obtains a dedicated worker thread ID for a bead before
-// the daemon claims it. When nil (the default), no worker-thread allocator is
-// wired and live daemon claims stay disabled.
+// workerThreadIDForBead overrides worker-thread allocation for tests. When nil,
+// daemon uses --worker-thread-cmd if configured; otherwise live daemon claims
+// stay disabled.
 var workerThreadIDForBead func(cfg daemonConfig, bead bdReadyEntry) (string, error)
+
+// workerThreadCmdTimeout bounds how long --worker-thread-cmd may take to
+// allocate a worker thread ID for one bead before claiming.
+var workerThreadCmdTimeout = 30 * time.Second
 
 var daemonPIDActorPattern = regexp.MustCompile(`^daemon-[0-9]+$`)
 
 // daemonConfig holds daemon runtime configuration.
 type daemonConfig struct {
-	PollInterval  time.Duration
-	MaxConcurrent int
-	MaxComplexity int
-	MinPriority   int // Lower number = higher priority (P0 is highest)
-	LabelFilter   string
-	ProjectDir    string
-	DryRun        bool
-	Once          bool // Run one cycle then exit
+	PollInterval      time.Duration
+	MaxConcurrent     int
+	MaxComplexity     int
+	MinPriority       int // Lower number = higher priority (P0 is highest)
+	LabelFilter       string
+	ProjectDir        string
+	DryRun            bool
+	Once              bool // Run one cycle then exit
+	WorkerThreadCmd   string
+	WorkerDispatchCmd string
 }
 
 // agentInfo tracks a running agent subprocess.
 type agentInfo struct {
-	BeadID    string
-	Title     string
-	Cmd       *exec.Cmd
-	StartTime time.Time
-	LogFile   string
+	BeadID         string
+	Title          string
+	WorkerThreadID string
+	Cmd            *exec.Cmd
+	StartTime      time.Time
+	LogFile        string
 
 	mu       sync.Mutex
 	exited   bool
@@ -132,8 +140,25 @@ func cmdDaemon(args []string) error {
 		return err
 	}
 
-	if !cfg.DryRun && workerThreadIDForBead == nil {
-		return fmt.Errorf("daemon: live claim path is disabled — cannot obtain a worker thread ID before claiming (a daemon PID or coordinator thread ID is insufficient; use --dry-run to inspect eligible beads)")
+	if !cfg.DryRun && workerThreadIDForBead == nil && cfg.WorkerThreadCmd == "" {
+		return fmt.Errorf("daemon: live claim path is disabled — configure --worker-thread-cmd to obtain a worker thread ID before claiming (a daemon PID or coordinator thread ID is insufficient; use --dry-run to inspect eligible beads)")
+	}
+
+	// Resolve hook executables before chdir into cfg.ProjectDir so relative paths
+	// resolve against the caller's working directory and bad paths fail fast.
+	if cfg.WorkerThreadCmd != "" {
+		resolved, err := resolveDaemonCommand(cfg.WorkerThreadCmd)
+		if err != nil {
+			return fmt.Errorf("daemon: invalid --worker-thread-cmd: %w", err)
+		}
+		cfg.WorkerThreadCmd = resolved
+	}
+	if cfg.WorkerDispatchCmd != "" {
+		resolved, err := resolveDaemonCommand(cfg.WorkerDispatchCmd)
+		if err != nil {
+			return fmt.Errorf("daemon: invalid --worker-dispatch-cmd: %w", err)
+		}
+		cfg.WorkerDispatchCmd = resolved
 	}
 
 	if !bdAvailable() {
@@ -271,20 +296,24 @@ func parseDaemonFlags(args []string) (daemonConfig, error) {
 	projDir := fs.String("project-dir", ".", "project root directory")
 	dryRun := fs.Bool("dry-run", false, "log what would be dispatched without spawning")
 	once := fs.Bool("once", false, "run one poll cycle then exit")
+	workerThreadCmd := fs.String("worker-thread-cmd", "", "executable that allocates and prints a worker thread ID before claiming")
+	workerDispatchCmd := fs.String("worker-dispatch-cmd", "", "optional executable invoked after claim succeeds to run the worker")
 
 	if err := fs.Parse(args); err != nil {
 		return daemonConfig{}, err
 	}
 
 	return daemonConfig{
-		PollInterval:  *poll,
-		MaxConcurrent: *maxConc,
-		MaxComplexity: *maxComp,
-		MinPriority:   *minPri,
-		LabelFilter:   *label,
-		ProjectDir:    *projDir,
-		DryRun:        *dryRun,
-		Once:          *once,
+		PollInterval:      *poll,
+		MaxConcurrent:     *maxConc,
+		MaxComplexity:     *maxComp,
+		MinPriority:       *minPri,
+		LabelFilter:       *label,
+		ProjectDir:        *projDir,
+		DryRun:            *dryRun,
+		Once:              *once,
+		WorkerThreadCmd:   strings.TrimSpace(*workerThreadCmd),
+		WorkerDispatchCmd: strings.TrimSpace(*workerDispatchCmd),
 	}, nil
 }
 
@@ -482,25 +511,166 @@ func failAfterClaim(beadID, actor string, cause error) error {
 	return cause
 }
 
+// resolveDaemonCommand validates and resolves an executable path or PATH name
+// without invoking a shell.
+func resolveDaemonCommand(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(name, os.PathSeparator) {
+		abs, err := filepath.Abs(name)
+		if err != nil {
+			return "", fmt.Errorf("resolve %q: %w", name, err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return "", err
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("%q is a directory", abs)
+		}
+		if info.Mode()&0o111 == 0 {
+			return "", fmt.Errorf("%q is not executable", abs)
+		}
+		return abs, nil
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("%q not found on PATH: %w", name, err)
+	}
+	return filepath.Abs(path)
+}
+
+// runWorkerThreadCmd executes --worker-thread-cmd directly (no shell) to
+// allocate a dedicated worker thread ID for bead before claiming.
+func runWorkerThreadCmd(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+	cmdPath := cfg.WorkerThreadCmd
+	if !filepath.IsAbs(cmdPath) {
+		var err error
+		cmdPath, err = resolveDaemonCommand(cmdPath)
+		if err != nil {
+			return "", fmt.Errorf("invalid --worker-thread-cmd: %w", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), workerThreadCmdTimeout)
+	defer cancel()
+
+	cleanTitle := sanitizeTitle(bead.Title)
+	cmd := exec.CommandContext(ctx, cmdPath,
+		"--bead", bead.ID,
+		"--project-dir", cfg.ProjectDir,
+		"--title", cleanTitle,
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 250 * time.Millisecond
+	if cfg.ProjectDir != "" {
+		cmd.Dir = cfg.ProjectDir
+	}
+	cmd.Env = stripEnvKeys(os.Environ(), "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+	cmd.Env = append(cmd.Env,
+		"CLAVAIN_BEAD_ID="+bead.ID,
+		"CLAVAIN_PROJECT_DIR="+cfg.ProjectDir,
+		"CLAVAIN_BEAD_TITLE="+cleanTitle,
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("worker-thread-cmd %s timed out after %s", cmdPath, workerThreadCmdTimeout)
+		}
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(string(out))
+		}
+		if detail != "" {
+			return "", fmt.Errorf("worker-thread-cmd %s failed: %s: %w", cmdPath, detail, err)
+		}
+		return "", fmt.Errorf("worker-thread-cmd %s failed: %w", cmdPath, err)
+	}
+	return string(out), nil
+}
+
+// resolveWorkerThreadID obtains a worker thread ID from the test hook or
+// --worker-thread-cmd. Without either, live daemon claims remain disabled.
+func resolveWorkerThreadID(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+	if workerThreadIDForBead != nil {
+		return workerThreadIDForBead(cfg, bead)
+	}
+	if cfg.WorkerThreadCmd != "" {
+		return runWorkerThreadCmd(cfg, bead)
+	}
+	return "", fmt.Errorf("daemon claim path disabled for %s: cannot obtain a worker thread ID before claiming (configure --worker-thread-cmd; a daemon PID or coordinator thread ID is insufficient)", bead.ID)
+}
+
+// validateWorkerThreadID rejects empty, malformed, daemon-PID, or inherited
+// coordinator thread IDs before claiming.
+func validateWorkerThreadID(beadID, raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", fmt.Errorf("daemon claim path disabled for %s: empty worker thread ID", beadID)
+	}
+	if strings.ContainsAny(id, " \t\r\n") {
+		return "", fmt.Errorf("invalid worker thread ID for %s: expected a single token without whitespace", beadID)
+	}
+	if strings.HasPrefix(id, "-") {
+		return "", fmt.Errorf("invalid worker thread ID %q for %s: must not start with '-'", id, beadID)
+	}
+	if daemonPIDActorPattern.MatchString(id) {
+		return "", fmt.Errorf("cannot claim %s with daemon PID identity %q; a dedicated worker thread ID is required", beadID, id)
+	}
+	if isCoordinatorThreadID(id) {
+		return "", fmt.Errorf("cannot claim %s with inherited coordinator thread ID %q; a dedicated worker thread ID is required", beadID, id)
+	}
+	return id, nil
+}
+
+// buildWorkerDispatchCommand constructs the post-claim worker process, using
+// --worker-dispatch-cmd when configured or the governed execution-role script.
+func buildWorkerDispatchCommand(cfg daemonConfig, bead bdReadyEntry, workerThreadID, promptPath, responsePath string) (*exec.Cmd, error) {
+	if cfg.WorkerDispatchCmd != "" {
+		cmdPath := cfg.WorkerDispatchCmd
+		if !filepath.IsAbs(cmdPath) {
+			var err error
+			cmdPath, err = resolveDaemonCommand(cmdPath)
+			if err != nil {
+				return nil, fmt.Errorf("invalid --worker-dispatch-cmd: %w", err)
+			}
+		}
+		cmd := exec.Command(cmdPath,
+			"--thread-id", workerThreadID,
+			"--bead", bead.ID,
+			"--project-dir", cfg.ProjectDir,
+			"--prompt-file", promptPath,
+			"--output", responsePath,
+		)
+		cmd.Dir = cfg.ProjectDir
+		return cmd, nil
+	}
+	script, err := reviewDispatchScript()
+	if err != nil {
+		return nil, err
+	}
+	return governedReviewCommand(script, cfg.ProjectDir, promptPath, responsePath, bead.ID, "routine-execution"), nil
+}
+
 // spawnAgent obtains a worker thread ID, claims a bead as that actor, and
 // dispatches the worker only after the claim succeeds.
 func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir string) error {
-	if workerThreadIDForBead == nil {
-		return fmt.Errorf("daemon claim path disabled for %s: cannot obtain a worker thread ID before claiming (a daemon PID or coordinator thread ID is insufficient)", bead.ID)
-	}
-	workerThreadID, err := workerThreadIDForBead(cfg, bead)
+	rawThreadID, err := resolveWorkerThreadID(cfg, bead)
 	if err != nil {
-		return fmt.Errorf("cannot obtain worker thread ID for %s before claiming: %w", bead.ID, err)
+		return err
 	}
-	workerThreadID = strings.TrimSpace(workerThreadID)
-	if workerThreadID == "" {
-		return fmt.Errorf("daemon claim path disabled for %s: empty worker thread ID", bead.ID)
-	}
-	if daemonPIDActorPattern.MatchString(workerThreadID) {
-		return fmt.Errorf("cannot claim %s with daemon PID identity %q; a dedicated worker thread ID is required", bead.ID, workerThreadID)
-	}
-	if isCoordinatorThreadID(workerThreadID) {
-		return fmt.Errorf("cannot claim %s with inherited coordinator thread ID %q; a dedicated worker thread ID is required", bead.ID, workerThreadID)
+	workerThreadID, err := validateWorkerThreadID(bead.ID, rawThreadID)
+	if err != nil {
+		return err
 	}
 
 	// Claim the bead explicitly as the worker thread actor before dispatching.
@@ -512,17 +682,16 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 	_ = runBDClaimAsActor(workerThreadID, "set-state", bead.ID, fmt.Sprintf("claimed_by=%s", workerThreadID))
 	_ = runBDClaimAsActor(workerThreadID, "set-state", bead.ID, fmt.Sprintf("claimed_at=%d", time.Now().Unix()))
 
-	script, err := reviewDispatchScript()
-	if err != nil {
-		return failAfterClaim(bead.ID, workerThreadID, err)
-	}
-
 	prompt := fmt.Sprintf("Read project guidance and Beads work %s in this project. Execute its approved scope through Clavain's workflow and required checks. Preserve blockers and human approval gates.", bead.ID)
 	promptPath := filepath.Join(logDir, bead.ID+".prompt.md")
+	responsePath := filepath.Join(logDir, bead.ID+".response.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0600); err != nil {
 		return failAfterClaim(bead.ID, workerThreadID, err)
 	}
-	cmd := governedReviewCommand(script, cfg.ProjectDir, promptPath, filepath.Join(logDir, bead.ID+".response.md"), bead.ID, "routine-execution")
+	cmd, err := buildWorkerDispatchCommand(cfg, bead, workerThreadID, promptPath, responsePath)
+	if err != nil {
+		return failAfterClaim(bead.ID, workerThreadID, err)
+	}
 
 	// Clear nested Claude Code markers and inherited coordinator thread IDs.
 	// The daemon spawns independent worker sessions, not nested coordinator ones.
@@ -532,7 +701,13 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 		"T3CODE_THREAD_ID",
 		"BB_THREAD_ID",
 	)
-	cmd.Env = append(cmd.Env, "CLAVAIN_BEAD_ID="+bead.ID)
+	cmd.Env = append(cmd.Env,
+		"CLAVAIN_BEAD_ID="+bead.ID,
+		"CLAVAIN_WORKER_THREAD_ID="+workerThreadID,
+		"CLAVAIN_PROJECT_DIR="+cfg.ProjectDir,
+		"CLAVAIN_PROMPT_FILE="+promptPath,
+		"CLAVAIN_OUTPUT_FILE="+responsePath,
+	)
 
 	// Set up log file
 	logFile := filepath.Join(logDir, fmt.Sprintf("%s.log", bead.ID))
@@ -541,7 +716,7 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 		return failAfterClaim(bead.ID, workerThreadID, fmt.Errorf("cannot create log file: %w", err))
 	}
 
-	fmt.Fprintf(f, "\n=== Daemon dispatch: %s at %s ===\n", bead.ID, time.Now().Format(time.RFC3339))
+	fmt.Fprintf(f, "\n=== Daemon dispatch: %s (thread %s) at %s ===\n", bead.ID, workerThreadID, time.Now().Format(time.RFC3339))
 	cmd.Stdout = f
 	cmd.Stderr = f
 
@@ -551,16 +726,17 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 	}
 
 	info := &agentInfo{
-		BeadID:    bead.ID,
-		Title:     bead.Title,
-		Cmd:       cmd,
-		StartTime: time.Now(),
-		LogFile:   logFile,
+		BeadID:         bead.ID,
+		Title:          bead.Title,
+		WorkerThreadID: workerThreadID,
+		Cmd:            cmd,
+		StartTime:      time.Now(),
+		LogFile:        logFile,
 	}
 	state.addAgent(bead.ID, info)
 
-	log.Printf("daemon: dispatched %s — %s (PID %d, log: %s)",
-		bead.ID, sanitizeTitle(bead.Title), cmd.Process.Pid, logFile)
+	log.Printf("daemon: dispatched %s — %s (thread %s, PID %d, log: %s)",
+		bead.ID, sanitizeTitle(bead.Title), workerThreadID, cmd.Process.Pid, logFile)
 
 	// Wait for completion in background and publish exit status safely.
 	go func() {
