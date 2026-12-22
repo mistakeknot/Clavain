@@ -62,13 +62,13 @@ def ledger(tmp_path, *rows):
     (tmp_path / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-def pr_receipt(tmp_path, paths, attempt="a", bead="test-1", verdict="PASS"):
+def pr_receipt(tmp_path, paths, attempt="a", bead="test-1", verdict="PASS", **more):
     folder = tmp_path / "reviews" / "dummy__repo"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"1-{HEAD}.json").write_text(json.dumps(dict(
         schema_version=1, kind="cross-lab-review-receipt", role="cross-lab-review", bead_id=bead,
         verdict=verdict, attempt_id=attempt, dispatch_id="d", pr=1, head_sha=HEAD,
-        changed_paths=paths, findings=[], findings_total=0)))
+        changed_paths=paths, findings=[], findings_total=0, **more)))
 
 
 def assert_three_choices(reason):
@@ -115,6 +115,22 @@ def test_protected_path_on_record_overrides_the_label(tmp_path):
         assert launch(tmp_path, cls="prototype", round=n, request=f"req-{n}") is None
 
 
+@pytest.mark.parametrize("paths,more", [
+    (["tests/test_parser.py"], {}),
+    (["src/runner.py"], {"changed_paths_protected_modes": True}),
+    (["src/runner.py"], {"changed_paths_truncated": True})])
+def test_the_existing_keep_class_on_record_is_protected(tmp_path, paths, more):
+    pr_receipt(tmp_path, paths, **more)
+    assert launch(tmp_path, cls="prototype", round=2) is None
+
+
+# Receipts on record mostly carry no mode flag; a missing one is not evidence.
+@pytest.mark.parametrize("more", [{}, {"changed_paths_protected_modes": False}])
+def test_routine_paths_on_record_keep_the_limit(tmp_path, more):
+    pr_receipt(tmp_path, ["src/runner.py"], **more)
+    assert_three_choices(launch(tmp_path, cls="prototype"))
+
+
 @pytest.mark.parametrize("cls", ["prototype", "live", "protected"])
 def test_existing_failure_cap_covers_every_class_and_approval(tmp_path, cls):
     ledger(tmp_path, *[run_receipt(str(i), "FAIL", "validation") for i in range(3)])
@@ -125,7 +141,7 @@ def test_existing_failure_cap_covers_every_class_and_approval(tmp_path, cls):
 
 def test_dispatch_review_rounds_count_only_with_a_verdict(tmp_path):
     ledger(tmp_path, run_receipt("u", "UNKNOWN"), run_receipt("n", "NONE"),
-           run_receipt("p", "PASS", "plan-review"), run_receipt("o", bead="other-1"))
+           run_receipt("p", "PASS", "validation"), run_receipt("o", bead="other-1"))
     assert launch(tmp_path, cls="prototype") is None
     ledger(tmp_path, run_receipt("v", "PASS_WITH_NOTES"))
     assert launch(tmp_path, cls="prototype", request="req-2") is not None
@@ -137,6 +153,12 @@ def test_plan_reviews_count_separately(tmp_path):
     assert launch(tmp_path, **plan) is None
     assert launch(tmp_path, request="req-2", **plan) is not None
     assert launch(tmp_path, cls="live", request="req-3") is None
+
+
+def test_dispatched_plan_reviews_count_against_the_plan_stage(tmp_path):
+    ledger(tmp_path, run_receipt("p", "PASS", "plan-review"))
+    assert launch(tmp_path, cls="prototype", extra="stage=plan") is not None
+    assert launch(tmp_path, cls="prototype", request="req-2") is None
 
 
 def test_beads_count_separately(tmp_path):
@@ -178,6 +200,19 @@ def test_one_replacement_for_a_review_that_does_not_count(tmp_path):
     assert launch(tmp_path, cls="prototype", request="req-3", extra="replaces=req-1") is not None
     assert launch(tmp_path, cls="prototype", request="req-4", extra="replaces=req-2") is not None
     assert launch(tmp_path, cls="prototype", request="req-5") is not None
+
+
+def test_a_launch_without_a_request_id_can_be_replaced(tmp_path):
+    assert launch(tmp_path, cls="prototype", request=None) is None
+    assert "@1" in launch(tmp_path, cls="prototype", request="req-2")
+    assert launch(tmp_path, cls="prototype", request="req-2", extra="replaces=@1") is None
+    assert launch(tmp_path, cls="prototype", request="req-3", extra="replaces=@1") is not None
+    assert launch(tmp_path, cls="prototype", request="req-4", extra="replaces=@2") is not None
+
+
+def test_the_declared_round_is_recorded(tmp_path):
+    assert launch(tmp_path, cls="protected", round=9) is None
+    assert records(tmp_path)[0]["declared_round"] == 9
 
 
 @pytest.mark.parametrize("extra,bead", [("replaces=absent", "test-1"), ("replaces=req-1", "test-2"),
@@ -261,7 +296,11 @@ def test_concurrent_launches_cannot_both_pass(tmp_path):
                             "tool_input": arguments(cls="prototype", request=f"req-{n}")}) for n in range(6)]
     running = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 text=True, env=environment(tmp_path)) for _ in payloads]
-    outputs = [process.communicate(payload, timeout=30)[0] for process, payload in zip(running, payloads)]
+    for process, payload in zip(running, payloads):  # every hook has its input before any is awaited
+        process.stdin.write(payload)
+        process.stdin.close()
+    outputs = [process.stdout.read() for process in running]
+    assert [process.wait(timeout=30) for process in running] == [0] * len(running)
     assert sum(not out.strip() for out in outputs) == 1
     assert len(records(tmp_path)) == 1
 

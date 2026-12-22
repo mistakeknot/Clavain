@@ -17,7 +17,7 @@ import re
 import sys
 
 FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
-          '[stage=plan] [replaces=<clientRequestId>] [approved="<where mk chose one more round>"]')
+          '[stage=plan] [replaces=<clientRequestId or @n>] [approved="<where mk chose one more round>"]')
 TOKEN = re.compile(r'\s+([a-z]+)=("[^"]*"|[^\s"]+)')
 BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}

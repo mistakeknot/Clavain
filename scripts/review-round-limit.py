@@ -135,14 +135,19 @@ def read_history(bead, ledger, reviews, policy=None):
             failures.add(key if all(key) else (source,))
         key = pair(row) or (source,)
         seen = rounds.setdefault(key, dict(paths=set(), recorded=set(), high=False, findings=False,
-                                           truncated=False, failed=False, code=False, verdict=False))
+                                           truncated=False, failed=False, code=False, verdict=False,
+                                           plan=False, keep=False))
         seen["failed"] |= failed
         seen["verdict"] |= row.get("verdict_class" if kind == "dispatch-run-receipt" else "verdict") in VERDICTS
         seen["code"] |= role == "cross-lab-review"
+        seen["plan"] |= role == "plan-review"
         # Run receipts lack path/finding payloads; require a complete PR receipt
         # for the same attempt before using reduced review.
         if kind == "cross-lab-review-receipt":
             paths = row.get("changed_paths")
+            # Positive evidence only; most receipts on record carry no mode flag.
+            seen["keep"] |= (row.get("changed_paths_protected_modes") is True
+                             or bool(row.get("changed_paths_truncated")))
             if isinstance(paths, list):
                 # Kept even when the list is incomplete: one protected path is enough.
                 seen["recorded"].update(p for p in paths if isinstance(p, str))
@@ -318,6 +323,18 @@ def launch_records(folder, bead):
     return found
 
 
+def launch_ref(number, row):
+    """How replaces= names a record: its request ID, or @<n> when it had none."""
+    return row.get("client_request_id") or f"@{number}"
+
+
+def recorded_keep(rounds):
+    """True when the history on record shows a change that keeps full review."""
+    paths = [path for seen in rounds.values() for path in sorted(seen["recorded"])]
+    return (any(seen["keep"] for seen in rounds.values())
+            or bool(paths) and review_policy.classify_paths(paths)[0] == "keep")
+
+
 def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
                  client_request_id=None, replaces=None, approved=None):
     """Record one delegate_task review launch, or raise LaunchRefused.
@@ -335,7 +352,10 @@ def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
         fcntl.flock(lock, fcntl.LOCK_EX)  # count and record as one step
         numbered = launch_records(folder, bead)
         own = [row for _, row in numbered]
-        same = [row for row in own if row["stage"] == stage]
+        refs = [(launch_ref(n, row), row) for n, row in numbered if row["stage"] == stage]
+        same = [row for _, row in refs]
+        unnamed = [ref for ref, row in refs if not row.get("client_request_id")]
+        hint = f" Reviews launched without a request ID: replaces={', '.join(unnamed)}." if unnamed else ""
         # T3 returns the first run for a repeated request ID, so no new seat starts.
         if client_request_id and any(row.get("client_request_id") == client_request_id for row in same):
             return
@@ -346,29 +366,28 @@ def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
         replaced = {row["replaces"] for row in same if row.get("replaces")}
         spent = None
         if replaces:
-            target = [row for row in same if row.get("client_request_id") == replaces]
+            target = [row for ref, row in refs if ref == replaces]
             if not target or target[0].get("replaces") or replaces in replaced:
                 raise LaunchRefused(
                     f"replaces={replaces} must name a recorded {stage} review of {bead} that is not "
-                    f"itself a replacement and has not been replaced. {CHOICES}")
+                    f"itself a replacement and has not been replaced. {CHOICES}{hint}")
         else:
-            done = sum(row.get("client_request_id") not in replaced for row in same)
-            if stage == "code":
-                done += sum(seen["code"] and seen["verdict"] for seen in rounds.values())
-            protected = review_class == "protected" or any(
-                review_policy.KEEP_RE.search(p) for seen in rounds.values() for p in seen["recorded"])
+            done = sum(ref not in replaced for ref, _ in refs)
+            done += sum(seen[stage] and seen["verdict"] for seen in rounds.values())  # dispatched reviews
+            protected = review_class == "protected" or recorded_keep(rounds)
             number = max(declared_round, done + 1)
             limit = None if protected else LAUNCH_LIMITS[review_class]
             if limit is not None and number > limit:
                 over = f"this is {stage} review round {number} of {bead}; the {review_class} limit is {limit}."
                 if not approved:
-                    raise LaunchRefused(f'{over} {CHOICES} After mk picks another round, add approved="<where>".')
+                    raise LaunchRefused(f'{over} {CHOICES} After mk picks another round, add approved="<where>".{hint}')
                 if any(row.get("approved") == approved for row in own):
                     raise LaunchRefused(f"{over} That approved= choice was already used. {CHOICES}")
                 spent = approved
         number = max((n for n, _ in numbered), default=0) + 1
         record = dict(kind="delegate-launch", bead=bead, stage=stage, **{"class": review_class},
-                      client_request_id=client_request_id, approved=spent, replaces=replaces)
+                      client_request_id=client_request_id, approved=spent, replaces=replaces,
+                      declared_round=declared_round)
         # Never leave a partial .json: check() would read it as damaged history.
         path = folder / f"{bead}@{number}.json"
         partial = folder / f"{bead}@{number}.json.tmp"
