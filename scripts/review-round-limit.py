@@ -16,6 +16,16 @@ from review_round_decision import REVIEW_ROLES, DecisionRefused, claim
 
 HEAD = re.compile(r"[0-9a-f]{40}")
 PR_FILE = re.compile(r"([1-9][0-9]*)-([0-9a-f]{40})(?:\.([2-9]|[1-9][0-9]+))?\.json")
+# A round was used up only when the reviewer reached one of these.
+VERDICTS = ("PASS", "PASS_WITH_NOTES", "PASS WITH NOTES", "FAIL", "BLOCK")
+# Reviews a delegate_task launch may start. Protected work has no launch limit;
+# the failed-round cap in check() covers every class.
+LAUNCH_LIMITS = {"prototype": 1, "live": 2}
+CHOICES = "Choose one: ship as is, park the work, or one more round (mk picks)."
+
+
+class LaunchRefused(ValueError):
+    """A delegate_task review that must not start; the text is shown to the caller."""
 
 
 def fail_word(raw):
@@ -84,16 +94,14 @@ def routine_allowance(policy, rounds, current=None):
     return 2 if high else 1
 
 
-def check(bead, ledger, reviews, head=None, check_only=False, role=None, current=None):
+def read_history(bead, ledger, reviews, policy=None):
+    """Failed rounds and every review round on record for a bead.
+
+    Returns (failures, rounds, malformed, cancellation_off).
+    """
     failures = set()
     malformed = 0
     rounds = {}
-    try:
-        policy = review_policy.load_policy()
-    except Exception:
-        policy = None
-    if not review_policy.valid_policy(policy):
-        print("dispatch: review policy config error; trial inactive, baseline applies", file=sys.stderr)
     evidence = {}
     veto = set()
     cancellation_off = False
@@ -126,14 +134,18 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None, current
             key = (row.get("dispatch_id"), row.get("attempt_id"))
             failures.add(key if all(key) else (source,))
         key = pair(row) or (source,)
-        seen = rounds.setdefault(key, dict(paths=set(), high=False, findings=False,
-                                           truncated=False, failed=False, code=False))
+        seen = rounds.setdefault(key, dict(paths=set(), recorded=set(), high=False, findings=False,
+                                           truncated=False, failed=False, code=False, verdict=False))
         seen["failed"] |= failed
+        seen["verdict"] |= row.get("verdict_class" if kind == "dispatch-run-receipt" else "verdict") in VERDICTS
         seen["code"] |= role == "cross-lab-review"
         # Run receipts lack path/finding payloads; require a complete PR receipt
         # for the same attempt before using reduced review.
         if kind == "cross-lab-review-receipt":
             paths = row.get("changed_paths")
+            if isinstance(paths, list):
+                # Kept even when the list is incomplete: one protected path is enough.
+                seen["recorded"].update(p for p in paths if isinstance(p, str))
             if (not isinstance(paths, list) or not paths
                     or not all(isinstance(p, str) and p for p in paths)
                     or row.get("changed_paths_truncated")
@@ -209,10 +221,6 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None, current
                     cancellation_off = True
                     continue
                 consume(path.read_bytes(), str(path))
-    if malformed:
-        suffix = "s" if malformed != 1 else ""
-        scope = "all attempts" if cancellation_off else "affected attempts"
-        print(f"dispatch: skipped {malformed} malformed review history record{suffix}; cancellation is off for {scope}; counted only well-formed receipts", file=sys.stderr)
     if not cancellation_off:
         for key, records in evidence.items():
             if key not in failures or key in veto:
@@ -231,6 +239,21 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None, current
                     and all(row.get("verdict_class") == "FAIL" for row in runs)
                     and all(downgraded(row, source) for row, source in prs)):
                 failures.remove(key)
+    return failures, rounds, malformed, cancellation_off
+
+
+def check(bead, ledger, reviews, head=None, check_only=False, role=None, current=None):
+    try:
+        policy = review_policy.load_policy()
+    except Exception:
+        policy = None
+    if not review_policy.valid_policy(policy):
+        print("dispatch: review policy config error; trial inactive, baseline applies", file=sys.stderr)
+    failures, rounds, malformed, cancellation_off = read_history(bead, ledger, reviews, policy)
+    if malformed:
+        suffix = "s" if malformed != 1 else ""
+        scope = "all attempts" if cancellation_off else "affected attempts"
+        print(f"dispatch: skipped {malformed} malformed review history record{suffix}; cancellation is off for {scope}; counted only well-formed receipts", file=sys.stderr)
     allowance = routine_allowance(policy, rounds, current) if role == "cross-lab-review" and not malformed and not cancellation_off else None
     # The trial can only tighten admission; baseline cancellation and authority stay intact.
     trial_refused = allowance is not None and sum(seen["code"] for seen in rounds.values()) >= allowance
@@ -271,6 +294,87 @@ def check(bead, ledger, reviews, head=None, check_only=False, role=None, current
             stream.write(body)
     print(f"dispatch: refusing review for {bead}: {len(failures)} failed review rounds; summary: {summary}", file=sys.stderr)
     return 25
+
+
+def launch_records(folder, bead):
+    """This bead's launch records with their sequence numbers; all must be readable."""
+    name = re.compile(re.escape(bead) + r"@([1-9][0-9]*)\.json")
+    found = []
+    with os.scandir(folder) as entries:
+        matches = [(int(m.group(1)), Path(e.path)) for e in entries if (m := name.fullmatch(e.name))]
+    for number, path in sorted(matches):
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError
+            row = json.loads(path.read_bytes())
+            if not (isinstance(row, dict) and row.get("kind") == "delegate-launch" and row.get("bead") == bead
+                    and row.get("stage") in ("code", "plan")
+                    and all(row.get(f) is None or isinstance(row[f], str)
+                            for f in ("client_request_id", "approved", "replaces"))):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            raise LaunchRefused(f"unreadable launch record {path}; repair or remove it.") from None
+        found.append((number, row))
+    return found
+
+
+def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
+                 client_request_id=None, replaces=None, approved=None):
+    """Record one delegate_task review launch, or raise LaunchRefused.
+
+    Class, round, approved and replaces are what the caller declares. They are
+    recorded, not verified.
+    """
+    # Read before locking: a large ledger takes seconds, and queued launches
+    # must not run into the hook's timeout.
+    failures, rounds, _, _ = read_history(bead, ledger, reviews)
+    folder = reviews / "delegate-launches"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(folder / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # count and record as one step
+        numbered = launch_records(folder, bead)
+        own = [row for _, row in numbered]
+        same = [row for row in own if row["stage"] == stage]
+        # T3 returns the first run for a repeated request ID, so no new seat starts.
+        if client_request_id and any(row.get("client_request_id") == client_request_id for row in same):
+            return
+        if len(failures) >= 3:
+            raise LaunchRefused(
+                f"{len(failures)} failed review rounds are on record for {bead}. {CHOICES} "
+                "One more round here needs the signed round decision, through scripts/dispatch.sh.")
+        replaced = {row["replaces"] for row in same if row.get("replaces")}
+        spent = None
+        if replaces:
+            target = [row for row in same if row.get("client_request_id") == replaces]
+            if not target or target[0].get("replaces") or replaces in replaced:
+                raise LaunchRefused(
+                    f"replaces={replaces} must name a recorded {stage} review of {bead} that is not "
+                    f"itself a replacement and has not been replaced. {CHOICES}")
+        else:
+            done = sum(row.get("client_request_id") not in replaced for row in same)
+            if stage == "code":
+                done += sum(seen["code"] and seen["verdict"] for seen in rounds.values())
+            protected = review_class == "protected" or any(
+                review_policy.KEEP_RE.search(p) for seen in rounds.values() for p in seen["recorded"])
+            number = max(declared_round, done + 1)
+            limit = None if protected else LAUNCH_LIMITS[review_class]
+            if limit is not None and number > limit:
+                over = f"this is {stage} review round {number} of {bead}; the {review_class} limit is {limit}."
+                if not approved:
+                    raise LaunchRefused(f'{over} {CHOICES} After mk picks another round, add approved="<where>".')
+                if any(row.get("approved") == approved for row in own):
+                    raise LaunchRefused(f"{over} That approved= choice was already used. {CHOICES}")
+                spent = approved
+        number = max((n for n, _ in numbered), default=0) + 1
+        record = dict(kind="delegate-launch", bead=bead, stage=stage, **{"class": review_class},
+                      client_request_id=client_request_id, approved=spent, replaces=replaces)
+        # Never leave a partial .json: check() would read it as damaged history.
+        path = folder / f"{bead}@{number}.json"
+        partial = folder / f"{bead}@{number}.json.tmp"
+        with os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as stream:
+            json.dump(record, stream)
+        os.replace(partial, path)
 
 
 if __name__ == "__main__":

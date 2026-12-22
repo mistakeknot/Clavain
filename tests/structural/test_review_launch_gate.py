@@ -1,0 +1,274 @@
+"""Review-round limit on T3 delegate_task reviews (mk-ua8z8); dummy evidence only."""
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+HOOK = ROOT / "hooks" / "review-launch-gate.py"
+HEAD = "a" * 40
+
+
+def environment(tmp_path):
+    return dict(os.environ, CLAVAIN_REVIEW_RECEIPT_DIR=str(tmp_path / "reviews"),
+                CLAVAIN_DISPATCH_RECEIPT_FILE=str(tmp_path / "runs.jsonl"))
+
+
+def raw(tmp_path, payload):
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    result = subprocess.run([str(HOOK)], input=text, env=environment(tmp_path),
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def header(bead="test-1", round=1, cls="live", extra=""):
+    return f"Review: bead={bead} round={round} class={cls}" + (f" {extra}" if extra else "")
+
+
+def arguments(line=None, request="req-1", role="review", **head):
+    line = header(**head) if line is None else line
+    args = dict(role=role, task=f"{line}\n\nReview the change.")
+    if request is not None:
+        args["clientRequestId"] = request
+    return args
+
+
+def launch(tmp_path, line=None, request="req-1", **head):
+    """Claude/Codex shape. Returns None when allowed, else the refusal reason."""
+    out = raw(tmp_path, {"tool_name": "mcp__t3-code__delegate_task",
+                         "tool_input": arguments(line, request, **head)})
+    if out is None:
+        return None
+    decision = out["hookSpecificOutput"]
+    assert decision["hookEventName"] == "PreToolUse"
+    assert decision["permissionDecision"] == "deny"
+    return decision["permissionDecisionReason"]
+
+
+def records(tmp_path):
+    folder = tmp_path / "reviews" / "delegate-launches"
+    return [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))]
+
+
+def run_receipt(attempt, verdict="PASS", role="cross-lab-review", bead="test-1"):
+    return dict(schema_version=1, kind="dispatch-run-receipt", role=role, bead_id=bead,
+                verdict_class=verdict, attempt_id=attempt, dispatch_id="d")
+
+
+def ledger(tmp_path, *rows):
+    (tmp_path / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def pr_receipt(tmp_path, paths, attempt="a", bead="test-1", verdict="PASS"):
+    folder = tmp_path / "reviews" / "dummy__repo"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"1-{HEAD}.json").write_text(json.dumps(dict(
+        schema_version=1, kind="cross-lab-review-receipt", role="cross-lab-review", bead_id=bead,
+        verdict=verdict, attempt_id=attempt, dispatch_id="d", pr=1, head_sha=HEAD,
+        changed_paths=paths, findings=[], findings_total=0)))
+
+
+def assert_three_choices(reason):
+    for choice in ("ship as is", "park", "one more round"):
+        assert choice in reason
+
+
+def test_first_review_passes_and_is_recorded(tmp_path):
+    assert launch(tmp_path, cls="prototype") is None
+    [row] = records(tmp_path)
+    assert row["kind"] == "delegate-launch" and row["bead"] == "test-1"
+    assert row["class"] == "prototype" and row["stage"] == "code"
+    assert row["client_request_id"] == "req-1"
+    assert "schema_version" not in row and "dispatch_id" not in row
+
+
+def test_second_prototype_review_is_refused(tmp_path):
+    assert launch(tmp_path, cls="prototype") is None
+    reason = launch(tmp_path, cls="prototype", request="req-2")
+    assert_three_choices(reason)
+    assert len(records(tmp_path)) == 1
+
+
+def test_third_live_review_is_refused(tmp_path):
+    assert launch(tmp_path) is None
+    assert launch(tmp_path, round=2, request="req-2") is None
+    assert_three_choices(launch(tmp_path, round=2, request="req-3"))
+
+
+def test_declared_round_past_the_limit_is_refused_without_history(tmp_path):
+    assert launch(tmp_path, cls="prototype", round=2) is not None
+    assert launch(tmp_path, cls="live", round=3) is not None
+
+
+def test_protected_change_is_unaffected(tmp_path):
+    for n in range(1, 6):
+        assert launch(tmp_path, cls="protected", round=n, request=f"req-{n}") is None
+
+
+def test_protected_path_on_record_overrides_the_label(tmp_path):
+    pr_receipt(tmp_path, ["hooks/session-start.sh"])
+    ledger(tmp_path, run_receipt("b"))
+    for n in (3, 4):
+        assert launch(tmp_path, cls="prototype", round=n, request=f"req-{n}") is None
+
+
+@pytest.mark.parametrize("cls", ["prototype", "live", "protected"])
+def test_existing_failure_cap_covers_every_class_and_approval(tmp_path, cls):
+    ledger(tmp_path, *[run_receipt(str(i), "FAIL", "validation") for i in range(3)])
+    reason = launch(tmp_path, cls=cls, extra='approved="card 7"')
+    assert "3 failed review rounds" in reason
+    assert_three_choices(reason)
+
+
+def test_dispatch_review_rounds_count_only_with_a_verdict(tmp_path):
+    ledger(tmp_path, run_receipt("u", "UNKNOWN"), run_receipt("n", "NONE"),
+           run_receipt("p", "PASS", "plan-review"), run_receipt("o", bead="other-1"))
+    assert launch(tmp_path, cls="prototype") is None
+    ledger(tmp_path, run_receipt("v", "PASS_WITH_NOTES"))
+    assert launch(tmp_path, cls="prototype", request="req-2") is not None
+
+
+def test_plan_reviews_count_separately(tmp_path):
+    ledger(tmp_path, run_receipt("v"))
+    plan = dict(cls="prototype", extra="stage=plan")
+    assert launch(tmp_path, **plan) is None
+    assert launch(tmp_path, request="req-2", **plan) is not None
+    assert launch(tmp_path, cls="live", request="req-3") is None
+
+
+def test_beads_count_separately(tmp_path):
+    assert launch(tmp_path, cls="prototype") is None
+    assert launch(tmp_path, cls="prototype", bead="test-2") is None
+
+
+def test_retry_of_the_same_request_is_allowed_once_recorded(tmp_path):
+    assert launch(tmp_path, cls="prototype") is None
+    assert launch(tmp_path, cls="prototype") is None
+    assert len(records(tmp_path)) == 1
+    assert launch(tmp_path, cls="prototype", bead="test-2") is None
+
+
+def test_missing_request_id_is_never_treated_as_a_retry(tmp_path):
+    assert launch(tmp_path, cls="prototype", request=None) is None
+    assert launch(tmp_path, cls="prototype", request=None) is not None
+
+
+def test_each_recorded_choice_buys_one_round(tmp_path):
+    assert launch(tmp_path, cls="prototype") is None
+    more = dict(cls="prototype", round=2, extra='approved="mk chose in card 7"')
+    assert launch(tmp_path, request="req-2", **more) is None
+    assert "already used" in launch(tmp_path, request="req-3", **more)
+    other = dict(cls="prototype", round=3, extra='approved="mk chose in card 9"')
+    assert launch(tmp_path, request="req-4", **other) is None
+    assert [r["approved"] for r in records(tmp_path)] == [None, "mk chose in card 7", "mk chose in card 9"]
+
+
+def test_choice_inside_the_limit_is_not_spent(tmp_path):
+    assert launch(tmp_path, cls="prototype", extra='approved="card 7"') is None
+    assert records(tmp_path)[0]["approved"] is None
+
+
+def test_one_replacement_for_a_review_that_does_not_count(tmp_path):
+    assert launch(tmp_path, cls="prototype") is None
+    assert launch(tmp_path, cls="prototype", request="req-2", extra="replaces=req-1") is None
+    assert records(tmp_path)[-1]["replaces"] == "req-1"
+    assert launch(tmp_path, cls="prototype", request="req-3", extra="replaces=req-1") is not None
+    assert launch(tmp_path, cls="prototype", request="req-4", extra="replaces=req-2") is not None
+    assert launch(tmp_path, cls="prototype", request="req-5") is not None
+
+
+@pytest.mark.parametrize("extra,bead", [("replaces=absent", "test-1"), ("replaces=req-1", "test-2"),
+                                        ("stage=plan replaces=req-1", "test-1")])
+def test_replacement_must_name_a_recorded_review_of_the_same_work(tmp_path, extra, bead):
+    assert launch(tmp_path, cls="prototype") is None
+    assert launch(tmp_path, cls="prototype", bead=bead, request="req-2", extra=extra) is not None
+    assert len(records(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("line", [
+    "Please review this.", "Review: round=1 class=live", "Review: bead=test-1 class=live",
+    "Review: bead=test-1 round=1", "Review: bead=../x round=1 class=live",
+    "Review: bead=test-1 round=0 class=live", "Review: bead=test-1 round=one class=live",
+    "Review: bead=test-1 round=1 class=draft", "Review: bead=test-1 round=1 class=live colour=red",
+    "Review: bead=test-1 round=1 class=live bead=test-2", "Review: bead=test-1 round=1 class=live stage=diff",
+    'Review: bead=test-1 round=1 class=live approved=""', "Review: bead=test-1 round=1 class=live trailing",
+    "Intro line\nReview: bead=test-1 round=1 class=live"])
+def test_missing_or_wrong_header_is_refused_with_the_format(tmp_path, line):
+    reason = launch(tmp_path, line)
+    assert "Review: bead=<id> round=<n> class=prototype|live|protected" in reason
+    assert not (tmp_path / "reviews").exists()
+
+
+def test_blank_lines_before_the_header_are_ignored(tmp_path):
+    assert launch(tmp_path, "\n  \n" + header()) is None
+
+
+@pytest.mark.parametrize("payload", [
+    {"tool_name": "mcp__t3-code__delegate_task", "tool_input": {"role": "implementation", "task": "build"}},
+    {"tool_name": "mcp__t3-code__delegate_task", "tool_input": {"task": "no role"}},
+    {"tool_name": "Bash", "tool_input": {"command": "ls", "role": "review"}},
+    "not json"])
+def test_other_calls_are_left_alone(tmp_path, payload):
+    assert raw(tmp_path, payload) is None
+    assert not (tmp_path / "reviews").exists()
+
+
+def antigravity(args, lazy=False):
+    if lazy:
+        return {"toolCall": {"name": "call_mcp_tool", "args": {
+            "ServerName": "t3-code", "ToolName": "delegate_task", "Arguments": args}}}
+    return {"toolCall": {"name": "delegate_task", "args": args}}
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_antigravity_shapes(tmp_path, lazy):
+    first = antigravity(arguments(cls="prototype"), lazy)
+    assert raw(tmp_path, first) == {"decision": "allow"}
+    out = raw(tmp_path, antigravity(arguments(cls="prototype", request="req-2"), lazy))
+    assert out["decision"] == "deny"
+    assert_three_choices(out["reason"])
+    assert raw(tmp_path, antigravity({"role": "test", "task": "x"}, lazy)) == {"decision": "allow"}
+
+
+def test_unreadable_history_refuses(tmp_path):
+    (tmp_path / "runs.jsonl").symlink_to(tmp_path / "absent")
+    assert "cannot check" in launch(tmp_path)
+
+
+def test_corrupt_launch_record_refuses(tmp_path):
+    folder = tmp_path / "reviews" / "delegate-launches"
+    folder.mkdir(parents=True)
+    (folder / "test-1@1.json").write_text("{")
+    reason = launch(tmp_path)
+    assert "test-1@1.json" in reason
+
+
+def test_launch_records_do_not_disturb_the_existing_limiter(tmp_path):
+    assert launch(tmp_path) is None
+    result = subprocess.run(
+        ["python3", "-B", str(ROOT / "scripts/review-round-limit.py"), "test-1",
+         str(tmp_path / "runs.jsonl"), str(tmp_path / "reviews"), "--role", "cross-lab-review"],
+        capture_output=True, text=True, env=environment(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "malformed" not in result.stderr
+
+
+def test_concurrent_launches_cannot_both_pass(tmp_path):
+    payloads = [json.dumps({"tool_name": "mcp__t3-code__delegate_task",
+                            "tool_input": arguments(cls="prototype", request=f"req-{n}")}) for n in range(6)]
+    running = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                text=True, env=environment(tmp_path)) for _ in payloads]
+    outputs = [process.communicate(payload, timeout=30)[0] for process, payload in zip(running, payloads)]
+    assert sum(not out.strip() for out in outputs) == 1
+    assert len(records(tmp_path)) == 1
+
+
+def test_hook_is_registered_for_delegate_task(hooks_json):
+    [group] = [g for g in hooks_json["hooks"]["PreToolUse"]
+               if any("review-launch-gate.py" in h["command"] for h in g["hooks"])]
+    assert group["matcher"] == "mcp__t3-code__delegate_task"
+    assert group["hooks"][0]["timeout"] == 10
+    assert os.access(HOOK, os.X_OK)
