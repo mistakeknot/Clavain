@@ -23,7 +23,7 @@ import (
 // wired and live daemon claims stay disabled.
 var workerThreadIDForBead func(cfg daemonConfig, bead bdReadyEntry) (string, error)
 
-var daemonPIDActorPattern = regexp.MustCompile(`^daemon-[0-9]+$`)
+var daemonPIDActorPattern = regexp.MustCompile(`^(daemon-)?[0-9]+$`)
 
 // daemonConfig holds daemon runtime configuration.
 type daemonConfig struct {
@@ -531,6 +531,8 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 		"CLAUDE_CODE_ENTRYPOINT",
 		"T3CODE_THREAD_ID",
 		"BB_THREAD_ID",
+		"BD_ACTOR",
+		"BEADS_ACTOR",
 	)
 	cmd.Env = append(cmd.Env, "CLAVAIN_BEAD_ID="+bead.ID)
 

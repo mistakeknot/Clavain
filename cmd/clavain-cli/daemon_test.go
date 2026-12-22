@@ -259,7 +259,7 @@ esac
 	dispatchScript := `#!/usr/bin/env bash
 set -euo pipefail
 echo "dispatch:$*" >> "` + eventLog + `"
-echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}" >> "` + eventLog + `"
+echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:BD=${BD_ACTOR:-}:BEADS=${BEADS_ACTOR:-}" >> "` + eventLog + `"
 `
 	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
 		t.Fatalf("write fake bd: %v", err)
@@ -338,6 +338,8 @@ func TestDaemon_ClaimPathDisabledWithoutWorkerThreadAllocator(t *testing.T) {
 
 func TestDaemon_SpawnAgentObtainsWorkerThreadBeforeClaimThenDispatches(t *testing.T) {
 	projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+	t.Setenv("BD_ACTOR", "coordinator")
+	t.Setenv("BEADS_ACTOR", "coordinator")
 	t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
 	t.Setenv("BB_THREAD_ID", "")
 
@@ -376,7 +378,7 @@ func TestDaemon_SpawnAgentObtainsWorkerThreadBeforeClaimThenDispatches(t *testin
 	if !(obtainIdx < claimIdx && claimIdx < dispatchIdx) {
 		t.Errorf("wrong event ordering (want obtain < claim < dispatch) in log:\n%s", logStr)
 	}
-	if !strings.Contains(logStr, "dispatch_env:T3=:BB=") {
+	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:BD=:BEADS=\n") {
 		t.Errorf("expected coordinator thread env stripped from dispatched worker; log:\n%s", logStr)
 	}
 }
@@ -400,23 +402,25 @@ func TestDaemon_SpawnAgentRefusesCoordinatorOrInvalidActorWithoutDispatching(t *
 		}
 	})
 
-	t.Run("rejects daemon PID actor even without policy", func(t *testing.T) {
-		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
-		t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
-		withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
-			return "daemon-999", nil
-		})
+	for _, pid := range []string{"daemon-999", "1234"} {
+		t.Run("rejects daemon PID "+pid+" even without policy", func(t *testing.T) {
+			projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+			t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+			withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+				return pid, nil
+			})
 
-		state := &daemonState{active: make(map[string]*agentInfo)}
-		err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
-		if err == nil || !strings.Contains(err.Error(), "daemon PID") {
-			t.Fatalf("expected daemon PID rejection error, got: %v", err)
-		}
-		events, _ := os.ReadFile(eventLog)
-		if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
-			t.Errorf("must not claim or dispatch on daemon PID; events:\n%s", string(events))
-		}
-	})
+			state := &daemonState{active: make(map[string]*agentInfo)}
+			err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+			if err == nil || !strings.Contains(err.Error(), "daemon PID") {
+				t.Fatalf("expected daemon PID rejection error, got: %v", err)
+			}
+			events, _ := os.ReadFile(eventLog)
+			if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
+				t.Errorf("must not claim or dispatch on daemon PID; events:\n%s", string(events))
+			}
+		})
+	}
 
 	t.Run("refusal from policy stops before dispatch and does not inherit coordinator env", func(t *testing.T) {
 		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
