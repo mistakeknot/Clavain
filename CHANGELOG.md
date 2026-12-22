@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.6.348
+
+### Added
+
+- Add an optional external quota router with advisory idle checks for T3, pinned to ratified policy v1.8, with its runtime catalog and rotating audit receipts. It is disabled by default (PR #341, PR #342).
+- Add a local skill-router cross-model consensus funnel that runs in shadow mode only and never changes the applied route (PR #337).
+- Add `--worker-thread-cmd` and `--worker-dispatch-cmd` hooks to `clavain-cli daemon`. A live daemon run now requires a worker-thread allocator, and Windows refuses live daemon runs (PR #345).
+
+### Changed
+
+- Support bd policies that require a thread ID or an explicit actor on claims: Wayfind, Waymap, sprint creation, claim and dispatch hooks now pass the actor through and report refusals. The daemon claims only with a dedicated worker identity, and no worker allocator ships with this release, so live claiming stays off (PR #344, PR #345).
+- Bind Elench native T3 parity to ratified policy v1.8 when that policy file is supplied explicitly. The shipped default pin does not change (PR #340).
+
+### Fixed
+
+- Disambiguate the `aleph-tdd` and `refactor-safely` skill descriptions, sync external skill descriptions, and remove the 220-character prompt truncation in the skill routing eval (PR #336).
+
 ## 0.6.347
 
 ### Added
