@@ -407,6 +407,37 @@ def test_resolve_refuses_a_ticket_closed_outside_wayfind(beads, tmp_path):
 
 
 @needs_bd
+@pytest.mark.parametrize("configured_actor", ["Configured Owner", None], ids=["config-actor", "caller-git-name"])
+def test_stock_claim_resumes_and_releases_with_directory_override(tmp_path, monkeypatch, capsys, configured_actor):
+    """Stock bd resolves Git identity before applying -C, unless the tracker sets an actor."""
+    for key in list(os.environ):
+        if key.startswith(("BEADS_", "BD_")) or key in ("T3CODE_THREAD_ID", "BB_THREAD_ID", "WAYFIND_BD"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("WAYFIND_LOCK_DIR", str(tmp_path / "locks"))
+    tracker, caller = tmp_path / "tracker", tmp_path / "caller"
+    for repo, name in [(tracker, "Tracker User"), (caller, "Caller User")]:
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "config", "user.name", name], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+    subprocess.run([BD, "init", "-q", "-p", "wf"], cwd=tracker, check=True, capture_output=True)
+    if configured_actor:
+        with (tracker / ".beads" / "config.yaml").open("a") as config:
+            config.write(f'\nactor: "{configured_actor}"\n')
+    monkeypatch.chdir(caller)
+    bd, map_id = chart_map(tracker, tmp_path, [{"type": "grilling", "title": "Question"}])
+    ticket = ticket_id(bd, map_id, "Question")
+    capsys.readouterr()
+    for resumed in (False, True):
+        assert run(tracker, "ready", map_id, "--claim", "--json") == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["claimed"] == ticket and result["resumed"] is resumed
+        assert result["lease"] == (configured_actor or "Caller User")
+    assert run(tracker, "resolve", ticket, "--answer", "yes", "--source", "reply") == 0
+    assert bd.show(map_id)["status"] == "open"
+
+
+@needs_bd
 def test_ready_claim_resumes_the_callers_own_ticket(beads, tmp_path, capsys):
     bd, map_id = chart_map(beads, tmp_path, [{"type": "research", "title": "R1"},
                                              {"type": "research", "title": "R2"}])
@@ -866,6 +897,7 @@ def test_wayfind_refusal_propagates_when_unattributed_claim_is_rejected(tmp_path
     assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_USAGE
     err = capsys.readouterr().err
     assert "Claim needs thread id" in err
+    assert "was kept" not in err
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["issues"]["wf-map1"]["status"] == "open"
     assert state["issues"]["wf-t1"]["status"] == "open"
@@ -1051,7 +1083,7 @@ def test_wayfind_partial_claim_cleanup_and_error_preservation(tmp_path, monkeypa
             raise wayfind.WayfindError("metadata write failed after claim")
 
     monkeypatch.setattr(bd, "claim", commit_then_fail_ticket)
-    with pytest.raises(wayfind.WayfindError, match="metadata write failed after claim.*map lease wf-map1 was kept"):
+    with pytest.raises(wayfind.WayfindError, match="metadata write failed after claim.*lease state of wf-map1 unchanged"):
         wayfind.claim_one(bd, "wf-map1", [ticket])
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["issues"]["wf-t1"]["status"] == "in_progress"
