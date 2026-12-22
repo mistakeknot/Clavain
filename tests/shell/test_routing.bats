@@ -1296,7 +1296,16 @@ YAML
     [ "$_ROUTING_B5_MODE" = shadow ]
 }
 
+_use_b5_test_python() {
+    # The pytest step installs PyYAML in tests/.venv. Bats runs in a fresh shell.
+    if [[ -x "$BATS_TEST_DIRNAME/../.venv/bin/python3" ]]; then
+        export PATH="$BATS_TEST_DIRNAME/../.venv/bin:$PATH"
+    fi
+    python3 -c 'import yaml'
+}
+
 @test "B5: task replay is isolated from live resolver and legacy enforcement" {
+    _use_b5_test_python
     export INTERFERE_ROUTING_MODE=enforce
     run bash "$SCRIPTS_DIR/routing-b5-shadow-report.sh" --tasks <<<'{"task_class":"design","complexity":"C1","role":"routine-execution","available":true,"privacy":"public","pinned":false}'
     [ "$status" -eq 0 ]
@@ -1304,6 +1313,7 @@ YAML
 }
 
 @test "B5: opt-in class forecast leaves the base result intact without a health probe" {
+    _use_b5_test_python
     _source_routing
     export CLAVAIN_ROUTING_CONFIG="$SCRIPTS_DIR/../config/routing.yaml"
     export ALEPHFORGE_ROUTING_MODE=shadow
