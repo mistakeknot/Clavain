@@ -1,24 +1,24 @@
 {
   "schema_version": 1,
-  "source_revision": "9a4b07f4af808a348c52d1d3d261b150d2d8a318",
-  "intercore_revision": "e37c75bbb492943e7dce6a43e54c02a3348012f0",
+  "source_revision": "27a7cd7509d9834e29fab6a5c33147c088ef307d",
+  "intercore_revision": "0abbff75cb8f85dd9e1bb1d9bf7985ed4bd2603a",
   "go_version": "go1.26.4",
   "artifacts": {
     "darwin-arm64": {
       "path": "bin/clavain-cli-go-darwin-arm64",
-      "sha256": "72f696bb4d61733862178fe3e47045ea94cea524dd54d200d4cf35a1fa22e09a",
+      "sha256": "f682fb187fae696c13df66686f7b8dc8105a497c9ac974ecee17237b2a115b50",
       "goos": "darwin",
       "goarch": "arm64"
     },
     "linux-amd64": {
       "path": "bin/clavain-cli-go-linux-amd64",
-      "sha256": "e691e78d472cbcff407afc3ad4299febbe533fe08acfb45aa6a9f7f96f664a39",
+      "sha256": "656f106ad88366fc1ecd9db5e7c66a0c6f55db75ee53219da2cfd45135517339",
       "goos": "linux",
       "goarch": "amd64"
     },
     "windows-amd64": {
       "path": "bin/clavain-cli-go-windows-amd64",
-      "sha256": "015d8e0d47de31b2920fe889224a138fae0e63136e60ec193033c860ba335654",
+      "sha256": "0d42211ce05698202a8d699552dc0053db490e9d7a9f5b3fc904886ad057b91e",
       "goos": "windows",
       "goarch": "amd64"
     }
