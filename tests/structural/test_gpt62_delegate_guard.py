@@ -10,12 +10,13 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "hooks" / "review-launch-gate.py"
 
 
-def _run_hook(tmp_path, payload):
+def _run_hook(tmp_path, payload, **extra):
     env = dict(
         os.environ,
         HOME=str(tmp_path / "home"),
         CLAVAIN_REVIEW_RECEIPT_DIR=str(tmp_path / "reviews"),
         CLAVAIN_DISPATCH_RECEIPT_FILE=str(tmp_path / "runs.jsonl"),
+        **extra,
     )
     Path(env["HOME"]).mkdir(exist_ok=True)
     res = subprocess.run(
@@ -63,3 +64,27 @@ def test_hook_allows_gpt63_on_delegate_task(tmp_path):
     antigravity_out = _run_hook(tmp_path, {"toolCall": {"name": "delegate_task", "args": {
         "role": "implementation", "task": "Build feature", "target": {"model": "gpt-6.3-astra"}}}})
     assert antigravity_out == {"decision": "allow"}
+
+
+def _launch(model, role="implementation"):
+    return {"tool_name": "mcp__t3-code__delegate_task", "tool_input": {
+        "role": role, "task": "Build feature", "target": {"model": model}}}
+
+
+def test_policy_forbidden_model_is_refused_and_others_are_not(tmp_path):
+    policy = tmp_path / "routing.yaml"
+    policy.write_text("dispatch:\n  models:\n    old-model: {status: forbidden}\n"
+                      "    older-model:\n      status: forbidden\n    good-model: {status: active}\n")
+    env = {"CLAVAIN_ROUTING_POLICY": str(policy)}
+    for model in ("old-model", "older-model", "old-model-20260101"):
+        assert _run_hook(tmp_path, _launch(model), **env) is not None
+    assert _run_hook(tmp_path, _launch("good-model"), **env) is None
+
+
+def test_unreadable_policy_keeps_both_guards(tmp_path):
+    policy = tmp_path / "routing.yaml"
+    policy.write_bytes(b"\xff\xfe")
+    env = {"CLAVAIN_ROUTING_POLICY": str(policy)}
+    assert _run_hook(tmp_path, _launch("gpt-6.2-sol"), **env) is not None
+    out = _run_hook(tmp_path, _launch("gpt-6.3-astra", role="review"), **env)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"].startswith("Review launch refused")

@@ -46,7 +46,7 @@ def policy_forbidden_models():
     path = Path(env_policy) if env_policy else Path(__file__).resolve().parent.parent / "config" / "routing.yaml"
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):  # unreadable policy: the gpt-6.2 rule still applies
         return set()
     forbidden = set()
     section = subsection = current = ""
