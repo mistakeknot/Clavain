@@ -295,7 +295,8 @@ dispatch:
   # someone states that it may. Sonnet 5.6: mk-z0lht.5; Sonnet 5.5: mk-hpwq.
   # An effort floor cannot lift Sonnet 5.6 past this. A floored task skips the
   # Sonnet seat, and holds if that was its last seat: scout, coordination,
-  # coordinator-seat, main-session and release-preparation when Codex is out.
+  # coordinator-seat, main-session and release-preparation, when Codex is out
+  # or the role's one Codex seat is the producer's own model.
   model_effort_caps:
     claude-opus-5-6: max
     claude-opus-5-5: max
