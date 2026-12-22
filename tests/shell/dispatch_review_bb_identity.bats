@@ -41,6 +41,13 @@ SH
     cat > "$T/bin/claude" <<'SH'
 #!/bin/sh
 record-fixture-env > "$FIXTURE_DIR/child"
+# Like the real CLI, name the model that answered: a required review checks it.
+model=
+while [ "$#" -gt 0 ]; do
+  [ "$1" != --model ] || model="$2"
+  shift
+done
+printf '{"type":"assistant","message":{"id":"m","model":"%s","content":[]}}\n' "$model"
 printf '%s\n' '{"type":"result","is_error":false,"result":"VERDICT: PASS"}'
 SH
     cat > "$T/bin/codex" <<'SH'

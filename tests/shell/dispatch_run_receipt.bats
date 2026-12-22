@@ -18,12 +18,20 @@ setup() {
     printf 'SECRET-PROMPT-TEXT\n' > "$T/prompt.md"
     printf '{"decision":"x"}\n' > "$T/ctx.json"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
-    # Fake `ic` accepts every call; fake `claude` answers with one result event.
+    # Fake `ic` accepts every call; fake `claude` names its
+    # model, then answers with one result event.
     printf '#!/usr/bin/env bash\nexit "${FAKE_IC_EXIT:-0}"\n' > "$T/bin/ic"
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
 cat > /dev/null
 if [[ -n "${FAKE_SLEEP:-}" ]]; then echo $$ > "$FAKE_PIDFILE"; sleep "$FAKE_SLEEP" & wait $!; fi
+# Like the real CLI, name the model that answered: a required review checks it.
+model=
+while [ "$#" -gt 0 ]; do
+  [ "$1" != --model ] || model="$2"
+  shift
+done
+jq -cn --arg m "$model" '{type:"assistant",message:{id:"m",model:$m,content:[]}}'
 jq -cn --arg body "${FAKE_BODY:-done}" --argjson u "${FAKE_USAGE:-null}" '{type:"result",subtype:"success",is_error:false,result:$body} + (if $u then {usage:$u} else {} end)'
 exit "${FAKE_EXIT:-0}"
 FAKE

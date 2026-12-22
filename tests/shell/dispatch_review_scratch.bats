@@ -213,7 +213,7 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
     cat > "$T/bin/claude" <<'SH'
 #!/usr/bin/env bash
 cat >/dev/null
-printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Findings: none\\n\\nVERDICT: PASS"}]}}\n{"type":"result","result":"Findings: none\\n\\nVERDICT: PASS"}\n'
+printf '{"type":"assistant","message":{"id":"m","model":"claude-opus-5-6","content":[{"type":"text","text":"Findings: none\\n\\nVERDICT: PASS"}]}}\n{"type":"result","result":"Findings: none\\n\\nVERDICT: PASS"}\n'
 SH
     chmod +x "$T/bin/claude"
     local claude_route
