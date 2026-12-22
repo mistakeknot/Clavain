@@ -146,7 +146,12 @@ sprint_create() {
             return 1
         fi
         bd set-state "$sprint_id" "sprint=true" >/dev/null 2>&1 || true
-        bd update "$sprint_id" --status=in_progress >/dev/null 2>&1 || true
+        local status_err=""
+        if ! status_err=$(bd update "$sprint_id" --status=in_progress 2>&1); then
+            echo "sprint_create: failed to mark sprint epic $sprint_id in_progress (epic remains open): ${status_err:-unknown error}" >&2
+            echo ""
+            return 1
+        fi
         # Tag with lane label if specified
         if [[ -n "$lane" ]]; then
             bd label add "$sprint_id" "lane:${lane}" >/dev/null 2>&1 || true
@@ -1778,11 +1783,18 @@ bead_claim() {
             echo "Bead $bead_id already claimed by another agent" >&2
             return 1
         fi
-        # Lock contention — retry (do NOT fall back to soft claim)
-        if (( i < retries-1 )); then
-            sleep "$delay"
-            delay=$(( delay * 2 ))
+        # Only retry genuine lock/timeout contention; propagate policy refusals
+        # (such as missing thread attribution) and other errors immediately.
+        if echo "$output" | grep -qiE '(^|[^a-zA-Z])(lock(ed|ing)?|sqlite_busy|busy|time(d )?out|contention|deadlock)([^a-zA-Z]|$)' \
+                && ! echo "$output" | grep -qiE 'thread[_ -]?id|T3CODE_THREAD_ID|BB_THREAD_ID|unattributed'; then
+            if (( i < retries-1 )); then
+                sleep "$delay"
+                delay=$(( delay * 2 ))
+            fi
+            continue
         fi
+        echo "Bead $bead_id: claim failed: ${output:-unknown error}" >&2
+        return 1
     done
 
     echo "Bead $bead_id: could not acquire claim after $retries attempts (lock contention)" >&2

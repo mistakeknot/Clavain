@@ -110,13 +110,23 @@ class RuleError(WayfindError):
 # ---------------------------------------------------------------------------
 
 
+def default_actor() -> str | None:
+    """Working thread id from the environment when --actor is not given."""
+    for name in ("T3CODE_THREAD_ID", "BB_THREAD_ID"):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return None
+
+
 class Bd:
     """Thin wrapper over the bd CLI. Every write goes through bd itself."""
 
     def __init__(self, binary: str | None = None, directory: str | None = None, actor: str | None = None):
         self.binary = binary or os.environ.get("WAYFIND_BD", "bd")
         self.directory = directory
-        self.actor = actor
+        explicit = (actor or "").strip() if actor is not None else ""
+        self.actor = explicit or default_actor()
         self.workspace: str | None = None  # the beads workspace identity, read once (see workspace_root)
 
     def run(self, *args: str, stdin: str | None = None) -> str:
@@ -207,11 +217,13 @@ class Bd:
         self.run("update", issue_id, "--status", "open", "--assignee", "")
 
     def whoami(self) -> str:
-        """The name bd records as assignee on --claim: --actor, $BEADS_ACTOR, git user.name, $USER."""
+        """The name bd records as assignee on --claim: --actor/thread env, $BD_ACTOR, $BEADS_ACTOR, git user.name, $USER."""
         if self.actor:
             return self.actor
-        if os.environ.get("BEADS_ACTOR"):
-            return os.environ["BEADS_ACTOR"]
+        for name in ("BD_ACTOR", "BEADS_ACTOR"):
+            value = (os.environ.get(name) or "").strip()
+            if value:
+                return value
         cmd = ["git"] + (["-C", self.directory] if self.directory else []) + ["config", "user.name"]
         try:
             name = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
@@ -907,7 +919,7 @@ def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str 
         try:
             bd.claim(map_id)
         except WayfindError as exc:
-            if "already claimed" not in str(exc):
+            if "already claimed" not in str(exc).lower():
                 raise
             holder = bd.show(map_id).get("assignee") or "someone else"
             return None, f"map {map_id} is leased to {holder} for a HITL ticket in flight; rerun ready later"
@@ -922,7 +934,7 @@ def claim_one(bd: Bd, map_id: str, ready: list[dict]) -> tuple[dict | None, str 
     except WayfindError as exc:
         if hitl:
             bd.release(map_id)
-        if "already claimed" not in str(exc):
+        if "already claimed" not in str(exc).lower():
             raise
         return None, f"{ticket['id']} was claimed by someone else first; rerun ready"
     return ticket, None
@@ -943,7 +955,7 @@ def cmd_ready(bd: Bd, args) -> int:
                     bd.claim(args.map)
                     holder = me
                 except WayfindError as exc:
-                    if "already claimed" not in str(exc):
+                    if "already claimed" not in str(exc).lower():
                         raise
                     held = f"you hold {claimed['id']} but the map lease is held by {holder}; settle it with them"
         else:
@@ -1599,7 +1611,7 @@ def cmd_render(bd: Bd, args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wayfind", description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("-C", dest="directory", help="run bd in this directory")
-    parser.add_argument("--actor", help="name bd records as the claimant (default: as bd resolves it)")
+    parser.add_argument("--actor", help="name bd records as the claimant (default: T3CODE_THREAD_ID, BB_THREAD_ID, or as bd resolves it)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     chart = sub.add_parser("chart", help="create a map, add tickets, or retarget a map")

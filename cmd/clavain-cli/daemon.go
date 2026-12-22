@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,6 +16,11 @@ import (
 	"syscall"
 	"time"
 )
+
+// workerThreadIDForBead obtains a dedicated worker thread ID for a bead before
+// the daemon claims it. When nil (the default), no worker-thread allocator is
+// wired and live daemon claims stay disabled.
+var workerThreadIDForBead func(cfg daemonConfig, bead bdReadyEntry) (string, error)
 
 // daemonConfig holds daemon runtime configuration.
 type daemonConfig struct {
@@ -104,6 +110,10 @@ func cmdDaemon(args []string) error {
 	cfg, err := parseDaemonFlags(args)
 	if err != nil {
 		return err
+	}
+
+	if !cfg.DryRun && workerThreadIDForBead == nil {
+		return fmt.Errorf("daemon: live claim path is disabled — cannot obtain a worker thread ID before claiming (a daemon PID or coordinator thread ID is insufficient; use --dry-run to inspect eligible beads)")
 	}
 
 	if !bdAvailable() {
@@ -369,51 +379,123 @@ func sanitizeTitle(s string) string {
 	return strings.TrimSpace(cleaned)
 }
 
-// spawnAgent claims a bead and uses the governed execution-role dispatcher.
-func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir string) error {
-	// Claim the bead
-	_, err := runBD("update", bead.ID, "--claim")
+// stripEnvKeys returns a copy of env with the named keys removed.
+func stripEnvKeys(env []string, keys ...string) []string {
+	drop := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		drop[k] = struct{}{}
+	}
+	clean := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, skip := drop[name]; !skip {
+			clean = append(clean, entry)
+		}
+	}
+	return clean
+}
+
+// isCoordinatorThreadID reports whether id matches an inherited coordinator
+// thread ID from the daemon's own environment.
+func isCoordinatorThreadID(id string) bool {
+	for _, key := range []string{"T3CODE_THREAD_ID", "BB_THREAD_ID"} {
+		if envVal := strings.TrimSpace(os.Getenv(key)); envVal != "" && envVal == id {
+			return true
+		}
+	}
+	return false
+}
+
+// runBDClaimAsActor invokes `bd --actor <actor> <args...>` with inherited
+// thread and actor environment variables removed so attribution comes strictly
+// from the worker actor and refusal details are preserved in the returned error.
+func runBDClaimAsActor(actor string, args ...string) error {
+	path, err := exec.LookPath("bd")
 	if err != nil {
-		return fmt.Errorf("claim failed (likely already claimed): %w", err)
+		return fmt.Errorf("bd binary not found on PATH")
+	}
+	fullArgs := append([]string{"--actor", actor}, args...)
+	cmd := exec.Command(path, fullArgs...)
+	cmd.Env = stripEnvKeys(os.Environ(), "T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(string(out))
+		}
+		if detail != "" {
+			return fmt.Errorf("bd %s: %s: %w", strings.Join(fullArgs, " "), detail, err)
+		}
+		return fmt.Errorf("bd %s: %w", strings.Join(fullArgs, " "), err)
+	}
+	return nil
+}
+
+// releaseUnstartedClaim returns a bead to open when dispatch fails after
+// claiming but before the worker process starts.
+func releaseUnstartedClaim(beadID, actor string) {
+	_ = runBDClaimAsActor(actor, "update", beadID, "--status=open", "--assignee=")
+	releaseClaim(beadID)
+}
+
+// spawnAgent obtains a worker thread ID, claims a bead as that actor, and
+// dispatches the worker only after the claim succeeds.
+func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir string) error {
+	if workerThreadIDForBead == nil {
+		return fmt.Errorf("daemon claim path disabled for %s: cannot obtain a worker thread ID before claiming (a daemon PID or coordinator thread ID is insufficient)", bead.ID)
+	}
+	workerThreadID, err := workerThreadIDForBead(cfg, bead)
+	if err != nil {
+		return fmt.Errorf("cannot obtain worker thread ID for %s before claiming: %w", bead.ID, err)
+	}
+	workerThreadID = strings.TrimSpace(workerThreadID)
+	if workerThreadID == "" {
+		return fmt.Errorf("daemon claim path disabled for %s: empty worker thread ID", bead.ID)
+	}
+	if isCoordinatorThreadID(workerThreadID) {
+		return fmt.Errorf("cannot claim %s with inherited coordinator thread ID %q; a dedicated worker thread ID is required", bead.ID, workerThreadID)
 	}
 
-	// Write claim identity
-	daemonID := fmt.Sprintf("daemon-%d", os.Getpid())
-	_, _ = runBD("set-state", bead.ID, fmt.Sprintf("claimed_by=%s", daemonID))
-	_, _ = runBD("set-state", bead.ID, fmt.Sprintf("claimed_at=%d", time.Now().Unix()))
+	// Claim the bead explicitly as the worker thread actor before dispatching.
+	if err := runBDClaimAsActor(workerThreadID, "update", bead.ID, "--claim"); err != nil {
+		return fmt.Errorf("claim failed for %s (actor %s): %w", bead.ID, workerThreadID, err)
+	}
+
+	// Write claim identity using the worker thread ID (not daemon PID).
+	_ = runBDClaimAsActor(workerThreadID, "set-state", bead.ID, fmt.Sprintf("claimed_by=%s", workerThreadID))
+	_ = runBDClaimAsActor(workerThreadID, "set-state", bead.ID, fmt.Sprintf("claimed_at=%d", time.Now().Unix()))
 
 	script, err := reviewDispatchScript()
 	if err != nil {
-		releaseClaim(bead.ID)
+		releaseUnstartedClaim(bead.ID, workerThreadID)
 		return err
 	}
 
 	prompt := fmt.Sprintf("Read project guidance and Beads work %s in this project. Execute its approved scope through Clavain's workflow and required checks. Preserve blockers and human approval gates.", bead.ID)
 	promptPath := filepath.Join(logDir, bead.ID+".prompt.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0600); err != nil {
-		releaseClaim(bead.ID)
+		releaseUnstartedClaim(bead.ID, workerThreadID)
 		return err
 	}
 	cmd := governedReviewCommand(script, cfg.ProjectDir, promptPath, filepath.Join(logDir, bead.ID+".response.md"), bead.ID, "routine-execution")
 
-	// Clear env vars that prevent nested Claude Code sessions.
-	// The daemon spawns independent sessions, not nested ones.
-	env := os.Environ()
-	cleanEnv := make([]string, 0, len(env))
-	for _, e := range env {
-		if !strings.HasPrefix(e, "CLAUDECODE=") &&
-			!strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=") {
-			cleanEnv = append(cleanEnv, e)
-		}
-	}
-	cmd.Env = cleanEnv
+	// Clear nested Claude Code markers and inherited coordinator thread IDs.
+	// The daemon spawns independent worker sessions, not nested coordinator ones.
+	cmd.Env = stripEnvKeys(os.Environ(),
+		"CLAUDECODE",
+		"CLAUDE_CODE_ENTRYPOINT",
+		"T3CODE_THREAD_ID",
+		"BB_THREAD_ID",
+	)
 	cmd.Env = append(cmd.Env, "CLAVAIN_BEAD_ID="+bead.ID)
 
 	// Set up log file
 	logFile := filepath.Join(logDir, fmt.Sprintf("%s.log", bead.ID))
 	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		releaseClaim(bead.ID)
+		releaseUnstartedClaim(bead.ID, workerThreadID)
 		return fmt.Errorf("cannot create log file: %w", err)
 	}
 
@@ -423,7 +505,7 @@ func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir 
 
 	if err := cmd.Start(); err != nil {
 		f.Close()
-		releaseClaim(bead.ID)
+		releaseUnstartedClaim(bead.ID, workerThreadID)
 		return fmt.Errorf("start failed: %w", err)
 	}
 

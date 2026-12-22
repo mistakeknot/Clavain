@@ -254,6 +254,78 @@ _mock_intercore_available() {
     [[ "$output" == *"Sprint requires intercore"* ]] || [[ -z "$output" ]]
 }
 
+# ─── 7b. sprint_create under claim-attribution policy ────────────
+
+_install_sprint_policy_fake_bd() {
+    local bin_dir="$TEST_PROJECT/fake_bin"
+    mkdir -p "$bin_dir"
+    cat > "$bin_dir/bd" <<'FAKEBD'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "bd $*" >> "$BD_CALL_LOG"
+case "${1:-}" in
+    create)
+        echo "Created iv-epic99"
+        ;;
+    set-state)
+        exit 0
+        ;;
+    update)
+        for tok in "$@"; do
+            if [[ "$tok" == "--status=in_progress" ]]; then
+                tid="${T3CODE_THREAD_ID:-${BB_THREAD_ID:-}}"
+                if [[ ! "$tid" =~ ^(thr_[a-z0-9]{10}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$ ]]; then
+                    echo "Claim needs thread id. Set T3CODE_THREAD_ID or BB_THREAD_ID." >&2
+                    exit 1
+                fi
+            fi
+        done
+        exit 0
+        ;;
+esac
+FAKEBD
+    chmod +x "$bin_dir/bd"
+    export PATH="$bin_dir:$PATH"
+}
+
+@test "sprint_create succeeds under claim policy when thread env is set" {
+    _install_sprint_policy_fake_bd
+    _mock_intercore_available
+    _source_sprint_lib
+
+    intercore_run_create() { echo "run_create $*" >> "$IC_CALL_LOG"; echo "run-policy-1"; return 0; }
+    intercore_run_phase() { echo "brainstorm"; return 0; }
+
+    unset BB_THREAD_ID BD_ACTOR BEADS_ACTOR
+    export T3CODE_THREAD_ID="11111111-1111-4111-8111-111111111111"
+
+    run sprint_create "Attributed Sprint"
+    assert_success
+    assert_output "iv-epic99"
+    grep -q "^run_create " "$IC_CALL_LOG"
+}
+
+@test "sprint_create stops before creating run and reports open epic when status update is refused" {
+    _install_sprint_policy_fake_bd
+    _mock_intercore_available
+    _source_sprint_lib
+
+    intercore_run_create() { echo "run_create $*" >> "$IC_CALL_LOG"; echo "run-should-not-exist"; return 0; }
+    intercore_run_phase() { echo "brainstorm"; return 0; }
+
+    unset T3CODE_THREAD_ID BB_THREAD_ID BD_ACTOR BEADS_ACTOR
+
+    run sprint_create "Unattributed Sprint"
+    assert_failure
+    assert_output --partial "iv-epic99"
+    assert_output --partial "remains open"
+    assert_output --partial "Claim needs thread id"
+
+    # Must stop before creating an ic run and leave the epic open (not cancelled).
+    ! grep -q "^run_create " "$IC_CALL_LOG" 2>/dev/null
+    ! grep -q -- "--status=cancelled" "$BD_CALL_LOG" 2>/dev/null
+}
+
 # ═══════════════════════════════════════════════════════════════════
 # sprint_find_active tests
 # ═══════════════════════════════════════════════════════════════════

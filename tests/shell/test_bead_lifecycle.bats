@@ -207,6 +207,133 @@ _mock_bd_with_state() {
     [[ "$(cat "$BD_STATE_DIR/iv-test4/claimed_by")" == "session-new" ]]
 }
 
+# Helper: create a fake bd executable on PATH that refuses unattributed claims
+_install_policy_fake_bd() {
+    local bin_dir="$TEST_PROJECT/fake_bin"
+    mkdir -p "$bin_dir"
+    cat > "$bin_dir/bd" <<'FAKEBD'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "bd $*" >> "$BD_CALL_LOG"
+actor=""
+args=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --actor) actor="$2"; shift 2 ;;
+        --actor=*) actor="${1#--actor=}"; shift ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+cmd="${args[0]:-}"
+case "$cmd" in
+    state)
+        bead_id="${args[1]}"
+        key="${args[2]}"
+        if [[ -f "$BD_STATE_DIR/$bead_id/$key" ]]; then
+            cat "$BD_STATE_DIR/$bead_id/$key"
+        else
+            echo "(no ${key} state set)"
+        fi
+        ;;
+    update)
+        bead_id="${args[1]}"
+        has_claim=0
+        for tok in "${args[@]:2}"; do
+            [[ "$tok" == "--claim" ]] && has_claim=1
+        done
+        if [[ "$has_claim" -eq 1 ]]; then
+            tid="${actor:-${T3CODE_THREAD_ID:-${BB_THREAD_ID:-}}}"
+            if [[ ! "$tid" =~ ^(thr_[a-z0-9]{10}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$ ]]; then
+                echo "Claim needs thread id. Pass --actor or set T3CODE_THREAD_ID/BB_THREAD_ID." >&2
+                exit 1
+            fi
+        fi
+        i=2
+        while [[ $i -lt ${#args[@]} ]]; do
+            case "${args[$i]}" in
+                --add-label)
+                    kv="${args[$((i+1))]}"
+                    key="${kv%%:*}"
+                    val="${kv#*:}"
+                    mkdir -p "$BD_STATE_DIR/$bead_id"
+                    echo "$val" > "$BD_STATE_DIR/$bead_id/$key"
+                    i=$((i+2))
+                    ;;
+                --remove-label)
+                    i=$((i+2))
+                    ;;
+                *)
+                    i=$((i+1))
+                    ;;
+            esac
+        done
+        ;;
+esac
+FAKEBD
+    chmod +x "$bin_dir/bd"
+    export PATH="$bin_dir:$PATH"
+}
+
+@test "bead_claim: succeeds under claim policy when thread env is set" {
+    _install_policy_fake_bd
+    _source_sprint_lib
+
+    unset BB_THREAD_ID BD_ACTOR BEADS_ACTOR
+    export T3CODE_THREAD_ID="11111111-1111-4111-8111-111111111111"
+    run bead_claim "iv-policy1" "session-t3"
+    assert_success
+    [[ "$(cat "$BD_STATE_DIR/iv-policy1/claimed_by")" == "session-t3" ]]
+
+    unset T3CODE_THREAD_ID
+    export BB_THREAD_ID="thr_test000002"
+    run bead_claim "iv-policy2" "session-bb"
+    assert_success
+    [[ "$(cat "$BD_STATE_DIR/iv-policy2/claimed_by")" == "session-bb" ]]
+}
+
+@test "bead_claim: propagates missing thread id refusal immediately without lock-contention retry" {
+    _install_policy_fake_bd
+    _source_sprint_lib
+
+    unset T3CODE_THREAD_ID BB_THREAD_ID BD_ACTOR BEADS_ACTOR
+    run bead_claim "iv-policy3" "session-unattributed"
+    assert_failure
+    assert_output --partial "Claim needs thread id"
+    [[ "$output" != *"lock contention"* ]]
+
+    # Must not retry a policy refusal as lock contention.
+    local update_calls
+    update_calls=$(grep -c "^bd update iv-policy3 --claim" "$BD_CALL_LOG")
+    [[ "$update_calls" -eq 1 ]]
+}
+
+@test "bead_claim: still retries genuine lock contention" {
+    local attempt_file="$TEST_PROJECT/lock_attempts"
+    echo "0" > "$attempt_file"
+    bd() {
+        echo "bd $*" >> "$BD_CALL_LOG"
+        case "$1" in
+            state) echo "(no ${3} state set)" ;;
+            update)
+                local count
+                count=$(cat "$attempt_file")
+                echo $(( count + 1 )) > "$attempt_file"
+                if (( count == 0 )); then
+                    echo "database is locked" >&2
+                    return 1
+                fi
+                return 0
+                ;;
+        esac
+    }
+    export -f bd
+    _source_sprint_lib
+
+    run bead_claim "iv-lock1" "session-lock"
+    assert_success
+    [[ "$(cat "$attempt_file")" -eq 2 ]]
+}
+
 # ═══════════════════════════════════════════════════════════════════
 # bead_release tests
 # ═══════════════════════════════════════════════════════════════════

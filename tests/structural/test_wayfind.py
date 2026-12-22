@@ -623,3 +623,255 @@ def test_cleared_map_points_to_strategy(beads, tmp_path, capsys):
     capsys.readouterr()
     assert run(beads, "lint", map_id) == 0
     assert "/clavain:strategy" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Thread-attributed claim policy (fake bd)
+# ---------------------------------------------------------------------------
+
+
+def make_policy_bd(tmp_path, *, enforce_policy=True):
+    """Create a fake bd executable that enforces thread attribution on claims."""
+    state_file = tmp_path / "fake_bd_state.json"
+    log_file = tmp_path / "fake_bd_calls.jsonl"
+    beads_dir = tmp_path / "repo" / ".beads"
+    beads_dir.mkdir(parents=True)
+
+    sections = {"Destination": "A spec for X.", "Out of scope": "- billing", "Notes": "", "Not yet specified": ""}
+    map_body = wayfind.render_body(sections, "owner reply")
+    initial_state = {
+        "issues": {
+            "wf-map1": {
+                "id": "wf-map1",
+                "title": "[map] spec for X",
+                "status": "open",
+                "assignee": "",
+                "labels": [wayfind.MAP_LABEL],
+                "description": map_body,
+                "parent": None,
+                "comments": [],
+            },
+            "wf-t1": {
+                "id": "wf-t1",
+                "title": "G1",
+                "status": "open",
+                "assignee": "",
+                "labels": ["wayfinder:grilling"],
+                "description": "Map: wf-map1\nType: grilling\n\nG1\n",
+                "parent": "wf-map1",
+                "comments": [],
+            },
+            "wf-t2": {
+                "id": "wf-t2",
+                "title": "G2",
+                "status": "open",
+                "assignee": "",
+                "labels": ["wayfinder:grilling"],
+                "description": "Map: wf-map1\nType: grilling\n\nG2\n",
+                "parent": "wf-map1",
+                "comments": [],
+            },
+        }
+    }
+    state_file.write_text(json.dumps(initial_state), encoding="utf-8")
+
+    fake_bd = tmp_path / "fake-bd"
+    fake_bd.write_text(
+        f"""#!/usr/bin/env python3
+import json, os, re, sys
+from pathlib import Path
+
+STATE = Path({str(state_file)!r})
+LOG = Path({str(log_file)!r})
+BEADS_DIR = {str(beads_dir)!r}
+ENFORCE = {enforce_policy!r}
+VALID_THREAD = re.compile(
+    r"^(thr_[a-z0-9]{{10}}|[0-9a-f]{{8}}-[0-9a-f]{{4}}-4[0-9a-f]{{3}}-[89ab][0-9a-f]{{3}}-[0-9a-f]{{12}})$"
+)
+
+raw_argv = sys.argv[1:]
+with LOG.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{
+        "argv": raw_argv,
+        "env": {{k: os.environ.get(k) for k in ("T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR")}},
+    }}) + "\\n")
+
+actor = None
+args = []
+i = 0
+while i < len(raw_argv):
+    tok = raw_argv[i]
+    if tok == "--actor" and i + 1 < len(raw_argv):
+        actor = raw_argv[i + 1]
+        i += 2
+    elif tok.startswith("--actor="):
+        actor = tok.split("=", 1)[1]
+        i += 1
+    elif tok == "-C" and i + 1 < len(raw_argv):
+        i += 2
+    else:
+        args.append(tok)
+        i += 1
+
+state = json.loads(STATE.read_text(encoding="utf-8"))
+issues = state["issues"]
+
+def save():
+    STATE.write_text(json.dumps(state), encoding="utf-8")
+
+def resolve_actor():
+    for candidate in (actor, os.environ.get("T3CODE_THREAD_ID"), os.environ.get("BB_THREAD_ID")):
+        if candidate and VALID_THREAD.fullmatch(candidate):
+            return candidate
+    return None
+
+cmd = args[0] if args else ""
+if cmd == "where":
+    print(json.dumps({{"path": BEADS_DIR}}))
+elif cmd == "show":
+    issue = issues.get(args[1])
+    if not issue:
+        sys.exit(f"not found: {{args[1]}}")
+    print(json.dumps([issue]))
+elif cmd == "list":
+    parent = args[args.index("--parent") + 1] if "--parent" in args else None
+    out = [it for it in issues.values() if parent is None or it.get("parent") == parent]
+    print(json.dumps(out))
+elif cmd == "ready":
+    if "--claim" in args:
+        sys.exit("policy refused: bd ready --claim is not allowed; list then bd update ID --claim")
+    parent = args[args.index("--parent") + 1] if "--parent" in args else None
+    unassigned = "--unassigned" in args
+    out = [
+        it for it in issues.values()
+        if (parent is None or it.get("parent") == parent)
+        and it["status"] == "open"
+        and (not unassigned or not it.get("assignee"))
+    ]
+    print(json.dumps(out))
+elif cmd == "update":
+    issue_id = args[1]
+    issue = issues[issue_id]
+    if "--claim" in args:
+        if ENFORCE:
+            tid = resolve_actor()
+            if not tid:
+                sys.exit("Claim needs thread id. Pass --actor or set T3CODE_THREAD_ID/BB_THREAD_ID.")
+        else:
+            tid = actor or os.environ.get("BEADS_ACTOR") or "default-user"
+        if issue["status"] == "in_progress" and issue.get("assignee") and issue["assignee"] != tid:
+            sys.exit("Issue already claimed by another thread.")
+        issue["status"] = "in_progress"
+        issue["assignee"] = tid
+        save()
+    else:
+        if "--status" in args:
+            issue["status"] = args[args.index("--status") + 1]
+        if "--assignee" in args:
+            issue["assignee"] = args[args.index("--assignee") + 1]
+        save()
+elif cmd == "comments":
+    if len(args) >= 2 and args[1] == "add":
+        issue = issues[args[2]]
+        path = args[args.index("-f") + 1]
+        issue["comments"].append({{"text": Path(path).read_text(encoding="utf-8")}})
+        save()
+    else:
+        print(json.dumps(issues[args[1]]["comments"]))
+elif cmd == "close":
+    issue = issues[args[1]]
+    issue["status"] = "closed"
+    issue["close_reason"] = args[args.index("--reason") + 1] if "--reason" in args else ""
+    save()
+else:
+    sys.exit(f"unsupported fake-bd command: {{args}}")
+""",
+        encoding="utf-8",
+    )
+    fake_bd.chmod(0o755)
+    return fake_bd, state_file, log_file
+
+
+def read_bd_calls(log_file):
+    if not log_file.exists():
+        return []
+    return [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("env_key, thread_id", [
+    ("T3CODE_THREAD_ID", "11111111-1111-4111-8111-111111111111"),
+    ("BB_THREAD_ID", "thr_test000001"),
+])
+def test_wayfind_uses_thread_env_as_actor_across_claim_resume_and_release(tmp_path, monkeypatch, capsys, env_key, thread_id):
+    fake_bd, state_file, log_file = make_policy_bd(tmp_path, enforce_policy=True)
+    monkeypatch.setenv("WAYFIND_BD", str(fake_bd))
+    monkeypatch.setenv("WAYFIND_LOCK_DIR", str(tmp_path / "locks"))
+    for key in ("T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(env_key, thread_id)
+
+    # 1. Claim without explicit --actor: wayfind passes thread id as --actor.
+    assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_OK
+    first = json.loads(capsys.readouterr().out)
+    assert first["claimed"] == "wf-t1"
+    assert first["resumed"] is False
+    assert first["lease"] == thread_id
+
+    calls = read_bd_calls(log_file)
+    ready_calls = [c["argv"] for c in calls if "ready" in c["argv"]]
+    assert ready_calls and all("--unassigned" in argv and "--claim" not in argv for argv in ready_calls)
+    claim_calls = [c["argv"] for c in calls if "update" in c["argv"] and "--claim" in c["argv"]]
+    assert len(claim_calls) == 2
+    for argv in claim_calls:
+        assert "--actor" in argv and argv[argv.index("--actor") + 1] == thread_id
+
+    # 2. Resume in the same working thread: whoami matches assignee and resumes wf-t1.
+    assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_OK
+    resumed = json.loads(capsys.readouterr().out)
+    assert resumed["claimed"] == "wf-t1"
+    assert resumed["resumed"] is True
+    assert resumed["lease"] == thread_id
+
+    # 3. Resolve releases the map lease using the same actor.
+    assert wayfind.main(["resolve", "wf-t1", "--answer", "Option A.", "--source", "owner reply"]) == wayfind.EXIT_OK
+    capsys.readouterr()
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["issues"]["wf-map1"]["status"] == "open"
+    assert state["issues"]["wf-map1"]["assignee"] == ""
+    release_calls = [
+        c["argv"] for c in read_bd_calls(log_file)
+        if "update" in c["argv"] and "wf-map1" in c["argv"] and "--status" in c["argv"] and "open" in c["argv"]
+    ]
+    assert release_calls and "--actor" in release_calls[-1]
+    assert release_calls[-1][release_calls[-1].index("--actor") + 1] == thread_id
+
+
+def test_wayfind_refusal_propagates_when_unattributed_claim_is_rejected(tmp_path, monkeypatch, capsys):
+    fake_bd, state_file, log_file = make_policy_bd(tmp_path, enforce_policy=True)
+    monkeypatch.setenv("WAYFIND_BD", str(fake_bd))
+    monkeypatch.setenv("WAYFIND_LOCK_DIR", str(tmp_path / "locks"))
+    for key in ("T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR"):
+        monkeypatch.delenv(key, raising=False)
+
+    assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "Claim needs thread id" in err
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["issues"]["wf-map1"]["status"] == "open"
+    assert state["issues"]["wf-t1"]["status"] == "open"
+    assert not any("ready" in c["argv"] and "--claim" in c["argv"] for c in read_bd_calls(log_file))
+
+
+def test_wayfind_without_policy_and_without_thread_env_keeps_default_bd_actor(tmp_path, monkeypatch, capsys):
+    fake_bd, _, log_file = make_policy_bd(tmp_path, enforce_policy=False)
+    monkeypatch.setenv("WAYFIND_BD", str(fake_bd))
+    monkeypatch.setenv("WAYFIND_LOCK_DIR", str(tmp_path / "locks"))
+    for key in ("T3CODE_THREAD_ID", "BB_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR"):
+        monkeypatch.delenv(key, raising=False)
+
+    assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_OK
+    out = json.loads(capsys.readouterr().out)
+    assert out["claimed"] == "wf-t1"
+    claim_calls = [c["argv"] for c in read_bd_calls(log_file) if "update" in c["argv"] and "--claim" in c["argv"]]
+    assert claim_calls and all("--actor" not in argv for argv in claim_calls)
+

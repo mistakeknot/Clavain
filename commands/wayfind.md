@@ -136,7 +136,9 @@ the flag.
    blocks it and stop. To free a ticket someone abandoned, run
    `bd update <ticket> --status open --assignee ""`; free an abandoned map
    lease (lint warns about it) the same way with the map ID. bd lets the same
-   actor claim twice, so parallel sessions need distinct `--actor` names.
+   actor claim twice, so parallel sessions need distinct `--actor` names (by
+   default wayfind passes `T3CODE_THREAD_ID` or `BB_THREAD_ID` as `--actor`
+   across claim, resume, and release so its identity lookup agrees with `bd`).
 3. **Resolve it by type:**
    - `grilling`: send the round (rule 2). Resolve only on the owner's answer.
      If the owner is away, write the decision card (rule 7) and stop. The

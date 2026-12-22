@@ -120,7 +120,9 @@ projects then chart their own with `chart --project`.
 1. **Check the roadmap.** Run `python3 "$WAYFIND" lint <roadmap>`. Exit 1 means
    a rule is broken: fix it or report it. Exit 3 is a divergence alarm: report
    it to the owner on a decision card and stop.
-2. **Claim one ticket** with `python3 "$WAYFIND" ready <roadmap> --claim`. If the
+2. **Claim one ticket** with `python3 "$WAYFIND" ready <roadmap> --claim`
+   (uses `--actor`, defaulting to `T3CODE_THREAD_ID` or `BB_THREAD_ID` when
+   set, consistently across claim, resume, and release). If the
    frontier is empty or the claim is held, report what blocks it and stop.
 3. **Resolve it by type:**
    - `bet`: weigh it against the Destination and the cap. Decide it under rule 1
