@@ -26,6 +26,8 @@ import model_catalog  # noqa: E402
 pytestmark = pytest.mark.requires_ic
 
 REVIEW_ROLES = {"validation", "cross-lab-review", "plan-review"}
+# Roles whose only seats are Sol and Sonnet.
+SOL_AND_SONNET_ONLY = {"scout", "coordination", "release-preparation"}
 EFFORT_RANKS = ("low", "medium", "high", "xhigh", "persistent")
 
 
@@ -89,6 +91,12 @@ def test_every_case_satisfies_semantic_contract(actual_table):
                 if role == "release-authority" and active_floors:
                     # backend: main has no effort ladder and must fail closed when floored.
                     assert got["rc"] != 0, key
+                    continue
+
+                if role in SOL_AND_SONNET_ONLY and producer == "gpt-6.1-sol" and active_floors:
+                    # Sol is the producer, and Sonnet 5.6 may not run at the
+                    # floored effort (model_effort_caps), so no seat is left.
+                    assert got["rc"] != 0 and "no eligible model" in got["error"], key
                     continue
 
                 assert got["rc"] == 0, f"{key}: unexpected failure: {got}"

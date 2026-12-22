@@ -9,7 +9,7 @@ git init -q "$TMP_ROOT/work"
 cat > "$TMP_ROOT/bin/ic" <<'IC'
 #!/usr/bin/env bash
 if [[ "$*" == *'route capabilities'* ]]; then
-  printf '%s\n' '{"capabilities":["dispatch_models","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}'
+  printf '%s\n' '{"capabilities":["dispatch_models", "producer_lab_exclusion","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}'
 elif [[ "$*" == *'route dispatch'* ]]; then
   jq -n --arg policy "$TEST_ROOT/config/routing.yaml" --arg hash "$TEST_POLICY_HASH" \
     '{requested_role:"deep-execution",profile_ref:"deep-astra",policy_source:$policy,

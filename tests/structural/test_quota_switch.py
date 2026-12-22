@@ -50,7 +50,7 @@ def test_immediate():
 
 
 ASTRA = "gpt-6.3-astra"
-SONNET = "claude-sonnet-5-5"
+SONNET = "claude-sonnet-5-6"
 NEON = "gemini-4-neon"
 OPUS = "claude-opus-5-5"
 
@@ -299,6 +299,17 @@ def test_advisory(tmp_path, case):
         )
     if case == "automatic":
         assert result["reason"] == "atomic_boundary_unavailable"
+
+
+def test_a_thread_on_an_unmapped_model_is_held_in_place(tmp_path):
+    auth = setup(tmp_path)
+    p = auth.profile
+    p.update(boundary=boundary(), consent=1)
+    assert owner(auth, "enable", revision=0)["status"] == "on"
+    p["current"] = p["current"] | {"model": "claude-opus-4-8"}
+    result = switch(auth)
+    assert result["status"] == "hold"
+    assert "modelSelection" not in result
 
 
 def test_release_survives_disable(tmp_path):

@@ -271,8 +271,25 @@ def guard_live(env):
         raise NotRun("claude CLI not found")
 
 
+def model_args(model="sonnet", effort=""):
+    """The model and effort every live session names, from the reviewed catalog."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from model_catalog import claude_launch_args
+    finally:
+        sys.path.pop(0)
+    try:
+        model, effort = claude_launch_args(model, effort)
+    except (OSError, ValueError) as exc:
+        raise NotRun(f"live run refused: {exc}") from exc
+    return ["--model", model, *(["--effort", effort] if effort else [])]
+
+
 def live_session(case, workdir, claude_args=()):
     guard_live(os.environ)
+    if any(re.match(r"--(model|effort|settings|fallback-model)\b", str(a)) for a in claude_args):
+        raise NotRun("live run refused: claude_args may not change the model or the effort")
+    binding = model_args()
     plugin = Path(tempfile.mkdtemp(prefix="skill-eval-plugin-"))
     (plugin / ".claude-plugin").mkdir()
     (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "clavain", "version": "0.0.0-eval"}))
@@ -281,9 +298,11 @@ def live_session(case, workdir, claude_args=()):
     cmd = ["claude", "-p", case["prompt"], "--output-format", "stream-json", "--verbose",
            "--setting-sources", "project,local", "--plugin-dir", str(plugin),
            "--permission-mode", "bypassPermissions",
-           "--max-turns", str(case.get("max_turns", 10)), *claude_args]
+           "--max-turns", str(case.get("max_turns", 10)), *binding, *claude_args]
+    # The CLI puts this variable above --effort.
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}
     try:
-        r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=case.get("timeout", 900))
+        r = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, timeout=case.get("timeout", 900))
     except subprocess.TimeoutExpired:
         raise NotRun("session timed out")
     finally:

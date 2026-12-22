@@ -39,9 +39,9 @@ teardown() { rm -rf "$T"; }
 
 governed() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$T/repo" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
+        --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
 }
 
@@ -120,7 +120,7 @@ FAKE
 
     for repo in Example/Widget Other/Widget; do
         FAKE_BODY=$'Findings: none\n\nVERDICT: PASS' run governed --role cross-lab-review \
-            --producer-identity gpt-6.2-sol --model claude-opus-5-5 \
+            --producer-identity gpt-6.1-sol --model claude-opus-5-5 \
             --repo "$repo" --repo-id R_test --pr 23 --head "$head" --base "$base"
         [ "$status" -eq 0 ]
         receipt="$T/reviews/${repo//\//__}/23-$head.json"
@@ -141,9 +141,9 @@ FAKE
     [ "$(jq -r .schema_version <<< "$r")" = 1 ]
     [ "$(jq -r .role <<< "$r")" = validation ]
     [ "$(jq -r .backend <<< "$r")" = claude ]
-    [ "$(jq -r .model <<< "$r")" = m1 ]
+    [ "$(jq -r .model <<< "$r")" = claude-opus-5-5 ]
     [ "$(jq -r .effort <<< "$r")" = high ]
-    [ "$(jq -r .producer_identity <<< "$r")" = prod-model ]
+    [ "$(jq -r .producer_identity <<< "$r")" = gpt-6.1-sol ]
     [ "$(jq -r .bead_id <<< "$r")" = mk-test ]
     [ "$(jq -r .thread_id <<< "$r")" = thr_x ]
     [ "$(jq -r .session_id <<< "$r")" = sess_1 ]
@@ -185,7 +185,7 @@ FAKE
 }
 
 @test "an ungoverned dispatch writes no receipt" {
-    run bash "$DISPATCH" --to claude --model m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [ ! -e "$T/state/receipts.jsonl" ]
 }
@@ -295,9 +295,9 @@ printf '{"type":"thread.started","thread_id":"01a0f12b-4441-7732-b494-da5347122c
 FAKE
     chmod +x "$T/bin/codex"
     run bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to codex --model gpt-6.2-sol --reasoning-effort high -C "$T/repo" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"claude-sonnet-5-5\"}" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity claude-sonnet-5-5 \
+        --to codex --model gpt-6.1-sol --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [ "$(jq -r .observed_model "$T/state/receipts.jsonl")" = gpt-6.2-astra ]

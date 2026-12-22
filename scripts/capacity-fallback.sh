@@ -218,12 +218,29 @@ for role in "${ROLES[@]}"; do
     policy_hash
   }'
   if [[ -n "$PRODUCER" ]]; then
-    selected="$(echo "$receipt" | jq -r '.profile.model_identity // .profile.model')"
+    selected="$(echo "$receipt" | jq -r '.profile.model_identity // .profile.model // empty')"
     producer_id="$(echo "$receipt" | jq -r '.producer_model // empty')"
-    if [[ -n "$producer_id" && "$selected" == "$producer_id" ]]; then
-      echo "FAIL $role: resolved to the bound producer ($selected)" >&2
+    if [[ -z "$selected" || -z "$producer_id" ]]; then
+      echo "FAIL $role: the receipt does not name both the selected and the producer model" >&2
       status=1
+      continue
     fi
+    lab_rc=0
+    lab_error="$(python3 -B "$ROOT/scripts/model_catalog.py" different-lab "$selected" "$producer_id" --policy "$POLICY" 2>&1)" || lab_rc=$?
+    case "$lab_rc" in
+      0) ;;
+      3) case "$role" in
+           validation|cross-lab-review|plan-review)
+             echo "FAIL $role: $selected comes from the same lab as the bound producer $producer_id" >&2
+             status=1 ;;
+           *) if [[ "$selected" == "$producer_id" ]]; then
+                echo "FAIL $role: resolved to the bound producer ($selected)" >&2
+                status=1
+              fi ;;
+         esac ;;
+      *) echo "FAIL $role: could not compare the labs of $selected and $producer_id: ${lab_error:-no reason given}" >&2
+         status=1 ;;
+    esac
   fi
 done
 

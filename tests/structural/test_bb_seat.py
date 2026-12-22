@@ -1,4 +1,5 @@
 """Seat transport tests use a fake BB CLI and real Git/Intercore state."""
+import hashlib
 import itertools
 import importlib.util
 import json
@@ -12,6 +13,13 @@ from types import SimpleNamespace
 import pytest
 
 ROOT=Path(__file__).resolve().parents[2]
+REVIEW_ROLES=('plan-review','validation','cross-lab-review')
+
+
+def review_decision(role,producer='gpt-6.3-astra',**changes):
+    """The parts of a resolved review decision that a launch is checked against."""
+    policy=hashlib.sha256((ROOT/'config/routing.yaml').read_bytes()).hexdigest()
+    return {'requested_role':role,'producer_model':producer,'policy_hash':policy} | changes
 
 
 @pytest.fixture
@@ -35,7 +43,7 @@ if a[:1]==['status']: value={'thread':{'id':'thr_parent','environment':{'hostId'
 elif a[:2]==['pool','status']: value={'accounts':[{'id':'fixture-'+p,'provider':p,'enabled':True,'sevenDayUtilization':v,'fiveHourUtilization':.1} for p,v in [('codex',.8),('claude',.2)]]}
 elif a[:2]==['project','list']: value=[{'id':'proj_fixture','sources':[{'hostId':'host_pda34naxgq','path':str(root/'work')}]}]
 elif a[:2]==['provider','list']: value=[{'id':p,'available':True,'capabilities':{'permissionModes':['auto']},'serviceTiers':[{'id':'default'}]} for p in ('codex','claude-code')]
-elif a[:2]==['provider','models']: value=[{'id':m,'supportedReasoningEfforts':[{'reasoningEffort':e} for e in es]} for m,es in [('gpt-6.3-astra',['xhigh']),('gpt-6.1-sol',['medium','high']),('claude-sonnet-5-5',['medium','high','max']),('claude-opus-5-5',['medium','high'])]]
+elif a[:2]==['provider','models']: value=[{'id':m,'supportedReasoningEfforts':[{'reasoningEffort':e} for e in es]} for m,es in [('gpt-6.3-astra',['xhigh']),('gpt-6.1-sol',['medium','high']),('claude-sonnet-5-6',['medium','high','max']),('claude-sonnet-5-5',['medium','high','max']),('claude-opus-5-6',['medium','high']),('claude-opus-5-5',['medium','high'])]]
 elif a[:2]==['thread','spawn']:
  sys.stdin.read()
  if '--plan' in a: (root/'plan-mode').touch()
@@ -96,7 +104,7 @@ print(json.dumps(value))
             context.write_text(json.dumps({'reasons':[], 'rationale':'fixture'}))
             command=['bash',str(ROOT/'scripts/dispatch.sh'),'--role',role,
                 '--via','bb','--context-file',str(context),'-C',str(work),'-o',str(tmp_path/'result')]
-            if role in ('plan-review','validation','cross-lab-review'):
+            if role in REVIEW_ROLES:
                 command += ['--producer-identity',producer_identity]
             if sandbox is not None:
                 command += ['--sandbox',sandbox]
@@ -114,6 +122,10 @@ print(json.dumps(value))
                  '--timeout','0.6' if mode in ('timeout','waiting') else '10']
         if sandbox is not None:
             command += ['--sandbox',sandbox]
+        if role in REVIEW_ROLES:
+            if producer_identity: command += ['--producer-identity',producer_identity]
+            if '--resolved-route-json' not in extra_args:
+                command += ['--resolved-route-json',json.dumps(review_decision(role))]
         command += list(extra_args)
         return subprocess.run(command,input='Scratch fixture',text=True,capture_output=True,env=env | {'MODE':mode} | (extra_env or {}),timeout=15)
     return tmp_path,run
@@ -189,9 +201,9 @@ def test_dispatch_carries_headroom_route_to_bb_journal(seat):
     assert p.returncode==1,p.stderr  # Unknown observed identity still blocks acceptance.
     receipt=json.loads((root/'result.receipt.json').read_text())
     assert receipt['requested_provider']=='claude-code'
-    assert receipt['requested_model']=='claude-sonnet-5-5'
+    assert receipt['requested_model']=='claude-sonnet-5-6'
     # mk-mhuo2.1: routine-execution leads with Sol at high, so favouring Claude
-    # headroom moves Sonnet 5.5 (its fallback) ahead of Sol.
+    # headroom moves Sonnet 5.6 (its fallback) ahead of Sol.
     assert receipt['profile_ref']=='routine-exec-sol'
     assert receipt['resolved_profile_ref']=='routine-exec-sonnet'
     assert receipt['headroom_reorder']['from'][0]=='routine-exec-sol'
@@ -237,6 +249,26 @@ def test_timeout(seat,mode):
 def test_unknown_evidence(seat):
     root,run=seat; p=run('unknown'); assert p.returncode!=0
     r=json.loads((root/'result.receipt.json').read_text()); assert r['actual_model']=='unknown'
+
+
+@pytest.mark.requires_ic
+@pytest.mark.parametrize('role,producer,decision,message',[
+    ('validation','',review_decision('validation'),'--producer-identity is required'),
+    ('validation','gpt-6.3-astra',{},'does not name a producer'),
+    ('validation','gpt-6.3-astra',{'requested_role':'validation'},'does not name a producer'),
+    ('validation','gpt-6.3-astra',review_decision('validation','claude-opus-5-6'),'names another producer'),
+    ('validation','claude-opus-5-6',review_decision('validation','claude-opus-5-6'),'same lab'),
+    ('validation','gpt-6.3-astra',review_decision('validation',policy_hash='0'*64),'policy changed'),
+    ('validation','gpt-6.3-astra',review_decision('plan-review'),'does not match'),
+    ('deep-execution','gpt-6.3-astra',review_decision('validation'),'--role validation is required'),
+])
+def test_a_review_without_a_matching_decision_never_reaches_bb(seat,role,producer,decision,message):
+    root,run=seat
+    result=run(role=role,sandbox='read-only' if role in REVIEW_ROLES else None,backend='claude',
+               model='claude-opus-5-5',effort='high',producer_identity=producer,extra_args=['--resolved-route-json',json.dumps(decision)])
+    assert result.returncode!=0
+    assert 'review launch refused' in result.stderr and message in result.stderr
+    assert not (root/'calls').exists()
 
 
 @pytest.mark.requires_ic
@@ -334,8 +366,8 @@ def astra_first_review_policy(root):
 def test_dispatch_astra_first_review_falls_back_to_read_only_claude_seat(seat):
     root,run=seat
     policy=astra_first_review_policy(root)
-    # Cross-lab first: a Claude producer keeps Astra first under cross_lab_first.
-    result=run(role='plan-review',via_dispatch=True,producer_identity='claude-sonnet-5-5',
+    # A third lab's work may go to either seat; the policy order puts Astra first.
+    result=run(role='plan-review',via_dispatch=True,producer_identity='kimi-code/k3',
                extra_env={'CLAVAIN_ROUTING_POLICY':str(policy)})
     assert result.returncode==1,result.stderr  # Fallback ran; observed identity remains unknown.
     assert "review-astra' unavailable (unsupported_adapter)" in result.stderr
@@ -351,7 +383,7 @@ def test_dispatch_astra_first_review_falls_back_to_read_only_claude_seat(seat):
 def test_dispatch_dry_run_applies_backend_check_and_reports_read_only_fallback(seat):
     root,run=seat
     policy=astra_first_review_policy(root)
-    result=run(role='plan-review',via_dispatch=True,producer_identity='claude-sonnet-5-5',
+    result=run(role='plan-review',via_dispatch=True,producer_identity='kimi-code/k3',
                extra_env={'CLAVAIN_ROUTING_POLICY':str(policy)},extra_args=['--dry-run'])
     assert result.returncode==0,result.stderr
     assert "review-astra' unavailable (unsupported_adapter)" in result.stderr

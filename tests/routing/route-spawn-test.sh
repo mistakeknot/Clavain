@@ -109,8 +109,8 @@ latest_receipt() {
   cat "$f"
 }
 
-OPUS="claude-code claude-opus-5-5 medium"
-SONNET="claude-code claude-sonnet-5-5 medium"
+OPUS="claude-code claude-opus-5-6 medium"
+SONNET="claude-code claude-sonnet-5-6 medium"
 ASTRA="codex gpt-6.3-astra medium"
 
 # --- mk-h73i: all 15 table slugs resolve coordinator-seat to the fleet
@@ -171,14 +171,35 @@ run --role coordinator-seat --project autosigil --lineage coord-123
 expect 0 "$SONNET" "coordination ignores --lineage"
 jq -e '.arm == null and .route.requested_role == "coordinator-seat"' <<< "$(latest_receipt)" >/dev/null \
   || fail "coordinator-seat receipt must not carry an arm"
-run --role validation --producer-identity claude-opus-5-5
+run --role validation --producer-identity claude-opus-5-6
 base="$OUT"; [[ "$RC" == 0 ]] || fail "validation with producer must resolve ($(cat "$TMP_ROOT/stderr"))"
-run --role validation --producer-identity claude-opus-5-5 --lineage coord-123
+run --role validation --producer-identity claude-opus-5-6 --lineage coord-123
 expect 0 "$base" "validation ignores --lineage"
-jq -e '.arm == null and .route.requested_role == "validation" and .producer_identity == "claude-opus-5-5"' <<< "$(latest_receipt)" >/dev/null \
+jq -e '.arm == null and .route.requested_role == "validation" and .producer_identity == "claude-opus-5-6"' <<< "$(latest_receipt)" >/dev/null \
   || fail "validation receipt must keep its role, record the producer and carry no arm"
 # Same-producer exclusion: an Opus producer never gets an Opus validator.
-[[ "$base" != *claude-opus-5-5* ]] || fail "validation for an Opus producer must not resolve Opus: $base"
+[[ "$base" != *claude-opus-5-6* ]] || fail "validation for an Opus producer must not resolve Opus: $base"
+
+# An ic that does not exclude the producer's lab must not get its reviewer
+# spawned. The stub returns the decision such an ic makes.
+mkdir -p "$TMP_ROOT/samelabic"
+cat > "$TMP_ROOT/samelabic/ic" <<'FAKE_IC'
+#!/usr/bin/env bash
+printf '{"requested_role":"%s","producer_identity":"%s","profile_ref":"%s","policy_hash":"%s","fallback_reason":"","profile":{"role":"%s","backend":"%s","model":"%s","model_identity":"%s","reasoning_effort":"high"}}\n' \
+  "$FAKE_ROLE" "$FAKE_PRODUCER" "$FAKE_REF" "$FAKE_HASH" "$FAKE_ROLE" "$FAKE_BACKEND" "$FAKE_MODEL" "$FAKE_MODEL"
+FAKE_IC
+chmod +x "$TMP_ROOT/samelabic/ic"
+old_ic() { # <backend> <model> <profile ref> [role asked for]
+  RC=0
+  OUT="$(PATH="$TMP_ROOT/samelabic:$PATH" FAKE_ROLE=cross-lab-review FAKE_PRODUCER=claude-opus-5-6 \
+    FAKE_BACKEND="$1" FAKE_MODEL="$2" FAKE_REF="$3" FAKE_HASH="$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" \
+    bash "$SCRIPT" --role "${4:-cross-lab-review}" --producer-identity claude-opus-5-6 2>"$TMP_ROOT/stderr")" || RC=$?
+}
+old_ic claude claude-opus-5-5 crosslab-opus
+expect 3 "" "a reviewer from the producer's lab"
+grep -q "review launch refused: .*same lab" "$TMP_ROOT/stderr" || fail "a same-lab reviewer must say why it is refused"
+old_ic codex gpt-6.3-astra crosslab-astra routine-execution
+expect 3 "" "a review decision for a role that is not a review"
 [[ "$base" == codex\ * ]] || fail "a Codex seat must map to the bb codex provider: $base"
 
 # A synthetic fixture re-adding a coordinator-seat override for "clavain"
@@ -205,7 +226,7 @@ expect 0 "$SONNET" "campaign profile with a project that has no profile"
 jq -e '.project == "autosigil" and .policy_profile == "ci-campaign-pilot" and .route.policy_profile == "ci-campaign-pilot"' <<< "$(latest_receipt)" >/dev/null \
   || fail "campaign receipt must record the project and the campaign profile"
 RC=0; OUT="$(CLAVAIN_POLICY_PROFILE=ci-campaign-pilot bash "$SCRIPT" --role routine-execution --project clavain --context-file "$TMP_ROOT/campaign.json" 2>"$TMP_ROOT/stderr")" || RC=$?
-expect 0 "claude-code claude-sonnet-5-5 high" "campaign keeps precedence for other roles"
+expect 0 "claude-code claude-sonnet-5-6 medium" "campaign keeps precedence for other roles"
 jq -e '.project == "clavain" and .route.decision_context.scope == "mk-ag2s"' <<< "$(latest_receipt)" >/dev/null \
   || fail "campaign scope must be preserved for non-coordination roles"
 cmp -s "$TMP_ROOT/campaign.json" "$TMP_ROOT/campaign.orig.json" || fail "the caller's context file must never be modified"
@@ -228,19 +249,19 @@ expect 3 "" "unparseable policy"
 
 # --- Pool probe: an exhausted Claude pool moves the spawn to Codex; an
 # unreachable pool leaves fallbacks unevaluated but still resolves. Uses lane
-# (Opus 5.5 via lane-status-quo, same fallback shape as the retired
+# (Opus 5.6 via lane-status-quo, same fallback shape as the retired
 # coordinator-seat-opus) since coordinator-seat now defaults to Sonnet for
 # every project and this section exercises Opus-headed fallback.
 RC=0; OUT="$(FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$ASTRA" "lane with the Claude pool exhausted"
-jq -e '.fallbacks_evaluated == true and (.available_models | index("claude-opus-5-5") | not) and (.available_models | index("gpt-6.3-astra"))' <<< "$(latest_receipt)" >/dev/null \
+jq -e '.fallbacks_evaluated == true and (.available_models | any(startswith("claude-opus")) | not) and (.available_models | index("gpt-6.3-astra"))' <<< "$(latest_receipt)" >/dev/null \
   || fail "receipt must record the probed available_models"
 RC=0; OUT="$(FAKE_POOL=error bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$OPUS" "lane with the pool unreachable"
 receipt="$(latest_receipt)"
 jq -e '.fallbacks_evaluated == false and .available_models == null' <<< "$receipt" >/dev/null \
   || fail "an unreachable pool must be recorded as fallbacks not evaluated"
-jq -e '.policy_hash == .route.policy_hash and (.policy_hash | length == 64) and .spawn == {provider: "claude-code", model: "claude-opus-5-5", reasoning_level: "medium"} and .role == "lane" and .profile_source == "none"' <<< "$receipt" >/dev/null \
+jq -e '.policy_hash == .route.policy_hash and (.policy_hash | length == 64) and .spawn == {provider: "claude-code", model: "claude-opus-5-6", reasoning_level: "medium"} and .role == "lane" and .profile_source == "none"' <<< "$receipt" >/dev/null \
   || fail "receipt must carry policy hash, spawn tuple, role and profile source"
 
 
@@ -275,14 +296,14 @@ expect 0 "$OPUS" "held Claude accounts count as up"
 RC=0; OUT="$(FAKE_POOL=opus-weekly-rejected bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$SONNET" "a rejected Opus weekly family excludes Opus seats"
 grep -q "fallback from .* to " "$TMP_ROOT/stderr" || fail "a fallback seat must be announced on stderr"
-jq -e '(.available_models | index("claude-opus-5-5") | not) and (.available_models | index("claude-sonnet-5-5"))' <<< "$(latest_receipt)" >/dev/null \
+jq -e '(.available_models | any(startswith("claude-opus")) | not) and (.available_models | index("claude-sonnet-5-6"))' <<< "$(latest_receipt)" >/dev/null \
   || fail "a rejected Opus family must drop only Opus models"
 RC=0; OUT="$(FAKE_POOL=claude-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$ASTRA" "lane with the Claude pool exhausted"
 grep -q "fallback from .* to " "$TMP_ROOT/stderr" || fail "a provider change must be announced on stderr"
 RC=0; OUT="$(FAKE_POOL=codex-down bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 expect 0 "$OPUS" "lane with the Codex pool exhausted"
-jq -e '.fallbacks_evaluated == true and (.available_models | index("gpt-6.3-astra") | not) and (.available_models | index("claude-opus-5-5"))' <<< "$(latest_receipt)" >/dev/null \
+jq -e '.fallbacks_evaluated == true and (.available_models | index("gpt-6.3-astra") | not) and (.available_models | index("claude-opus-5-6"))' <<< "$(latest_receipt)" >/dev/null \
   || fail "a Codex outage must drop Codex models only"
 # The fake pool has ready kimi and main accounts; bb still cannot spawn them.
 RC=0; OUT="$(bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
@@ -303,14 +324,14 @@ expect 3 "" "hanging resolver"
 
 # Governed roles keep dispatch-time capacity handling: no pool probe.
 rm -f "$TMP_ROOT/bbcalls"
-RC=0; OUT="$(FAKE_BB_LOG="$TMP_ROOT/bbcalls" bash "$SCRIPT" --role validation --producer-identity claude-opus-5-5 2>"$TMP_ROOT/stderr")" || RC=$?
+RC=0; OUT="$(FAKE_BB_LOG="$TMP_ROOT/bbcalls" bash "$SCRIPT" --role validation --producer-identity claude-opus-5-6 2>"$TMP_ROOT/stderr")" || RC=$?
 [[ "$RC" == 0 ]] || fail "validation must resolve ($(cat "$TMP_ROOT/stderr"))"
 [[ ! -s "$TMP_ROOT/bbcalls" ]] || fail "governed roles must not probe the pool"
 RC=0; OUT="$(FAKE_BB_LOG="$TMP_ROOT/bbcalls" bash "$SCRIPT" --role lane --lineage L1 2>"$TMP_ROOT/stderr")" || RC=$?
 [[ -s "$TMP_ROOT/bbcalls" ]] || fail "lane must probe the pool"
 
 # Caller available_models are canonicalized through model_aliases before the
-# intersection: "sonnet" means claude-sonnet-5-5.
+# intersection: "sonnet" means claude-sonnet-5-6.
 printf '%s\n' '{"reasons":[],"rationale":"caller capacity","available_models":["sonnet","gpt-5.6-sol"]}' > "$TMP_ROOT/avail.json"
 run --role lane --lineage L1 --context-file "$TMP_ROOT/avail.json"
 expect 0 "$SONNET" "caller available_models alias is canonicalized"
@@ -373,7 +394,7 @@ done
 
 # mk ruling 2026-09-27 covers every role route-spawn prints: governed roles
 # never print gpt-5.6-sol under the packaged policy (GPT-6 Sol is allowed)...
-for args in "validation --producer-identity claude-opus-5-5" "cross-lab-review --producer-identity claude-opus-5-5" \
+for args in "validation --producer-identity claude-opus-5-6" "cross-lab-review --producer-identity claude-opus-5-6" \
     routine-execution planning scout release-preparation; do
   # shellcheck disable=SC2086
   run --role $args
@@ -517,8 +538,8 @@ for bad in typo-profile slug-alias lane-override wrong-scope; do
 done
 
 # N6d: a governed producer exclusion is not reported as a capacity fallback.
-run --role validation --producer-identity claude-opus-5-5
-grep -q "producer_model_conflict" "$TMP_ROOT/stderr" || fail "a producer exclusion must state its reason"
+run --role validation --producer-identity claude-opus-5-6
+grep -q "producer_lab_conflict" "$TMP_ROOT/stderr" || fail "a producer exclusion must state its reason"
 ! grep -q "fallback from" "$TMP_ROOT/stderr" || fail "a producer exclusion is not a capacity fallback"
 
 # N7: --seat-out hands the spawner the seat tuple to pass into the
@@ -526,7 +547,7 @@ grep -q "producer_model_conflict" "$TMP_ROOT/stderr" || fail "a producer exclusi
 run --role coordinator-seat --project clavain --seat-out "$TMP_ROOT/seat.json"
 expect 0 "$SONNET" "coordinator-seat with --seat-out"
 jq -e --slurpfile r <(latest_receipt) '
-  .provider == "claude-code" and .model == "claude-sonnet-5-5" and .reasoning_level == "medium"
+  .provider == "claude-code" and .model == "claude-sonnet-5-6" and .reasoning_level == "medium"
   and .role == "coordinator-seat" and .profile_ref == "coordinator-seat-sonnet"
   and .policy_profile == null and .policy_hash == $r[0].policy_hash
   and (.policy_hash | length) == 64 and (.receipt | test("\\.json$"))' "$TMP_ROOT/seat.json" >/dev/null \
@@ -555,13 +576,13 @@ done
 : > "$TMP_ROOT/seat-pre.json"
 run --role coordinator-seat --project clavain --seat-out "$TMP_ROOT/seat-pre.json"
 expect 0 "$SONNET" "--seat-out over an existing file"
-jq -e '.model == "claude-sonnet-5-5"' "$TMP_ROOT/seat-pre.json" >/dev/null || fail "--seat-out replaces an existing file on success"
+jq -e '.model == "claude-sonnet-5-6"' "$TMP_ROOT/seat-pre.json" >/dev/null || fail "--seat-out replaces an existing file on success"
 # The seat is replaced before the tuple is printed; a failed print exits
 # non-zero and leaves the (accurate) new seat in place.
 echo OLD > "$TMP_ROOT/seat-keep.json"
 RC=0; bash "$SCRIPT" --role coordinator-seat --project clavain --seat-out "$TMP_ROOT/seat-keep.json" >/dev/full 2>"$TMP_ROOT/stderr" || RC=$?
 [[ "$RC" == 3 ]] || fail "a failed stdout write must exit 3, got $RC"
-jq -e '.model == "claude-sonnet-5-5"' "$TMP_ROOT/seat-keep.json" >/dev/null || fail "the seat is in place before the tuple is printed"
+jq -e '.model == "claude-sonnet-5-6"' "$TMP_ROOT/seat-keep.json" >/dev/null || fail "the seat is in place before the tuple is printed"
 ! compgen -G "$TMP_ROOT/.route-spawn-*" >/dev/null || fail "a failed stdout write must not leave temp files"
 # A failed os.replace onto the seat path exits 3 with empty stdout, before
 # the tuple is printed. sitecustomize makes that one rename raise.

@@ -79,6 +79,7 @@ export FAKE_CODEX_LOG="$TMP_ROOT/codex.log"
 export FAKE_CLAUDE_LOG="$TMP_ROOT/claude.log"
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off
 export CLAVAIN_BB_DIRECT_POOL=0
+export CLAVAIN_POOL_HEADROOM=0  # never read the host's live headroom
 export CLAVAIN_ROUTING_POLICY="$ROOT/config/routing.yaml"
 (cd "$TMP_ROOT/work" && ic init >/dev/null 2>&1) || true
 
@@ -96,23 +97,23 @@ run_tier() {
 # Sonnet capacity seat routine-sol already falls back to (routine-sonnet).
 run_tier fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast: quota_exhausted did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast: quota_exhausted did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # fast-clavain: scout's tier alias. Falls back to scout-sonnet.
 run_tier fast-clavain
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast-clavain: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast-clavain: quota_exhausted did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast-clavain: quota_exhausted did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # deep: deep-execution's tier alias. Falls back to deep-opus (Opus, matching
 # deep-astra -> deep-sol -> deep-opus's own terminus).
 run_tier deep
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "deep: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "deep: quota_exhausted did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "deep: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # deep-clavain: same terminus.
 run_tier deep-clavain
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "deep-clavain: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "deep-clavain: quota_exhausted did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "deep-clavain: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A healthy Codex lane keeps using the primary tier model unchanged (Claude
 # fallbacks go last, so nothing changes while Codex is reachable).
@@ -138,7 +139,7 @@ run_tier_rate429() {
 }
 run_tier_rate429 fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast/429: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast/429: rate_limited did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast/429: rate_limited did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A content-filter refusal walks the tier chain to the next seat and never
 # retries the refused one. (No shipped tier repeats a seat today; the walk's
@@ -148,7 +149,7 @@ FAKE_CODEX_MODE=refuse_all bash "$ROOT/scripts/dispatch.sh" --tier deep \
   -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer-refuse.md" "hi" >/dev/null 2>&1 || true
 [[ -s "$FAKE_CODEX_LOG" ]] || fail "refusal: codex was never tried"
 [[ -z "$(sort "$FAKE_CODEX_LOG" | uniq -d)" ]] || fail "refusal: a refused seat was retried: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "refusal: did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "refusal: did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 echo "PASS: bare --tier dispatch reaches its declared Claude fallback on quota_exhausted"
 
@@ -156,15 +157,31 @@ echo "PASS: bare --tier dispatch reaches its declared Claude fallback on quota_e
 # _dispatch_role_profile does — CLAVAIN_REQUIRE_USAGE skips a candidate whose
 # backend cannot report usage, and stops retrying entirely after the first
 # started (budgeted) candidate fails, rather than silently overspending by
-# trying further fallbacks. validation-kimi's own chain is
-# kimi(primary) -> validation-sol(codex) -> validation-opus(claude) ->
-# validation-sonnet(claude): under CLAVAIN_REQUIRE_USAGE=1, kimi is skipped
-# (cannot report usage) and codex is tried once, quota-exhausts, and the walk
-# must stop there — never reaching claude at all.
-: > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
-CLAVAIN_REQUIRE_USAGE=1 FAKE_CODEX_MODE=quota_all CLAVAIN_REVIEW_EVENTS="$TMP_ROOT/events.jsonl" \
-  bash "$ROOT/scripts/dispatch.sh" --tier validation-kimi -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer3.md" "hi" >/dev/null 2>&1 || true
-[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "N1: expected exactly one codex attempt (validation-sol), got: $(cat "$FAKE_CODEX_LOG")"
+# trying further fallbacks. The fixture chain is kimi(primary) -> codex ->
+# claude, on an execution role: no shipped execution tier starts with a backend
+# that cannot report usage. Under CLAVAIN_REQUIRE_USAGE=1, kimi is skipped and
+# codex is tried once, quota-exhausts, and the walk must stop there.
+python3 - "$ROOT/config/routing.yaml" "$TMP_ROOT/usage-policy.yaml" <<'PYFIX'
+import sys, yaml
+p = yaml.safe_load(open(sys.argv[1]))
+tiers = p["dispatch"]["tiers"]
+base = {"role": "routine-execution", "service_tier": "standard"}
+tiers["usage-kimi"] = {**base, "backend": "kimi", "model": "kimi-code/k3", "reasoning_effort": "high", "fallbacks": ["usage-codex"]}
+tiers["usage-codex"] = {**base, "backend": "codex", "model": "openai_fast", "reasoning_effort": "medium", "fallbacks": ["usage-claude"]}
+tiers["usage-claude"] = {**base, "backend": "claude", "model": "anthropic_fast", "reasoning_effort": "medium"}
+yaml.safe_dump(p, open(sys.argv[2], "w"))
+PYFIX
+run_usage_tier() { # require_usage tier
+  : > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
+  CLAVAIN_ROUTING_POLICY="$TMP_ROOT/usage-policy.yaml" CLAVAIN_REQUIRE_USAGE="$1" FAKE_CODEX_MODE=quota_all \
+    CLAVAIN_REVIEW_EVENTS="$TMP_ROOT/events.jsonl" \
+    bash "$ROOT/scripts/dispatch.sh" --tier "$2" -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer3.md" "hi" >/dev/null 2>&1 || true
+}
+# Without the budget the same chain does go on to Claude.
+run_usage_tier 0 usage-codex
+[[ -s "$FAKE_CLAUDE_LOG" ]] || fail "N1: test setup, the fixture chain never reaches Claude"
+run_usage_tier 1 usage-kimi
+[[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "N1: expected exactly one codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "N1: CLAVAIN_REQUIRE_USAGE must stop after the first started candidate's failure, but Claude was reached: $(cat "$FAKE_CLAUDE_LOG")"
 
 # B1: a tier-resolved Claude candidate must get the same write authority an
@@ -199,14 +216,17 @@ rc=0; run_tier_write deep read-only "$TMP_ROOT/answer-ro.md" || rc=$?
 [[ "$rc" != 0 ]] || fail "B1: deep + read-only expected the write to be refused, got exit 0"
 grep -q "seat mutated" "$TMP_ROOT/answer-ro.md.verdict" || fail "B1: deep + read-only expected a seat-mutated error verdict, got: $(cat "$TMP_ROOT/answer-ro.md.verdict" 2>/dev/null)"
 
-# validation-sol's role is 'validation', not an execution role, so the
-# mutation prohibition applies regardless of sandbox — write authority must
-# stay scoped to execution roles only.
-rc=0; run_tier_write validation-sol workspace-write "$TMP_ROOT/answer-val.md" || rc=$?
-[[ "$rc" != 0 ]] || fail "B1: validation-sol + workspace-write expected the write to be refused, got exit 0"
-grep -q "seat mutated" "$TMP_ROOT/answer-val.md.verdict" || fail "B1: validation-sol + workspace-write expected a seat-mutated error verdict, got: $(cat "$TMP_ROOT/answer-val.md.verdict" 2>/dev/null)"
+# A review tier cannot be launched by name: --tier carries no producer, so
+# nothing could check that the reviewer is from another lab.
+: > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
+rc=0
+FAKE_CODEX_MODE=quota_all bash "$ROOT/scripts/dispatch.sh" --tier validation-sol -s workspace-write \
+  -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer-val.md" "hi" >/dev/null 2>"$TMP_ROOT/val.err" || rc=$?
+[[ "$rc" != 0 ]] || fail "B1: --tier validation-sol was accepted"
+[[ ! -s "$FAKE_CODEX_LOG" && ! -s "$FAKE_CLAUDE_LOG" ]] || fail "B1: --tier validation-sol launched a model"
+grep -q "is a validation seat; use --role validation" "$TMP_ROOT/val.err" || fail "B1: --tier validation-sol was refused for another reason: $(cat "$TMP_ROOT/val.err")"
 
-echo "PASS: tier-resolved Claude candidates get execution write authority only for execution-role tiers, never for validation"
+echo "PASS: tier-resolved Claude candidates get execution write authority only for execution-role tiers, and review tiers are refused by name"
 
 # N3a: policy discovery must still find routing.yaml via CLAVAIN_ROUTING_CONFIG
 # even when CLAVAIN_ROUTING_POLICY (the tier walk's own narrower default) is

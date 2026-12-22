@@ -52,7 +52,7 @@ EOF
 @test "seat: read-only tools reach the Claude argv without allowing mutation tools" {
     fake_claude $'VERDICT: PASS\nCRITERION: none'
     PATH="$T/bin:$PATH" run bash "$DISPATCH" \
-        --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+        --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     run cat "$T/claude.argv"
     [ "$status" -eq 0 ]
@@ -76,7 +76,7 @@ EOF
 
 @test "seat: VERDICT: UNRUN lands in the sidecar as warn, never pass" {
     fake_claude $'VERDICT: UNRUN\nCRITERION: uv run pytest (command not found)\nRECEIPT: none\nBEYOND THE GAUGE:\n- none'
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: warn"* ]]
@@ -88,7 +88,7 @@ EOF
 
 @test "seat: VERDICT: PASS lands in the sidecar as pass" {
     fake_claude $'VERDICT: PASS\nCRITERION: none'
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: pass"* ]]
@@ -96,7 +96,7 @@ EOF
 
 @test "seat: VERDICT: FAIL lands in the sidecar as warn with the criterion" {
     fake_claude $'VERDICT: FAIL\nCRITERION: bats tests/shell/x.bats: not ok 3'
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: warn"* ]]
@@ -105,7 +105,7 @@ EOF
 
 @test "seat: a run that mutates the checkout is an error verdict and a failed dispatch" {
     fake_claude $'VERDICT: PASS\nCRITERION: none' "printf 'y\\n' >> \"$T/repo/f.txt\"; : > \"$T/repo/new.txt\""
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -ne 0 ]
     [[ "$output" == *"mutated the checkout"* ]]
     run cat "$T/out.md.verdict"
@@ -116,7 +116,7 @@ EOF
 
 @test "seat: --claude-unsafe is not snapshotted" {
     fake_claude $'VERDICT: PASS\nCRITERION: none' ": > \"$T/repo/new.txt\""
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --claude-unsafe --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --claude-unsafe --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     [[ "$output" != *"mutated the checkout"* ]]
 }
@@ -158,7 +158,8 @@ EOF
 }
 
 @test "no-tools: enforced on the resolved profile when dispatched with --role" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
+    route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "gpt-6.1-sol" '{policy_hash:$h,producer_model:$p}')"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$route" --to claude --model claude-opus-5-5 --reasoning-effort high --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     [[ "$output" == *"--tools "* ]]
     [[ "$output" == *"--disallowedTools"* ]]
@@ -166,8 +167,10 @@ EOF
 }
 
 @test "no-tools: a role resolving to codex or kimi still fails closed" {
-    for to in codex kimi; do
-        run bash "$DISPATCH" --dry-run --role validation --role-resolved --to $to --model m --no-tools -C "$T/repo" "prompt"
+    for seat in "codex gpt-6.1-sol claude-sonnet-5-5" "kimi kimi-code/k3 gpt-6.1-sol"; do
+        read -r to model producer <<< "$seat"
+        route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "$producer" '{policy_hash:$h,producer_model:$p}')"
+        run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity "$producer" --resolved-route-json "$route" --to "$to" --model "$model" --no-tools -C "$T/repo" "prompt"
         [ "$status" -eq 1 ]
         [[ "$output" == *"--no-tools is enforceable only for a direct --to claude seat"* ]]
     done

@@ -5,7 +5,7 @@
 # and the account-pool transport must. Dummy values only. The stub claude
 # records "set" or "unset" per name, never a value.
 
-SCRUBBED="CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_MESSAGING_FUTURE_NAME CLAUDE_AGENT_SDK_VERSION CLAUDECODE CLAUDE_PID CLAUDE_EFFORT"
+SCRUBBED="CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_MESSAGING_FUTURE_NAME CLAUDE_AGENT_SDK_VERSION CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_EFFORT_LEVEL"
 KEPT="HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR PATH CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ENABLE_TOOL_SEARCH CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
 setup() {
@@ -52,14 +52,14 @@ STUB
 
 @test "claude child: host-injected session variables are removed" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     for n in $SCRUBBED; do seen "$n=unset"; done
 }
 
 @test "claude child: the user's own config, the engine's auth and the pool transport remain" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     for n in $KEPT; do seen "$n=set"; done
 }
@@ -110,7 +110,7 @@ exit 1
 STUB
     chmod +x "$T/bin/claude"
     export CLAVAIN_DISPATCH_FAILURE_FILE="$T/failure-class"
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -ne 0 ]
     [ "$(head -1 "$T/failure-class")" = account_access_absent ]
 }

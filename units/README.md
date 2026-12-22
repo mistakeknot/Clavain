@@ -47,9 +47,9 @@ The released-model snapshot is JSON with a nonempty `models` array:
 ```json
 {
   "models": [
-    {"id": "claude-sonnet-5-5"},
+    {"id": "claude-sonnet-5-6"},
     {"id": "gpt-6.2-sol"},
-    {"id": "claude-sonnet-6", "better_than": ["claude-sonnet-5-5"]}
+    {"id": "claude-sonnet-6", "better_than": ["claude-sonnet-5-6"]}
   ]
 }
 ```
@@ -69,7 +69,7 @@ The seat snapshot normalizes BB threads and dispatch receipts into these fields:
 {
   "seats": [
     {"thread": "thr_example", "role": "coordinator-seat",
-     "model": "claude-sonnet-5-5", "reasoning_effort": "medium"}
+     "model": "claude-sonnet-5-6", "reasoning_effort": "medium"}
   ],
   "receipts": [
     {"thread": "thr_execution", "role": "routine-execution",

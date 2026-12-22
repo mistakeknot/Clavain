@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -285,6 +286,36 @@ def require_reviewer_native_evidence(enrollment, reviewer, bindings):
         raise ValueError("independent acceptance requires valid matching reviewer native evidence")
 
 
+def _sibling(name):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.pop(0)
+
+
+def _catalog():
+    return _sibling("model_catalog").load_catalog()
+
+
+def _same_lab(left, right):
+    """True if one lab made both models. Raises ValueError if a lab is unknown."""
+    try:
+        return _catalog().same_lab(left, right)
+    except ValueError as exc:
+        raise ValueError(f"independent review cannot be shown: {exc}") from exc
+
+
+def require_review_seat(reviewer, producers):
+    """Refuse a reviewer that the current policy does not seat for this review."""
+    catalog = _catalog()
+    for producer in producers:
+        try:
+            catalog.review_seat(reviewer["role"], reviewer["model"], producer)
+        except ValueError as exc:
+            raise ValueError(f"acceptance requires an eligible independent reviewer: {exc}") from exc
+
+
 def validate_record(kind, value, records, *, verify_native=True):
     if kind not in KINDS or not isinstance(value, dict):
         raise ValueError("unknown record kind or non-object receipt")
@@ -367,6 +398,9 @@ def validate_record(kind, value, records, *, verify_native=True):
             raise ValueError("unknown acceptance status")
         if value["reviewer_identity"] == value["producer_identity"] or value["reviewer_model"] == value["producer_model"]:
             raise ValueError("acceptance requires independent reviewer identity and model")
+        # New records only: an export must still read acceptances recorded earlier.
+        if verify_native and _same_lab(value["reviewer_model"], value["producer_model"]):
+            raise ValueError("acceptance requires an independent reviewer: a model from another lab than the producer's")
         if not isinstance(value.get("evidence_refs"), list) or not value["evidence_refs"]:
             raise ValueError("acceptance requires independent evidence_refs")
         bindings = [context(r) | dict(binding_decision_id=r["id"]) for r in records
@@ -383,7 +417,19 @@ def validate_record(kind, value, records, *, verify_native=True):
             reviewer.get("model") != value["reviewer_model"] or
             value["reviewer_identity"] not in {reviewer.get("session_id"), reviewer.get("thread_id")}):
             raise ValueError("independent acceptance must match enrolled producers and an authoritative reviewer binding")
+        # New records only, as above. A plan reviewer judged the work but did not produce it.
         if verify_native:
+            named = {b.get("model") for b in producers
+                     if value["producer_identity"] in {b.get("session_id"), b.get("thread_id")}}
+            if value["producer_identity"] == parent["parent_session_id"]:
+                named.add(parent["model"])
+            if named != {value["producer_model"]}:
+                raise ValueError("acceptance names a model that its producer identity did not use")
+            for producer in producers:
+                if producer.get("role") != "plan-review" and _same_lab(value["reviewer_model"], producer["model"]):
+                    raise ValueError("acceptance requires an independent reviewer: "
+                                     "a model from another lab than every producer's")
+            require_review_seat(reviewer, {p["model"] for p in producers if p.get("role") != "plan-review"})
             require_reviewer_native_evidence(enrollment, reviewer, bindings)
     elif kind == "execution":
         required(value, "execution_status", "attempt_id")

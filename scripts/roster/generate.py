@@ -363,6 +363,8 @@ def runtime_lab(identity):
         return "anthropic"
     if identity.startswith("kimi"):
         return "moonshot"
+    if identity.startswith("gemini-"):
+        return "google"
     return ""
 
 
@@ -474,6 +476,11 @@ class World:
         runtime_contract = not context.startswith("tier:")
         if producer and runtime_contract:
             seats = [s for s in seats if s["model"] != producer]
+            if role in REVIEW_ROLES:
+                # intercore identity.go: no review seat from the producer's lab, and
+                # no route at all when the producer's lab is unknown.
+                plab = runtime_lab(producer)
+                seats = [s for s in seats if plab and runtime_lab(s["model"]) not in ("", plab)]
             if role in self.cross_lab_first:
                 plab = runtime_lab(producer)
                 if plab:

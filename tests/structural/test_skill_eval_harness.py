@@ -588,3 +588,21 @@ def test_known_bad_fixture_and_empty_cases_fail_closed(tmp_path, capsys):
     rc_fail = se.main(["--cases", ver_only, "--replay", str(tmp_path), "--out", str(ver_out)])
     assert rc_fail == 1
     assert json.loads(ver_out.read_text())[0]["status"] == "fail"
+
+
+def test_live_session_names_an_admitted_model_and_effort(tmp_path, monkeypatch):
+    monkeypatch.setattr(se, "guard_live", lambda env: None)
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "max")  # the CLI puts it above --effort
+    seen, envs = [], []
+    monkeypatch.setattr(se.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or envs.append(kw["env"]) or se.subprocess.CompletedProcess(cmd, 0, "", ""))
+    case = {"skill": "aleph-verify", "prompt": "p"}
+    se.live_session(case, tmp_path)
+    assert seen[0][seen[0].index("--model") + 1] == "claude-sonnet-5-6"
+    assert seen[0][seen[0].index("--effort") + 1] == "medium"
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in envs[0] and "PATH" in envs[0]
+    for args in (["--model", "haiku"], ["--effort=high"], ["--settings", "x.json"]):
+        with pytest.raises(se.NotRun, match="may not change"):
+            se.live_session(case, tmp_path, args)
+    with pytest.raises(se.NotRun, match="not listed"):
+        se.model_args("haiku")
+    assert len(seen) == 1

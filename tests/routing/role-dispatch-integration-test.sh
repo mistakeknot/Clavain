@@ -24,6 +24,13 @@ CODEX
 chmod +x "$TMP_ROOT/bin/codex"
 export PATH="$TMP_ROOT/bin:$PATH" CLAVAIN_CONTEXT_GATEWAY_MODE=off
 export CLAVAIN_BB_DIRECT_POOL=0
+# The host's live headroom can put a Claude seat first. Keep it out of the route,
+# and fail instead of reaching the installed Claude or Kimi CLI if it gets there.
+export CLAVAIN_POOL_HEADROOM=0
+for cli in claude kimi; do
+  printf '#!/usr/bin/env bash\necho "FAIL: the test launched %s" >&2\nexit 97\n' "$cli" > "$TMP_ROOT/bin/$cli"
+  chmod +x "$TMP_ROOT/bin/$cli"
+done
 # ic 0.3.5 can resolve an ambient route store despite init in a temporary cwd.
 # Bind both dispatch writes and every assertion to this test's database.
 export CLAVAIN_INTERCORE_DB="$TMP_ROOT/intercore.db"
@@ -37,7 +44,7 @@ CLAVAIN_RUN_ID=integration-run CLAVAIN_BEAD_ID=integration-bead DISPATCH_SESSION
 records="$(route_records --limit=10)"
 jq -e 'length == 2 and all(.[]; .dispatch_id != null and .session_id == "integration-parent" and (.policy_hash | length == 64))' <<< "$records" >/dev/null
 jq -e 'all(.[]; .run_id == "integration-run" and .bead_id == "integration-bead" and (.context_json | fromjson | .run_id == "integration-run" and .bead_id == "integration-bead"))' <<< "$records" >/dev/null
-jq -e '[.[] | .context_json | fromjson] | all(.[]; .resolved_profile.profile.model == "gpt-6.1-sol" and .resolved_profile.profile.model_identity == "gpt-6.1-sol" and .resolved_route.fallback_chain[0].profile.model == "claude-sonnet-5-5") and ([.[].state] | sort == ["completed","started"]) and ([.[].attempt_id] | unique | length == 1)' <<< "$records" >/dev/null
+jq -e '[.[] | .context_json | fromjson] | all(.[]; .resolved_profile.profile.model == "gpt-6.1-sol" and .resolved_profile.profile.model_identity == "gpt-6.1-sol" and .resolved_route.fallback_chain[0].profile.model == "claude-sonnet-5-6") and ([.[].state] | sort == ["completed","started"]) and ([.[].attempt_id] | unique | length == 1)' <<< "$records" >/dev/null
 jq -e '[.[] | .context_json | fromjson | select(.state == "started")] | length == 1 and all(.[]; .result.verdict == "")' <<< "$records" >/dev/null || { echo 'FAIL: started record inherited a prior verdict' >&2; exit 1; }
 jq -e '[.[] | .context_json | fromjson | select(.state == "completed")] | length == 1 and all(.[]; .result.verdict | contains("STATUS: pass"))' <<< "$records" >/dev/null
 # A later successful process that fails to write its report must not inherit
@@ -60,8 +67,14 @@ sonnet="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role validation --produce
 # A decorated Opus identity must still exclude Opus as its own validator.
 opus="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role validation --producer-identity 'anthropic/claude-opus-5-5[1m]' -C "$TMP_ROOT/work" fixture 2>&1)"
 [[ "$opus" == *'gpt-6.1-sol'* && "$opus" != *'claude-opus-5-5'* ]]
-astra="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --via zaka --role validation --producer-identity codex/gpt-6.3-astra -C "$TMP_ROOT/work" fixture 2>&1)"
-[[ "$astra" == *'--agent claude-code'* && "$astra" == *'--model claude-opus-5-5'* ]]
+# An Astra author gets the Opus seat. Zaka's tmux transport cannot isolate a
+# reviewer's identity, so that route is refused instead of launched.
+astra="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role validation --producer-identity codex/gpt-6.3-astra -C "$TMP_ROOT/work" fixture 2>&1)"
+[[ "$astra" == *'--model claude-opus-5-5'* ]]
+if astra="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --via zaka --role validation --producer-identity codex/gpt-6.3-astra -C "$TMP_ROOT/work" fixture 2>&1)"; then
+  echo 'FAIL: a review role was launched over the Zaka tmux transport' >&2; exit 1
+fi
+[[ "$astra" == *'cannot isolate BB identity for this review role'* ]]
 echo 'PASS: real Intercore identity, dispatch and immutable SQLite audit integration'
 
 # Budget-bound production dispatch works with stock macOS awk and records raw

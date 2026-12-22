@@ -15,7 +15,7 @@ setup() {
 #!/bin/sh
 case "$*" in
   *"route list"*) echo '[]' ;;
-  *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
+  *"route identity"*) echo '{"model_identity":"gpt-6.1-sol"}' ;;
   *"route record"*) exit 0 ;;
   *) exit 3 ;;
 esac
@@ -42,6 +42,7 @@ SH
     done
     chmod +x "$T"/bin/*
     export PATH="$T/bin:$PATH"
+    export CODEX_HOME="$T/codex-home"
     export FAKE_ENV_LOG="$T/env.log" FAKE_HELPER_LOG="$T/helper.log"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export ANTHROPIC_AUTH_TOKEN="$DUMMY" CODEX_POOL_AUTH_TOKEN="$DUMMY"
@@ -53,8 +54,8 @@ teardown() { rm -rf "$T"; }
 
 @test "the codex sandbox preflight child sees none of the bearer tokens" {
     [[ "$(uname -s)" == Linux ]] || skip 'Linux sandbox only'
-    route="$(jq -n --arg h "$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.2-sol",model_identity:"gpt-6.2-sol"}}')"
-    run bash "$DISPATCH" --role cross-lab-review --role-resolved --to codex \
+    route="$(jq -n --arg h "$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)" '{policy_hash:$h,producer_model:"claude-sonnet-5-5",profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
+    run bash "$DISPATCH" --role cross-lab-review --role-resolved --producer-identity claude-sonnet-5-5 --to codex --model gpt-6.1-sol \
         --resolved-route-json "$route" -C "$T/repo" -o "$T/out" 'Review it'
     [ "$status" -eq 0 ]
     grep -qx 'sandbox anthropic: pool: parent: message:' "$T/env.log"

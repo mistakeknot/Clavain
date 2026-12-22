@@ -6,9 +6,12 @@ resolved deterministically. The LLM is only called when both sides diverge.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass
@@ -26,6 +29,21 @@ _FALLBACK = ConflictDecision(
     rationale="AI analysis failed",
     blocklist_found=[],
 )
+
+
+def _model_args() -> list[str]:
+    """The model and effort for the analysis, from the reviewed catalog.
+
+    Raise ValueError or OSError if the catalog admits none; a human then decides.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from model_catalog import claude_launch_args
+    finally:
+        sys.path.pop(0)
+    model, effort = claude_launch_args("sonnet")
+    return ["--model", model, *(["--effort", effort] if effort else [])]
+
 
 _SCHEMA = json.dumps({
     "type": "object",
@@ -104,7 +122,7 @@ def analyze_conflict(
     - Only upstream changed → accept_upstream
     - Only local changed → keep_local
 
-    LLM (Claude Haiku) is only called when both sides diverged.
+    The LLM is only called when both sides diverged.
     """
     # Try deterministic resolution first.
     deterministic = _try_deterministic(
@@ -151,10 +169,12 @@ Check for blocklist terms in the upstream changes."""
                 "claude", "-p",
                 "--output-format", "json",
                 "--json-schema", _SCHEMA,
-                "--model", "haiku",
+                *_model_args(),
                 "--max-turns", "1",
             ],
             input=prompt,
+            # The CLI puts this variable above --effort.
+            env={k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"},
             capture_output=True,
             text=True,
             timeout=120,
@@ -166,5 +186,5 @@ Check for blocklist terms in the upstream changes."""
             rationale=data.get("rationale", ""),
             blocklist_found=data.get("blocklist_found", []),
         )
-    except (subprocess.SubprocessError, json.JSONDecodeError, KeyError, ValueError, OSError):
+    except (subprocess.SubprocessError, json.JSONDecodeError, KeyError, ValueError, OSError, ImportError):
         return _FALLBACK

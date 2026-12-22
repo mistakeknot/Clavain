@@ -65,24 +65,26 @@ ALIASES = {
     "verify": "aleph-verify",
 }
 
-# Short alias map for native T3 `claudeAgent` model slugs.
-def _load_t3_claude_models() -> dict[str, str]:
+# Short names map to catalog slots. Every eval model must be active in the catalog.
+def _load_model_catalog():
     import importlib.util
     catalog_path = Path(__file__).resolve().with_name("model_catalog.py")
     spec = importlib.util.spec_from_file_location("model_catalog", catalog_path)
     if spec is None or spec.loader is None:
         raise RuntimeError("model_catalog.py unavailable")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses look their module up here
     spec.loader.exec_module(mod)
-    return {
-        "sonnet": mod.resolve_slot("anthropic_fast"),
-        "opus": mod.resolve_slot("anthropic_frontier"),
-        "haiku": "claude-haiku-5-5",
-        "fable": mod.resolve_slot("anthropic_oneshot"),
-    }
+    return mod
 
 
-T3_CLAUDE_MODELS = _load_t3_claude_models()
+_CATALOG_MODULE = _load_model_catalog()
+MODEL_CATALOG = _CATALOG_MODULE.load_catalog()
+CLAUDE_MODEL_SLOTS = {
+    "sonnet": "anthropic_fast",
+    "opus": "anthropic_frontier",
+    "fable": "anthropic_oneshot",
+}
 
 ALLOWED_T3_PROVIDERS = ("claudeAgent",)
 
@@ -91,6 +93,7 @@ SCRUBBED_CLAUDE_ENV_VARS = (
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+    "CLAUDE_CODE_EFFORT_LEVEL",  # the CLI puts it above --effort
 )
 
 FORBIDDEN_MODEL_RE = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)
@@ -244,9 +247,8 @@ def resolve_model(model: str | None, transport: str, provider: str) -> str:
         raise ValueError("model must be non-empty")
     if FORBIDDEN_MODEL_RE.search(chosen):
         raise ValueError(f"forbidden model: {chosen}")
-    if transport == "t3" and provider == "claudeAgent":
-        return T3_CLAUDE_MODELS.get(chosen.lower(), chosen)
-    return chosen
+    # Both transports run Claude. Refuse here, before any child process starts.
+    return MODEL_CATALOG.claude_launch_model(CLAUDE_MODEL_SLOTS.get(chosen.lower(), chosen))
 
 
 def sanitized_child_env(transport: str, env: dict | None = None) -> dict[str, str]:
@@ -267,7 +269,8 @@ def build_command(
     t3_project: str | None = None,
     schema_path: str | None = None,
 ) -> list[str]:
-    resolved = resolve_model(model, transport, provider)
+    # The host's default effort may be above the model's cap, so name the effort.
+    resolved, effort = _CATALOG_MODULE.claude_launch_args(resolve_model(model, transport, provider))
     if transport == "claude":
         return [
             os.environ.get("CLAUDE_CLI", "claude"),
@@ -282,6 +285,7 @@ def build_command(
             "--disable-slash-commands",
             "--no-chrome",
             "--model", resolved,
+            *(["--effort", effort] if effort else []),
         ]
     if transport == "t3":
         if not t3_project:
@@ -292,6 +296,7 @@ def build_command(
             "--title", "Clavain skill routing eval",
             "--provider", provider,
             "--model", resolved,
+            *(["--option", f"effort={effort}"] if effort else []),
         ]
         if schema_path:
             cmd += ["--output-schema", schema_path]

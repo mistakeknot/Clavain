@@ -428,9 +428,13 @@ PROMPT
 
   local schema='{"type":"object","properties":{"decision":{"type":"string","enum":["accept_upstream","keep_local","needs_human"]},"rationale":{"type":"string"},"blocklist_found":{"type":"array","items":{"type":"string"}},"risk":{"type":"string","enum":["low","medium","high"]}},"required":["decision","rationale","risk"]}'
 
-  local result
-  result=$(claude -p --output-format json --json-schema "$schema" \
-      --model haiku \
+  # The catalog names the model and its effort. If it admits none, a human decides.
+  local result model_args
+  model_args=$(python3 -B "$SCRIPT_DIR/model_catalog.py" claude-launch-args sonnet) || model_args=""
+  # The CLI puts CLAUDE_CODE_EFFORT_LEVEL above --effort, so it is dropped.
+  # shellcheck disable=SC2086 # one word per line, from the catalog
+  result=$([[ -n "$model_args" ]] && unset CLAUDE_CODE_EFFORT_LEVEL && claude -p --output-format json --json-schema "$schema" \
+      $model_args \
       --max-turns 1 \
       < "$prompt_file" 2>/dev/null) || result='{"decision":"needs_human","rationale":"AI analysis failed","risk":"high"}'
 

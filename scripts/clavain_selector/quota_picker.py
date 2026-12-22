@@ -27,19 +27,24 @@ REVIEWS = {
     "critical_security_gates",
     "critical_merge_gates",
 }
-# Ship the same frozen Intercore export used for compatibility replay.
-# The digest pins the catalog independently of host settings and caller data.
-CONTRACT_SHA256 = "481aa405a7962e0129cdc60b71ead5f2c78314a29ab554b325199d2a228d0685"
+# Ship the same frozen Intercore exports used for compatibility replay.
+# The digests pin the catalogs independently of host settings and caller data.
+CONTRACT_SHA256 = "e4df8e8f456878562bf4233253a86b1a24c810b2f1715c905dbadb20097081b1"
+# `ic` and Clavain install separately, so either may be one contract behind the
+# other during an upgrade or a rollback. Drop this once no host runs that `ic`.
+PREVIOUS_CONTRACT_SHA256 = (
+    "481aa405a7962e0129cdc60b71ead5f2c78314a29ab554b325199d2a228d0685"
+)
 
 
-def contract():
-    path = Path(__file__).resolve().parents[2] / "config/quota/pick-v1.json"
+def contract(name="pick-v1.json", pinned=CONTRACT_SHA256):
+    path = Path(__file__).resolve().parents[2] / "config/quota" / name
     try:
         with path.open("rb") as stream:
             data = stream.read(65537)
     except OSError:
         return {}, {}
-    if digest(data) != CONTRACT_SHA256:
+    if digest(data) != pinned:
         # Owner revocation must still work when the catalog is unavailable.
         return {}, {}
     export = loads(data)
@@ -52,7 +57,14 @@ def contract():
     return export["tuples"], roles
 
 
-MODELS, ROLES = contract()
+CONTRACTS = (
+    contract(),
+    contract("pick-v1-previous.json", PREVIOUS_CONTRACT_SHA256),
+)
+# Requests follow the current contract. MODELS also knows the previous seats, so
+# a thread that still runs on one is recognized.
+ROLES = CONTRACTS[0][1]
+MODELS = (CONTRACTS[1][0] | CONTRACTS[0][0]) if ROLES else {}
 
 
 def validate(intent):
@@ -74,8 +86,15 @@ def validate(intent):
 
 
 def compatible(intent, model, band):
-    row = MODELS[model]
-    bounds = dict(ROLES[intent["role"]])
+    return any(fits(entry, intent, model, band) for entry in CONTRACTS)
+
+
+def fits(entry, intent, model, band):
+    models, roles = entry
+    if model not in models or intent["role"] not in roles:
+        return False
+    row = models[model]
+    bounds = dict(roles[intent["role"]])
     return (
         model in bounds
         and BANDS.index(band) <= BANDS.index(bounds[model])
@@ -179,10 +198,14 @@ def decode(raw, code, intent, labs, start, end):
         row = h[s["lab"]]
         require(
             row["eligible"]
-            and s == dict(MODELS[model], pace_band=row["pace_band"])
-            and compatible(intent, model, row["pace_band"])
+            # One contract must explain the whole receipt.
+            and any(
+                fits(entry, intent, model, row["pace_band"])
+                and s == dict(entry[0][model], pace_band=row["pace_band"])
+                and r["fallback"] == (model != entry[1][r["role"]][0][0])
+                for entry in CONTRACTS
+            )
         )
-        require(r["fallback"] == (model != ROLES[r["role"]][0][0]))
     return r
 
 
