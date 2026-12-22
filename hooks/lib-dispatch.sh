@@ -388,9 +388,9 @@ dispatch_attempt_claim() {
                 return 0
             fi
 
-            if [[ "$claim_rc" -eq 2 ]] \
-                    || { ! printf '%s\n' "$claim_err" | grep -qiE "already claimed|lock contention" \
-                         && printf '%s\n' "$claim_err" | grep -qiE 'thread[_ -]?id|T3CODE_THREAD_ID|BB_THREAD_ID|unattributed|claim refused'; }; then
+            # Only status 1 means a race or exhausted contention. Let bead_claim
+            # classify the diagnostic once, even if it contains an issue name.
+            if [[ "$claim_rc" -ne 1 ]]; then
                 if [[ "$reserved" == true ]]; then
                     _dispatch_cap_decrement "$session_id" || true
                     reserved=false

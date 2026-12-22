@@ -16,7 +16,7 @@ Auto-dispatch to `/sprint` or `/work`. New project? → `/clavain:project-onboar
 
 **claim-identity:** `bd set-state "$CLAVAIN_BEAD_ID" "claimed_by=${CLAUDE_SESSION_ID:-unknown}" 2>/dev/null||true; bd set-state "$CLAVAIN_BEAD_ID" "claimed_at=$(date +%s)" 2>/dev/null||true`
 
-**claim-bead:** `bd update "$CLAVAIN_BEAD_ID" --claim`. Failure: "already claimed"→re-run discovery; "lock"/"timeout"→retry once then re-run; policy refusal (e.g. missing thread attribution / `--actor` required) or any other non-contention error→stop immediately and report the refusal without retrying or falling back to `--status=in_progress`. Success: run claim-identity then token-attribution.
+**claim-bead:** Run `bd update "$CLAVAIN_BEAD_ID" --claim`. If already claimed, re-run discovery. Retry once for confirmed contention such as "database is locked" or a claim lock wait timeout, then re-run discovery. For a policy refusal or any other error, stop immediately and report the diagnostic without retrying or falling back to `--status=in_progress`. On success run claim-identity then token-attribution.
 
 ## Step 1: Check Active Sprints (Resume)
 

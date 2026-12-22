@@ -1780,15 +1780,17 @@ bead_claim() {
             return 0
         fi
         # Check if actual claim conflict (not lock contention)
-        if echo "$output" | grep -qi "already claimed"; then
+        if printf '%s\n' "$output" | grep -qiE '(^|: )(issue )?already claimed( by .+)?[.]?$'; then
             echo "Bead $bead_id already claimed by another agent" >&2
             return 1
         fi
         # Only retry genuine lock/timeout contention; propagate policy refusals
         # (such as missing thread attribution) and other errors immediately with
         # exit code 2 so callers can distinguish refusal from contention.
-        if printf '%s\n' "$output" | grep -qiE '(^|[^a-zA-Z])(lock(ed|ing)?|sqlite_busy|busy|time(d )?out|contention|deadlock)([^a-zA-Z]|$)' \
-                && ! printf '%s\n' "$output" | grep -qiE 'thread[_ -]?id|T3CODE_THREAD_ID|BB_THREAD_ID|unattributed'; then
+        if printf '%s\n' "$output" | grep -qiE \
+                -e '(^|: )(database (table )?is (locked|busy)|SQLITE_BUSY|lock contention)$' \
+                -e '(^|: )lock wait timeout exceeded(; try restarting transaction)?$' \
+                -e '(^|: )timed out waiting for claim lock([.] Check running bd writers and retry[.])?$'; then
             if (( i < retries-1 )); then
                 sleep "$delay"
                 delay=$(( delay * 2 ))

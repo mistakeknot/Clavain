@@ -36,7 +36,7 @@ var workerThreadCmdTimeout = 30 * time.Second
 // acknowledge worker startup via --ack-file / CLAVAIN_WORKER_ACK_FILE.
 var workerDispatchStartTimeout = 30 * time.Second
 
-var daemonPIDActorPattern = regexp.MustCompile(`^daemon-[0-9]+$`)
+var daemonPIDActorPattern = regexp.MustCompile(`^(daemon-)?[0-9]+$`)
 
 // daemonConfig holds daemon runtime configuration.
 type daemonConfig struct {

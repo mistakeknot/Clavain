@@ -820,7 +820,7 @@ def test_wayfind_uses_thread_env_as_actor_across_claim_resume_and_release(tmp_pa
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv(env_key, thread_id)
 
-    # 1. Claim without explicit --actor: wayfind passes thread id as --actor.
+    # The initial lease lets bd select the actor. Pin that owner for the ticket.
     assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_OK
     first = json.loads(capsys.readouterr().out)
     assert first["claimed"] == "wf-t1"
@@ -832,8 +832,8 @@ def test_wayfind_uses_thread_env_as_actor_across_claim_resume_and_release(tmp_pa
     assert ready_calls and all("--unassigned" in argv and "--claim" not in argv for argv in ready_calls)
     claim_calls = [c["argv"] for c in calls if "update" in c["argv"] and "--claim" in c["argv"]]
     assert len(claim_calls) == 2
-    for argv in claim_calls:
-        assert "--actor" in argv and argv[argv.index("--actor") + 1] == thread_id
+    assert "--actor" not in claim_calls[0]
+    assert claim_calls[1][claim_calls[1].index("--actor") + 1] == thread_id
 
     # 2. Resume in the same working thread: whoami matches assignee and resumes wf-t1.
     assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == wayfind.EXIT_OK
@@ -932,11 +932,32 @@ def test_wayfind_invalid_t3_env_falls_through_to_valid_bb_env(tmp_path, monkeypa
     assert state["issues"]["wf-map1"]["status"] == "open"
     assert state["issues"]["wf-map1"]["assignee"] == ""
     claim_calls = [c["argv"] for c in read_bd_calls(log_file) if "update" in c["argv"] and "--claim" in c["argv"]]
-    assert claim_calls and all("--actor" in argv and argv[argv.index("--actor") + 1] == "thr_test000001" for argv in claim_calls)
+    assert len(claim_calls) == 2 and "--actor" not in claim_calls[0]
+    assert claim_calls[1][claim_calls[1].index("--actor") + 1] == "thr_test000001"
 
 
-def test_wayfind_claim_owner_mismatch_fails_explicitly_and_releases_lease(tmp_path, monkeypatch, capsys):
-    """If bd records a different assignee than wayfind's actor, fail loudly and release the lease."""
+def test_stock_claim_with_bb_env_keeps_git_owner(tmp_path, monkeypatch, capsys):
+    fake_bd, state_file, _ = make_policy_bd(tmp_path, enforce_policy=False)
+    monkeypatch.setenv("WAYFIND_BD", str(fake_bd))
+    monkeypatch.setenv("WAYFIND_LOCK_DIR", str(tmp_path / "locks"))
+    for key in ("T3CODE_THREAD_ID", "BD_ACTOR", "BEADS_ACTOR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "Example User")
+    for thread, resumed in [("thr_test000001", False), ("thr_test000001", True), ("thr_test000002", True)]:
+        monkeypatch.setenv("BB_THREAD_ID", thread)
+        assert wayfind.main(["ready", "wf-map1", "--claim", "--json"]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["claimed"] == "wf-t1" and result["resumed"] is resumed
+        assert result["lease"] == "Example User"
+    assert wayfind.main(["resolve", "wf-t1", "--answer", "yes", "--source", "reply"]) == 0
+    assert json.loads(state_file.read_text())["issues"]["wf-map1"]["status"] == "open"
+
+
+@pytest.mark.parametrize("sibling_claimed", [False, True])
+def test_wayfind_claim_owner_mismatch_preserves_transferred_lease(tmp_path, monkeypatch, sibling_claimed):
+    """A transfer before verification must not undo the new owner's lease."""
     fake_bd, state_file, _ = make_policy_bd(tmp_path, enforce_policy=False)
     monkeypatch.setenv("WAYFIND_BD", str(fake_bd))
     monkeypatch.setenv("WAYFIND_LOCK_DIR", str(tmp_path / "locks"))
@@ -950,13 +971,51 @@ def test_wayfind_claim_owner_mismatch_fails_explicitly_and_releases_lease(tmp_pa
         real_claim(issue_id)
         data = json.loads(state_file.read_text(encoding="utf-8"))
         data["issues"][issue_id]["assignee"] = "thr_other00002"
+        if sibling_claimed:
+            data["issues"]["wf-t2"].update(status="in_progress", assignee="thr_other00002")
         state_file.write_text(json.dumps(data), encoding="utf-8")
 
     monkeypatch.setattr(bd, "claim", rewriting_claim)
     with pytest.raises(wayfind.WayfindError, match="bd recorded assignee 'thr_other00002', not expected actor 'expected-actor'"):
         wayfind.claim_one(bd, "wf-map1", [bd.show("wf-t1")])
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    assert state["issues"]["wf-map1"]["status"] == "open"
+    assert state["issues"]["wf-map1"]["status"] == "in_progress"
+    assert state["issues"]["wf-map1"]["assignee"] == "thr_other00002"
+
+
+def test_same_actor_sibling_survives_failed_reread(tmp_path, monkeypatch):
+    fake_bd, state_file, _ = make_policy_bd(tmp_path)
+    bd = wayfind.Bd(binary=str(fake_bd), actor="thr_test000001")
+    ticket = bd.show("wf-t1")
+    show = bd.show
+
+    def fail_after_sibling_claim(issue_id):
+        if issue_id == "wf-t1":
+            bd.claim("wf-t2")
+            raise wayfind.WayfindError("reread failed")
+        return show(issue_id)
+
+    monkeypatch.setattr(bd, "show", fail_after_sibling_claim)
+    with pytest.raises(wayfind.WayfindError, match="reread failed"):
+        wayfind.claim_one(bd, "wf-map1", [ticket])
+    issues = json.loads(state_file.read_text())["issues"]
+    assert issues["wf-t2"]["status"] == issues["wf-map1"]["status"] == "in_progress"
+
+
+def test_map_metadata_failure_releases_idle_lease(tmp_path, monkeypatch):
+    fake_bd, state_file, _ = make_policy_bd(tmp_path)
+    bd = wayfind.Bd(binary=str(fake_bd), actor="thr_test000001")
+    claim = bd.claim
+
+    def fail_after_commit(issue_id):
+        claim(issue_id)
+        raise wayfind.WayfindError("map metadata failed")
+
+    monkeypatch.setattr(bd, "claim", fail_after_commit)
+    with pytest.raises(wayfind.WayfindError, match="map metadata failed"):
+        wayfind.claim_one(bd, "wf-map1", [bd.show("wf-t1")])
+    assert all(i["status"] == "open" and not i["assignee"]
+               for i in json.loads(state_file.read_text())["issues"].values())
 
 
 def test_wayfind_partial_claim_cleanup_and_error_preservation(tmp_path, monkeypatch):

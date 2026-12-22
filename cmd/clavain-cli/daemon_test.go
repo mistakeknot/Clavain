@@ -361,6 +361,8 @@ func TestDaemon_ClaimPathDisabledWithoutWorkerThreadAllocator(t *testing.T) {
 
 func TestDaemon_SpawnAgentObtainsWorkerThreadBeforeClaimThenDispatches(t *testing.T) {
 	projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+	t.Setenv("BD_ACTOR", "coordinator")
+	t.Setenv("BEADS_ACTOR", "coordinator")
 	t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
 	t.Setenv("BB_THREAD_ID", "")
 
@@ -430,23 +432,25 @@ func TestDaemon_SpawnAgentRefusesCoordinatorOrInvalidActorWithoutDispatching(t *
 		}
 	})
 
-	t.Run("rejects daemon PID actor even without policy", func(t *testing.T) {
-		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
-		t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
-		withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
-			return "daemon-999", nil
-		})
+	for _, pid := range []string{"daemon-999", "1234"} {
+		t.Run("rejects daemon PID "+pid+" even without policy", func(t *testing.T) {
+			projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+			t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
+			withWorkerThreadAllocator(t, func(cfg daemonConfig, bead bdReadyEntry) (string, error) {
+				return pid, nil
+			})
 
-		state := &daemonState{active: make(map[string]*agentInfo)}
-		err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
-		if err == nil || !strings.Contains(err.Error(), "daemon PID") {
-			t.Fatalf("expected daemon PID rejection error, got: %v", err)
-		}
-		events, _ := os.ReadFile(eventLog)
-		if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
-			t.Errorf("must not claim or dispatch on daemon PID; events:\n%s", string(events))
-		}
-	})
+			state := &daemonState{active: make(map[string]*agentInfo)}
+			err := spawnAgent(state, daemonConfig{ProjectDir: projDir}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+			if err == nil || !strings.Contains(err.Error(), "daemon PID") {
+				t.Fatalf("expected daemon PID rejection error, got: %v", err)
+			}
+			events, _ := os.ReadFile(eventLog)
+			if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
+				t.Errorf("must not claim or dispatch on daemon PID; events:\n%s", string(events))
+			}
+		})
+	}
 
 	t.Run("refusal from policy stops before dispatch and does not inherit coordinator env", func(t *testing.T) {
 		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
