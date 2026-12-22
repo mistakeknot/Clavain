@@ -242,6 +242,10 @@ case "$cmd" in
             [[ "$tok" == "--claim" ]] && has_claim=1
         done
         if [[ "$has_claim" -eq 1 ]]; then
+            if [[ -n "${FAKE_CLAIM_ERROR:-}" ]]; then
+                echo "$FAKE_CLAIM_ERROR" >&2
+                exit 1
+            fi
             tid="${actor:-${T3CODE_THREAD_ID:-${BB_THREAD_ID:-}}}"
             if [[ ! "$tid" =~ ^(thr_[a-z0-9]{10}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$ ]]; then
                 echo "Claim needs thread id. Pass --actor or set T3CODE_THREAD_ID/BB_THREAD_ID." >&2
@@ -307,6 +311,16 @@ FAKEBD
     [[ "$update_calls" -eq 1 ]]
 }
 
+@test "bead_claim: a missing issue named wf-lock is not contention" {
+    _install_policy_fake_bd
+    _source_sprint_lib
+    export FAKE_CLAIM_ERROR='no issue found matching "wf-lock"'
+    run bead_claim "wf-lock" "session-lock"
+    [ "$status" -eq 2 ]
+    assert_output --partial "$FAKE_CLAIM_ERROR"
+    [[ "$(grep -c -- '--claim' "$BD_CALL_LOG")" -eq 1 ]]
+}
+
 @test "bead_claim: still retries genuine lock contention" {
     local attempt_file="$TEST_PROJECT/lock_attempts"
     echo "0" > "$attempt_file"
@@ -339,6 +353,15 @@ FAKEBD
 # ═══════════════════════════════════════════════════════════════════
 
 @test "dispatch_attempt_claim: stops immediately on policy refusal, refunds cap, and propagates stderr" {
+    _assert_dispatch_refused "Claim needs thread id"
+}
+
+@test "dispatch_attempt_claim: lock file permission errors refund the reservation" {
+    export FAKE_CLAIM_ERROR="open tracker lock file: permission denied"
+    _assert_dispatch_refused "$FAKE_CLAIM_ERROR"
+}
+
+_assert_dispatch_refused() {
     _install_policy_fake_bd
     unset _DISPATCH_LOADED _SPRINT_LOADED _GATES_LOADED _PHASE_LOADED _DISCOVERY_LOADED _LIB_LOADED
     source "$HOOKS_DIR/lib-dispatch.sh"
@@ -370,7 +393,7 @@ FAKEBD
     unset T3CODE_THREAD_ID BB_THREAD_ID BD_ACTOR BEADS_ACTOR
     run dispatch_attempt_claim "session-self"
     [ "$status" -eq 2 ]
-    assert_output --partial "Claim needs thread id"
+    assert_output --partial "$1"
 
     # Must stop after the first refusal (1 bd update --claim, not 6).
     local claim_calls
