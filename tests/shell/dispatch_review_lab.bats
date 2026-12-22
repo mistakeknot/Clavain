@@ -198,6 +198,16 @@ EOF
     awk '/^    fast:$/ {inside=1} inside && /^      fallbacks:/ {print "      fallbacks: [reading-opus]"; inside=0; next} {print}' \
         <(sed 's/review-opus/reading-opus/g' "$POLICY") > "$T/chain.yaml"
     grep -A12 '^    fast:$' "$T/chain.yaml" | grep -q 'fallbacks: \[reading-opus\]'
+    # Without pyyaml dispatch has no fallback chain, so it stops at the first seat.
+    mkdir "$T/noyaml"
+    echo 'raise ImportError("no pyyaml")' > "$T/noyaml/yaml.py"
+    PYTHONPATH="$T/noyaml" CLAVAIN_ROUTING_CONFIG="$T/chain.yaml" run bash "$DISPATCH" --tier fast -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"tier fallback chain disabled for 'fast'"* ]]
+    [ "$(cat "$T/calls")" = codex ]
+    # With it, the walk reaches the review seat and refuses to start it.
+    python3 -c 'import yaml' 2>/dev/null || skip "pyyaml is not installed; only the walk without it was checked"
+    rm "$T/calls"
     CLAVAIN_ROUTING_CONFIG="$T/chain.yaml" run bash "$DISPATCH" --tier fast -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -ne 0 ]
     [[ "$output" == *"use --role"* ]]
