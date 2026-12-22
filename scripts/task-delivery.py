@@ -399,7 +399,18 @@ def validate_record(kind, value, records, *, verify_native=True):
             reviewer.get("model") != value["reviewer_model"] or
             value["reviewer_identity"] not in {reviewer.get("session_id"), reviewer.get("thread_id")}):
             raise ValueError("independent acceptance must match enrolled producers and an authoritative reviewer binding")
+        # New records only, as above. A plan reviewer judged the work but did not produce it.
         if verify_native:
+            named = {b.get("model") for b in producers
+                     if value["producer_identity"] in {b.get("session_id"), b.get("thread_id")}}
+            if value["producer_identity"] == parent["parent_session_id"]:
+                named.add(parent["model"])
+            if named != {value["producer_model"]}:
+                raise ValueError("acceptance names a model that its producer identity did not use")
+            for producer in producers:
+                if producer.get("role") != "plan-review" and _same_lab(value["reviewer_model"], producer["model"]):
+                    raise ValueError("acceptance requires an independent reviewer: "
+                                     "a model from another lab than every producer's")
             require_reviewer_native_evidence(enrollment, reviewer, bindings)
     elif kind == "execution":
         required(value, "execution_status", "attempt_id")

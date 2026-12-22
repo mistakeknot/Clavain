@@ -107,6 +107,47 @@ def test_another_version_of_the_producer_claude_line_cannot_accept():
     assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
 
 
+def mixed_lab_acceptance(**changes):
+    """An OpenAI parent, a Claude author and a Claude reviewer; native evidence is assumed good."""
+    module = subject()
+    module.require_reviewer_native_evidence = lambda *args, **kwargs: None
+    author = binding() | dict(session_id="author", thread_id="author", model="claude-sonnet-5-6")
+    review = binding() | dict(session_id="reviewer", thread_id="reviewer", model="claude-opus-5-5", role="validation")
+    receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
+                   producer_identity="parent", reviewer_model="claude-opus-5-5", producer_model="gpt-6.2-astra",
+                   evidence_refs=["review.json"], reviewer_binding_decision_id=550) | changes
+    records = [decision("enrollment", enrollment()), decision("binding", author, 549), decision("binding", review, 550)]
+    return module, receipt, records
+
+
+@pytest.mark.parametrize("producer", ["author", "parent"])
+def test_acceptance_excludes_the_lab_of_every_producer(producer):
+    # "author" pairs the Claude author's session with the OpenAI parent's model.
+    module, receipt, records = mixed_lab_acceptance(producer_identity=producer)
+    with pytest.raises(ValueError, match="independent|did not use"):
+        module.validate_record("acceptance", receipt, records)
+    result = module.export_manifest([*records, decision("acceptance", receipt, 551)], "c")
+    assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
+
+
+def test_acceptance_binds_each_producer_identity_to_its_own_model():
+    module, receipt, records = mixed_lab_acceptance(producer_identity="author")
+    review = json.loads(records[2]["context_json"]) | dict(provider="gemini", model="gemini-4-neon")
+    records[2] = decision("binding", review, 550)
+    receipt["reviewer_model"] = "gemini-4-neon"
+    with pytest.raises(ValueError, match="producer identity did not use"):
+        module.validate_record("acceptance", receipt, records)
+    receipt["producer_model"] = "claude-sonnet-5-6"
+    assert module.validate_record("acceptance", receipt, records) == receipt
+
+
+def test_a_plan_reviewer_is_not_a_producer_for_lab_exclusion():
+    module, receipt, records = mixed_lab_acceptance()
+    planner = json.loads(records[1]["context_json"]) | dict(role="plan-review")
+    records[1] = decision("binding", planner, 549)
+    assert module.validate_record("acceptance", receipt, records) == receipt
+
+
 def test_acceptance_keeps_independent_identity_and_decision_evidence():
     receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
                    producer_identity="parent", reviewer_model="claude-fable-5-1", producer_model="gpt-6.2-astra",
