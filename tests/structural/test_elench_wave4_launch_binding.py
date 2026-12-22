@@ -1717,7 +1717,7 @@ def test_dispatch_sh_role_reexec_preserves_elench_scan_and_blinding(tmp_path: Pa
         "import json, os, sys\n"
         "args = sys.argv[1:]\n"
         "if 'capabilities' in args:\n"
-        "    print(json.dumps({'capabilities': ['dispatch_models']}))\n"
+        "    print(json.dumps({'capabilities': ['dispatch_models', 'producer_lab_exclusion']}))\n"
         "    sys.exit(0)\n"
         "if 'version' in args:\n"
         "    print('ic-stub 1.0.0')\n"

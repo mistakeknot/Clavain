@@ -58,7 +58,6 @@ ALLOWED_UNREPRESENTABLE_FLOOR_SEATS = frozenset({
 # enters at validation-sol, and crosslab-opus falls through to validation-kimi.
 VALIDATION_CAPACITY_RING = frozenset({
     "validation-opus",
-    "validation-sonnet",
     "validation-sol",
     "validation-kimi",
 })
@@ -86,15 +85,14 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     "cross-lab-review": [
         ("crosslab-sol", "codex", "openai_fast", "medium"),
         ("crosslab-astra", "codex", "openai_frontier", "xhigh"),
-        ("crosslab-opus", "claude", "anthropic_frontier", "medium"),
+        ("crosslab-opus", "claude", "anthropic_required_review", "high"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
         ("validation-sol", "codex", "openai_fast", "medium"),
-        ("validation-opus", "claude", "anthropic_frontier", "medium"),
-        ("validation-sonnet", "claude", "anthropic_fast", "medium"),
+        ("validation-opus", "claude", "anthropic_required_review", "high"),
     ],
     "deep-execution": [
         ("deep-exec-sol", "codex", "openai_fast", "high"),
-        ("deep-sonnet", "claude", "anthropic_fast", "high"),
+        ("deep-sonnet", "claude", "anthropic_fast", "medium"),
         ("deep-astra", "codex", "openai_frontier", "high"),
         ("deep-sol", "codex", "openai_fast", "high"),
         ("deep-opus", "claude", "anthropic_frontier", "high"),
@@ -103,13 +101,13 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("planning-opus", "claude", "anthropic_frontier", "medium"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "frontier-planning": [
         ("planning-opus", "claude", "anthropic_frontier", "medium"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "lane": [
         ("lane-status-quo", "claude", "anthropic_frontier", "medium"),
@@ -132,14 +130,14 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("one-shot-astra", "codex", "openai_frontier", "high"),
     ],
     "plan-review": [
-        ("review-opus", "claude", "anthropic_frontier", "medium"),
+        ("review-opus", "claude", "anthropic_required_review", "high"),
         ("review-astra", "codex", "openai_frontier", "medium"),
     ],
     "planning": [
         ("planning-opus", "claude", "anthropic_frontier", "medium"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "release-authority": [
         ("release-authority-main", "main", "openai_frontier", "xhigh"),
@@ -147,19 +145,18 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     ],
     "release-preparation": [
         ("release-sol", "codex", "openai_fast", "medium"),
-        ("release-sonnet", "claude", "anthropic_fast", "high"),
+        ("release-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "routine-execution": [
         ("routine-exec-sol", "codex", "openai_fast", "high"),
-        ("routine-exec-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-exec-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "scout": [
         ("scout-sol", "codex", "openai_fast", "medium"),
         ("scout-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "validation": [
-        ("validation-opus", "claude", "anthropic_frontier", "medium"),
-        ("validation-sonnet", "claude", "anthropic_fast", "medium"),
+        ("validation-opus", "claude", "anthropic_required_review", "high"),
         ("validation-sol", "codex", "openai_fast", "medium"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
     ],
@@ -171,13 +168,13 @@ MODEL_LITERAL_ALLOWLIST = frozenset({
     "config/routing.yaml",                # Single authoritative model catalog
     "config/fleet-policy.yaml",           # Ratified governance policy
     "config/quota/pick-v1.json",          # Byte-identical Intercore golden contract fixture (SHA-256 pinned in quota_picker.py); not an independent model routing table
+    "config/quota/pick-v1-previous.json",  # Hash-pinned copy of the contract before this one, read during the changeover
     "config/roster-families.yaml",        # Historical model-to-family attribution map
     "config/roster-slugs.yaml",           # Benchmark snapshot row & waiver registry
     "config/elench-calibration-state.json",  # Sealed pilot calibration state record
     "scripts/clavain_review_gate.py",     # Human-owned Hard Invariant #7 enforcer
     "scripts/lib-fleet.sh",               # Legacy 4.x interstat DB query mapping
     "scripts/routing-check.py",           # Legacy retired-model denylist defaults
-    "scripts/eval-skill-routing.py",      # Single T3 haiku alias (no dispatch tier)
 })
 
 # Line-scoped exceptions for permanent per-model safety rulings (never whole-file).
@@ -375,6 +372,10 @@ def test_invariant_3_effort_floors_and_fable_oneshot_retention(routing_cfg, cata
                     catalog, tier["backend"], model, tier["reasoning_effort"], floor
                 )
                 if err is not None:
+                    # Sonnet 5.6 is capped at medium, so every floor skips it.
+                    if catalog.resolve_slot(tier["model"]) == "claude-sonnet-5-6":
+                        assert catalog.effort_cap("claude-sonnet-5-6") == "medium"
+                        continue
                     observed_unrepresentable.add((role, ref))
                 else:
                     assert EFFORT_RANKS.index(final_effort) >= EFFORT_RANKS.index(floor)
@@ -674,9 +675,18 @@ def test_invariant_6_dispatch_ic_capability_handshake(tmp_path):
     assert "dispatch_models" in partial.stderr
     assert "REACHED_ROUTE_DISPATCH" not in partial.stderr
 
-    # Capable ic: advertises dispatch_models -> passes handshake and reaches route dispatch.
-    capable = run_with_fake_ic(
+    # An ic from before lab exclusion could route a same-lab reviewer -> fail closed.
+    older = run_with_fake_ic(
         'if [[ "$*" == *"route capabilities"* ]]; then echo \'{"capabilities":["dispatch_models"]}\'; exit 0; fi\n'
+        'echo "REACHED_ROUTE_DISPATCH" >&2; exit 99\n'
+    )
+    assert older.returncode != 0
+    assert "producer_lab_exclusion" in older.stderr
+    assert "REACHED_ROUTE_DISPATCH" not in older.stderr
+
+    # Capable ic: advertises both -> passes handshake and reaches route dispatch.
+    capable = run_with_fake_ic(
+        'if [[ "$*" == *"route capabilities"* ]]; then echo \'{"capabilities":["dispatch_models","producer_lab_exclusion"]}\'; exit 0; fi\n'
         'echo "REACHED_ROUTE_DISPATCH" >&2; exit 99\n'
     )
     assert capable.returncode != 0
@@ -768,7 +778,10 @@ def test_sonnet_55_effort_cap_persists_when_slot_moves_or_legacy_policy(tmp_path
         assert model_catalog.is_effort_capped("anthropic/claude-sonnet-5-5[1m]", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("claude-sonnet-5-5", "xhigh", policy_path=policy) is False
         assert model_catalog.is_effort_capped("claude-opus-5-5", "max", policy_path=policy) is False
-    assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is False
+    # The cap covers the Sonnet family until the catalog says otherwise, so the
+    # next release cannot arrive uncapped the way Sonnet 5.6 did.
+    assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is True
+    assert model_catalog.is_effort_capped("claude-sonnet-6", "xhigh", policy_path=moved_policy) is False
     assert model_catalog.is_effort_capped("sonnet", "max", policy_path=legacy_policy) is True
 
     # dispatch.sh checks with both moved-slot and legacy policies.

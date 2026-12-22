@@ -141,6 +141,7 @@ def test_real_policy_copy(inputs):
     aliases = policy["dispatch"]["model_aliases"]
     released = {"models": [{"id": model} for model in sorted({
         aliases.get(t["model"], t["model"]) for t in policy["dispatch"]["tiers"].values()})]}
+    inputs[3]["seats"][0]["model"] = aliases["sonnet"]
     actual = (inputs[0], policy, released, inputs[3])
     report(run(actual), 0)
     policy["dispatch"]["tiers"]["routine-sol"]["model"] = "gpt-5.6-sol"

@@ -24,11 +24,15 @@ def invoke(tmp_path, rows, role="cross-lab-review", bead="test-1", child=False, 
     (bindir / "ic").write_text(
         '#!/bin/sh\n'
         'case " $* " in\n'
-        '  *" route capabilities "*) printf \'%s\\n\' \'{"capabilities":["dispatch_models","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}\'; exit 0 ;;\n'
+        '  *" route capabilities "*) printf \'%s\\n\' \'{"capabilities":["dispatch_models", "producer_lab_exclusion","model_aliases","forbidden_model_enforcement","role_effort_minimums"],"schema_version":1}\'; exit 0 ;;\n'
         'esac\n'
         'exit 99\n'
     )
     (bindir / "ic").chmod(0o755)
+    # The review launch check stops every child first; this keeps a regression from
+    # starting a real reviewer.
+    (bindir / "claude").write_text("#!/bin/sh\nexit 98\n")
+    (bindir / "claude").chmod(0o755)
     env = dict(os.environ, CLAVAIN_DISPATCH_RECEIPT_FILE=str(ledger),
                PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                CLAVAIN_REVIEW_RECEIPT_DIR=str(tmp_path / "reviews"))
@@ -36,7 +40,10 @@ def invoke(tmp_path, rows, role="cross-lab-review", bead="test-1", child=False, 
     if child:
         env.update(CLAVAIN_BEAD_ID=bead, CLAVAIN_BEAD_CONTEXT_RESOLVED="1",
                    CLAVAIN_ROUTING_PRECHECK="0")
-        bead_args = ["--role-resolved"]
+        # A real reviewer from another lab, in a decision that names the producer
+        # but no policy, so only the launch check's policy test stops it.
+        bead_args = ["--role-resolved", "--to", "claude", "--model", "claude-opus-5-5",
+                     "--resolved-route-json", '{"producer_model": "gpt-6.2-sol"}']
     if head is not None:
         bead_args += ["--head", head]
     if review_head is not None:
@@ -204,7 +211,13 @@ def test_resolved_child_rejects_invalid_nonempty_bead(tmp_path):
 def test_resolved_child_preserves_empty_or_valid_attribution(tmp_path, bead):
     result = invoke(tmp_path, [], bead=bead, child=True)
     assert result.returncode == 1
-    # It passes bead validation and reaches the later governed-contract gate.
+    # It passes bead validation and reaches the review launch check.
+    assert "the routing policy changed after this decision" in result.stderr
+
+
+def test_resolved_child_outside_review_still_needs_a_policy_hash(tmp_path):
+    result = invoke(tmp_path, [], role="planning", bead="", child=True)
+    assert result.returncode == 1
     assert "requires an immutable policy hash" in result.stderr
 
 

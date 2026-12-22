@@ -61,7 +61,7 @@ STUB
 
 @test "claude child: keeps its own auth, loses every other secret-named variable" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     seen ANTHROPIC_AUTH_TOKEN=set
     seen CLAUDE_CODE_OAUTH_TOKEN=set
@@ -74,7 +74,7 @@ STUB
 
 @test "claude child: Bedrock flag keeps only the AWS auth names; Google and Azure stay removed" {
     fake_claude
-    CLAUDE_CODE_USE_BEDROCK=1 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    CLAUDE_CODE_USE_BEDROCK=1 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     for n in AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK; do seen "$n=set"; done
     for n in GOOGLE_APPLICATION_CREDENTIALS AZURE_CLIENT_SECRET ANTHROPIC_FOUNDRY_API_KEY GH_TOKEN CLOUDFLARE_API_TOKEN; do seen "$n=unset"; done
@@ -82,7 +82,7 @@ STUB
 
 @test "claude child: Vertex flag keeps only the Google auth name" {
     fake_claude
-    CLAUDE_CODE_USE_VERTEX=1 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    CLAUDE_CODE_USE_VERTEX=1 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     seen GOOGLE_APPLICATION_CREDENTIALS=set
     for n in AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AZURE_CLIENT_SECRET ANTHROPIC_FOUNDRY_API_KEY; do seen "$n=unset"; done
@@ -90,7 +90,7 @@ STUB
 
 @test "claude child: Foundry flag keeps only the Foundry/Azure auth names" {
     fake_claude
-    CLAUDE_CODE_USE_FOUNDRY=1 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    CLAUDE_CODE_USE_FOUNDRY=1 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     seen ANTHROPIC_FOUNDRY_API_KEY=set
     seen AZURE_CLIENT_SECRET=set
@@ -99,16 +99,16 @@ STUB
 
 @test "claude child: with no provider flag every cloud provider's names are removed" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     for n in AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID GOOGLE_APPLICATION_CREDENTIALS AZURE_CLIENT_SECRET ANTHROPIC_FOUNDRY_API_KEY; do seen "$n=unset"; done
-    CLAUDE_CODE_USE_BEDROCK=0 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    CLAUDE_CODE_USE_BEDROCK=0 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     seen AWS_SECRET_ACCESS_KEY=unset
 }
 
 @test "claude child: an arbitrary CLAUDE_* or ANTHROPIC_* secret that is not an auth name is removed" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     seen CLAUDE_X_SECRET=unset
     seen ANTHROPIC_X_TOKEN=unset
@@ -117,7 +117,7 @@ STUB
 
 @test "there is no switch that turns the scrub off: CLAVAIN_SEAT_ENV_SCRUB=0 changes nothing" {
     fake_claude
-    CLAVAIN_SEAT_ENV_SCRUB=0 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    CLAVAIN_SEAT_ENV_SCRUB=0 PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     seen GH_TOKEN=unset
     seen SAFE_SETTING=set
@@ -132,7 +132,7 @@ bash "$T/record.sh"
 jq -cn --arg b "VERDICT: PASS leaked \$ANTHROPIC_AUTH_TOKEN" '{type:"result",subtype:"success",is_error:false,result:\$b}'
 STUB
     chmod +x "$T/bin/claude"
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     # The kept token is still a known value: the scan reports it and fails the run.
     [ "$status" -ne 0 ]
     [[ "$output" == *"bearer token found"* ]]
@@ -187,13 +187,18 @@ review_dry_run() {
 #!/bin/sh
 case "$*" in
   *"route list"*) echo '[]' ;;
-  *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
+  *"route identity"*) echo '{"model_identity":"gpt-6.1-sol"}' ;;
   *"route record"*) exit 0 ;;
   *) exit 3 ;;
 esac
 STUB
     chmod +x "$T/bin/ic"
+    local model=gpt-6.1-sol
+    [ "$1" != plan-review ] || model=gpt-6.3-astra
+    local route
+    route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "claude-sonnet-5-5" '{policy_hash:$h,producer_model:$p}')"
     PATH="$T/bin:$PATH" bash "$DISPATCH" --role "$1" --role-resolved --to codex --dry-run \
+        --model "$model" --producer-identity claude-sonnet-5-5 --resolved-route-json "$route" \
         -C "$T/repo" -o "$T/out" "${@:2}" 'Review it' 2>&1
 }
 

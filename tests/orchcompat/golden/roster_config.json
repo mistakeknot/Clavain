@@ -25,6 +25,11 @@
    "opus",
    "Claude Opus 5.5"
   ],
+  "claude-opus-5-6": [
+   "anthropic",
+   "opus",
+   "Claude Opus 5.6"
+  ],
   "claude-sonnet-5": [
    "anthropic",
    "sonnet",
@@ -34,6 +39,11 @@
    "anthropic",
    "sonnet",
    "Claude Sonnet 5.5"
+  ],
+  "claude-sonnet-5-6": [
+   "anthropic",
+   "sonnet",
+   "Claude Sonnet 5.6"
   ],
   "gpt-5.5": [
    "openai",
@@ -340,6 +350,16 @@
    "claude-opus-5-5",
    "claude-opus-5-5-medium"
   ],
+  "claude-opus-5-6@high": [
+   "exact",
+   "claude-opus-5-6",
+   "claude-opus-5-6-high"
+  ],
+  "claude-opus-5-6@medium": [
+   "exact",
+   "claude-opus-5-6",
+   "claude-opus-5-6-medium"
+  ],
   "claude-opus-5@high": [
    "exact",
    "claude-opus-5",
@@ -354,6 +374,16 @@
    "exact",
    "claude-sonnet-5-5",
    "claude-sonnet-5-5-medium"
+  ],
+  "claude-sonnet-5-6@high": [
+   "exact",
+   "claude-sonnet-5-6",
+   "claude-sonnet-5-6-high"
+  ],
+  "claude-sonnet-5-6@medium": [
+   "exact",
+   "claude-sonnet-5-6",
+   "claude-sonnet-5-6-medium"
   ],
   "claude-sonnet-5@high": [
    "exact",
@@ -496,14 +526,14 @@
    "claude-4-5-haiku"
   ],
   "subagent:opus": [
-   "waiver-ratified",
-   "claude-opus-5-5",
-   "claude-opus-5-5-xhigh"
+   "waiver-proposed",
+   "claude-opus-5-6",
+   "claude-opus-5-6-xhigh"
   ],
   "subagent:sonnet": [
    "waiver-proposed",
-   "claude-sonnet-5-5",
-   "claude-sonnet-5-5-xhigh"
+   "claude-sonnet-5-6",
+   "claude-sonnet-5-6-xhigh"
   ]
  },
  "registry_gaps": [],
@@ -512,9 +542,13 @@
   "claude-fable-5-2@high",
   "claude-opus-5-5@high",
   "claude-opus-5-5@medium",
+  "claude-opus-5-6@high",
+  "claude-opus-5-6@medium",
   "claude-opus-5@high",
   "claude-sonnet-5-5@high",
   "claude-sonnet-5-5@medium",
+  "claude-sonnet-5-6@high",
+  "claude-sonnet-5-6@medium",
   "claude-sonnet-5@high",
   "claude-sonnet-5@medium",
   "gpt-6-astra@high",
@@ -545,7 +579,7 @@
   "local:qwen3.5-9b-4bit": "RATIFIED",
   "subagent:fable": "RATIFIED",
   "subagent:haiku": "RATIFIED",
-  "subagent:opus": "RATIFIED",
+  "subagent:opus": "PROPOSED",
   "subagent:sonnet": "PROPOSED"
  }
 }

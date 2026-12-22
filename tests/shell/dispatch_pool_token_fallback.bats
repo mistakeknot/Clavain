@@ -111,7 +111,7 @@ NOTICE_CLAUDE_KEY='dispatch: the bb account-pool route is set for claude but no 
 NOTICE_CODEX='dispatch: the bb account-pool route is set for codex but no pool token is available; using the non-pooled codex login'
 
 # bats' run captures the command's stderr itself, so redirect inside the child.
-run_claude() { if [ "${FAKE_POOL_EXEC:-}" != 1 ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then export BB_CLI="$T/missing-bb"; fi; ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'; }
+run_claude() { if [ "${FAKE_POOL_EXEC:-}" != 1 ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then export BB_CLI="$T/missing-bb"; fi; ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" 'hello'; }
 run_codex() { ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to codex -C "$T/repo" -o "$T/out.md" 'hello'; }
 
 @test "claude: pool route set, token unset -> non-pooled login with a stderr notice" {
@@ -268,7 +268,7 @@ run_codex() { ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH
 
 @test "claude: scrubbed token with BB CLI present fails closed without invoking retired bb pool exec" {
     export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN=
-    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'
+    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" 'hello'
     [ "$status" -ne 0 ]
     [ "$(cat "$T/failure")" = terminal_configuration ]
     [ ! -e "$T/pool.log" ]
@@ -279,7 +279,7 @@ run_codex() { ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH
 
 @test "claude: scrubbed token with BB CLI present honors explicit CLAVAIN_BB_DIRECT_POOL=0 opt-out" {
     export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN= CLAVAIN_BB_DIRECT_POOL=0
-    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'
+    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" 'hello'
     [ "$status" -eq 0 ]
     [ ! -e "$T/pool.log" ]
     grep -qx 'ANTHROPIC_BASE_URL=unset' "$T/seen.log"
@@ -289,7 +289,7 @@ run_codex() { ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH
 @test "claude: a present token keeps direct pooled execution without invoking bb pool exec" {
     export ANTHROPIC_BASE_URL="$ROUTE" ANTHROPIC_AUTH_TOKEN="$DUMMY"
     touch "$T/hits.eligible"
-    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" 'hello'
+    ERRF="$T/err" run bash -c 'exec bash "$@" 2> "$ERRF"' _ "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" 'hello'
     [ "$status" -eq 0 ]
     [ ! -e "$T/pool.log" ]
     grep -qx 'base_is_pool_route=yes' "$T/seen.log"

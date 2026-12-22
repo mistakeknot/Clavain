@@ -80,6 +80,87 @@ def test_same_model_or_producer_cannot_accept_own_task():
         subject().validate_record("acceptance", receipt, [decision("enrollment", enrollment())])
 
 
+@pytest.mark.parametrize("reviewer,producer,same", [
+    ("claude-sonnet-5-6", "claude-opus-5-6", True), ("gpt-6.1-sol", "gpt-6.3-astra", True),
+    ("claude-opus-5-5", "gpt-6.3-astra", False)])
+def test_acceptance_compares_labs_not_model_lines(reviewer, producer, same):
+    assert subject()._same_lab(reviewer, producer) is same
+
+
+def test_acceptance_with_an_unknown_lab_is_refused():
+    with pytest.raises(ValueError, match="independent"):
+        subject()._same_lab("mystery-model", "claude-opus-5-6")
+
+
+def test_another_version_of_the_producer_claude_line_cannot_accept():
+    receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
+                   producer_identity="parent", reviewer_model="claude-opus-5-5", producer_model="claude-opus-5-6",
+                   evidence_refs=["review.json"], reviewer_binding_decision_id=550)
+    task = enrollment() | {"model": "claude-opus-5-6"}
+    review_binding = binding() | dict(session_id="reviewer", thread_id="reviewer",
+                                      model="claude-opus-5-5", role="validation")
+    records = [decision("enrollment", task), decision("binding", review_binding, 550)]
+    with pytest.raises(ValueError, match="independent"):
+        subject().validate_record("acceptance", receipt, records)
+    # A record accepted before this rule still exports.
+    result = subject().export_manifest([*records, decision("acceptance", receipt, 551)], "c")
+    assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
+
+
+def mixed_lab_acceptance(**changes):
+    """An OpenAI parent, a Claude author and a Claude reviewer; native evidence is assumed good."""
+    module = subject()
+    module.require_reviewer_native_evidence = lambda *args, **kwargs: None
+    author = binding() | dict(session_id="author", thread_id="author", model="claude-sonnet-5-6")
+    review = binding() | dict(session_id="reviewer", thread_id="reviewer", model="claude-opus-5-5", role="validation")
+    receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
+                   producer_identity="parent", reviewer_model="claude-opus-5-5", producer_model="gpt-6.2-astra",
+                   evidence_refs=["review.json"], reviewer_binding_decision_id=550) | changes
+    records = [decision("enrollment", enrollment()), decision("binding", author, 549), decision("binding", review, 550)]
+    return module, receipt, records
+
+
+@pytest.mark.parametrize("producer", ["author", "parent"])
+def test_acceptance_excludes_the_lab_of_every_producer(producer):
+    # "author" pairs the Claude author's session with the OpenAI parent's model.
+    module, receipt, records = mixed_lab_acceptance(producer_identity=producer)
+    with pytest.raises(ValueError, match="independent|did not use"):
+        module.validate_record("acceptance", receipt, records)
+    result = module.export_manifest([*records, decision("acceptance", receipt, 551)], "c")
+    assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
+
+
+def test_acceptance_binds_each_producer_identity_to_its_own_model():
+    module, receipt, records = mixed_lab_acceptance(producer_identity="author")
+    review = json.loads(records[2]["context_json"]) | dict(provider="kimi", model="kimi-code/k3")
+    records[2] = decision("binding", review, 550)
+    receipt["reviewer_model"] = "kimi-code/k3"
+    with pytest.raises(ValueError, match="producer identity did not use"):
+        module.validate_record("acceptance", receipt, records)
+    receipt["producer_model"] = "claude-sonnet-5-6"
+    assert module.validate_record("acceptance", receipt, records) == receipt
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-99", "claude-fable-5-1"])
+def test_acceptance_requires_a_seat_in_the_current_policy(model):
+    module, receipt, records = mixed_lab_acceptance()
+    module._same_lab = lambda left, right: False  # The seat check stands on its own.
+    del records[1]
+    records[1] = decision("binding", json.loads(records[1]["context_json"]) | dict(model=model), 550)
+    receipt["reviewer_model"] = model
+    with pytest.raises(ValueError, match="eligible independent reviewer"):
+        module.validate_record("acceptance", receipt, records)
+    result = module.export_manifest([*records, decision("acceptance", receipt, 551)], "c")
+    assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
+
+
+def test_a_plan_reviewer_is_not_a_producer_for_lab_exclusion():
+    module, receipt, records = mixed_lab_acceptance()
+    planner = json.loads(records[1]["context_json"]) | dict(role="plan-review")
+    records[1] = decision("binding", planner, 549)
+    assert module.validate_record("acceptance", receipt, records) == receipt
+
+
 def test_acceptance_keeps_independent_identity_and_decision_evidence():
     receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
                    producer_identity="parent", reviewer_model="claude-fable-5-1", producer_model="gpt-6.2-astra",
@@ -430,25 +511,27 @@ def test_audit_envelope_must_match_authoritative_dispatch_request(field):
         subject().export_manifest(records, "c")
 
 
-@pytest.mark.parametrize("gap", [None, "missing", "identity", "invalid", "configuration", "conflict"])
+@pytest.mark.parametrize("gap", [None, "missing", "identity", "invalid", "configuration", "conflict", "effort", "no effort"])
 def test_acceptance_record_requires_native_reviewer_proof(tmp_path, gap):
     core = dict(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
     entries = [dict(type="user", uuid="u", parentUuid=None, sessionId="reviewer", promptId="p",
         timestamp="2026-09-05T12:00:01Z", message=dict(role="user", content="fixture")),
         dict(type="assistant", uuid="a", parentUuid="u", sessionId="reviewer", requestId="q", apiBlockIndex=0,
-        timestamp="2026-09-05T12:00:02Z", message=dict(role="assistant", id="r", model="claude-fable-5-1",
+        effort="high", timestamp="2026-09-05T12:00:02Z", message=dict(role="assistant", id="r", model="claude-opus-5-5",
         stop_reason="end_turn", content=[dict(type="text", text="fixture")],
         usage=core | dict(iterations=[core | dict(type="message")], output_tokens_details=dict(thinking_tokens=0),
             cache_creation=dict(ephemeral_1h_input_tokens=0, ephemeral_5m_input_tokens=0))))]
     if gap == "identity": entries[1]["message"]["model"] = "gpt-6.2-astra"
     if gap == "invalid": entries[1]["message"]["usage"]["output_tokens"] = -1
+    if gap == "effort": entries[1]["effort"] = "medium"
+    if gap == "no effort": del entries[1]["effort"]
     path = tmp_path / "reviewer.jsonl"
     if gap != "missing": path.write_text("\n".join(json.dumps(e) for e in entries) + "\n")
-    reviewer = binding() | dict(session_id="reviewer", thread_id="reviewer", provider="claude", model="claude-fable-5-1",
+    reviewer = binding() | dict(session_id="reviewer", thread_id="reviewer", provider="claude", model="claude-opus-5-5",
         role="validation", evidence_path=str(path))
     if gap == "configuration": reviewer.update(configuration_sha256=None, identity_coverage="incomplete", missing_identity_reason="not recorded")
     receipt = dict(enrollment_id="e", cohort_id="c", status="accepted", reviewer_identity="reviewer",
-        producer_identity="parent", reviewer_model="claude-fable-5-1", producer_model="gpt-6.2-astra",
+        producer_identity="parent", reviewer_model="claude-opus-5-5", producer_model="gpt-6.2-astra",
         reviewer_binding_decision_id=550, evidence_refs=["review.json"])
     records = [decision("enrollment", enrollment()), decision("binding", reviewer, 550)]
     if gap == "conflict": records.append(decision("binding", reviewer | dict(attempt_id="conflicting-attempt"), 552))
@@ -457,6 +540,9 @@ def test_acceptance_record_requires_native_reviewer_proof(tmp_path, gap):
     else:
         with pytest.raises(ValueError, match="native evidence"):
             subject().validate_record("acceptance", receipt, records)
+    if gap in ("effort", "no effort"):  # A rejection stands without proof of effort.
+        rejected = receipt | dict(status="rejected")
+        assert subject().validate_record("acceptance", rejected, records) == rejected
     result = subject().export_manifest(records + [decision("acceptance", receipt, 551)], "c")
     assert result["tasks"][0]["independent_acceptance"]["decision_id"] == 551
 

@@ -27,6 +27,8 @@ setup() {
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off
     # A governed run needs the policy hash of the shipped policy and an `ic`.
     POLICY_HASH="$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | awk '{print $1}')"
+    # The part of a resolved decision that every replayed review launch must carry.
+    DECISION="{\"policy_hash\":\"$POLICY_HASH\",\"producer_identity\":\"gpt-6.1-sol\",\"producer_model\":\"gpt-6.1-sol\"}"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/ic"
     chmod +x "$T/bin/ic"
     unset CLAVAIN_BEAD_ID DISPATCH_SESSION_ID
@@ -55,9 +57,20 @@ use_real_bwrap() { rm -f "$T/bin/bwrap"; hash -r; }
 # A real (non-dry-run) governed validation dispatch resolved to the kimi seat.
 governed_kimi() {
     PATH="$T/bin:$PATH" bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
+        --resolved-route-json "$DECISION" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to kimi --model kimi-code/k3 "$@"
+}
+
+# Kimi reports no served model, so its review never counts, even when nothing
+# went wrong. That hold comes after every other check, so its message says that
+# the run itself was clean. A failed run must show its own reason instead.
+held_clean() {
+    [ "$status" -ne 0 ] &&
+        [[ "$output" == *"the served model is unknown"*"a required review needs proof of the routed kimi-code/k3"* ]]
+}
+failed_run() {
+    [ "$status" -ne 0 ] && [[ "$output" != *"a required review needs proof"* ]]
 }
 
 teardown() {
@@ -100,7 +113,7 @@ agent_file_of() {
 }
 
 @test "kimi seat: a resolved validation seat gets Bash and read tools, no edit tools" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to kimi --model kimi-code/k3 --plan "$T/plans/plan.md" -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$DECISION" --to kimi --model kimi-code/k3 --plan "$T/plans/plan.md" -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     f="$(agent_file_of "$output")"
     [ -r "$f" ]
@@ -111,13 +124,14 @@ agent_file_of() {
     [[ "$output" == *"--output-format stream-json"* ]]
 }
 
-@test "kimi seat: cross-lab-review and plan-review seats get the same profile" {
-    for role in cross-lab-review plan-review; do
-        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -eq 0 ]
-        f="$(agent_file_of "$output")"
-        grep -q '^tools: \[Bash, Read, Glob, Grep\]$' "$f"
-    done
+@test "kimi seat: a cross-lab-review seat gets the same profile; plan-review has no kimi seat" {
+    run bash "$DISPATCH" --dry-run --role cross-lab-review --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$DECISION" --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -eq 0 ]
+    f="$(agent_file_of "$output")"
+    grep -q '^tools: \[Bash, Read, Glob, Grep\]$' "$f"
+    run bash "$DISPATCH" --dry-run --role plan-review --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$DECISION" --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"kimi-code/k3 has no plan-review seat"* ]]
 }
 
 @test "kimi seat: a direct --to kimi dispatch stays toolless" {
@@ -136,7 +150,7 @@ agent_file_of() {
 }
 
 @test "kimi seat: --no-tools still refuses kimi (fails closed)" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to kimi --model kimi-code/k3 --no-tools -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$DECISION" --to kimi --model kimi-code/k3 --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 1 ]
     [[ "$output" == *"--no-tools is enforceable only for a direct --to claude seat"* ]]
 }
@@ -144,7 +158,7 @@ agent_file_of() {
 @test "kimi seat: the run is given the tool agent file and a copy of the plan directory, never the original" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none'
     run governed_kimi --plan "$T/plans/plan.md" -C "$T/repo" -o "$T/out.md" "read $T/plans/plan.md"
-    [ "$status" -eq 0 ]
+    held_clean
     grep -q '^tools: \[Bash, Read, Glob, Grep\]$' "$T/kimi.agent"
     grep -q -- '--output-format stream-json' "$T/kimi.argv"
     ! grep -q -- "--add-dir $T/plans " "$T/kimi.argv"
@@ -161,7 +175,7 @@ agent_file_of() {
     printf 'dirty\n' > "$T/repo/uncommitted.txt"
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "[ -f f.txt ] && [ ! -e uncommitted.txt ] && git rev-parse HEAD > \"$T/kimi.head\""
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     [[ "$output" == *"uncommitted changes"* ]]
     [[ "$(cat "$T/kimi.pwd")" == */clavain-kimi-sandbox.*/checkout ]]
     [ "$(cat "$T/kimi.head")" = "$(git -C "$T/repo" rev-parse HEAD)" ]
@@ -175,14 +189,14 @@ agent_file_of() {
     git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q -m sub
     fake_kimi $'VERDICT: PASS\nCRITERION: none'
     run governed_kimi -C "$T/repo/sub" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     [[ "$(cat "$T/kimi.pwd")" == */clavain-kimi-sandbox.*/checkout/sub ]]
 }
 
 @test "kimi seat: a run that mutates its copy is an error verdict and a failed dispatch, and the real checkout is untouched" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "printf 'y\\n' >> f.txt; : > new.txt"
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     [[ "$output" == *"mutated the checkout"* ]]
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
@@ -201,7 +215,7 @@ agent_file_of() {
     for body in "echo noise > ignored.log" "echo x > .git/planted" "chmod +x f.txt" "ln -s f.txt link" "mkdir emptydir"; do
         fake_kimi $'VERDICT: PASS\nCRITERION: none' "$body"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $body"; return 1; }
+        failed_run || { echo "not caught: $body"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $body"; return 1; }
     done
@@ -210,20 +224,22 @@ agent_file_of() {
 @test "kimi seat: a change to the plan copy is an error and the original plan is untouched" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "echo tampered > \"\$(grep -o -- '--add-dir [^ ]*' \"$T/kimi.argv\" | cut -d' ' -f2)/plan.md\""
     run governed_kimi --plan "$T/plans/plan.md" -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
     [[ "$output" == *"plan-copy"* ]]
     [ "$(cat "$T/plans/plan.md")" = '# plan' ]
 }
 
-@test "kimi seat: a clean run keeps its verdict" {
+@test "kimi seat: a clean run keeps its report but its verdict never counts" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     [[ "$output" != *"mutated the checkout"* ]]
+    [ "$(head -1 "$T/out.md")" = "VERDICT: PASS" ]
     run cat "$T/out.md.verdict"
-    [[ "$output" == *"STATUS: pass"* ]]
+    [[ "$output" == *"STATUS: error"* ]]
+    [[ "$output" == *"the served model is unknown"* ]]
 }
 
 @test "kimi seat: a direct --to kimi run is not contained or snapshotted" {
@@ -246,7 +262,7 @@ agent_file_of() {
   printf "%s\n" "${BB_PROJECT_ID-unset}" "${BB_THREADING_FIXTURE-unset}"
 } > "$BWRAP_ARGV_FILE.child"'
     DISPATCH_TRANSPORT=pool-exec run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     diff -u <(printf '%s\n' unset unset unset unset unrelated) "$BWRAP_ARGV_FILE.child"
 
     run bash "$DISPATCH" --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
@@ -257,16 +273,16 @@ agent_file_of() {
 @test "kimi seat: narration before the ruling does not hide a real final verdict" {
     fake_kimi $'VERDICT: PASS\nCRITERION: bash check.sh printed NONCE-1' "" $'Executing the verification command:'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     [ "$(head -1 "$T/out.md")" = "VERDICT: PASS" ]
     run cat "$T/out.md.verdict"
-    [[ "$output" == *"STATUS: pass"* ]]
+    [[ "$output" == *"STATUS: error"* ]]
 }
 
 @test "kimi seat: a quoted VERDICT: PASS in narration is not the ruling when the final message says validation could not run" {
     fake_kimi $'I could not run the validation: bash is unavailable here.' "" $'The plan says to expect:\n\n• VERDICT: PASS\n\nNow running it.'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     [[ "$output" == *"no usable ruling"* ]]
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
@@ -277,7 +293,7 @@ agent_file_of() {
 @test "kimi seat: a final message with no verdict is an error, never a pass" {
     fake_kimi $'Everything looks fine to me.' "" $'VERDICT: PASS'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
 }
@@ -285,7 +301,7 @@ agent_file_of() {
 @test "kimi seat: a run whose last record is a tool call has no ruling" {
     fake_kimi "" "" $'VERDICT: PASS'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
 }
@@ -293,7 +309,7 @@ agent_file_of() {
 @test "kimi seat: a verdict that is not on the first line of the final message is an error" {
     fake_kimi $'Summary first.\nVERDICT: PASS'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
 }
@@ -308,7 +324,7 @@ agent_file_of() {
     [[ "$output" == *"bwrap"* ]]
     [ ! -e "$T/outside.txt" ]
     # the in-copy write is still the usual error
-    [ "$status" -ne 0 ]
+    failed_run
     [[ "$output" == *"allowed-in-copy.txt"* ]]
 }
 
@@ -339,7 +355,7 @@ agent_file_of() {
     printf 'dummy\n' > "$T/home/.kimi-code/token-cache"
     fake_kimi $'VERDICT: PASS\nCRITERION: none'
     HOME="$T/home" run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     mapfile -t av < "$T/bwrap.argv"
     ssh_i=-1; state_i=-1; netrc_i=-1; gh_i=-1
     for i in "${!av[@]}"; do
@@ -456,14 +472,14 @@ agent_file_of() {
     PATH="$T/home/.claude/bin:$PATH" HOME="$T/home" run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
     # The PATH entry lives under .claude, so .claude is deliberately not
     # masked (the launch needs it); the run says so.
-    [ "$status" -eq 0 ]
+    held_clean
     [[ "$output" == *"not masking $T/home/.claude"* ]]
     [ "$(head -1 "$T/out.md")" = "VERDICT: PASS" ]
 }
 
 @test "kimi seat: --kimi-unsafe is refused for the review roles" {
-    for role in validation cross-lab-review plan-review; do
-        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --to kimi --kimi-unsafe --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    for role in validation cross-lab-review; do
+        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$DECISION" --to kimi --kimi-unsafe --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
         [ "$status" -ne 0 ]
         [[ "$output" == *"--kimi-unsafe is not allowed with --role $role"* ]]
     done
@@ -475,7 +491,7 @@ agent_file_of() {
 @test "kimi seat: deleting the whole plan copy is an error, not a skipped check" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "rm -rf \"\$(grep -o -- '--add-dir [^ ]*' \"$T/kimi.argv\" | cut -d' ' -f2)\""
     run governed_kimi --plan "$T/plans/plan.md" -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
     [[ "$output" == *"plan-copy: removed"* ]]
@@ -485,7 +501,7 @@ agent_file_of() {
 @test "kimi seat: deleting the whole checkout copy is an error" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' 'd="$PWD"; cd /; rm -rf "$d"'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
     [[ "$output" == *"checkout-copy: removed"* ]]
@@ -496,7 +512,7 @@ agent_file_of() {
     for body in "printf garbage >> .git/index" "git update-index --chmod=+x f.txt" "chmod 600 .git/index" "rm -f .git/index"; do
         fake_kimi $'VERDICT: PASS\nCRITERION: none' "$body"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $body"; return 1; }
+        failed_run || { echo "not caught: $body"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $body"; return 1; }
     done
@@ -505,16 +521,16 @@ agent_file_of() {
 @test "kimi seat: a read-only git command in the copy does not trip the fingerprint" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "git status >/dev/null; git diff >/dev/null; git log >/dev/null; cat f.txt >/dev/null"
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     run cat "$T/out.md.verdict"
-    [[ "$output" == *"STATUS: pass"* ]]
+    [[ "$output" == *"STATUS: error"* ]]
 }
 
 @test "kimi seat: malformed JSON or stray output after the final message is an error verdict" {
     for tail in "printf '{\"role\":\"assistant\",\"content\":\"VERDI\n'" "echo trailing noise" "printf '{\"role\":\"tool\",\"content\":\"late\"}\n'" "printf '[1]\n'"; do
         fake_kimi $'VERDICT: PASS\nCRITERION: none' "" "" "$tail"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $tail"; return 1; }
+        failed_run || { echo "not caught: $tail"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $tail"; return 1; }
         [[ "$output" != *"STATUS: pass"* ]]
@@ -524,7 +540,7 @@ agent_file_of() {
 @test "kimi seat: a malformed record anywhere in the stream is an error verdict" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "printf '{\"role\":\"tool\",\"conten\n'"
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
 }
@@ -532,15 +548,15 @@ agent_file_of() {
 @test "kimi seat: stray plain-text lines and trailing meta records before and after a clean final message are fine" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "echo 'plain tool output'"
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     run cat "$T/out.md.verdict"
-    [[ "$output" == *"STATUS: pass"* ]]
+    [[ "$output" == *"STATUS: error"* ]]
 }
 
 @test "kimi seat: a final message with a passing and a failing VERDICT line is an error" {
     fake_kimi $'VERDICT: PASS\nCRITERION: one\nVERDICT: FAIL\nCRITERION: two'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     [[ "$output" == *"ambiguous"* ]]
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
@@ -551,7 +567,7 @@ agent_file_of() {
     for body in $'VERDICT: PASS\nVERDICT: PASS' $'VERDICT: PASS\nthe log said "verdict: fail" for step 2' $'VERDICT: FAIL\n- not a VERDICT: PASS'; do
         fake_kimi "$body"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $body"; return 1; }
+        failed_run || { echo "not caught: $body"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $body"; return 1; }
     done
@@ -560,9 +576,9 @@ agent_file_of() {
 @test "kimi seat: a VERDICT line quoted with the same value mid-sentence is allowed" {
     fake_kimi $'VERDICT: PASS\nCRITERION: the script printed "VERDICT: PASS" as required'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -eq 0 ]
+    held_clean
     run cat "$T/out.md.verdict"
-    [[ "$output" == *"STATUS: pass"* ]]
+    [[ "$output" == *"STATUS: error"* ]]
 }
 
 @test "kimi seat: with bwrap, a process the seat leaves running cannot forge a ruling after kimi exits" {
@@ -573,7 +589,7 @@ agent_file_of() {
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
     run cat "$T/out.md.verdict"
     [[ "$output" != *"STATUS: pass"* ]]
-    [[ "$output" == *"Validator replay FAIL"* ]]
+    [[ "$output" == *"STATUS: error"* ]]
     [ "$(head -1 "$T/out.md")" = "VERDICT: FAIL" ]
     ! grep -q 'VERDICT: PASS' "$T/out.md"
 }
@@ -582,7 +598,7 @@ agent_file_of() {
     for body in $'VERDICT: CLEAN\nCRITERION: none' $'VERDICT: GARBAGE\nCRITERION: none' $'VERDICT: PASSED\nCRITERION: none' $'VERDICT: PASS-ISH\nCRITERION: none' $'VERDICT: PASS123\nCRITERION: none' $'VERDICT: PASS_UNKNOWN\nCRITERION: none' $'VERDICT: PASS_\nCRITERION: none' $'VERDICT: PASS__\nCRITERION: none' $'VERDICT: **PASS**\nCRITERION: none' $'VERDICT: `PASS`\nCRITERION: none' $'VERDICT: _PASS_\nCRITERION: none' $'VERDICT:\nCRITERION: none'; do
         fake_kimi "$body"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $body"; return 1; }
+        failed_run || { echo "not caught: $body"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $body"; return 1; }
         [[ "$output" != *"STATUS: pass"* ]]
@@ -593,7 +609,7 @@ agent_file_of() {
     for w in pass Pass fail Fail unrun Unrun; do
         fake_kimi "VERDICT: $w"$'\nCRITERION: none'
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $w"; return 1; }
+        failed_run || { echo "not caught: $w"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $w"; return 1; }
         [[ "$output" != *"STATUS: pass"* ]]
@@ -603,34 +619,33 @@ agent_file_of() {
 @test "kimi seat: a PASS ruling does not stand when the seat process exits nonzero (word cross-checked against the exit code)" {
     fake_kimi $'VERDICT: PASS\nCRITERION: none' "" "" 'exit 3'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-    [ "$status" -ne 0 ]
+    failed_run
     run cat "$T/out.md.verdict"
     [[ "$output" == *"STATUS: error"* ]]
     [[ "$output" != *"STATUS: pass"* ]]
 }
 
-@test "kimi seat: bare PASS and FAIL are accepted" {
+@test "kimi seat: bare PASS and FAIL are read as rulings, then held without served-model proof" {
     for w in PASS FAIL; do
         fake_kimi "VERDICT: $w"$'\nCRITERION: none'
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        run cat "$T/out.md.verdict"
-        [[ "$output" != *"STATUS: error"* ]] || { echo "rejected bare $w"; return 1; }
+        held_clean || { echo "rejected bare $w"; return 1; }
+        [ "$(head -1 "$T/out.md")" = "VERDICT: $w" ]
     done
 }
 
 @test "kimi seat: UNRUN is accepted as a vocabulary word" {
     fake_kimi $'VERDICT: UNRUN\nCRITERION: could not run it'
     run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
+    held_clean
     [ "$(head -1 "$T/out.md")" = "VERDICT: UNRUN" ]
-    run cat "$T/out.md.verdict"
-    [[ "$output" != *"STATUS: error"* ]]
 }
 
 @test "kimi seat: a VERDICT line behind a list, quote or heading marker still counts toward ambiguity" {
     for body in $'VERDICT: PASS\n- VERDICT: PASS' $'VERDICT: PASS\n* VERDICT: PASS' $'VERDICT: PASS\n1. VERDICT: PASS' $'VERDICT: PASS\n> VERDICT: PASS' $'VERDICT: PASS\n## VERDICT: PASS' $'VERDICT: PASS\n  - **VERDICT: PASS**'; do
         fake_kimi "$body"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "not caught: $body"; return 1; }
+        failed_run || { echo "not caught: $body"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" == *"STATUS: error"* ]] || { echo "no error verdict: $body"; return 1; }
     done
@@ -640,12 +655,12 @@ agent_file_of() {
     for tc in 'null' '[]'; do
         fake_kimi "" "" "" "jq -cn --argjson tc '$tc' '{role:\"assistant\",content:\"VERDICT: PASS\nCRITERION: none\",tool_calls:\$tc}'"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -eq 0 ] || { echo "rejected tool_calls=$tc: $output"; return 1; }
+        held_clean || { echo "rejected tool_calls=$tc: $output"; return 1; }
     done
     for tc in '{}' '{"a":1}' '[{"type":"function"}]' '"x"' '0' 'false'; do
         fake_kimi "" "" "" "jq -cn --argjson tc '$tc' '{role:\"assistant\",content:\"VERDICT: PASS\nCRITERION: none\",tool_calls:\$tc}'"
         run governed_kimi -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -ne 0 ] || { echo "accepted tool_calls=$tc"; return 1; }
+        failed_run || { echo "accepted tool_calls=$tc"; return 1; }
         run cat "$T/out.md.verdict"
         [[ "$output" != *"STATUS: pass"* ]] || { echo "pass verdict for tool_calls=$tc"; return 1; }
     done

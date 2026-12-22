@@ -355,6 +355,16 @@ def main():
         command.append(f"--producer-identity={producer}")
     route = json.loads(run_bounded(command, ic_timeout))
     seat = route["profile"]
+    # An older ic can pick a reviewer from the producer's own lab. dispatch.sh
+    # checks this at launch; bb launches from the tuple below, so check it here.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(root) / "scripts"))
+    import model_catalog
+    try:
+        model_catalog.admit_launch({"role": resolved_role, "model": seat["model_identity"],
+                                    "effort": seat.get("reasoning_effort"), "producer": producer, "decision": route}, policy)
+    except ValueError as exc:
+        fail(f"review launch refused: {exc}")
     model = seat["model_identity"]
     sol_aliases = {str(k).lower(): str(v).lower() for k, v in model_aliases.items()}
     for name in (seat.get("model"), model):

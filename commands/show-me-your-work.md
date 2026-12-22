@@ -89,8 +89,8 @@ suboptimal or risky, not a redo:
   a symptom.
 - Gaps a casual skim would miss.
 
-If no cross-lab seat is available, say so and name the same-lab reviewer you used
-instead; do not present a self-review as independent.
+If no cross-lab seat is available, say so and hold the review; do not use a
+reviewer from the author's lab or present a self-review as independent.
 
 End every reply for a run that produced a trail with an **Attention** section.
 Lead with the reviewer's model on its own line (`reviewed by <model>`), then

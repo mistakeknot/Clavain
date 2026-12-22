@@ -214,7 +214,7 @@ if log:
         fh.write(json.dumps(args) + "\n")
 words = [a for a in args if not a.startswith("-")]
 if words[:2] == ["route", "capabilities"]:
-    sys.stdout.write(json.dumps({"capabilities": ["dispatch_models"]}) + "\n")
+    sys.stdout.write(json.dumps({"capabilities": ["dispatch_models", "producer_lab_exclusion"]}) + "\n")
     sys.exit(0)
 if words[:2] == ["route", "dispatch"]:
     if os.environ.get("FAKE_IC_STDERR"):

@@ -80,14 +80,14 @@ for context in routine floored; do
   check "$r" '.profile.backend == "codex" and .profile.model_identity != "claude-fable-5-2"' \
     "$context: Fable-produced cross-lab-review must go to a non-Claude seat"
   r="$(resolve validation "$ctx" "$FABLE")"
-  check "$r" '.profile.backend == "codex" and .fallback_reason == "cross_lab_reorder"' \
-    "$context: Fable-produced validation must reorder to a non-Claude seat"
+  check "$r" '.profile.backend == "codex" and .fallback_reason == "producer_lab_conflict"' \
+    "$context: Fable-produced validation must go to a non-Claude seat"
   r="$(resolve plan-review "$ctx" "$FABLE")"
   check "$r" '
     .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.3-astra"
-    and .fallback_reason == "cross_lab_reorder"
-    and ([.fallback_chain[].profile_ref] == ["review-opus"])
-  ' "$context: Fable-produced plan-review must prefer Astra and retain Opus"
+    and .fallback_reason == "producer_lab_conflict"
+    and ((.fallback_chain // []) | length == 0)
+  ' "$context: Fable-produced plan-review must reach Astra and no Claude reviewer"
 done
 
 # 5. An OpenAI-produced plan still goes to Opus 5.5: it stays the plan-review seat.

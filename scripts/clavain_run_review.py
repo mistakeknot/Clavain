@@ -56,7 +56,8 @@ def _load_routes():
     if not google_models:
         raise RuntimeError("routing catalog missing active google model for review routing")
     return {
-        "anthropic": ("claude", "claude", _model_catalog.resolve_slot("anthropic_frontier")),
+        # Required reviews stay on this slot until the router can prove the served model.
+        "anthropic": ("claude", "claude", _model_catalog.resolve_slot("anthropic_required_review")),
         "openai": ("codex", "codex", _model_catalog.resolve_slot("openai_frontier")),
         "google": ("google", "neon-executor", google_models[0]),
     }

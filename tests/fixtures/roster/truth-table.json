@@ -368,7 +368,7 @@
   "cases": [
     {
       "id": "validation-sol-flagged-not-removed",
-      "note": "B1: rule 1 is producer-aware. The Sol seat is ineligible for Sol producers but eligible for Claude producers, so it is flagged, never removed. Opus 5.5 candidate reaches validation-opus (Opus 5): A2. Updated 2026-09-26 (mk: GPT-6 Sol replaces GPT-5.6 Sol, so no Sol candidate remains and the Sol A2 flag is gone).",
+      "note": "B1: rule 1 is producer-aware. The Sol seat is ineligible for Sol producers but eligible for Claude producers, so it is flagged, never removed. Opus 5.5 candidate reaches validation-opus (Opus 5): A2. Updated 2026-09-26 (mk: GPT-6 Sol replaces GPT-5.6 Sol, so no Sol candidate remains and the Sol A2 flag is gone). Updated 2026-12-21 (mk-cc1kp: intercore now excludes the producer's whole lab from review roles, so the same-lab route is gone; the per-seat flags stay as a lint).",
       "routing": "# fixture routing.yaml fragment\ndispatch:\n  model_aliases:\n    opus: claude-opus-5\n    fable: claude-fable-5-1\n    sonnet: claude-sonnet-5\n  cross_lab_first: [validation, cross-lab-review]\n  roles:\n    validation: validation-opus\n  tiers:\n    validation-opus:\n      role: validation\n      backend: claude\n      model: opus\n      reasoning_effort: high\n      fallbacks: [validation-sonnet, validation-sol]\n      description: fixture seat validation-opus\n    validation-sonnet:\n      role: validation\n      backend: claude\n      model: sonnet\n      reasoning_effort: high\n      fallbacks: [validation-sol]\n      description: fixture seat validation-sonnet\n    validation-sol:\n      role: validation\n      backend: codex\n      model: gpt-6-sol\n      reasoning_effort: high\n      fallbacks: [validation-opus]\n      description: fixture seat validation-sol\n  # end of tiers\nreasoning:\n  frontier_models: [gpt-6-astra, claude-fable-5-1, claude-opus-5]\n",
       "expect": {
         "status": "ok",
@@ -391,13 +391,10 @@
         "heads": {
           "default|validation|claude-sonnet-5|nominal|default": "validation-sol",
           "default|validation|claude-opus-5-5|nominal|default": "validation-sol",
-          "default|validation|claude-opus-5-5|sol-unavailable|default": "validation-opus",
-          "default|validation|claude-opus-5|sol-unavailable|default": "validation-sonnet",
+          "default|validation|claude-opus-5-5|sol-unavailable|default": null,
+          "default|validation|claude-opus-5|sol-unavailable|default": null,
           "default|validation|gpt-6-sol|nominal|default": "validation-opus"
         },
-        "rfu_include": [
-          "claude-opus-5-5 -> validation-opus (claude-opus-5) in validation [head, sol-unavailable]"
-        ],
         "candidate_a2_include": [
           "claude-opus-5-5: refused as reviewer/validator in validation while validation-opus (claude-opus-5) is reachable"
         ],
@@ -422,7 +419,8 @@
         },
         "diff_include": [
           "+    # roster-lint FLAG (flag only, mk-rpnv.9 P1): rule1 [validation:sol]"
-        ]
+        ],
+        "rfu_empty": true
       }
     },
     {
@@ -594,7 +592,7 @@
     },
     {
       "id": "m2-fable-reviews-opus",
-      "note": "Rule 2 + m2: Fable heading plan-review for Opus-produced work is a declared same-lab downgrade; flagged and annotated, never removed (eligible for non-Opus producers, and a Fable canon seat).",
+      "note": "Rule 2 + m2: Fable heading plan-review for Opus-produced work is a declared same-lab downgrade; flagged and annotated, never removed (eligible for non-Opus producers, and a Fable canon seat). Updated 2026-12-21 (mk-cc1kp: intercore now excludes the producer's whole lab from review roles, so the same-lab route is gone; the per-seat flags stay as a lint).",
       "routing": "# fixture routing.yaml fragment\ndispatch:\n  model_aliases:\n    opus: claude-opus-5\n    fable: claude-fable-5-1\n    sonnet: claude-sonnet-5\n  cross_lab_first: [validation, cross-lab-review]\n  roles:\n    plan-review: review-fable\n  tiers:\n    review-fable:\n      role: plan-review\n      backend: claude\n      model: fable\n      reasoning_effort: high\n      fallbacks: [review-astra]\n      description: fixture seat review-fable\n    review-astra:\n      role: plan-review\n      backend: codex\n      model: gpt-6-astra\n      reasoning_effort: xhigh\n      description: fixture seat review-astra\n    deep-opus:\n      role: deep-execution\n      backend: claude\n      model: opus\n      reasoning_effort: high\n      description: fixture seat deep-opus\n  # end of tiers\nreasoning:\n  frontier_models: [gpt-6-astra, claude-fable-5-1, claude-opus-5]\n",
       "expect": {
         "status": "ok",
@@ -619,7 +617,7 @@
           "rule2_no_astra_seat"
         ],
         "heads": {
-          "default|plan-review|claude-opus-5|nominal|default": "review-fable"
+          "default|plan-review|claude-opus-5|nominal|default": "review-astra"
         }
       }
     },
@@ -662,19 +660,14 @@
     },
     {
       "id": "a2-opus55-to-opus5-across-fallbacks",
-      "note": "A2 across roles: an Opus 5.5 cross-lab-review seat falls back into validation-sol then validation-opus (Opus 5). With Sol operationally failed, Opus 5 heads review of Opus 5.5 work and stays refused (runtime_family_unenforced); the reverse direction (Opus 5 work reaching the 5.5 seat) is refused too.",
+      "note": "A2 across roles: an Opus 5.5 cross-lab-review seat falls back into validation-sol then validation-opus (Opus 5). With Sol operationally failed, Opus 5 heads review of Opus 5.5 work and stays refused (runtime_family_unenforced); the reverse direction (Opus 5 work reaching the 5.5 seat) is refused too. Updated 2026-12-21 (mk-cc1kp: intercore now excludes the producer's whole lab from review roles, so the same-lab route is gone; the per-seat flags stay as a lint).",
       "routing": "# fixture routing.yaml fragment\ndispatch:\n  model_aliases:\n    opus: claude-opus-5\n    fable: claude-fable-5-1\n    sonnet: claude-sonnet-5\n  cross_lab_first: [validation, cross-lab-review]\n  roles:\n    cross-lab-review: crosslab-opus55\n  tiers:\n    crosslab-opus55:\n      role: cross-lab-review\n      backend: claude\n      model: claude-opus-5-5\n      reasoning_effort: high\n      fallbacks: [validation-sol]\n      description: fixture seat crosslab-opus55\n    validation-sol:\n      role: validation\n      backend: codex\n      model: gpt-6-sol\n      reasoning_effort: high\n      fallbacks: [validation-opus]\n      description: fixture seat validation-sol\n    validation-opus:\n      role: validation\n      backend: claude\n      model: opus\n      reasoning_effort: high\n      description: fixture seat validation-opus\n  # end of tiers\nreasoning:\n  frontier_models: [gpt-6-astra, claude-fable-5-1, claude-opus-5]\n",
       "expect": {
         "status": "ok",
         "heads": {
           "default|cross-lab-review|claude-opus-5-5|nominal|default": "validation-sol",
-          "default|cross-lab-review|claude-opus-5-5|sol-unavailable|default": "validation-opus"
+          "default|cross-lab-review|claude-opus-5-5|sol-unavailable|default": null
         },
-        "rfu_include": [
-          "claude-opus-5-5 -> validation-opus (claude-opus-5) in cross-lab-review [head, sol-unavailable]",
-          "claude-opus-5 -> crosslab-opus55 (claude-opus-5-5) in cross-lab-review [reachable, nominal]",
-          "claude-opus-5 -> crosslab-opus55 (claude-opus-5-5) in cross-lab-review [head, sol-unavailable]"
-        ],
         "flags_include": {
           "validation-opus": [
             "A2/cross-lab-review/opus"
@@ -685,20 +678,17 @@
         },
         "lint_empty": [
           "opus_last"
-        ]
+        ],
+        "rfu_empty": true
       }
     },
     {
       "id": "a2-opus5-opus55-both-directions",
-      "note": "A2 symmetric: Opus 5 work reaching an Opus 5.5 seat and Opus 5.5 work reaching an Opus 5 seat are both runtime_family_unenforced. Both seats stay (eligible for Sol producers). Rewritten 2026-09-26 from the GPT-5.6/GPT-6 Sol pair when mk removed GPT-5.6 Sol.",
+      "note": "A2 symmetric: Opus 5 work reaching an Opus 5.5 seat and Opus 5.5 work reaching an Opus 5 seat are both runtime_family_unenforced. Both seats stay (eligible for Sol producers). Rewritten 2026-09-26 from the GPT-5.6/GPT-6 Sol pair when mk removed GPT-5.6 Sol. Updated 2026-12-21 (mk-cc1kp: intercore now excludes the producer's whole lab from review roles, so the same-lab route is gone; the per-seat flags stay as a lint).",
       "routing": "# fixture routing.yaml fragment\ndispatch:\n  model_aliases:\n    opus: claude-opus-5\n    fable: claude-fable-5-1\n    sonnet: claude-sonnet-5\n  cross_lab_first: [validation, cross-lab-review]\n  roles:\n    validation: validation-sol\n  tiers:\n    validation-sol:\n      role: validation\n      backend: codex\n      model: gpt-6-sol\n      reasoning_effort: high\n      fallbacks: [validation-opus, validation-opus55]\n      description: fixture seat validation-sol\n    validation-opus:\n      role: validation\n      backend: claude\n      model: opus\n      reasoning_effort: high\n      description: fixture seat validation-opus\n    validation-opus55:\n      role: validation\n      backend: claude\n      model: claude-opus-5-5\n      reasoning_effort: high\n      description: fixture seat validation-opus55\n  # end of tiers\nreasoning:\n  frontier_models: [gpt-6-astra, claude-fable-5-1, claude-opus-5]\n",
       "expect": {
         "status": "ok",
         "removals": [],
-        "rfu_include": [
-          "claude-opus-5 -> validation-opus55 (claude-opus-5-5) in validation",
-          "claude-opus-5-5 -> validation-opus (claude-opus-5) in validation"
-        ],
         "flags_include": {
           "validation-opus": [
             "A2/validation/opus"
@@ -706,7 +696,8 @@
           "validation-opus55": [
             "A2/validation/opus"
           ]
-        }
+        },
+        "rfu_empty": true
       }
     },
     {
@@ -1458,7 +1449,7 @@
     },
     {
       "id": "executor-explicit-waiver-maps-and-produces",
-      "note": "Blocker 1: executor:codex mapped by an explicit PROPOSED waiver to the host default (GPT-5.5 xhigh); its model is then analysed as a producer.",
+      "note": "Blocker 1: executor:codex mapped by an explicit PROPOSED waiver to the host default (GPT-5.5 xhigh); its model is then analysed as a producer. Updated 2026-12-21 (mk-cc1kp: intercore now excludes the producer's whole lab from review roles, so the same-lab route is gone; the per-seat flags stay as a lint).",
       "routing": "# fixture routing.yaml fragment\ndispatch:\n  model_aliases:\n    opus: claude-opus-5\n    fable: claude-fable-5-1\n    sonnet: claude-sonnet-5\n  cross_lab_first: [validation, cross-lab-review]\n  roles:\n    validation: validation-sol\n  tiers:\n    validation-sol:\n      role: validation\n      backend: codex\n      model: gpt-6-sol\n      reasoning_effort: high\n      description: fixture seat validation-sol\n  # end of tiers\nreasoning:\n  frontier_models: [gpt-6-astra, claude-fable-5-1, claude-opus-5]\nexecutor_routing:\n  classes:\n    reasoning: [codex]\n",
       "slugs_patch": {
         "waivers_add": [
@@ -1490,7 +1481,7 @@
           "gpt-5.5"
         ],
         "heads": {
-          "default|validation|gpt-5.5|nominal|default": "validation-sol"
+          "default|validation|gpt-5.5|nominal|default": null
         }
       }
     },

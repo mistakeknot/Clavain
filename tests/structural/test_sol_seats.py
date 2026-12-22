@@ -69,10 +69,10 @@ def test_planning_has_its_own_sol_seat(project_root):
     assert seat.get("fallbacks") == dispatch["tiers"]["routine-sol"].get("fallbacks")
 
 
-def test_execution_roles_default_to_sol_high_with_sonnet_high_fallback(project_root):
+def test_execution_roles_default_to_sol_high_with_sonnet_medium_fallback(project_root):
     """bead mk-mhuo2.1: routine-execution and deep-execution resolve to
     openai_fast (gpt-6.1-sol) at high first, and the ordered fallbacks reach
-    a Sonnet 5.5 high seat."""
+    a Sonnet 5.6 seat at medium, its highest allowed effort (mk-z0lht.5)."""
     dispatch, catalog = _dispatch_and_catalog(project_root)
     tiers = dispatch["tiers"]
     sol_model = catalog.resolve_slot("openai_fast")
@@ -83,7 +83,7 @@ def test_execution_roles_default_to_sol_high_with_sonnet_high_fallback(project_r
         assert (head["backend"], catalog.resolve_slot(head["model"]), head["reasoning_effort"], head["service_tier"]) == (
             "codex", sol_model, "high", "standard"), role
         assert head["role"] == role
-        # Walk the fallback chain from the head; it must reach Sonnet 5.5 at high.
+        # Walk the fallback chain from the head; it must reach Sonnet at medium.
         seen, queue, chain = {head_name}, list(head.get("fallbacks", [])), []
         while queue:
             name = queue.pop(0)
@@ -94,7 +94,7 @@ def test_execution_roles_default_to_sol_high_with_sonnet_high_fallback(project_r
             queue.extend(tiers[name].get("fallbacks", []))
         sonnet = [n for n in chain if catalog.resolve_slot(tiers[n]["model"]) == sonnet_model]
         assert sonnet, role
-        assert tiers[sonnet[0]]["reasoning_effort"] == "high", role
+        assert tiers[sonnet[0]]["reasoning_effort"] == "medium", role
         assert tiers[sonnet[0]]["backend"] == "claude", role
         # Sonnet is the first fallback behind the Sol head.
         assert chain[0] == sonnet[0], role

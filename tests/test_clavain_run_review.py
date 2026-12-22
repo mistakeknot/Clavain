@@ -483,6 +483,13 @@ Path(args[args.index('--output-last-message')+1]).write_text({json.dumps(PASS)!r
                     extra=["--strict-identity"])
         self.completed("PASS")
 
+    def test_claude_route_stays_on_the_required_review_model(self):
+        code = ("import clavain_run_review as r, model_catalog as m;"
+                "print(r._load_routes()['anthropic'][2], m.resolve_slot('anthropic_frontier'))")
+        out = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT / "scripts", check=True,
+                             capture_output=True, text=True).stdout.split()
+        self.assertEqual(out, ["claude-opus-5-5", "claude-opus-5-6"])
+
     def test_codex_model_mismatch(self):
         self.install_fixture("codex", f"""print(json.dumps(dict(type='turn.started',model='gpt-6.2')))
 Path(args[args.index('--output-last-message')+1]).write_text({json.dumps(PASS)!r})

@@ -2045,7 +2045,7 @@ resolve_tier_model_claude() {
     fast) model="${CLAVAIN_CLAUDE_MODEL_FAST:-sonnet}" ;;
     deep) model="${CLAVAIN_CLAUDE_MODEL_DEEP:-opus}" ;;
     *)
-      echo "Warning: tier '$tier' has no claude mapping — using claude default model" >&2
+      echo "Error: tier '$tier' has no claude mapping (fast and deep do)" >&2
       return 1
       ;;
   esac
@@ -2137,51 +2137,97 @@ _dispatch_check_ic_capabilities() {
   return 0
 }
 
-# mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 is capped at xhigh. Anthropic
-# reports that at max its review subagents time out or make out-of-scope
-# edits, so max is refused for the model and for the `sonnet` alias, which
-# resolves to it. With no --model the host default applies, which may be
-# Sonnet 5.5, so max also needs an explicit non-Sonnet model.
-_claude_sonnet55_effort_cap() {
-  [[ "$2" == max ]] || return 0
-  local raw="$1" lower="" norm="" resolved=""
-  case "$raw" in
-    "")
-      echo "Error: effort 'max' requires an explicit --model; the host default may be Claude Sonnet 5.5, capped at xhigh (mk-hpwq)" >&2
+# No Claude model runs above the effort that config/routing.yaml states for it
+# (dispatch.model_effort_caps). A model without an entry is held to xhigh, so a
+# new release cannot reach max until someone lifts it. mk-z0lht.5: Sonnet 5.6
+# stops at medium. mk-hpwq: Anthropic reports that Sonnet 5.5 review subagents
+# time out or make out-of-scope edits at max.
+# With no effort given the CLI picks its own, which may be higher, so a model
+# capped below high is launched at its cap. _claude_launch_model_bind has already
+# named a model for a Claude launch; a caller without one is held to xhigh.
+_claude_effort_bind() {
+  local cap="" rank="low medium high xhigh max "
+  cap="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" effort-cap "$MODEL" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>/dev/null)" || {
+    echo "Error: the effort cap of Claude model '$MODEL' could not be read" >&2
+    return 1
+  }
+  if [[ -z "$REASONING_EFFORT" ]]; then
+    case "$cap" in low|medium) REASONING_EFFORT="$cap" ;; esac
+    return 0
+  fi
+  case "$REASONING_EFFORT" in
+    low|medium|high|xhigh|max) ;;
+    *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; return 1 ;;
+  esac
+  # The later of two efforts in the list has the shorter remainder after it.
+  local above_cap="${rank#*"$cap "}" above_effort="${rank#*"$REASONING_EFFORT "}"
+  [[ -n "$cap" && ${#above_effort} -lt ${#above_cap} ]] || return 0
+  echo "Error: Claude model '${MODEL:-unnamed}' is capped at $cap; effort '$REASONING_EFFORT' is refused" >&2
+  return 1
+}
+
+# A direct Claude launch must name a model that the routing catalog lists as
+# active, so a mistyped or invented ID stops here and not at the provider. This
+# sets MODEL to the concrete ID, because the CLI reads an alias such as `opus`
+# its own way. With no --model the host's own default would run unchecked, so the
+# deep-tier model is launched instead.
+_claude_launch_model_bind() {
+  if [[ -z "$MODEL" ]]; then
+    MODEL="$(resolve_tier_model_claude deep)" || return 1
+    echo "Note: no Claude model was named; using '$MODEL' from the routing catalog" >&2
+  fi
+  local answer="" rc=0
+  answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" check-claude-launch "$MODEL" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>&1)" || rc=$?
+  if [[ "$rc" == 0 && "$answer" =~ ^claude-[a-z0-9.-]+(\[(1m|200k)\])?$ ]]; then
+    MODEL="$answer"
+    return 0
+  fi
+  echo "Error: Claude launch refused: ${answer:-the routing catalog could not be read}" >&2
+  return 1
+}
+
+# A review tier says nothing about who produced the work, so --tier cannot
+# launch one. Only --role with --producer-identity can exclude the producer's lab.
+_review_tier_refuse() {
+  local tier="$1" tier_role=""
+  tier_role="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" tier-role "$tier" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}")" || {
+    echo "Error: the role of tier '$tier' could not be read from the routing policy" >&2
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  }
+  case "$tier_role" in
+    validation|cross-lab-review|plan-review)
+      echo "Error: tier '$tier' is a $tier_role seat; use --role $tier_role --producer-identity <model>" >&2
+      _dispatch_write_failure_class terminal_configuration
       return 1 ;;
   esac
-  lower="${raw,,}"
-  norm="${lower#anthropic/}"
-  norm="${norm#claude:}"
-  norm="${norm%%\[*}"
-  # Concrete model ID cap (mk-hpwq): refuse Claude Sonnet 5.5 at max even if
-  # anthropic_fast moves to a newer model or a legacy policy has no slots.
-  case "$norm" in
-    claude-sonnet-5-5*) # mk-hpwq
-      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-      return 1 ;;
-  esac
-  resolved="$(_dispatch_resolve_model_slot "$norm" 2>/dev/null || true)"
-  if [[ -n "$resolved" ]]; then
-    resolved="${resolved,,}"
-    resolved="${resolved#anthropic/}"
-    resolved="${resolved#claude:}"
-    resolved="${resolved%%\[*}"
-    case "$resolved" in
-      claude-sonnet-5-5*) # mk-hpwq
-        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-        return 1 ;;
-    esac
-  fi
-  # Fail closed when sonnet/anthropic_fast cannot be resolved away from Sonnet 5.5
-  # (e.g. pre-catalog policy file or environment without python3).
-  if [[ -z "$resolved" || "$resolved" == "$norm" ]]; then
-    case "$norm" in
-      sonnet|anthropic_fast)
-        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
-        return 1 ;;
-    esac
-  fi
+}
+
+# Last check before a review runs, on every path: fresh resolution, a replayed
+# decision or a held submission. It asks the current policy, so a decision made
+# by an older policy, or by an `ic` without lab exclusion, does not pass.
+_review_launch_check() {
+  local answer="" launch policy
+  # A validated experiment was resolved by `ic` against the current policy just
+  # before this point, and its output never counts as review evidence.
+  [[ "${EXPERIMENT_VALIDATED:-false}" != true ]] || return 0
+  policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
+  # The same check guards bb-seat.py, which can also be started directly.
+  launch="$(printf '%s\n%s\n' "${RESOLVED_ROUTE_JSON:-null}" "${RESOLVED_PROFILE_JSON:-null}" |
+    jq -cs --arg role "$ROLE" --arg model "$MODEL" --arg effort "$REASONING_EFFORT" \
+      --arg producer "$PRODUCER_IDENTITY" --arg ref "$RESOLVED_PROFILE_REF" '
+      if length == 2 then {role:$role,model:$model,effort:$effort,producer:$producer,profile_ref:$ref,decision:.[0],profile:.[1]}
+      else error("one decision and one profile expected") end' 2>/dev/null)" || {
+    _review_launch_refuse 'the resolved decision could not be read'; return 1; }
+  answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" admit-launch --policy "$policy" 2>&1 <<< "$launch")" || {
+    _review_launch_refuse "${answer#model_catalog: }"; return 1; }
+}
+_review_launch_refuse() {
+  echo "Error: review launch refused: $1" >&2
+  _dispatch_write_failure_class terminal_configuration
 }
 
 _dispatch_write_failure_class() {
@@ -2821,6 +2867,7 @@ _dispatch_tier_profile() {
     CLAVAIN_ROUTING_CONFIG="$policy" _routing_load_cache
     while [[ $alias_hops -lt 3 ]]; do
       _experiment_tier_guard "$alias_target"
+      _review_tier_refuse "$alias_target" || return 1
       [[ -z "${_ROUTING_DISPATCH_TIER[$alias_target]:-}" ]] || break
       alias_target="${_ROUTING_DISPATCH_FALLBACK[$alias_target]:-}"
       [[ -n "$alias_target" ]] || break
@@ -2849,6 +2896,7 @@ _dispatch_tier_profile() {
     [[ -n "$candidate" ]] || continue
     candidate_count=$((candidate_count + 1))
     _experiment_tier_guard "$(jq -r .tier <<< "$candidate")"
+    _review_tier_refuse "$(jq -r .tier <<< "$candidate")" || return 1
     role="$(jq -r '.role // empty' <<< "$candidate")"
     backend="$(jq -r '.backend // empty' <<< "$candidate")"
     model="$(jq -r '.model // empty' <<< "$candidate")"
@@ -3644,6 +3692,7 @@ _resolve_dispatch_bead
 _experiment_entry
 [[ -z "$RESOLVED_PROFILE_REF" ]] || _experiment_tier_guard "$RESOLVED_PROFILE_REF"
 [[ -z "$TIER" ]] || _experiment_tier_guard "$TIER"
+[[ -z "$TIER" ]] || _review_tier_refuse "$TIER" || exit 1
 # Purely additive means: don't newly export what dispatch resolved for its
 # own bookkeeping (CLAVAIN_BEAD_SOURCE, CLAVAIN_BEAD_CONTEXT_RESOLVED stay
 # shell-local), but don't take away a export the caller already had — restore
@@ -4047,11 +4096,9 @@ if [[ -n "$TIER" ]]; then
     fi
     # If resolution fails, warning already printed — MODEL stays empty (kimi default_model)
   elif [[ "$ENGINE" == "claude" ]]; then
-    if RESOLVED_MODEL=$(resolve_tier_model_claude "$TIER"); then
-      MODEL="$RESOLVED_MODEL"
-      echo "Tier '$TIER' resolved to claude model: $MODEL" >&2
-    fi
-    # On failure the warning is printed — MODEL stays empty (claude CLI default)
+    # An unmapped tier is refused: its caller asked for a specific seat.
+    MODEL="$(resolve_tier_model_claude "$TIER")" || exit 1
+    echo "Tier '$TIER' resolved to claude model: $MODEL" >&2
   else
     # Default engine (codex): walk the tier's own declared `fallbacks:` chain
     # from routing.yaml (mk ruling 2026-09-25 — Codex exhaustion must never
@@ -4073,6 +4120,12 @@ if [[ -n "$TIER" ]]; then
     exit "$tier_rc"
   fi
 fi
+
+# Before any use of the Claude CLI, including the --tools probe below.
+if [[ "$ENGINE" == claude && -z "$VIA" ]]; then
+  _claude_launch_model_bind || exit 1
+fi
+_review_launch_check || exit 1
 
 # A tool-free seat is enforced by the Claude CLI's own tool list. Any other
 # engine or transport cannot enforce it, so refuse before any model runs
@@ -4607,16 +4660,16 @@ if [[ "$VIA" == "zaka" ]]; then
   if [[ -n "$WORKDIR" ]]; then
     ZAKA_SPAWN+=(--workdir "$WORKDIR")
   fi
+  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_bind && _claude_effort_bind || exit 1 ;; esac
   if [[ -n "$MODEL" ]]; then
     ZAKA_SPAWN+=(--model "$MODEL")
   fi
   if [[ "$ZAKA_AGENT" == "codex" && -n "$REASONING_EFFORT" ]]; then
     ZAKA_SPAWN+=(--agent-arg=-c --agent-arg="model_reasoning_effort=$REASONING_EFFORT")
   fi
-  if [[ "$ZAKA_AGENT" == "claude-code" && -n "$REASONING_EFFORT" ]]; then
-    case "$REASONING_EFFORT" in low|medium|high|xhigh|max) ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;; *) echo "Error: unsupported Claude effort" >&2; exit 1 ;; esac
-    _claude_sonnet55_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
-  fi
+  case "$ZAKA_AGENT" in claude|claude-code)
+    [[ -z "$REASONING_EFFORT" ]] || ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;;
+  esac
   if [[ "$ZAKA_AGENT" != codex && -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: service tier unsupported by this host adapter" >&2; exit 1
   fi
@@ -5396,10 +5449,8 @@ elif [[ "$ENGINE" == "claude" ]]; then
     case "$ROLE" in routine-execution|deep-execution|escalation) CLAUDE_UNSAFE=true ;; esac
   fi
   CMD=(claude)
-  if [[ -n "$REASONING_EFFORT" ]]; then
-    case "$REASONING_EFFORT" in low|medium|high|xhigh|max) CMD+=(--effort "$REASONING_EFFORT") ;; *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; exit 1 ;; esac
-    _claude_sonnet55_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
-  fi
+  _claude_effort_bind || exit 1
+  [[ -z "$REASONING_EFFORT" ]] || CMD+=(--effort "$REASONING_EFFORT")
   if [[ -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: Claude service tier '$SERVICE_TIER' is unsupported by this adapter" >&2; exit 1
   fi
@@ -6415,10 +6466,9 @@ _extract_verdict() {
 
     local verdict_file="${output_file}.verdict"
 
-    # A same-lab capacity-substitute review
-    # still gates normally — provisional, never blocking, see
-    # reasoning-routing-operations.md "Capacity-substitute reviews are
-    # provisional, never blocking" — but nothing reading this sidecar in
+    # A same-lab capacity-substitute review can occur only with an ic that
+    # lacks producer_lab_exclusion, see reasoning-routing-operations.md
+    # "Same-lab capacity substitutes (superseded)". Nothing reading this sidecar in
     # isolation from the routing receipt could otherwise tell a substitute
     # CLEAN apart from an ordinary independent one. Stamp every sidecar this
     # attempt writes below with a marker computed HERE, deterministically,
@@ -7691,6 +7741,7 @@ if [[ "$VIA" == bb ]]; then
   BB_CANCELLED=0
   python3 "$DISPATCH_SCRIPT_DIR/bb-seat.py" --role "$ROLE" --backend "$ENGINE" \
     --resolved-route-json "${RESOLVED_ROUTE_JSON:-\{\}}" --profile-ref "$RESOLVED_PROFILE_REF" \
+    --producer-identity "$PRODUCER_IDENTITY" \
     --model "$MODEL" --effort "$REASONING_EFFORT" --service-tier "$SERVICE_TIER" \
     --workdir "${WORKDIR:-.}" --output "$OUTPUT" --attempt-id "$ATTEMPT_ID" \
     --dispatch-id "$DISPATCH_ID" --sandbox "$SANDBOX" \

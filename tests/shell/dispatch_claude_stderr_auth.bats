@@ -35,7 +35,7 @@ FAKE
 teardown() { rm -rf "$T"; }
 
 run_claude() {
-    run bash "$DISPATCH" --to claude --model m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
 }
 
 @test "auth failure: operational class and auth note, no excerpt header" {

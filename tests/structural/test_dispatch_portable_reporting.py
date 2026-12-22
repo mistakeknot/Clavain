@@ -43,7 +43,7 @@ def launch(tmp_path):
         script.chmod(0o700)
 
     shim("ic", """
-case "$*" in *"route capabilities"*) echo '{"capabilities":["dispatch_models"]}'; exit 0 ;; esac
+case "$*" in *"route capabilities"*) echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'; exit 0 ;; esac
 case "$*" in *"route dispatch"*) cat "$HOME/route"; exit ;; esac
 if [ "$1 $2 $3" = "--json route independence" ]; then
     for arg do
@@ -55,7 +55,7 @@ if [ "$1 $2 $3" = "--json route independence" ]; then
     done
     [ -n "$hash" ] && [ "$hash" = "$FIXTURE_POLICY_HASH" ] || exit 2
     [ "$producer" = claude-opus-5-5 ] || exit 3
-    case "$model" in gpt-6.2-astra|gpt-6.2-sol) ;; *) exit 3 ;; esac
+    case "$model" in gpt-6.3-astra|gpt-6.1-sol) ;; *) exit 3 ;; esac
     exec jq -cn --arg p "$producer" --arg m "$model" --arg h "$hash" \\
         '{producer_identity:$p, model_identity:$m, launch_model:$m, policy_hash:$h, independent:true}'
 fi
@@ -126,9 +126,9 @@ exec "$REAL_AWK" "$@"
             env["FIXTURE_POLICY_HASH"] = policy
             role = "cross-lab-review" if receipt == "review" else "validation"
             args += ["--role", role, "--role-resolved", "--resolved-profile-ref", "fixture",
-                    "--resolved-route-json", json.dumps({"policy_hash": policy}),
+                    "--resolved-route-json", json.dumps({"policy_hash": policy, "producer_model": "claude-opus-5-5"}),
                     "--resolved-profile-json", '{"profile_ref":"fixture"}',
-                    "--producer-identity", "claude-opus-5-5", "--model", "gpt-6.2-sol"]
+                    "--producer-identity", "claude-opus-5-5", "--model", "gpt-6.1-sol"]
             env["CLAVAIN_DISPATCH_RECEIPT_FILE"] = str(tmp_path / "receipt.jsonl")
             if receipt == "review":
                 git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
@@ -143,11 +143,11 @@ exec "$REAL_AWK" "$@"
                          "--head", head, "--base", base]
             if receipt == "fallback":
                 route = dict(policy_hash=policy, profile_ref="primary", producer_model="claude-opus-5-5",
-                             profile=dict(backend="codex", model="gpt-6.2-astra"),
+                             profile=dict(backend="codex", model="gpt-6.3-astra"),
                              fallback_chain=[dict(profile_ref="second",
-                                                  profile=dict(backend="codex", model="gpt-6.2-sol"))])
+                                                  profile=dict(backend="codex", model="gpt-6.1-sol"))])
                 (tmp_path / "route").write_text(json.dumps(route))
-                args = ["--role", "validation", "--producer-identity", route["producer_model"]]
+                args = ["--role", "cross-lab-review", "--producer-identity", route["producer_model"]]
             if receipt == "parser-error":
                 env["REAL_PYTHON"] = shutil.which("python3")
                 shim("python3", """

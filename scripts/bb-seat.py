@@ -228,6 +228,23 @@ def supervise(args):
         raise SeatError('Resolved route must be an object')
     spec=importlib.util.spec_from_file_location('bb_host',Path(__file__).with_name('bb-host.py'))
     host_module=importlib.util.module_from_spec(spec);spec.loader.exec_module(host_module)
+    _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
+    _cat_mod=importlib.util.module_from_spec(_cat_spec)
+    sys.modules[_cat_spec.name]=_cat_mod  # dataclasses look their module up here
+    _cat_spec.loader.exec_module(_cat_mod)
+    policy=os.environ.get('CLAVAIN_ROUTING_POLICY') or None
+    catalog=_cat_mod.load_catalog(policy)
+    if args.backend=='claude':
+        # Before BB is asked anything: only an active catalog model, by its ID.
+        try: args.model=catalog.claude_launch_model(args.model)
+        except ValueError as error: raise SeatError(f'Claude launch refused: {error}') from error
+    # dispatch.sh asks the same question, but this entry point can be started
+    # without it, so a review must show its producer and seat here too.
+    try:
+        _cat_mod.admit_launch({'role':args.role,'model':args.model,'effort':args.effort,
+                               'producer':args.producer_identity,
+                               'decision':route,'profile_ref':args.profile_ref},policy)
+    except (OSError,ValueError) as error: raise SeatError(f'review launch refused: {error}') from error
     host=host_module.bb_host()
     if not host: raise SeatError('BB seat requires an enrolled host')
     work=Path(args.workdir).resolve(strict=True)
@@ -242,11 +259,9 @@ def supervise(args):
     model=next((m for m in models if m.get('id')==args.model),{})
     if args.effort not in [r['reasoningEffort'] for r in model.get('supportedReasoningEfforts',[])]:
         raise SeatError('Requested model/effort unsupported')
-    # mk-hpwq: Sonnet 5.5 is capped at xhigh whatever BB advertises.
-    _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
-    _cat_mod=importlib.util.module_from_spec(_cat_spec);_cat_spec.loader.exec_module(_cat_mod)
+    # mk-hpwq: the routing catalog's effort cap holds whatever BB advertises.
     if _cat_mod.is_effort_capped(args.model, args.effort):
-        raise SeatError('Claude Sonnet 5.5 is capped at xhigh; effort max is refused')
+        raise SeatError(f'Claude model {args.model} is capped at {_cat_mod.effort_cap(args.model)}; effort {args.effort} is refused')
     tier='default' if args.service_tier=='standard' else args.service_tier
     if tier not in [t['id'] for t in available[0].get('serviceTiers',[])]:
         raise SeatError('Requested service tier unsupported by BB provider')
@@ -403,6 +418,7 @@ def main():
     parser.add_argument('--sandbox',default='workspace-write')
     parser.add_argument('--resolved-route-json',default='{}')
     parser.add_argument('--profile-ref',default='')
+    parser.add_argument('--producer-identity',default='')
     parser.add_argument('--timeout',type=float,default=300)
     args=parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout<=0:

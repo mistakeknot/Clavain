@@ -52,14 +52,14 @@ STUB
 
 @test "claude child: host-injected session variables are removed" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     for n in $SCRUBBED; do seen "$n=unset"; done
 }
 
 @test "claude child: the user's own config, the engine's auth and the pool transport remain" {
     fake_claude
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -eq 0 ]
     for n in $KEPT; do seen "$n=set"; done
 }
@@ -110,7 +110,7 @@ exit 1
 STUB
     chmod +x "$T/bin/claude"
     export CLAVAIN_DISPATCH_FAILURE_FILE="$T/failure-class"
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model m -C "$T/repo" -o "$T/out.md" "prompt"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -ne 0 ]
     [ "$(head -1 "$T/failure-class")" = account_access_absent ]
 }

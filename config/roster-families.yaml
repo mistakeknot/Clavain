@@ -50,17 +50,29 @@ models:
     lab: anthropic
     family: opus
     snapshot_name: Claude Opus 5.5
+  # mk-cc1kp (mk ruling 2026-12-21): Opus 5.6 and Sonnet 5.6 are the general
+  # seat models; 5.5 stays for required reviews, fallback, shadow and rollback.
+  # The pinned snapshot (2026-09-23) has no 5.6 rows, so their roster-slugs.yaml
+  # entries cannot verify until a newer snapshot is pinned.
+  claude-opus-5-6:
+    lab: anthropic
+    family: opus
+    snapshot_name: Claude Opus 5.6
   claude-sonnet-5:
     lab: anthropic
     family: sonnet
     snapshot_name: Claude Sonnet 5
-  # mk-hpwq (mk ruling 2026-09-28): Sonnet 5.5 is the Sonnet seat model. The
+  # mk-hpwq (mk ruling 2026-09-28): Sonnet 5.5 replaced Sonnet 5 in the seats. The
   # pinned snapshot (2026-09-23) has no Sonnet 5.5 row, so roster-slugs.yaml
   # entries for it cannot verify until a newer snapshot is pinned.
   claude-sonnet-5-5:
     lab: anthropic
     family: sonnet
     snapshot_name: Claude Sonnet 5.5
+  claude-sonnet-5-6:
+    lab: anthropic
+    family: sonnet
+    snapshot_name: Claude Sonnet 5.6
   claude-haiku-4-5:
     lab: anthropic
     family: haiku
@@ -128,6 +140,7 @@ models:
 # left this list when mk put it in every Sol seat (2026-09-26).
 candidates:
   - claude-opus-5-5
+  - claude-opus-5-6
 
 # Rule 5: per-class Luna evaluations accepted by mk. A benchmark rank does not
 # count. Keys are role classes (evidence, authority, review); values cite the

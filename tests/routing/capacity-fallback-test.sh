@@ -4,7 +4,9 @@
 #
 # Guards three things at once:
 #   1. every role the bead names has a reachable non-Codex destination, so a
-#      Codex-lane capacity failure degrades instead of stalling;
+#      Codex-lane capacity failure degrades instead of stalling. One exception:
+#      scout and release-preparation hold on work with a high effort floor,
+#      because their only Claude seat is Sonnet 5.6, which stops at medium;
 #   2. a capacity fallback NEVER resolves to the bound producer — reviewer
 #      separation stays enforced structurally, below the policy layer;
 #   3. the default routes are unchanged while the primaries are up, so the
@@ -35,8 +37,8 @@ cat > "$WORK/routine.json" <<'JSON'
 {"reasons": [], "rationale": "routine change with settled constraints"}
 JSON
 
-CLAUDE_LANE='["claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
-NO_ASTRA='["gpt-6.1-sol","claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
+CLAUDE_LANE='["claude-opus-5-6","claude-opus-5-5","claude-sonnet-5-6","claude-sonnet-5-5","kimi-code/k3"]'
+NO_ASTRA='["gpt-6.1-sol","claude-opus-5-6","claude-opus-5-5","claude-sonnet-5-6","claude-sonnet-5-5","kimi-code/k3"]'
 
 ctx() { # ctx <base> <available_models-json|-> <out>
   if [[ "$2" == "-" ]]; then cp "$1" "$3"; else
@@ -75,7 +77,8 @@ check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.1
 
 # ---------------------------------------------------------------------------
 # 2. mk-3b8z: Opus 5.5 replaced Fable 5.1 and every Opus seat runs Opus 5.5.
-#    No Fable or Opus 5 seat is selectable, and every Claude Opus seat is 5.5.
+#    No Fable or Opus 5 seat is selectable, and every Claude Opus seat is 5.6,
+#    except the required-review seats, which stay on the ratified 5.5.
 #    An Opus-authored plan has Astra as its only routed reviewer; with Astra out,
 #    routing fails CLOSED rather than admitting the producer (the agent then
 #    applies mk's declared adversarial same-model Opus review by hand, mk-2e1e).
@@ -93,7 +96,7 @@ frontier = {catalog.resolve_slot(m) for m in ((cfg.get("reasoning") or {}).get("
 phases = {p.get("model") for p in ((cfg.get("subagents") or {}).get("phases") or {}).values()}
 bad = ({"claude-fable-5-1", "claude-opus-5", "fable"} & (models | frontier | phases)) or ("fable" in aliases)
 opus = {m for m in models if m.startswith("claude-opus")}
-sys.exit(1 if bad or opus != {"claude-opus-5-5"} or "claude-opus-5-5" not in frontier else 0)
+sys.exit(1 if bad or opus != {"claude-opus-5-6", "claude-opus-5-5"} or not opus <= frontier else 0)
 PY
 
 ctx "$WORK/frontier.json" "$CLAUDE_LANE" "$WORK/c-codex-down.json"
@@ -113,18 +116,22 @@ fi
 [[ "$out" == *"no eligible model satisfies reasoning contract"* ]] \
   || fail "Opus-authored plan-review refused for the wrong reason: $out"
 # ic's refusal is generic, so pin its cause: the same context with a
-# non-Opus producer still routes to Opus 5.5.
-out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5)" \
-  || fail "Astra-out context refuses every producer, not just Opus: $out"
-[[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sonnet-authored plan, Astra out: expected Opus 5.5, got: $out"
+# producer from another lab still routes to Opus 5.5, and any Claude producer is
+# refused: no lab reviews its own work.
+out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.1-sol)" \
+  || fail "Astra-out context refuses every producer, not just Claude: $out"
+[[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sol-authored plan, Astra out: expected Opus 5.5, got: $out"
+if out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5)"; then
+  fail "Sonnet-authored plan-review found a routed Claude reviewer: $out"
+fi
 
-# An Astra-authored plan is reviewed by Opus 5.5, a distinct frontier model.
+# An Astra-authored plan is reviewed by Opus 5.5, a frontier model from another lab.
 receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)" \
   || fail "Astra-authored plan-review has no reviewer: $receipt"
 echo "$receipt" | jq -e '
   .profile_ref == "review-opus"
   and .profile.model_identity == "claude-opus-5-5"
-  and .validator_relationship == "different-model"
+  and .validator_relationship == "different-lab"
 ' >/dev/null || fail "Astra-authored plan-review route is wrong: $receipt"
 
 # ---------------------------------------------------------------------------
@@ -137,6 +144,14 @@ echo "$receipt" | jq -e '
 ctx "$WORK/routine.json" "$CLAUDE_LANE" "$WORK/c-routine-down.json"
 for role in routine-execution scout release-preparation deep-execution; do
   for context in "$WORK/c-routine-down.json" "$WORK/c-codex-down.json"; do
+    if [[ "$context" == *c-codex-down.json && "$role" =~ ^(scout|release-preparation)$ ]]; then
+      if receipt="$(resolve "$POLICY" "$role" "$context")"; then
+        fail "$role ran floored work on a seat capped at medium effort: $receipt"
+      fi
+      [[ "$receipt" == *"no eligible model satisfies reasoning contract"* ]] \
+        || fail "$role held floored work for the wrong reason: $receipt"
+      continue
+    fi
     receipt="$(resolve "$POLICY" "$role" "$context")" \
       || fail "$role has no destination outside the Codex lane ($(basename "$context")): $receipt"
     echo "$receipt" | jq -e '.profile.backend != "codex"' >/dev/null \
@@ -223,13 +238,13 @@ fi
   || fail "unexpected refusal for a selection-only substitute: $out"
 
 # ---------------------------------------------------------------------------
-# 7. FRONTIER AUTHORING is Opus 5.5 first (planning-opus). Astra is the
+# 7. FRONTIER AUTHORING is Opus 5.6 first (planning-opus). Astra is the
 #    cross-lab reviewer and the fallback author when Opus is unreachable, so
 #    the fallback can never become preferred.
 # ---------------------------------------------------------------------------
 receipt="$(resolve "$POLICY" planning "$WORK/c-front.json")" \
   || fail "frontier authoring refused while Opus is reachable: $receipt"
-echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-5"' >/dev/null \
+echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-6"' >/dev/null \
   || fail "frontier authoring no longer prefers Opus while it is reachable: $receipt"
 
 ctx "$WORK/frontier.json" '["gpt-6.3-astra"]' "$WORK/c-astra-only.json"
