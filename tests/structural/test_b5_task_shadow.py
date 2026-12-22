@@ -99,3 +99,17 @@ def test_bad_caller_input_never_reaches_a_provider(raw):
                         "--help"], capture_output=True, text=True, timeout=20)
     assert p.returncode == 2 and "Invalid --b5-task" in p.stderr
     assert "NEVER_PRINT" not in p.stdout + p.stderr
+
+
+def test_receipts_ignore_experiment_starts_but_keep_terminal_retries():
+    task = dict(task_class="coding", complexity="C2", privacy="public",
+                pinned=False, available=True)
+    row = dict(kind="dispatch-run-receipt", role="routine-execution",
+               task_class="coding", b5_task=task, dispatch_id="d")
+    records = [dict(row, attempt_id=attempt, outcome=outcome)
+               for attempt, outcome in (("a", "started"), ("a", "failed"),
+                                        ("b", "started"), ("b", "completed"))]
+    result = run(*records, flags=("--shadow", "--receipts"))
+    assert result.returncode == 0
+    assert [json.loads(line)["reason"] for line in result.stdout.splitlines()] == [
+        "candidate", "candidate"]
