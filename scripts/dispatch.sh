@@ -6416,10 +6416,9 @@ _extract_verdict() {
 
     local verdict_file="${output_file}.verdict"
 
-    # A same-lab capacity-substitute review
-    # still gates normally — provisional, never blocking, see
-    # reasoning-routing-operations.md "Capacity-substitute reviews are
-    # provisional, never blocking" — but nothing reading this sidecar in
+    # A same-lab capacity-substitute review can occur only with an ic that
+    # lacks producer_lab_exclusion, see reasoning-routing-operations.md
+    # "Same-lab capacity substitutes (superseded)". Nothing reading this sidecar in
     # isolation from the routing receipt could otherwise tell a substitute
     # CLEAN apart from an ordinary independent one. Stamp every sidecar this
     # attempt writes below with a marker computed HERE, deterministically,

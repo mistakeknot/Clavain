@@ -34,8 +34,8 @@ fallback, comparison and rollback. `anthropic_frontier` and `anthropic_fast` nam
 the 5.6 models. Required Claude review seats (`review-opus`, `validation-opus`,
 `crosslab-opus`) use `anthropic_required_review`, which stays on Opus 5.5 until the
 fleet policy text names 5.6; `validation-sonnet` uses `anthropic_fast_previous`.
-Two versions of one Claude line are not independent, so Opus 5.5 never reviews
-Opus 5.6 work. When the provider hands an Opus 5.6 or Sonnet 5.6 request to a model
+Models from one lab are not independent reviewers, so no Claude model reviews
+Claude-authored work in a review role. When the provider hands an Opus 5.6 or Sonnet 5.6 request to a model
 listed in `dispatch.provider_fallbacks`, the receipt records `provider_fallback`
 with the requested and served models, and `observed_model_turns` lists which model
 answered each stretch of turns. It is not retried, and it does not satisfy a
@@ -74,7 +74,9 @@ validation-sonnet]`. Before this it was the one Codex seat in the `validation`
 chain with no declared exit — reachable as the *first* candidate whenever
 `cross_lab_first` reorders a Claude producer's chain ahead of `validation-opus`
 (see below), so a Codex outage on a Claude-authored review had nothing to fall
-to in that reordered position. `producer_model_conflict` and the existing
+to in that reordered position. For a Claude producer those two seats are now
+removed as `producer_lab_conflict`, so the fallback serves other producers only.
+`producer_model_conflict` and the existing
 `validation-opus -> validation-sonnet -> validation-sol -> validation-kimi`
 chain are unaffected: Intercore dedupes an already-visited profile_ref, so the
 new edge cannot reintroduce a seat the walk already excluded or already used.
@@ -173,9 +175,8 @@ Frontier authoring — `planning`, `frontier-planning`, `escalation` — runs
 then `planning-sol` for plain `planning`. Astra is the cross-lab reviewer of
 Opus-authored plans and the fallback author when Opus is unreachable. Frontier-required
 routes exclude Sol and Sonnet, so they end at Astra; plain `planning` can continue
-through Sol to its Sonnet fallback. An Opus-authored plan still gets a different-model
-reviewer: with Astra out, plan review fails closed and the agent runs the declared
-adversarial Opus review by hand.
+through Sol to its Sonnet fallback. An Opus-authored plan still gets a reviewer
+from another lab: with Astra out, plan review fails closed and holds.
 
 The review and authoring lanes remain separate profile chains
 (`review-opus`/`review-astra` against `planning-opus`/`planning-astra`) so that
@@ -191,12 +192,12 @@ keep the default independent route* — excluded the exact failure it existed to
 remedy. Routing-table v2 put the `strategized` and `planned` phases on Fable, so
 most plans are Claude-authored; "keep the default independent route" sent those
 reviews back to Astra, the seat that was down, and `plan-review` resolved with an
-empty `fallback_chain`. The rule is corrected to read: **a capacity substitute is
-scoped by the seat that failed, not by the producer's lab.** Cross-lab review
-remains preferred and is still ordered first; same-lab review by a distinct
-frontier model is the declared degradation when no cross-lab seat is reachable.
-The preference is a preference, not a gate — a stalled review gate is the worse
-outcome, and the receipt records which seats were excluded and why.
+empty `fallback_chain`. The rule was corrected to read: **a capacity substitute is
+scoped by the seat that failed, not by the producer's lab.** That correction also
+allowed a same-lab reviewer when no cross-lab seat was reachable. Policy v1.9
+ended that part: the other lab is a gate, not a preference, and a review with no
+reachable seat outside the producer's lab holds. The receipt records which seats
+were excluded and why.
 
 **Both directions walk at runtime.** The chains were symmetric, but only a Codex limit classified as `quota_exhausted`. The Claude CLI
 reports a subscription limit as `error: "rate_limit"` — the same code as a
@@ -212,16 +213,10 @@ directions, and the case where every non-producer seat is out still blocks.
 outperforms Fable 5.1 and takes every Fable and Opus 5 seat. Fable is removed from
 routing entirely. `plan-review` now has two frontier seats, Opus 5.5 then Astra,
 so each reviews the other's plans. An Opus-authored plan with Astra out therefore
-has no distinct routed reviewer, and routing fails closed rather than admitting a
-same-model review. The agent then applies mk's adversarial orthogonal same-model
-Opus review by hand and declares it as such in the receipt and evidence; a routable
-seat for that review is still to be added. The same-lab degradation still
-applies where a distinct same-lab seat exists. Two plan-review paths qualify: a
-Sol-authored plan whose Opus reviewer fails on capacity (the walk reaches Astra,
-another OpenAI model), and, since plan-review was put in
-`cross_lab_first`, a Sonnet-authored plan whose Astra reviewer fails on capacity
-(the walk reaches Opus, another Anthropic model). Both are provisional capacity
-substitutes and the same-lab one is declared as such.
+has no routed reviewer, and routing fails closed. The same holds for a Sonnet-authored
+plan with Astra out and for a Sol-authored plan with Opus out: the remaining seat is
+in the producer's lab.
+
 A pooled Codex lane whose own retries ran out (`exceeded retry limit, last
 status: 429`) now classifies as `rate_limited` rather than `terminal_error`. An
 exhausted-retries 429 is capacity, not a reason to keep hammering the same
@@ -229,11 +224,12 @@ model: it gets the identical single account-pool retry `quota_exhausted` gets,
 then walks to the profile's declared fallback (owner ruling 2026-09-25;
 `tests/routing/role-dispatch-test.sh`).
 
-Reviewer separation is not part of that degradation. It is enforced structurally,
-below the policy layer: a candidate whose canonical identity matches the producer
-is removed with reason `producer_model_conflict`, primary and fallbacks alike, and
-no policy edit can express "the author reviews itself". A capacity fallback must
-therefore always resolve to a model distinct from the bound producer. Graceful
+Reviewer separation is enforced structurally, below the policy layer. A candidate
+whose canonical identity matches the producer is removed with reason
+`producer_model_conflict`. In the review roles, a candidate from the producer's lab
+is removed with reason `producer_lab_conflict`. Both apply to primary and fallbacks
+alike, and no policy edit can express "the author reviews itself". A capacity
+fallback for a review therefore always resolves to another lab. Graceful
 degradation never becomes collapsed independence. `review-opus` carries no
 fallbacks of its own, so Opus cannot review Opus.
 
@@ -242,29 +238,40 @@ supplies eligibility and `dispatch.roles.<role>` plus the tier's ordered
 `fallbacks` supply selection. Setting only the second returns
 `role "plan-review": no eligible model satisfies reasoning contract`.
 
-### Code review goes to another lab first
+### Reviews go to another lab
 
-Mk ruling 2026-09-24. A static chain
-cannot prefer "the other lab" for every producer, so `dispatch.cross_lab_first`
-names the review roles (`validation`, `cross-lab-review`) where the resolver,
-after removing the producer, stably moves seats from a frontier lab other than
-the producer's ahead of same-lab seats. Frontier labs are those of
-`reasoning.frontier_models`; Kimi keeps its policy position. The receipt records
-any change as `cross_lab_reorder: {from, to}` over the seats that survive the
-reasoning contract. For `validation`, Claude-produced code therefore reaches Sol
-first. When the Codex lane is out, observed as a capacity failure, the same-lab
-substitute is Opus 5.5, or Sonnet 5.5 when Opus produced the work. Do not wait for
-the Codex reset; Fable is retired. Codex-produced work keeps the policy
-order, with Opus first. `cross-lab-review` keeps its Claude first-pass seat, now
-`crosslab-opus` (it was `crosslab-fable`); for a Claude producer it resolves Sol
-first, then the Astra seat `crosslab-astra` (GPT-6 Astra at xhigh, Codex >= 0.153.1)
-when Sol is unavailable, and never the producer's own model. The chain is
-`crosslab-sol -> crosslab-astra -> crosslab-opus` (mk-xlio); an Astra-produced
-review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `ic` at or
-after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
-policy order.
+`dispatch.cross_lab_first` names the review roles (`validation`,
+`cross-lab-review`, `plan-review`). For these roles the resolver removes every seat
+from the producer's lab, then moves the remaining frontier-lab seats ahead of the
+others. Frontier labs are those of `reasoning.frontier_models`; Kimi keeps its
+policy position. The receipt lists each removed seat with its reason, and records a
+change of order as `cross_lab_reorder: {from, to}` over the seats that survive. When
+the removal itself changes the primary, `fallback_reason` is `producer_lab_conflict`
+and `cross_lab_reorder` is null.
 
-### Capacity-substitute reviews are provisional, never blocking
+| Producer | `validation` | `cross-lab-review` | `plan-review` |
+|---|---|---|---|
+| Claude | Sol, then Kimi | Sol, then Astra, then Kimi | Astra |
+| Sol or Astra | Opus, then Sonnet, then Kimi | Opus, then Sonnet, then Kimi | Opus |
+
+When every remaining seat is out, the review holds. Do not run a same-lab review in
+its place. This replaces the 2026-09-24 rule, which let Opus or Sonnet review
+Claude-produced work while the Codex lane was out; policy v1.9 requires another lab
+or a hold. A producer model whose lab is unknown is refused, because its reviewer's
+independence cannot be shown.
+
+This needs an `ic` that lists `producer_lab_exclusion` under `ic route capabilities`.
+`config/routing.yaml` requires that capability, so dispatch refuses an older `ic`
+instead of admitting a same-lab reviewer.
+
+### Same-lab capacity substitutes (superseded)
+
+With `producer_lab_exclusion` required, dispatch gets no same-lab review seat, so
+the marking below does not trigger under the shipped policy. It can trigger only
+under a policy override that drops that requirement and runs an older `ic`. The code
+stays until it is removed separately, so that such a review is at least labelled
+PROVISIONAL. The label is not an exemption: policy v1.9 still requires a reviewer
+from another lab.
 
 A `plan-review`, `validation` or
 `cross-lab-review` candidate counts as a capacity substitute when an *earlier*

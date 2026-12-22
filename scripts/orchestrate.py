@@ -522,8 +522,8 @@ def _read_verdict_provisional(verdict_path: str) -> str | None:
     (mk-gp32/mk-dabt) — reviewer_lab == producer_lab reached after a
     capacity walk, never an independent other-lab review. The gate itself
     stays unchanged (provisional but non-blocking, see
-    reasoning-routing-operations.md "Capacity-substitute reviews are
-    provisional, never blocking") — this only lets a caller surface the
+    reasoning-routing-operations.md "Same-lab capacity substitutes
+    (superseded)") — this only lets a caller surface the
     caveat alongside an approval instead of reporting it as an ordinary,
     fully independent pass."""
     if not os.path.exists(verdict_path):

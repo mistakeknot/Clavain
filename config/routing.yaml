@@ -115,11 +115,9 @@ reasoning:
   # Listing a slot here is the eligibility half of the two-gate contract; the
   # selection half is the ordered `fallbacks:` on each tier below. Both are
   # required — a chain entry that is not frontier-eligible is dropped with
-  # reason `frontier_required`. The structural producer_model_conflict check is
-  # unchanged: when an Opus-produced artifact has no reachable reviewer from
-  # another model, routing fails closed and the agent applies mk's adversarial
-  # orthogonal same-model Opus review by hand, declared as such (routable seat
-  # tracked in mk-2e1e).
+  # reason `frontier_required`. The structural producer checks are separate: when
+  # an Opus-produced artifact has no reachable reviewer from another lab, routing
+  # fails closed and the review holds.
   # anthropic_oneshot (claude-fable-5-2, Fable 5.2) is listed for the
   # one-shot-author seat only (bead mk-f0z9d). Eligibility is not selection: no
   # other role's chain names a Fable seat, so Opus keeps plan-review and
@@ -529,8 +527,8 @@ dispatch:
     # bead mk-f0z9d: one-shot author seats. Fable 5.2 first; Opus and then
     # Astra only when the Fable lane is out (capacity, not a capability call).
     # The reviewer of a one-shot is never selected from this chain: the review
-    # roles pick the producer's other lab first (cross_lab_first), and
-    # producer_model_conflict removes a seat that matches the producer model.
+    # roles accept only another lab's seats (cross_lab_first,
+    # producer_lab_conflict), and producer_model_conflict removes the producer model.
     # high, not medium: a one-shot is built in a single session, so the seat
     # starts at the effort the effort floors would raise it to anyway.
     one-shot-fable:
