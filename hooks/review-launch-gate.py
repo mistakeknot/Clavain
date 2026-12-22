@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""PreToolUse: apply the review-round limit to delegate_task reviews (mk-ua8z8).
+"""PreToolUse: guard delegate_task launches against forbidden models and review-round limits.
 
-Only calls with role "review" are looked at. The first non-blank line of the task
-must read:
+1. Refuses any delegate_task call requesting a forbidden model (gpt-6.2* or any
+   model marked status: forbidden in config/routing.yaml), regardless of role,
+   with no silent fallback.
+2. For calls with role "review", enforces the review-round limit. The first
+   non-blank line of the task must read:
 
   Review: bead=<id> round=<n> class=prototype|live|protected [stage=plan] [replaces=<id>] [approved="..."]
 
@@ -21,6 +24,81 @@ FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
 TOKEN = re.compile(r'\s+([a-z]+)=("[^"]*"|[^\s"]+)')
 BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}
+FORBIDDEN_GPT62 = re.compile(r"^gpt-0*6[._-]0*2(?:[._-]|$)")
+DATED_MODEL = re.compile(r"^(.+)-[0-9]{8}$")
+
+
+def normalize_model(value):
+    """Normalize a model string for policy comparison."""
+    norm = value.strip().lower()
+    for prefix in ("openai/", "anthropic/", "codex:", "claude:"):
+        if norm.startswith(prefix):
+            norm = norm[len(prefix):]
+            break
+    if "[" in norm:
+        norm = norm.split("[", 1)[0]
+    return norm.strip()
+
+
+def policy_forbidden_models():
+    """Return lowercase model IDs marked status: forbidden in routing.yaml, if readable."""
+    env_policy = os.environ.get("CLAVAIN_ROUTING_POLICY") or os.environ.get("CLAVAIN_ROUTING_CONFIG")
+    path = Path(env_policy) if env_policy else Path(__file__).resolve().parent.parent / "config" / "routing.yaml"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return set()
+    forbidden = set()
+    section = subsection = current = ""
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0:
+            section = stripped[:-1] if stripped.endswith(":") else ""
+            subsection = current = ""
+            continue
+        if section != "dispatch":
+            continue
+        if indent == 2:
+            subsection = stripped[:-1] if stripped.endswith(":") else ""
+            current = ""
+            continue
+        if subsection != "models":
+            continue
+        if indent == 4 and ":" in stripped:
+            key, rest = stripped.split(":", 1)
+            current = normalize_model(key.strip().strip("'\""))
+            if re.search(r"status:\s*['\"]?forbidden['\"]?(?:\s|,|\}|#|$)", rest, re.I):
+                forbidden.add(current)
+        elif indent >= 6 and current and re.match(r"status:\s*['\"]?forbidden['\"]?(?:\s|#|$)", stripped, re.I):
+            forbidden.add(current)
+    return forbidden
+
+
+def forbidden_model_reason(args):
+    """Return a refusal reason if delegate_task requests a forbidden model, else None."""
+    candidates = []
+    target = args.get("target")
+    if isinstance(target, dict) and isinstance(target.get("model"), str):
+        candidates.append(target["model"])
+    if isinstance(args.get("model"), str):
+        candidates.append(args["model"])
+    if not candidates:
+        return None
+    forbidden = policy_forbidden_models()
+    for raw in candidates:
+        norm = normalize_model(raw)
+        if not norm:
+            continue
+        base = DATED_MODEL.match(norm)
+        base_id = base.group(1) if base else norm
+        if FORBIDDEN_GPT62.match(norm) or norm in forbidden or base_id in forbidden:
+            return (f"Dispatch refused: model '{raw}' is forbidden by policy "
+                    "(gpt-6.2 is prohibited as primary or fallback; use an allowed model "
+                    "such as gpt-6.3-astra). No fallback applied.")
+    return None
 
 
 def parse_header(task):
@@ -47,8 +125,8 @@ def parse_header(task):
     return fields
 
 
-def review_call(payload):
-    """Return (antigravity, delegate_task arguments when this is a review)."""
+def delegate_call(payload):
+    """Return (antigravity, delegate_task arguments dict or None)."""
     call = payload.get("toolCall")
     antigravity = isinstance(call, dict)
     if antigravity:
@@ -62,8 +140,15 @@ def review_call(payload):
             args = json.loads(args)
         except ValueError:
             args = None
-    if (isinstance(name, str) and name.endswith("delegate_task")
-            and isinstance(args, dict) and args.get("role") == "review"):
+    if isinstance(name, str) and name.endswith("delegate_task") and isinstance(args, dict):
+        return antigravity, args
+    return antigravity, None
+
+
+def review_call(payload):
+    """Return (antigravity, delegate_task arguments when this is a review)."""
+    antigravity, args = delegate_call(payload)
+    if args is not None and args.get("role") == "review":
         return antigravity, args
     return antigravity, None
 
@@ -95,18 +180,20 @@ def admit(args):
 def main():
     try:
         payload = json.load(sys.stdin)
-        antigravity, args = review_call(payload)
-    except Exception:  # not a payload we can read, so not known to be a review
+        antigravity, args = delegate_call(payload)
+    except Exception:  # not a payload we can read
         return
     reason = None
     if args is not None:
-        try:
-            reason = admit(args)
-        except Exception as error:
-            # Name the failure only: receipts may contain private data.
-            reason = f"cannot check the review-round limit ({type(error).__name__})."
-    if reason is not None:
-        reason = f"Review launch refused: {reason}"
+        reason = forbidden_model_reason(args)
+        if reason is None and args.get("role") == "review":
+            try:
+                review_reason = admit(args)
+            except Exception as error:
+                # Name the failure only: receipts may contain private data.
+                review_reason = f"cannot check the review-round limit ({type(error).__name__})."
+            if review_reason is not None:
+                reason = f"Review launch refused: {review_reason}"
     if antigravity:
         print(json.dumps({"decision": "allow"} if reason is None else {"decision": "deny", "reason": reason}))
     elif reason is not None:
