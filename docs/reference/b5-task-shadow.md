@@ -75,9 +75,10 @@ travels across internal retries. Each terminal dispatch receipt gets
 Caller metadata cannot set the actual dispatch role, select a provider,
 change effort, or authorize a placement. No second inference is requested.
 
-For offline analysis, pipe terminal receipts to
-`bash scripts/routing-b5-shadow-report.sh --receipts`. The report uses the
-recorded role, checks that the two class fields agree, and applies the
+For offline analysis, pipe dispatch receipts to
+`bash scripts/routing-b5-shadow-report.sh --receipts`. The report skips
+experiment start records and retains each terminal attempt, including
+retries. It uses the recorded role, checks that the two class fields agree, and applies the
 checkout's current B5 mapping. An untagged or malformed receipt produces
 an invalid abstention. Count attempts separately from unique dispatches
 when measuring fallback rates. The forecast says nothing about success.

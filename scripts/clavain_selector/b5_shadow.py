@@ -112,6 +112,11 @@ def main():
         try:
             row = json.loads(line, object_pairs_hook=unique_object)
             if args.receipts:
+                # Experiment starts share the receipt schema with their terminal
+                # attempt. Retain each retry's result, never its launch marker.
+                if (isinstance(row, dict) and row.get("kind") == "dispatch-run-receipt"
+                        and row.get("outcome") == "started"):
+                    continue
                 row = from_receipt(row)
         except (ValueError, RecursionError):
             row = None
