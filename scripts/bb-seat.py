@@ -77,8 +77,13 @@ def write_failure_class(value):
 
 def completion_evidence_matches(row,args,read_only):
     expected_permission='plan' if read_only else 'auto'
+    models={args.model}
+    fallback=row.get('model_fallback')
+    # A read-only seat is a required review, which only its own model can give.
+    if not read_only and fallback and fallback['listed'] is True:
+        models.add(fallback['served'])
     return (row['outcome']=='completed' and row['cleanup']=='archived' and
-            row['actual_model']==args.model and row['actual_effort']==args.effort and
+            row['actual_model'] in models and row['actual_effort']==args.effort and
             row['effective_permission_mode']==expected_permission)
 
 
@@ -385,10 +390,12 @@ def supervise(args):
                             record_plan(subject.get('itemId'),subject.get('plan'))
                         row['outcome']='waiting'
                     if kind=='provider/modelFallback':
-                        # The seat stops here for every role: what the thread
-                        # did after the change is not the requested model's work.
+                        # A review stops here: what follows is not the requested
+                        # model's work. Other work goes on only when the provider
+                        # may serve this model for the requested one.
                         row['model_fallback']=model_fallback(catalog,args.model,data)
-                        row['outcome']='model-changed'
+                        if read_only or row['model_fallback']['listed'] is not True:
+                            row['outcome']='model-changed'
                     if kind=='provider/error' and data.get('willRetry'):
                         row['outcome']='provider-retry'  # dispatch alone owns retries
                     if kind=='turn/completed':
