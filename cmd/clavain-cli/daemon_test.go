@@ -3,7 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -247,6 +249,12 @@ case "$cmd" in
   ready)
     echo '[{"id":"iv-d1","title":"Demo bead","priority":2,"labels":[]}]'
     ;;
+  list)
+    echo '[]'
+    ;;
+  show)
+    echo '[]'
+    ;;
   state)
     echo "(no ${args[2]:-state} state set)"
     ;;
@@ -272,7 +280,7 @@ esac
 	dispatchScript := `#!/usr/bin/env bash
 set -euo pipefail
 echo "dispatch:$*" >> "` + eventLog + `"
-echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:WORKER=${CLAVAIN_WORKER_THREAD_ID:-}" >> "` + eventLog + `"
+echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:BD=${BD_ACTOR:-}:BEADS=${BEADS_ACTOR:-}:WORKER=${CLAVAIN_WORKER_THREAD_ID:-}" >> "` + eventLog + `"
 `
 	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
 		t.Fatalf("write fake bd: %v", err)
@@ -389,8 +397,8 @@ func TestDaemon_SpawnAgentObtainsWorkerThreadBeforeClaimThenDispatches(t *testin
 	if !(obtainIdx < claimIdx && claimIdx < dispatchIdx) {
 		t.Errorf("wrong event ordering (want obtain < claim < dispatch) in log:\n%s", logStr)
 	}
-	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:WORKER=thr_worker0001") {
-		t.Errorf("expected worker thread env passed and coordinator env stripped; log:\n%s", logStr)
+	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:BD=:BEADS=:WORKER=thr_worker0001") {
+		t.Errorf("expected worker thread env passed and coordinator/actor env stripped; log:\n%s", logStr)
 	}
 }
 
@@ -460,6 +468,9 @@ func TestDaemon_SpawnAgentSurfacesRollbackErrorWithWorkerActor(t *testing.T) {
 		bdScript := `#!/usr/bin/env bash
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
+case "${1:-}" in
+  list|show) echo '[]'; exit 0 ;;
+esac
 for tok in "$@"; do
   if [[ "$tok" == "--status=open" ]]; then
     echo "rollback update denied" >&2
@@ -506,6 +517,9 @@ exit 0
 		bdScript := `#!/usr/bin/env bash
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
+case "${1:-}" in
+  list|show) echo '[]'; exit 0 ;;
+esac
 for tok in "$@"; do
   if [[ "$tok" == "claimed_by=released" ]]; then
     echo "set-state denied" >&2
@@ -570,8 +584,9 @@ echo "thr_worker0002"
 `)
 	customDispatch := writeExecutableScript(t, hooksDir, "run-worker", `#!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$CLAVAIN_WORKER_THREAD_ID" > "$CLAVAIN_WORKER_ACK_FILE"
 echo "custom_dispatch:$*" >> "`+eventLog+`"
-echo "custom_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:WORKER=${CLAVAIN_WORKER_THREAD_ID:-}:BEAD=${CLAVAIN_BEAD_ID:-}" >> "`+eventLog+`"
+echo "custom_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:BD=${BD_ACTOR:-}:BEADS=${BEADS_ACTOR:-}:WORKER=${CLAVAIN_WORKER_THREAD_ID:-}:BEAD=${CLAVAIN_BEAD_ID:-}" >> "`+eventLog+`"
 `)
 
 	// Verify relative command paths resolve before cmdDaemon chdirs to projDir,
@@ -584,6 +599,8 @@ echo "custom_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:WORKER=${CLAVAIN_
 	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
 	t.Setenv("T3CODE_THREAD_ID", "thr_coord00001")
 	t.Setenv("BB_THREAD_ID", "")
+	t.Setenv("BD_ACTOR", "inherited-bd-actor")
+	t.Setenv("BEADS_ACTOR", "inherited-beads-actor")
 
 	err := cmdDaemon([]string{
 		"--once",
@@ -612,7 +629,7 @@ echo "custom_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:WORKER=${CLAVAIN_
 	if !(allocIdx < claimIdx && claimIdx < dispatchIdx) {
 		t.Errorf("wrong event order (want alloc < claim < custom_dispatch) in log:\n%s", logStr)
 	}
-	if !strings.Contains(logStr, "custom_env:T3=:BB=:WORKER=thr_worker0002:BEAD=iv-d1") {
+	if !strings.Contains(logStr, "custom_env:T3=:BB=:BD=:BEADS=:WORKER=thr_worker0002:BEAD=iv-d1") {
 		t.Errorf("unexpected custom dispatch env in log:\n%s", logStr)
 	}
 }
@@ -652,8 +669,8 @@ echo "thr_worker0003"
 	if !(allocIdx < claimIdx && claimIdx < dispatchIdx) {
 		t.Errorf("wrong event order in log:\n%s", logStr)
 	}
-	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:WORKER=thr_worker0003") {
-		t.Errorf("expected worker thread env passed to default dispatch.sh; log:\n%s", logStr)
+	if !strings.Contains(logStr, "dispatch_env:T3=:BB=:BD=:BEADS=:WORKER=thr_worker0003") {
+		t.Errorf("expected worker thread env passed and actor env stripped on default dispatch.sh; log:\n%s", logStr)
 	}
 }
 
@@ -700,8 +717,33 @@ func TestDaemon_WorkerHookValidationAndFailureModes(t *testing.T) {
 			},
 			{
 				name:    "empty output",
-				script:  "#!/usr/bin/env bash\nprintf '   \\n'\n",
+				script:  "#!/usr/bin/env bash\nprintf '\\n'\n",
 				wantErr: "empty worker thread ID",
+			},
+			{
+				name:    "whitespace only output",
+				script:  "#!/usr/bin/env bash\nprintf '   \\n'\n",
+				wantErr: "single token",
+			},
+			{
+				name:    "padded with blank line",
+				script:  "#!/usr/bin/env bash\nprintf '  thr_worker0004\\n\\n'\n",
+				wantErr: "single token",
+			},
+			{
+				name:    "extra blank line",
+				script:  "#!/usr/bin/env bash\nprintf 'thr_worker0004\\n\\n'\n",
+				wantErr: "single token",
+			},
+			{
+				name:    "leading space",
+				script:  "#!/usr/bin/env bash\nprintf ' thr_worker0004\\n'\n",
+				wantErr: "single token",
+			},
+			{
+				name:    "trailing space",
+				script:  "#!/usr/bin/env bash\nprintf 'thr_worker0004 \\n'\n",
+				wantErr: "single token",
 			},
 			{
 				name:    "multiline output",
@@ -751,12 +793,17 @@ func TestDaemon_WorkerHookValidationAndFailureModes(t *testing.T) {
 		}
 	})
 
-	t.Run("allocator timeout stops before claim", func(t *testing.T) {
+	t.Run("allocator timeout kills descendants and stops before claim", func(t *testing.T) {
 		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
 		hooksDir := t.TempDir()
-		slowAlloc := writeExecutableScript(t, hooksDir, "slow-alloc", "#!/usr/bin/env bash\nsleep 2\necho thr_worker0008\n")
+		pidFile := filepath.Join(hooksDir, "timeout-child.pid")
+		slowAlloc := writeExecutableScript(t, hooksDir, "slow-alloc", `#!/usr/bin/env bash
+sleep 30 &
+echo $! > "`+pidFile+`"
+wait
+`)
 		origTimeout := workerThreadCmdTimeout
-		workerThreadCmdTimeout = 100 * time.Millisecond
+		workerThreadCmdTimeout = 150 * time.Millisecond
 		t.Cleanup(func() { workerThreadCmdTimeout = origTimeout })
 
 		state := &daemonState{active: make(map[string]*agentInfo)}
@@ -764,9 +811,49 @@ func TestDaemon_WorkerHookValidationAndFailureModes(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("expected timeout error, got: %v", err)
 		}
+		if raw, rerr := os.ReadFile(pidFile); rerr == nil {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil {
+				t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+				if err := syscall.Kill(pid, 0); err == nil {
+					t.Errorf("allocator descendant PID %d survived timeout", pid)
+				}
+			}
+		} else {
+			t.Fatalf("expected timeout child pid file: %v", rerr)
+		}
 		events, _ := os.ReadFile(eventLog)
 		if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "dispatch:") {
 			t.Errorf("must not claim or dispatch after timeout; events:\n%s", string(events))
+		}
+	})
+
+	t.Run("allocator WaitDelay kills surviving descendant and stops before claim", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		pidFile := filepath.Join(hooksDir, "waitdelay-child.pid")
+		leakAlloc := writeExecutableScript(t, hooksDir, "leak-alloc", `#!/usr/bin/env bash
+sleep 30 &
+echo $! > "`+pidFile+`"
+echo "thr_worker0022"
+exit 0
+`)
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		err := spawnAgent(state, daemonConfig{ProjectDir: projDir, WorkerThreadCmd: leakAlloc}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir)
+		if err == nil {
+			t.Fatal("expected error when allocator leaves descendant holding stdio open")
+		}
+		raw, rerr := os.ReadFile(pidFile)
+		if rerr != nil {
+			t.Fatalf("read waitdelay child pid: %v", rerr)
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		if err := syscall.Kill(pid, 0); err == nil {
+			t.Errorf("allocator descendant PID %d survived WaitDelay expiry", pid)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if strings.Contains(string(events), "--claim") {
+			t.Errorf("must not claim after WaitDelay descendant leak; events:\n%s", string(events))
 		}
 	})
 
@@ -812,6 +899,315 @@ func TestDaemon_WorkerHookValidationAndFailureModes(t *testing.T) {
 		logStr := string(events)
 		if !strings.Contains(logStr, "bd:--actor thr_worker0007 update iv-d1 --status=open --assignee=") {
 			t.Errorf("expected unstarted claim release back to open; events:\n%s", logStr)
+		}
+	})
+
+	t.Run("dispatch hook exiting nonzero before ack releases claim and fails --once", func(t *testing.T) {
+		projDir, _, eventLog := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0019'\n")
+		failingDispatch := writeExecutableScript(t, hooksDir, "fail-dispatch", "#!/usr/bin/env bash\nexit 19\n")
+
+		err := cmdDaemon([]string{
+			"--once", "--project-dir", projDir,
+			"--worker-thread-cmd", allocScript,
+			"--worker-dispatch-cmd", failingDispatch,
+		})
+		if err == nil || !strings.Contains(err.Error(), "code 19") {
+			t.Fatalf("expected --once error reporting exit code 19, got: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		logStr := string(events)
+		if !strings.Contains(logStr, "bd:--actor thr_worker0019 update iv-d1 --status=open --assignee=") {
+			t.Errorf("expected bead reopened with worker actor after unacked exit 19; events:\n%s", logStr)
+		}
+		if !strings.Contains(logStr, "bd:--actor thr_worker0019 set-state iv-d1 claimed_by=released") {
+			t.Errorf("expected advisory state cleared with worker actor after reopen; events:\n%s", logStr)
+		}
+	})
+
+	t.Run("dispatch hook exiting 0 without ack releases claim and fails --once", func(t *testing.T) {
+		projDir, _, eventLog := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0020'\n")
+		silentDispatch := writeExecutableScript(t, hooksDir, "silent-dispatch", "#!/usr/bin/env bash\nexit 0\n")
+
+		err := cmdDaemon([]string{
+			"--once", "--project-dir", projDir,
+			"--worker-thread-cmd", allocScript,
+			"--worker-dispatch-cmd", silentDispatch,
+		})
+		if err == nil || !strings.Contains(err.Error(), "without acknowledging") {
+			t.Fatalf("expected unacknowledged error, got: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if !strings.Contains(string(events), "bd:--actor thr_worker0020 update iv-d1 --status=open --assignee=") {
+			t.Errorf("expected bead reopened after unacked exit 0; events:\n%s", string(events))
+		}
+	})
+
+	t.Run("rollback refusal surfaces error and causes --once to exit nonzero", func(t *testing.T) {
+		projDir, _, eventLog := setupDaemonPolicyFixture(t)
+		binDir := t.TempDir()
+		bdScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog + `"
+case "${1:-}" in
+  ready) echo '[{"id":"iv-d1","title":"Demo","priority":2,"labels":[]}]' ;;
+  list|show) echo '[]' ;;
+  state) echo "(no ${3:-state} state set)" ;;
+  *)
+    for tok in "$@"; do
+      if [[ "$tok" == "--status=open" ]]; then
+        echo "rollback denied" >&2
+        exit 1
+      fi
+    done
+    ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+		hooksDir := t.TempDir()
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0025'\n")
+		failDispatch := writeExecutableScript(t, hooksDir, "fail", "#!/usr/bin/env bash\nexit 19\n")
+
+		err := cmdDaemon([]string{
+			"--once", "--project-dir", projDir,
+			"--worker-thread-cmd", allocScript,
+			"--worker-dispatch-cmd", failDispatch,
+		})
+		if err == nil || !strings.Contains(err.Error(), "rollback failed") || !strings.Contains(err.Error(), "rollback denied") {
+			t.Fatalf("expected --once to fail with rollback error, got: %v", err)
+		}
+	})
+
+	t.Run("duplicate worker thread ID rejected in-memory and in tracker", func(t *testing.T) {
+		projDir, _, eventLog := setupDaemonPolicyFixture(t)
+		binDir := t.TempDir()
+		bdScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog + `"
+case "${1:-}" in
+  ready) echo '[{"id":"iv-d1","title":"One","priority":2,"labels":[]},{"id":"iv-d2","title":"Two","priority":2,"labels":[]}]' ;;
+  list|show) echo '[]' ;;
+  state) echo "(no ${3:-state} state set)" ;;
+  *) exit 0 ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+		hooksDir := t.TempDir()
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_dup0000001'\n")
+		dispatchScript := writeExecutableScript(t, hooksDir, "run", `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$CLAVAIN_WORKER_THREAD_ID" > "$CLAVAIN_WORKER_ACK_FILE"
+echo "custom_dispatch:$*" >> "`+eventLog+`"
+sleep 0.2
+`)
+		err := cmdDaemon([]string{
+			"--once", "--project-dir", projDir,
+			"--worker-thread-cmd", allocScript,
+			"--worker-dispatch-cmd", dispatchScript,
+		})
+		if err == nil || !strings.Contains(err.Error(), "already active") {
+			t.Fatalf("expected duplicate active worker ID error, got: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if count := strings.Count(string(events), "--claim"); count != 1 {
+			t.Errorf("expected exactly 1 claim for duplicate worker ID, got %d; events:\n%s", count, string(events))
+		}
+
+		// Tracker-recorded duplicate across restart (assignee and metadata.thread_id).
+		for _, tc := range []struct {
+			name string
+			json string
+		}{
+			{"assignee", `[{"id":"iv-existing","status":"in_progress","assignee":"thr_dup0000002"}]`},
+			{"metadata", `[{"id":"iv-existing","status":"in_progress","assignee":"someone","metadata":{"thread_id":"thr_dup0000002"}}]`},
+		} {
+			t.Run("tracker_"+tc.name, func(t *testing.T) {
+				projDir2, logDir2, eventLog2 := setupDaemonPolicyFixture(t)
+				binDir2 := t.TempDir()
+				bd2 := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog2 + `"
+case "${1:-}" in
+  list) echo '` + tc.json + `' ;;
+  *) exit 0 ;;
+esac
+`
+				if err := os.WriteFile(filepath.Join(binDir2, "bd"), []byte(bd2), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", binDir2+":"+os.Getenv("PATH"))
+				hooksDir2 := t.TempDir()
+				alloc2 := writeExecutableScript(t, hooksDir2, "alloc", "#!/usr/bin/env bash\necho 'thr_dup0000002'\n")
+				disp2 := writeExecutableScript(t, hooksDir2, "run", "#!/usr/bin/env bash\necho dispatched >> \""+eventLog2+"\"\n")
+
+				state2 := &daemonState{active: make(map[string]*agentInfo)}
+				err := spawnAgent(state2, daemonConfig{
+					ProjectDir:        projDir2,
+					WorkerThreadCmd:   alloc2,
+					WorkerDispatchCmd: disp2,
+				}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir2)
+				if err == nil || !strings.Contains(err.Error(), "already assigned to in-progress bead iv-existing") {
+					t.Fatalf("expected tracker duplicate rejection, got: %v", err)
+				}
+				ev, _ := os.ReadFile(eventLog2)
+				if strings.Contains(string(ev), "--claim") || strings.Contains(string(ev), "dispatched") {
+					t.Errorf("must not claim or dispatch on tracker duplicate; events:\n%s", string(ev))
+				}
+			})
+		}
+	})
+
+	t.Run("SIGTERM during allocation cancels allocator and stops all claims", func(t *testing.T) {
+		projDir, _, eventLog := setupDaemonPolicyFixture(t)
+		binDir := t.TempDir()
+		bdScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog + `"
+case "${1:-}" in
+  ready) echo '[{"id":"iv-d1","title":"One","priority":2,"labels":[]},{"id":"iv-d2","title":"Two","priority":2,"labels":[]}]' ;;
+  list|show) echo '[]' ;;
+  state) echo "(no ${3:-state} state set)" ;;
+  *) exit 0 ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+		hooksDir := t.TempDir()
+		startedFile := filepath.Join(hooksDir, "alloc-started")
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", `#!/usr/bin/env bash
+touch "`+startedFile+`"
+sleep 5
+echo "thr_worker0021"
+`)
+		dispatchScript := writeExecutableScript(t, hooksDir, "run", `#!/usr/bin/env bash
+printf '%s\n' "$CLAVAIN_WORKER_THREAD_ID" > "$CLAVAIN_WORKER_ACK_FILE"
+echo "custom_dispatch:$*" >> "`+eventLog+`"
+`)
+
+		sigDone := make(chan struct{})
+		go func() {
+			defer close(sigDone)
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(startedFile); err == nil {
+					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+
+		start := time.Now()
+		_ = cmdDaemon([]string{
+			"--once", "--project-dir", projDir,
+			"--worker-thread-cmd", allocScript,
+			"--worker-dispatch-cmd", dispatchScript,
+		})
+		<-sigDone
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("expected prompt cancellation on SIGTERM, took %s", elapsed)
+		}
+		events, _ := os.ReadFile(eventLog)
+		if strings.Contains(string(events), "--claim") || strings.Contains(string(events), "custom_dispatch:") {
+			t.Errorf("must not claim or dispatch after SIGTERM; events:\n%s", string(events))
+		}
+	})
+
+	t.Run("dispatch hook descendant is terminated on daemon shutdown", func(t *testing.T) {
+		projDir, logDir, _ := setupDaemonPolicyFixture(t)
+		hooksDir := t.TempDir()
+		pidFile := filepath.Join(hooksDir, "dispatch-child.pid")
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0023'\n")
+		// Child ignores SIGTERM so this verifies PGID SIGKILL cleanup as well.
+		dispatchScript := writeExecutableScript(t, hooksDir, "run-child", `#!/usr/bin/env bash
+set -euo pipefail
+bash -c 'trap "" TERM; sleep 30' &
+echo $! > "`+pidFile+`"
+printf '%s\n' "$CLAVAIN_WORKER_THREAD_ID" > "$CLAVAIN_WORKER_ACK_FILE"
+wait
+`)
+		origGrace := shutdownGraceTimeout
+		shutdownGraceTimeout = 150 * time.Millisecond
+		t.Cleanup(func() { shutdownGraceTimeout = origGrace })
+
+		state := &daemonState{active: make(map[string]*agentInfo)}
+		if err := spawnAgent(state, daemonConfig{
+			ProjectDir:        projDir,
+			WorkerThreadCmd:   allocScript,
+			WorkerDispatchCmd: dispatchScript,
+		}, bdReadyEntry{ID: "iv-d1", Title: "Demo"}, logDir); err != nil {
+			t.Fatalf("spawnAgent: %v", err)
+		}
+
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("read dispatch child pid: %v", err)
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+		shutdownAgents(state)
+		if err := syscall.Kill(pid, 0); err == nil {
+			t.Errorf("dispatch hook descendant PID %d survived shutdownAgents", pid)
+		}
+	})
+
+	t.Run("daemon restart reconciles stranded pending claim from crashed daemon", func(t *testing.T) {
+		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
+		binDir := t.TempDir()
+		bdScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "bd:$*" >> "` + eventLog + `"
+case "${1:-}" in
+  ready) echo '[]' ;;
+  list) echo '[]' ;;
+  show) echo '[{"id":"iv-stranded","status":"in_progress","assignee":"thr_worker0026"}]' ;;
+  *) exit 0 ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+		// Simulate a prior daemon process (dead PID) that crashed after claiming iv-stranded.
+		pending := pendingClaimPath(logDir, "iv-stranded")
+		if err := os.WriteFile(pending, []byte(`{"bead_id":"iv-stranded","worker_thread_id":"thr_worker0026","daemon_pid":99999999,"claimed_at":1700000000}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hooksDir := t.TempDir()
+		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0027'\n")
+
+		if err := cmdDaemon([]string{"--once", "--project-dir", projDir, "--worker-thread-cmd", allocScript}); err != nil {
+			t.Fatalf("cmdDaemon restart failed: %v", err)
+		}
+		events, _ := os.ReadFile(eventLog)
+		logStr := string(events)
+		for _, want := range []string{
+			"bd:--actor thr_worker0026 update iv-stranded --status=open --assignee=",
+			"bd:--actor thr_worker0026 set-state iv-stranded claimed_by=released",
+			"bd:--actor thr_worker0026 set-state iv-stranded claimed_at=0",
+		} {
+			if !strings.Contains(logStr, want) {
+				t.Errorf("expected startup reconciliation call %q; events:\n%s", want, logStr)
+			}
+		}
+		if _, err := os.Stat(pending); !os.IsNotExist(err) {
+			t.Errorf("expected pending file removed after successful reconciliation, stat err=%v", err)
 		}
 	})
 }
