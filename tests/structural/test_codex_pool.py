@@ -40,12 +40,12 @@ def test_budgeted_codex_pool(tmp_path, mode, source, no_gawk=False, review=False
                 data.update(token='synthetic-scoped-token', expires_at=9999999999999)
             else:
                 hop = dict(index=1, account_id='fixture-account', provider='codex', status=200,
-                           state='complete', model='gpt-6.2-astra', usage=dict(input_tokens=10,
+                           state='complete', model='gpt-6.1-sol', usage=dict(input_tokens=10,
                            output_tokens=9, cache_read_input_tokens=30, cache_creation_input_tokens=0))
                 if mode == 'missing-account': hop['account_id'] = None
                 if mode == 'wrong-totals': hop['usage']['input_tokens'] = 11
                 if mode == 'wrong-provider': hop['provider'] = 'claude'
-                if mode == 'wrong-model': hop['model'] = 'gpt-6.2-sol'
+                if mode == 'wrong-model': hop['model'] = 'gpt-6.3-astra'
                 if mode == 'unknown-hop': hop['state'] = 'unknown'
                 metadata = dict(index=1, account_id='fixture-account', provider='codex',
                                 status=200, state='unknown', model=None, usage=None)
@@ -111,7 +111,7 @@ sys.exit(7 if os.environ['MODE'] == 'provider-fail' else 0)
         env.update(ANTHROPIC_AUTH_TOKEN='synthetic-host-token',
                    ANTHROPIC_BASE_URL=env['BB_SERVER_URL']+'/api/v1/plugins/account-pool/http')
     cmd = ['bash', str(ROOT/'scripts/dispatch.sh'), '--to', 'codex',
-           '--model', 'gpt-6.2-astra', '-s', 'read-only', '-C', str(tmp_path), '-o', str(tmp_path/'review.md')]
+           '--model', 'gpt-6.1-sol', '-s', 'read-only', '-C', str(tmp_path), '-o', str(tmp_path/'review.md')]
     receipt_file = tmp_path/'dispatch-receipts.jsonl'
     if review:
         subprocess.run(['ic', 'init'], cwd=tmp_path, check=True, capture_output=True)

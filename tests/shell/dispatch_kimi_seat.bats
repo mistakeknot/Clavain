@@ -56,7 +56,7 @@ use_real_bwrap() { rm -f "$T/bin/bwrap"; hash -r; }
 governed_kimi() {
     PATH="$T/bin:$PATH" bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to kimi --model kimi-code/k3 "$@"
 }
 
@@ -100,7 +100,7 @@ agent_file_of() {
 }
 
 @test "kimi seat: a resolved validation seat gets Bash and read tools, no edit tools" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to kimi --model kimi-code/k3 --plan "$T/plans/plan.md" -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --to kimi --model kimi-code/k3 --plan "$T/plans/plan.md" -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     f="$(agent_file_of "$output")"
     [ -r "$f" ]
@@ -111,13 +111,14 @@ agent_file_of() {
     [[ "$output" == *"--output-format stream-json"* ]]
 }
 
-@test "kimi seat: cross-lab-review and plan-review seats get the same profile" {
-    for role in cross-lab-review plan-review; do
-        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
-        [ "$status" -eq 0 ]
-        f="$(agent_file_of "$output")"
-        grep -q '^tools: \[Bash, Read, Glob, Grep\]$' "$f"
-    done
+@test "kimi seat: a cross-lab-review seat gets the same profile; plan-review has no kimi seat" {
+    run bash "$DISPATCH" --dry-run --role cross-lab-review --role-resolved --producer-identity gpt-6.1-sol --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -eq 0 ]
+    f="$(agent_file_of "$output")"
+    grep -q '^tools: \[Bash, Read, Glob, Grep\]$' "$f"
+    run bash "$DISPATCH" --dry-run --role plan-review --role-resolved --producer-identity gpt-6.1-sol --to kimi --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"kimi-code/k3 has no plan-review seat"* ]]
 }
 
 @test "kimi seat: a direct --to kimi dispatch stays toolless" {
@@ -136,7 +137,7 @@ agent_file_of() {
 }
 
 @test "kimi seat: --no-tools still refuses kimi (fails closed)" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to kimi --model kimi-code/k3 --no-tools -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --to kimi --model kimi-code/k3 --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 1 ]
     [[ "$output" == *"--no-tools is enforceable only for a direct --to claude seat"* ]]
 }
@@ -462,8 +463,8 @@ agent_file_of() {
 }
 
 @test "kimi seat: --kimi-unsafe is refused for the review roles" {
-    for role in validation cross-lab-review plan-review; do
-        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --to kimi --kimi-unsafe --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
+    for role in validation cross-lab-review; do
+        run bash "$DISPATCH" --dry-run --role "$role" --role-resolved --producer-identity gpt-6.1-sol --to kimi --kimi-unsafe --model kimi-code/k3 -C "$T/repo" -o "$T/out.md" "prompt"
         [ "$status" -ne 0 ]
         [[ "$output" == *"--kimi-unsafe is not allowed with --role $role"* ]]
     done

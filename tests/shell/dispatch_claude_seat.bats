@@ -158,7 +158,7 @@ EOF
 }
 
 @test "no-tools: enforced on the resolved profile when dispatched with --role" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     [[ "$output" == *"--tools "* ]]
     [[ "$output" == *"--disallowedTools"* ]]
@@ -166,8 +166,9 @@ EOF
 }
 
 @test "no-tools: a role resolving to codex or kimi still fails closed" {
-    for to in codex kimi; do
-        run bash "$DISPATCH" --dry-run --role validation --role-resolved --to $to --model m --no-tools -C "$T/repo" "prompt"
+    for seat in "codex gpt-6.1-sol claude-sonnet-5-5" "kimi kimi-code/k3 gpt-6.1-sol"; do
+        read -r to model producer <<< "$seat"
+        run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity "$producer" --to "$to" --model "$model" --no-tools -C "$T/repo" "prompt"
         [ "$status" -eq 1 ]
         [[ "$output" == *"--no-tools is enforceable only for a direct --to claude seat"* ]]
     done

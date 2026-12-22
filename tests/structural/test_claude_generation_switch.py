@@ -88,3 +88,46 @@ def test_different_lab_never_guesses(left, right, code):
     run = subprocess.run(["python3", str(ROOT / "scripts/model_catalog.py"), "different-lab", left, right],
                          capture_output=True, text=True)
     assert run.returncode == code, run.stderr
+
+
+def _catalog(*args, bare=False):
+    """Run the catalog; `bare` hides pyyaml, as on a host without it."""
+    cmd = ["python3", str(ROOT / "scripts/model_catalog.py"), *args]
+    if bare:
+        code = ("import sys, runpy; sys.modules['yaml'] = None; sys.argv = sys.argv[1:]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")
+        cmd = ["python3", "-c", code, *cmd[1:]]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("bare", [False, True])
+@pytest.mark.parametrize("role,model,producer,ok", [
+    ("validation", "claude-opus-5-5", "gpt-6.3-astra", True),
+    ("validation", "kimi-code/k3", "claude-sonnet-5-6", True),
+    ("cross-lab-review", "gpt-6.3-astra", "claude-opus-5-6", True),
+    ("plan-review", "claude-opus-5-5", "gpt-6.3-astra", True),
+    # One lab, any version.
+    ("validation", "claude-opus-5-5", "claude-sonnet-5-6", False),
+    ("cross-lab-review", "gpt-6.3-astra", "gpt-6.1-sol", False),
+    # Active and from another lab, but no review seat of this role today.
+    ("validation", "claude-opus-5-6", "gpt-6.3-astra", False),
+    ("plan-review", "gpt-6.1-sol", "claude-opus-5-6", False),
+    # Forbidden, unknown and missing names never pass.
+    ("validation", "gpt-6.2-sol", "claude-opus-5-6", False),
+    ("validation", "claude-opus-5-5", "mystery-model", False),
+    ("validation", "claude-opus-5-5", "", False),
+    ("routine-execution", "gpt-6.1-sol", "claude-opus-5-6", False),
+])
+def test_review_seat_is_checked_against_the_current_policy(role, model, producer, ok, bare):
+    run = _catalog("review-seat", role, model, producer, bare=bare)
+    assert (run.returncode == 0) is ok, run.stderr
+    assert ok or run.stderr.startswith("model_catalog: ")
+
+
+@pytest.mark.parametrize("bare", [False, True])
+def test_every_review_tier_is_named_with_or_without_pyyaml(bare):
+    tiers = yaml.safe_load((ROOT / "config/routing.yaml").read_text())["dispatch"]["tiers"]
+    for name, tier in tiers.items():
+        run = _catalog("tier-role", name, bare=bare)
+        assert (run.returncode, run.stdout.strip()) == (0, tier["role"]), name
+    assert _catalog("tier-role", "no-such-tier", bare=bare).stdout.strip() == ""

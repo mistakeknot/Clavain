@@ -120,7 +120,13 @@ SH
 }
 
 dispatch_resolved() {
-    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model claude-opus-5-6 \
+    local model=claude-opus-5-5 producer=gpt-6.1-sol
+    case "$2" in
+        codex) model=gpt-6.1-sol producer=claude-sonnet-5-5 ;;
+        kimi) model=kimi-code/k3 ;;
+    esac
+    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model "$model" \
+        --producer-identity "$producer" \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         -C "$T/repo" -o "$T/out" "${@:3}"
 }
@@ -179,7 +185,7 @@ SH
 }
 
 @test "Plain Claude child retains the caller identity" {
-    run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" -o "$T/out" 'Fixture'
+    run bash "$DISPATCH" --to claude --model claude-opus-5-5 -C "$T/repo" -o "$T/out" 'Fixture'
     [ "$status" -eq 0 ]
     diff -u "$T/caller-env" "$T/child"
 }
@@ -194,7 +200,7 @@ SH
     mkdir -m 700 "$T/holds"
     printf '%s\n' 'Review fixture' > "$T/prompt"
     local -a route=(--resolved-profile-ref fixture --resolved-profile-json '{"profile_ref":"fixture"}'
-                    --producer-identity fixture-producer --reasoning-effort high)
+                    --reasoning-effort high)
     local engine held marker
     for engine in claude codex; do
         held="$T/holds/$engine"

@@ -187,13 +187,16 @@ review_dry_run() {
 #!/bin/sh
 case "$*" in
   *"route list"*) echo '[]' ;;
-  *"route identity"*) echo '{"model_identity":"gpt-6.2-sol"}' ;;
+  *"route identity"*) echo '{"model_identity":"gpt-6.1-sol"}' ;;
   *"route record"*) exit 0 ;;
   *) exit 3 ;;
 esac
 STUB
     chmod +x "$T/bin/ic"
+    local model=gpt-6.1-sol
+    [ "$1" != plan-review ] || model=gpt-6.3-astra
     PATH="$T/bin:$PATH" bash "$DISPATCH" --role "$1" --role-resolved --to codex --dry-run \
+        --model "$model" --producer-identity claude-sonnet-5-5 \
         -C "$T/repo" -o "$T/out" "${@:2}" 'Review it' 2>&1
 }
 

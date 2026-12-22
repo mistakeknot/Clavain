@@ -517,15 +517,13 @@ def _dispatch_verdict(path: str, prompt: os.stat_result) -> str | None:
 
 
 def _read_verdict_provisional(verdict_path: str) -> str | None:
-    """mk-rzi5: dispatch.sh's _extract_verdict stamps a PROVISIONAL line on
-    any .verdict sidecar written by a same-lab capacity-substitute review
-    (mk-gp32/mk-dabt) — reviewer_lab == producer_lab reached after a
-    capacity walk, never an independent other-lab review. The gate itself
-    stays unchanged (provisional but non-blocking, see
-    reasoning-routing-operations.md "Same-lab capacity substitutes
-    (superseded)") — this only lets a caller surface the
-    caveat alongside an approval instead of reporting it as an ordinary,
-    fully independent pass."""
+    """Return the PROVISIONAL line of a .verdict sidecar, if it has one.
+
+    dispatch.sh stamps that line on a review by the producer's own lab.
+    Dispatch no longer launches such a review, but an older sidecar or an older
+    dispatch.sh can still produce one, and it is a hold: only another lab's
+    review can pass the work (reasoning-routing-operations.md, "Same-lab
+    capacity substitutes (superseded)")."""
     if not os.path.exists(verdict_path):
         return None
     with open(verdict_path, errors="replace") as f:
@@ -2882,14 +2880,12 @@ def pf_validate(
             f"receipt mismatch: wrote {nonce}, seat echoed {rec or 'none'}; nothing shows the block was run",
             False, findings, model,
         )
-    # mk-rzi5: a PASS from a same-lab capacity-substitute validator is still
-    # accepted (provisional, never blocking) but must say so in the note the
-    # merge/report path surfaces, not read as an ordinary independent PASS.
-    final_note = crit if v == "UNRUN" else None
+    # A verdict from the producer's own lab decides nothing: hold the item for
+    # another lab's review.
     provisional = _read_verdict_provisional(output + ".verdict")
     if provisional:
-        final_note = f"{final_note}; {provisional}" if final_note else provisional
-    return PFValidation(v, crit, final_note, receipt_ok, findings, model)
+        return PFValidation("UNRUN", crit, f"held for another lab's review: {provisional}", receipt_ok, findings, model)
+    return PFValidation(v, crit, crit if v == "UNRUN" else None, receipt_ok, findings, model)
 
 
 def pf_merge(run: PFRun, branch: str, wt: str) -> tuple[bool, str | None, str]:
@@ -3046,18 +3042,10 @@ def _pf_item_steps(
     val = pf_validate(run, item, contract, wt, commit, packet, producer, item_dir, dispatch_sh, meter)
     res.validator_model = val.model
     res.validator_verdict, res.validator_criterion, res.receipt_ok = val.verdict, val.criterion, val.receipt_ok
-    # mk-rzi5: previously gated to verdict != "PASS", on the assumption a
-    # PASS never carries a note — true before this bead (the only note a
-    # PASS could carry is the mk-rzi5 same-lab capacity-substitute
-    # PROVISIONAL caveat pf_validate now appends). A provisional PASS must
-    # reach the packet, not just the register row below, or the report
-    # reads it as an ordinary fully independent pass with no caveat at all.
     if val.note:
         # P3: append to any note the executor already set (e.g. "worktree
-        # dirty after the executor" above) instead of overwriting it — a
-        # provisional-PASS caveat here used to silently erase that earlier
-        # warning rather than add to it.
-        res.note = f"{res.note}; {val.note}" if res.note else val.note  # the packet says why a seat did not rule (or, on a PASS, that it was provisional)
+        # dirty after the executor" above) instead of overwriting it.
+        res.note = f"{res.note}; {val.note}" if res.note else val.note  # the packet says why a seat did not rule
     pf_register(
         run, verdict_sh, res, commit=commit, role="validator", kind="replay",
         verdict=val.verdict, criterion=(val.criterion if val.verdict != "PASS" else None), note=val.note,

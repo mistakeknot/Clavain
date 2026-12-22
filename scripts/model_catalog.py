@@ -123,6 +123,9 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
     required_capabilities: list[str] = []
     models: dict[str, dict[str, Any]] = {}
     aliases: dict[str, str] = {}
+    roles: dict[str, str] = {}
+    tiers: dict[str, dict[str, Any]] = {}
+    current_tier = ""
     # Stay absent unless the policy states them: absent means "use packaged data".
     extra: dict[str, dict[str, Any]] = {}
 
@@ -162,6 +165,9 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
                 subsection = "models"
             elif stripped.startswith("model_aliases:"):
                 subsection = "model_aliases"
+            elif stripped.startswith(("roles:", "tiers:")):
+                subsection = stripped.split(":", 1)[0]
+                current_tier = ""
             elif stripped.startswith(("model_effort_caps:", "provider_fallbacks:")):
                 subsection = stripped.split(":", 1)[0]
                 if _strip_comment(stripped.split(":", 1)[1]) not in ("", "{}"):
@@ -184,6 +190,26 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
             v = _strip_comment(val)
             if k and v:
                 aliases[k] = v
+            continue
+
+        if subsection == "roles" and indent == 4 and ":" in stripped:
+            key, val = stripped.split(":", 1)
+            roles[_strip_comment(key)] = _strip_comment(val)
+            continue
+
+        if subsection == "tiers":
+            # Only what decides who may fill a seat. Other keys can hold prose.
+            if indent == 4 and ":" in stripped:
+                current_tier = _strip_comment(stripped.split(":", 1)[0])
+                tiers[current_tier] = {}
+            elif indent == 6 and current_tier and ":" in stripped:
+                key, val = stripped.split(":", 1)
+                if key in ("role", "model"):
+                    tiers[current_tier][key] = _strip_comment(val)
+                elif key == "fallbacks":
+                    if not val.strip().startswith("["):
+                        raise ValueError(f"dispatch.tiers.{current_tier}.fallbacks must be an inline list")
+                    tiers[current_tier][key] = _parse_inline_list(val)
             continue
 
         if subsection in extra:
@@ -246,6 +272,8 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
             "required_capabilities": required_capabilities,
             "models": models,
             "model_aliases": aliases,
+            "roles": roles,
+            "tiers": tiers,
             **extra,
         }
     }
@@ -291,6 +319,10 @@ def _parse_provider_fallbacks(raw: Any) -> dict[str, tuple[str, ...]] | None:
     return pairs
 
 
+# These judge another producer's work, so the producer's lab may not fill them.
+REVIEW_ROLES = ("validation", "cross-lab-review", "plan-review")
+
+
 class ModelCatalog:
     """Immutable-view catalog backed by a routing policy document."""
 
@@ -303,6 +335,8 @@ class ModelCatalog:
         policy_path: Path | None = None,
         effort_caps: dict[str, str] | None = None,
         provider_fallbacks: dict[str, tuple[str, ...]] | None = None,
+        roles: dict[str, str] | None = None,
+        tiers: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self._models = models
         self._aliases = aliases
@@ -310,6 +344,8 @@ class ModelCatalog:
         self.policy_path = policy_path
         self._effort_caps = effort_caps
         self._provider_fallbacks = provider_fallbacks
+        self._roles = roles or {}
+        self._tiers = tiers or {}
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, policy_path: Path | None = None) -> "ModelCatalog":
@@ -375,6 +411,8 @@ class ModelCatalog:
             policy_path=policy_path,
             effort_caps=_parse_effort_caps(dispatch.get("model_effort_caps")),
             provider_fallbacks=_parse_provider_fallbacks(dispatch.get("provider_fallbacks")),
+            roles=dispatch.get("roles"),
+            tiers=dispatch.get("tiers"),
         )
 
     @classmethod
@@ -535,6 +573,39 @@ class ModelCatalog:
         """
         return self.lab_of(left) == self.lab_of(right)
 
+    def tier_role(self, tier: str) -> str:
+        """The role a tier belongs to, or "" if the policy has no such tier."""
+        return str((self._tiers.get(tier) or {}).get("role") or "")
+
+    def review_seat(self, role: str, model: str, producer: str) -> str:
+        """Return the concrete ID if `model` may review `producer`'s work now.
+
+        Raise ValueError otherwise. This reads the current policy, so it also
+        holds for a decision that an older policy or an older `ic` made.
+        """
+        if role not in REVIEW_ROLES:
+            raise ValueError(f"{role!r} is not a review role")
+        identity = self._canonical(model)
+        if identity not in self.active_models():
+            raise ValueError(f"{model!r} is not an active model")
+        pending = [self._roles.get(role), *(t for t in self._tiers if self.tier_role(t) == role)]
+        seen: set[str] = set()
+        seats: set[str] = set()
+        while pending:
+            tier = pending.pop()
+            if not tier or tier in seen:
+                continue
+            seen.add(tier)
+            spec = self._tiers.get(tier) or {}
+            if self.tier_role(tier) in REVIEW_ROLES and spec.get("model"):
+                seats.add(self._canonical(spec["model"]))
+            pending.extend(spec.get("fallbacks") or [])
+        if identity not in seats:
+            raise ValueError(f"{identity} has no {role} seat in the current policy")
+        if self.same_lab(identity, producer):
+            raise ValueError(f"{identity} and producer {producer} come from the same lab")
+        return identity
+
     def provider_fallback_problems(self) -> list[str]:
         """Return each dispatch.provider_fallbacks entry that cannot be used."""
         problems = []
@@ -683,6 +754,14 @@ def _main(argv: list[str] | None = None) -> int:
     p_launch = sub.add_parser("check-claude-launch", parents=[common], help="Print the concrete ID to launch, or exit 1 with the reason the launch is refused")
     p_launch.add_argument("model")
 
+    p_seat = sub.add_parser("review-seat", parents=[common], help="Exit 0 if the current policy lets the model review the producer's work, else print the reason")
+    p_seat.add_argument("role")
+    p_seat.add_argument("model")
+    p_seat.add_argument("producer")
+
+    p_tier = sub.add_parser("tier-role", parents=[common], help="Print the role a dispatch tier belongs to; nothing for an unknown tier")
+    p_tier.add_argument("tier")
+
     p_lab = sub.add_parser("different-lab", parents=[common], help="Exit 0 if two labs made the models, 3 if one lab did, 1 if a lab is unknown")
     p_lab.add_argument("left")
     p_lab.add_argument("right")
@@ -697,6 +776,12 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "check-claude-launch":
             print(catalog.claude_launch_model(args.model))
+            return 0
+        if args.cmd == "review-seat":
+            print(catalog.review_seat(args.role, args.model, args.producer))
+            return 0
+        if args.cmd == "tier-role":
+            print(catalog.tier_role(args.tier))
             return 0
         if args.cmd == "different-lab":
             return 3 if catalog.same_lab(args.left, args.right) else 0

@@ -2141,8 +2141,8 @@ _dispatch_check_ic_capabilities() {
 # not state may run there (dispatch.model_effort_caps), so a new release is held
 # to xhigh until someone lifts it. mk-hpwq: Anthropic reports that Sonnet 5.5
 # review subagents time out or make out-of-scope edits at max; Sonnet 5.6 keeps
-# that cap. With no --model the host default applies, which may be a Sonnet
-# model, so max also needs an explicit model.
+# that cap. _claude_launch_model_bind has already named a model for a Claude
+# launch; if a caller gets here without one, max is refused.
 _claude_effort_cap() {
   [[ "$2" == max ]] || return 0
   if [[ -z "$1" ]]; then
@@ -2178,6 +2178,71 @@ _claude_launch_model_bind() {
   fi
   echo "Error: Claude launch refused: ${answer:-the routing catalog could not be read}" >&2
   return 1
+}
+
+# A review tier says nothing about who produced the work, so --tier cannot
+# launch one. Only --role with --producer-identity can exclude the producer's lab.
+_review_tier_refuse() {
+  local tier="$1" tier_role=""
+  tier_role="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" tier-role "$tier" \
+    --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}")" || {
+    echo "Error: the role of tier '$tier' could not be read from the routing policy" >&2
+    _dispatch_write_failure_class terminal_configuration
+    return 1
+  }
+  case "$tier_role" in
+    validation|cross-lab-review|plan-review)
+      echo "Error: tier '$tier' is a $tier_role seat; use --role $tier_role --producer-identity <model>" >&2
+      _dispatch_write_failure_class terminal_configuration
+      return 1 ;;
+  esac
+}
+
+# Last check before a review runs, on every path: fresh resolution, a replayed
+# decision or a held submission. It asks the current policy, so a decision made
+# by an older policy, or by an `ic` without lab exclusion, does not pass.
+_review_launch_check() {
+  local role="" requested="" value answer="" rc=0 policy hash
+  # A validated experiment was resolved by `ic` against the current policy just
+  # before this point, and its output never counts as review evidence.
+  [[ "${EXPERIMENT_VALIDATED:-false}" != true ]] || return 0
+  local -a named=("$ROLE")
+  policy="${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}"
+  if [[ -n "$RESOLVED_ROUTE_JSON$RESOLVED_PROFILE_JSON" ]]; then
+    value="$(printf '%s\n%s\n' "${RESOLVED_ROUTE_JSON:-null}" "${RESOLVED_PROFILE_JSON:-null}" | jq -rs '
+      [.[0].requested_role, .[0].profile.role, .[1].role, .[1].profile.role] | .[] | . // "" | tostring')" || {
+      _review_launch_refuse 'the resolved decision could not be read'; return 1; }
+    requested="${value%%$'\n'*}"
+    while IFS= read -r answer; do named+=("$answer"); done <<< "$value"
+  fi
+  if [[ -n "$RESOLVED_PROFILE_REF" ]]; then
+    value="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" tier-role "$RESOLVED_PROFILE_REF" --policy "$policy" 2>&1)" || {
+      _review_launch_refuse "$value"; return 1; }
+    named+=("$value")
+  fi
+  for value in "${named[@]}"; do
+    case "$value" in validation|cross-lab-review|plan-review) role="$value"; break ;; esac
+  done
+  [[ -n "$role" ]] || return 0
+
+  [[ -z "$ROLE" || -z "$requested" || "$ROLE" == "$requested" ]] || {
+    _review_launch_refuse "--role $ROLE does not match the decision's role $requested"; return 1; }
+  [[ -n "$PRODUCER_IDENTITY" ]] || {
+    _review_launch_refuse '--producer-identity is required'; return 1; }
+  if [[ -n "$RESOLVED_ROUTE_JSON" ]]; then
+    jq -e --arg p "$PRODUCER_IDENTITY" '[.producer_identity, .producer_model] | map(select(. != null and . != ""))
+      | length == 0 or index($p) != null' <<< "$RESOLVED_ROUTE_JSON" >/dev/null || {
+      _review_launch_refuse 'the decision names another producer'; return 1; }
+    hash="$(jq -r '.policy_hash // ""' <<< "$RESOLVED_ROUTE_JSON")"
+    [[ -z "$hash" || "$hash" == "$(sha256sum < "$policy" | awk '{print $1}')" ]] || {
+      _review_launch_refuse 'the routing policy changed after this decision; resolve the role again'; return 1; }
+  fi
+  answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" review-seat "$role" "$MODEL" "$PRODUCER_IDENTITY" --policy "$policy" 2>&1)" || rc=$?
+  [[ "$rc" == 0 ]] || { _review_launch_refuse "$answer"; return 1; }
+}
+_review_launch_refuse() {
+  echo "Error: review launch refused: $1" >&2
+  _dispatch_write_failure_class terminal_configuration
 }
 
 _dispatch_write_failure_class() {
@@ -2817,6 +2882,7 @@ _dispatch_tier_profile() {
     CLAVAIN_ROUTING_CONFIG="$policy" _routing_load_cache
     while [[ $alias_hops -lt 3 ]]; do
       _experiment_tier_guard "$alias_target"
+      _review_tier_refuse "$alias_target" || return 1
       [[ -z "${_ROUTING_DISPATCH_TIER[$alias_target]:-}" ]] || break
       alias_target="${_ROUTING_DISPATCH_FALLBACK[$alias_target]:-}"
       [[ -n "$alias_target" ]] || break
@@ -2845,6 +2911,7 @@ _dispatch_tier_profile() {
     [[ -n "$candidate" ]] || continue
     candidate_count=$((candidate_count + 1))
     _experiment_tier_guard "$(jq -r .tier <<< "$candidate")"
+    _review_tier_refuse "$(jq -r .tier <<< "$candidate")" || return 1
     role="$(jq -r '.role // empty' <<< "$candidate")"
     backend="$(jq -r '.backend // empty' <<< "$candidate")"
     model="$(jq -r '.model // empty' <<< "$candidate")"
@@ -3640,6 +3707,7 @@ _resolve_dispatch_bead
 _experiment_entry
 [[ -z "$RESOLVED_PROFILE_REF" ]] || _experiment_tier_guard "$RESOLVED_PROFILE_REF"
 [[ -z "$TIER" ]] || _experiment_tier_guard "$TIER"
+[[ -z "$TIER" ]] || _review_tier_refuse "$TIER" || exit 1
 # Purely additive means: don't newly export what dispatch resolved for its
 # own bookkeeping (CLAVAIN_BEAD_SOURCE, CLAVAIN_BEAD_CONTEXT_RESOLVED stay
 # shell-local), but don't take away a export the caller already had — restore
@@ -4072,6 +4140,7 @@ fi
 if [[ "$ENGINE" == claude && -z "$VIA" ]]; then
   _claude_launch_model_bind || exit 1
 fi
+_review_launch_check || exit 1
 
 # A tool-free seat is enforced by the Claude CLI's own tool list. Any other
 # engine or transport cannot enforce it, so refuse before any model runs

@@ -51,10 +51,11 @@ for model in claude-sonnet-5-6 claude-sonnet-5-5 sonnet; do
   bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort high "x" >/dev/null 2>&1 \
     || fail "dispatch refused $model at high"
 done
-# No --model: the host default may be a Sonnet, so max is refused; xhigh runs.
-if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
-  fail "dispatch accepted the host default model at max"
-fi
+# No --model: dispatch names the catalog's deep-tier model, so the host default
+# (which may be a Sonnet) never runs at max.
+bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --reasoning-effort max "x" >"$WORK/max.out" 2>&1 \
+  || fail "dispatch refused the catalog's deep-tier model at max: $(cat "$WORK/max.out")"
+grep -q -- "--model claude-opus-5-6" "$WORK/max.out" || fail "dispatch left the model to the host default: $(cat "$WORK/max.out")"
 for model in claude-sonnet-5-6 claude-sonnet-5-5; do
   bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort xhigh "x" >/dev/null 2>&1 \
     || fail "dispatch refused $model at xhigh"

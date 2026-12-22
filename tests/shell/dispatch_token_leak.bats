@@ -88,8 +88,8 @@ governed_exec() { _governed exec "$@"; }
 _governed() {
     "$1" "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
+        --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "${@:2}"
 }
 
@@ -489,8 +489,8 @@ W
     export LEAKVAL="$DUMMY"
     run bash "$MOCK_DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --via bb --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
+        --to claude --via bb --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -ne 0 ]
     ! grep -qF "$DUMMY" "$T/out.md" "$T/out.md.receipt.json"
@@ -530,7 +530,7 @@ W
 review() {
     bash "$DISPATCH" --role cross-lab-review --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.2-sol \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" \
         --repo o/r --repo-id R_x --pr 7 --head "$HEADSHA" --base "$BASESHA" "$@"
@@ -842,7 +842,7 @@ SPY
 @test "ordinary --role validation preserves physical-only TMPDIR guard across re-entry and refuses direct token TMPDIR before helpers" {
     mkdir -p "$T/spy"
     cat > "$T/route.json" <<JSON
-{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"claude-opus-5-6","reasoning_effort":"high"},"fallback_chain":[]}
+{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"claude-opus-5-5","reasoning_effort":"high"},"fallback_chain":[]}
 JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
@@ -891,7 +891,7 @@ SPY
         BB_ACCOUNT_POOL_PARENT_TOKEN="$tok_parent" \
         CLAUDE_CODE_MESSAGING_TOKEN="$tok_msg" \
         PATH="$T/spy:$PATH" TMPDIR="$T/ord-sym-$label" \
-            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+            run bash "$DISPATCH" --role validation --producer-identity gpt-6.1-sol \
                 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-$label.md"
         [ "$status" -eq 0 ]
         grep -aq 'ic' "$T/ord-argv.log"
@@ -910,7 +910,7 @@ SPY
         BB_ACCOUNT_POOL_PARENT_TOKEN="$tok_parent" \
         CLAUDE_CODE_MESSAGING_TOKEN="$tok_msg" \
         PATH="$T/spy:$PATH" TMPDIR="$T/ord-phys-$val" \
-            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+            run bash "$DISPATCH" --role validation --producer-identity gpt-6.1-sol \
                 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-direct-$label.md"
         [ "$status" -eq 1 ]
         [ ! -s "$T/ord-argv.log" ]
@@ -936,7 +936,7 @@ SPY
         BB_ACCOUNT_POOL_PARENT_TOKEN="$sl_parent" \
         CLAUDE_CODE_MESSAGING_TOKEN="$sl_msg" \
         PATH="$T/spy:$PATH" TMPDIR="$T/ord-sl-sym-$label" \
-            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+            run bash "$DISPATCH" --role validation --producer-identity gpt-6.1-sol \
                 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-sl-$label.md"
         [ "$status" -eq 0 ]
         grep -aq 'ic' "$T/ord-argv.log"
@@ -954,7 +954,7 @@ SPY
         BB_ACCOUNT_POOL_PARENT_TOKEN="$sl_parent" \
         CLAUDE_CODE_MESSAGING_TOKEN="$sl_msg" \
         PATH="$T/spy:$PATH" TMPDIR="$T/ord-sl-$val" \
-            run bash "$DISPATCH" --role validation --producer-identity prod-model \
+            run bash "$DISPATCH" --role validation --producer-identity gpt-6.1-sol \
                 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out-ord-sl-direct-$label.md"
         [ "$status" -eq 1 ]
         [ ! -s "$T/ord-argv.log" ]
@@ -966,8 +966,8 @@ SPY
     run bash -c 'cd "$1/cwd" && CLAVAIN_DISPATCH_FAILURE_FILE="-nested/absent.json" bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" \
-        --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
-        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$1/repo" \
+        --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity gpt-6.1-sol \
+        --to claude --model claude-opus-5-5 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-ok.md"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" -eq 0 ]
@@ -977,8 +977,8 @@ SPY
     run bash -c 'cd "$1/cwd" && CLAVAIN_DISPATCH_FAILURE_FILE="-nested/hit.json" bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" \
-        --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
-        --to claude --model claude-opus-5-6 --reasoning-effort high -C "$1/repo" \
+        --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity gpt-6.1-sol \
+        --to claude --model claude-opus-5-5 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-hit.md"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" -ne 0 ]
@@ -1398,8 +1398,8 @@ EOF2
 governed_kimi_seat() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to kimi --model k -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
+        --to kimi --model kimi-code/k3 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
 }
 
 # the leak report lists file names (never values) and counts

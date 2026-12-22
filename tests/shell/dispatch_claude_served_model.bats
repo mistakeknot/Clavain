@@ -169,9 +169,9 @@ EOF
 }
 
 @test "launch: a tier with no Claude mapping is refused before a process starts" {
-    SERVED="claude-opus-5-6" run bash "$DISPATCH" --to claude --tier review-opus -C "$T/repo" "prompt"
+    SERVED="claude-opus-5-6" run bash "$DISPATCH" --to claude --tier scout-sonnet -C "$T/repo" "prompt"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"review-opus"* ]]
+    [[ "$output" == *"scout-sonnet"* ]]
     [ ! -e "$T/calls" ]
 }
 

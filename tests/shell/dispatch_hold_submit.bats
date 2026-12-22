@@ -37,7 +37,7 @@ invoke() {
     [[ "$selected" == kimi ]] || effort_args=(--reasoning-effort high)
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-      --producer-identity gpt-test --to claude --model claude-opus-5-6 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
+      --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
 }
 hold() { invoke --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" "$@"; }
 submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)" "$@"; }
@@ -97,7 +97,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     printf '{"a":2}' > "$T/context"
     CLAVAIN_DECISION_CONTEXT="$T/context" run submit
     [ "$status" = 2 ]; [ ! -e "$T/count" ]
-    run submit --producer-identity other --bead mk-other
+    run submit --producer-identity gpt-6.3-astra --bead mk-other
     [ "$status" = 2 ]
 }
 @test "5 passthrough cannot change resolved command" {
@@ -136,7 +136,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     run bash -c 'cd "$1" && CDPATH=. ANTHROPIC_AUTH_TOKEN=dummy-token-0000 bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" --resolved-profile-json '\''{"profile_ref":"p1"}'\'' \
-        --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high \
+        --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 --reasoning-effort high \
         -C "$1/repo" -o "$1/out" --prompt-file "$1/prompt" --hold-prompt "rel-holds/p"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" = 3 ]; [ ! -e "$T/rel-holds/p" ]; [ ! -e "$T/rel-holds/p.manifest.json" ]; [ ! -e "$T/rel-holds/p.state" ]
@@ -275,9 +275,9 @@ FAKE
         rm "$T/holds/p" "$T/holds/p.manifest.json" "$T/holds/p.state" "$T/holds/p.lock"
     done
 }
-@test "9 pinned fallback retains authenticated substitute contract and provenance" {
+@test "9 a fallback to the producer lab is refused, not held as a capacity substitute" {
     fake_engines
-    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-producer",profile_ref:"primary",profile:{backend:"codex",model:"gpt-test",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-opus-5-5",reasoning_effort:"high"}}]}' > "$T/route"
+    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"claude-sonnet-5-5",profile_ref:"primary",profile:{backend:"codex",model:"gpt-6.1-sol",minimum_codex_version:"99.0.0"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-opus-5-5",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
 if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; elif [[ "$1" == version ]]; then echo test; fi
@@ -294,25 +294,13 @@ FAKE
     chmod +x "$T/bin/bd"
     export FAKE_BODY=$'VERDICT: PASS\n\n## Re-check by the other lab\n- Confirm the lock behavior.'
     export CLAVAIN_POOL_HEADROOM=0
-    outer() { bash "$DISPATCH" --role cross-lab-review --producer-identity claude-producer --bead mk-test -C "$T/repo" -o "$T/out" "$@"; }
+    outer() { bash "$DISPATCH" --role cross-lab-review --producer-identity claude-sonnet-5-5 --bead mk-test -C "$T/repo" -o "$T/out" "$@"; }
     run outer --prompt-file "$T/prompt" --hold-prompt "$T/holds/p"
-    [ "$status" = 0 ]
-    jq -e '.executed_profile_ref=="fallback" and .capacity_failure_class=="insufficient_codex_version" and .capacity_substitute_json!=null and (.skipped_candidates|length)>0' "$T/holds/p.manifest.json"
-    probes="$(wc -l < "$T/probes")"
-    cp "$T/holds/p.manifest.json" "$T/original-manifest"
-    jq '.capacity_substitute_json=null' "$T/original-manifest" > "$T/holds/p.manifest.json"
-    run outer --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
-    [ "$status" = 2 ]; [[ "$output" == *'capacity contract mismatch'* ]]
-    [ ! -e "$T/count" ]
-    [ "$(jq -r .state "$T/holds/p.state")" = held ]
-    cp "$T/original-manifest" "$T/holds/p.manifest.json"
-    run outer --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
-    [ "$status" = 0 ]
-    [ "$(wc -l < "$T/probes")" = "$probes" ]
-    cmp "$T/holds/p" "$T/received"
-    tail -1 "$T/receipts" | jq -e '.capacity_substitute_source=="held_manifest"'
-    grep -qx create "$T/bd-calls"
-    [ -s "$T/out.recheck.md" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'review launch refused'* ]]
+    [ ! -e "$T/holds/p" ]; [ ! -e "$T/holds/p.manifest.json" ]
+    [ ! -e "$T/count" ]; [ ! -e "$T/out" ]
+    ! grep -qx create "$T/bd-calls"
 }
 @test "7 dispatcher death after durable claim leaves outcome unknown" {
     hold >/dev/null
@@ -328,7 +316,7 @@ FAKE
     setsid bash "$DISPATCH" \
       --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-      --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" -o "$T/out" \
+      --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" -o "$T/out" \
       --submit-held "$T/holds/p" --held-manifest-sha256 "$digest" >"$T/killed" 2>&1 & pid=$!
     for _ in $(seq 1 100); do [ -e "$T/ready" ] && break; sleep .1; done
     [ -e "$T/ready" ]
@@ -400,13 +388,15 @@ FAKE
 }
 @test "4 every governing decision field is authenticated" {
     hold >/dev/null
-    for args in '--producer-identity other' '--validator-relationship adversarial' '--bead mk-other' '--policy-profile other'; do
+    for args in '--producer-identity gpt-6.3-astra' '--validator-relationship adversarial' '--bead mk-other' '--policy-profile other'; do
         read -r -a flags <<< "$args"
         run submit "${flags[@]}"
         [ "$status" = 2 ]; [ ! -e "$T/count" ]
     done
+    # A stale policy hash is refused by the launch check, before the manifest is compared.
     run submit --resolved-route-json "{\"policy_hash\":\"$(printf '%064d' 0)\"}"
-    [ "$status" = 2 ]; [ ! -e "$T/count" ]
+    [ "$status" -ne 0 ]; [ ! -e "$T/count" ]
+    [[ "$output" == *'review launch refused'* ]]
 }
 @test "9 resigned capacity provenance cannot disagree with held paragraph" {
     # Authenticated provenance cannot invent a contract absent from held bytes.
@@ -462,7 +452,7 @@ FAKE
     without_cd() {
         bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
           --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-          --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high -o "$T/out" "$@"
+          --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5 --reasoning-effort high -o "$T/out" "$@"
     }
     ( cd "$T/repo" && without_cd --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" ) >/dev/null
     digest="$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
@@ -637,13 +627,13 @@ FAKE
 }
 @test "7 held outer quota failure never walks the fallback chain" {
     fake_engines
-    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"gpt-producer",profile_ref:"primary",profile:{backend:"claude",model:"claude-opus-5-6",reasoning_effort:"high"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-fake",reasoning_effort:"high"}}]}' > "$T/route"
+    jq -cn --arg h "$POLICY_HASH" '{policy_hash:$h,producer_model:"gpt-6.1-sol",profile_ref:"primary",profile:{backend:"claude",model:"claude-opus-5-5",reasoning_effort:"high"},fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-fake",reasoning_effort:"high"}}]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/bin/bash
 if [[ "$*" == *'route capabilities'* ]]; then echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'; elif [[ "$*" == *'route dispatch'* ]]; then cat "$T/route"; fi
 exit 0
 FAKE
-    outer_quota() { bash "$DISPATCH" --role validation --producer-identity gpt-producer -C "$T/repo" -o "$T/out" "$@"; }
+    outer_quota() { bash "$DISPATCH" --role validation --producer-identity gpt-6.1-sol -C "$T/repo" -o "$T/out" "$@"; }
     outer_quota --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" >/dev/null
     cat > "$T/bin/claude" <<'FAKE'
 #!/bin/bash

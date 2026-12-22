@@ -40,7 +40,7 @@ dry() {
 }
 
 @test "claude role seat excludes user settings despite operator opt-out" {
-    CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 run dry --role validation --role-resolved --to claude
+    CLAVAIN_CLAUDE_KEEP_USER_SETTINGS=1 run dry --role validation --role-resolved --producer-identity gpt-6.1-sol --to claude --model claude-opus-5-5
     [ "$status" -eq 0 ]
     normalized="${output//\\/}"
     [[ "$normalized" == *"--setting-sources project,local -p"* ]]

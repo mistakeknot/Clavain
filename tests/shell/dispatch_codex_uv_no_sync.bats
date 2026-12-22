@@ -21,7 +21,7 @@ teardown() {
 }
 
 @test "a codex validation seat runs uv without syncing" {
-    run bash "$DISPATCH" --role validation --role-resolved --to codex --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --role validation --role-resolved --producer-identity claude-sonnet-5-5 --to codex --model gpt-6.1-sol --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [[ "$output" == *"UV_NO_SYNC=1"* ]]
 }
@@ -33,7 +33,7 @@ teardown() {
 }
 
 @test "CLAVAIN_CODEX_UV_NO_SYNC=0 turns it off" {
-    CLAVAIN_CODEX_UV_NO_SYNC=0 run bash "$DISPATCH" --role validation --role-resolved --to codex --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    CLAVAIN_CODEX_UV_NO_SYNC=0 run bash "$DISPATCH" --role validation --role-resolved --producer-identity claude-sonnet-5-5 --to codex --model gpt-6.1-sol --dry-run -s workspace-write -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [[ "$output" != *"UV_NO_SYNC"* ]]
 }
