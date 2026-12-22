@@ -29,6 +29,10 @@ def invoke(tmp_path, rows, role="cross-lab-review", bead="test-1", child=False, 
         'exit 99\n'
     )
     (bindir / "ic").chmod(0o755)
+    # The policy-hash gate stops every child first; this keeps a regression from
+    # starting a real reviewer.
+    (bindir / "claude").write_text("#!/bin/sh\nexit 98\n")
+    (bindir / "claude").chmod(0o755)
     env = dict(os.environ, CLAVAIN_DISPATCH_RECEIPT_FILE=str(ledger),
                PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                CLAVAIN_REVIEW_RECEIPT_DIR=str(tmp_path / "reviews"))
@@ -36,7 +40,8 @@ def invoke(tmp_path, rows, role="cross-lab-review", bead="test-1", child=False, 
     if child:
         env.update(CLAVAIN_BEAD_ID=bead, CLAVAIN_BEAD_CONTEXT_RESOLVED="1",
                    CLAVAIN_ROUTING_PRECHECK="0")
-        bead_args = ["--role-resolved"]
+        # A real reviewer from another lab, so the review launch check passes.
+        bead_args = ["--role-resolved", "--to", "claude", "--model", "claude-opus-5-5"]
     if head is not None:
         bead_args += ["--head", head]
     if review_head is not None:

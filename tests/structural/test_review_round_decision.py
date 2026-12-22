@@ -312,7 +312,11 @@ def test_outer_dispatch_forwards_head_to_actual_child(tmp_path, decision, role, 
         stream.write("\n_review_receipt_prepare() { return " +
                      ("88" if round_head else "0") + "; }\n")
     dummy_python(tmp_path, decision[1])
-    route = dict(profile_ref="dummy", profile=dict(backend="codex", model="dummy"))
+    # A real reviewer from another lab, so the review launch check passes. The
+    # fake CLI keeps a regression from starting a real reviewer.
+    route = dict(profile_ref="dummy", profile=dict(backend="claude", model="claude-opus-5-5"))
+    (tmp_path / "bin/claude").write_text("#!/bin/sh\nexit 98\n")
+    (tmp_path / "bin/claude").chmod(0o755)
     ic = tmp_path / "bin/ic"
     ic.write_text(
         '#!/bin/sh\n'
