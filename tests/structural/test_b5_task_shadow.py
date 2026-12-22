@@ -64,3 +64,38 @@ def test_latency_filter_and_invalid_json():
     result = subprocess.run([sys.executable, str(TOOL), "--shadow"], input="bad\n[]\n",
                             text=True, capture_output=True, check=True)
     assert [json.loads(line)["reason"] for line in result.stdout.splitlines()] == ["invalid"] * 2
+
+
+def test_receipt_replay_uses_actual_role_and_rejects_missing_attestations():
+    task = dict(task_class="coding", complexity="C2", privacy="public",
+                pinned=False, available=True, budget_ms=15000)
+    row = dict(kind="dispatch-run-receipt", role="routine-execution",
+               task_class="coding", b5_task=task, thread_id="NEVER_PRINT")
+    out = run(row, dict(row, role="cross-lab-review"),
+              dict(row, b5_task=dict(task, budget_ms=1000)),
+              dict(row, b5_task={"task_class": "coding"}),
+              dict(row, b5_task=dict(task, role="scout")),
+              dict(row, task_class="design"), {}, flags=("--shadow", "--receipts"))
+    assert out.returncode == 0 and "NEVER_PRINT" not in out.stdout + out.stderr
+    results = [json.loads(line) for line in out.stdout.splitlines()]
+    assert [v["reason"] for v in results] == [
+        "candidate", "protected-role", "latency", "restricted", "invalid", "invalid", "invalid"]
+    assert all(v["applied"] == "native" for v in results)
+
+
+@pytest.mark.parametrize("raw", [
+    '{"task_class":"coding","role":"scout"}',
+    '{"task_class":"coding","prompt":"NEVER_PRINT"}',
+    '{"task_class":"NEVER_PRINT"}',
+    '{"task_class":"coding","task_class":"design"}',
+    '{"task_class":"coding","pinned":0}',
+    '{"task_class":"coding","available":"true"}',
+    '{"task_class":"coding","budget_ms":true}',
+    '{"task_class":"coding","privacy":"public","agent":"NEVER_PRINT"}',
+    '[]', '{}', 'not-json',
+])
+def test_bad_caller_input_never_reaches_a_provider(raw):
+    p = subprocess.run(["bash", str(ROOT / "scripts/dispatch.sh"), "--b5-task", raw,
+                        "--help"], capture_output=True, text=True, timeout=20)
+    assert p.returncode == 2 and "Invalid --b5-task" in p.stderr
+    assert "NEVER_PRINT" not in p.stdout + p.stderr

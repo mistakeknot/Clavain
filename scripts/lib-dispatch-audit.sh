@@ -391,6 +391,7 @@ _build_dispatch_run_receipt() {
       --arg thread "${BB_THREAD_ID:-}" --arg session "${DISPATCH_SESSION_ID:-}" \
       --arg dispatch "${DISPATCH_ID:-}" --arg attempt "${ATTEMPT_ID:-}" \
       --arg tin "$tokens_in" --arg tout "$tokens_out" --arg outcome "$outcome" \
+      --argjson b5 "${B5_TASK_JSON:-null}" \
       --arg verdict_class "$review_verdict_class" \
       --slurpfile changes <(printf '%s' "${RR_CHANGED_PATHS_JSON:-null}") \
       --argjson rc "$exit_code" --argjson s "${STARTED_TS:-$ended_ts}" --argjson e "$ended_ts" '
@@ -404,6 +405,7 @@ _build_dispatch_run_receipt() {
        started_at: ($s|todate), ended_at: ($e|todate), exit_code: $rc, outcome: $outcome,
        tokens_in: (if $tin == "" then null else ($tin|tonumber) end),
        tokens_out: (if $tout == "" then null else ($tout|tonumber) end)}
+      + (if $b5 == null then {} else {task_class:$b5.task_class, b5_task:$b5} end)
       + (if $verdict_class != "" then {verdict_class:$verdict_class} else {} end)
       + (if ($head | test("^[0-9a-f]{40}$")) then {head_sha:$head} else {} end)
       + (if (["cross-lab-review","plan-review","validation"] | index($role)) != null

@@ -191,6 +191,7 @@ export CLAVAIN_POOL_HEADROOM=0
 
 : > "$FAKE_CODEX_LOG"
 startup_out="$(FAKE_CODEX_MODE=readonly_startup bash "$ROOT/scripts/dispatch.sh" --role deep-execution \
+  --b5-task '{"task_class":"coding","complexity":"C2","budget_ms":15000,"privacy":"public","pinned":false,"available":true}' \
   -C "$TMP_ROOT/work" -o "$TMP_ROOT/startup.md" hi 2>&1)" \
   || { echo "$startup_out" >&2; fail "read-only Codex startup suppressed the declared fallback"; }
 contains "$startup_out" 'codex_startup_readonly'
@@ -198,7 +199,8 @@ contains "$startup_out" 'Codex app-server initialization failed'
 [[ "$(cat "$FAKE_CODEX_LOG")" == "$(printf 'gpt-6.2-astra\ngpt-6-sol')" ]] \
   || fail "read-only Codex startup did not make one launch per candidate"
 jq -se '
-  length == 2 and
+  length == 2 and all(.[]; .task_class == "coding" and .b5_task.complexity == "C2"
+    and .b5_task.budget_ms == 15000 and .b5_task.pinned == false and .b5_task.available == true) and
   .[0].outcome == "failed" and .[0].exit_code == 1 and .[0].usage_status == "unavailable" and
   .[1].outcome == "completed" and .[1].fallback_reason == "codex_startup_readonly" and
   .[0].dispatch_id == .[1].dispatch_id and .[0].attempt_id != .[1].attempt_id
