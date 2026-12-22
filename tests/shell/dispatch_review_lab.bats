@@ -206,9 +206,28 @@ EOF
     [[ "$output" == *"tier fallback chain disabled for 'fast'"* ]]
     [ "$(cat "$T/calls")" = codex ]
     # With it, the walk reaches the review seat and refuses to start it.
-    python3 -c 'import yaml' 2>/dev/null || skip "pyyaml is not installed; only the walk without it was checked"
+    # Where pyyaml is missing, the catalog's own parser stands in for it. That
+    # parser skips tier fields the catalog has no use for, so they are added here.
+    mkdir "$T/yaml"
+    python3 -c 'import yaml' 2>/dev/null || cat > "$T/yaml/yaml.py" <<EOF
+import re, sys
+def safe_load(source):
+    sys.path.insert(0, "$(dirname "$DISPATCH")")
+    from model_catalog import _parse_dispatch_stdlib, _strip_comment
+    text = source if isinstance(source, str) else source.read()
+    policy = _parse_dispatch_stdlib(text)
+    tier = {}
+    for line in text.split("\n  tiers:\n", 1)[1].splitlines():
+        if re.match(r" {0,2}[^ #]", line):
+            break
+        if found := re.match(r" {4}([^ :#]+):", line):
+            tier = policy["dispatch"]["tiers"].setdefault(found[1], {})
+        elif found := re.match(r" {6}(\w+): *(.+)", line):
+            tier.setdefault(found[1], _strip_comment(found[2]))
+    return policy
+EOF
     rm "$T/calls"
-    CLAVAIN_ROUTING_CONFIG="$T/chain.yaml" run bash "$DISPATCH" --tier fast -C "$T/repo" -o "$T/out.md" "prompt"
+    PYTHONPATH="$T/yaml" CLAVAIN_ROUTING_CONFIG="$T/chain.yaml" run bash "$DISPATCH" --tier fast -C "$T/repo" -o "$T/out.md" "prompt"
     [ "$status" -ne 0 ]
     [[ "$output" == *"use --role"* ]]
     [ "$(cat "$T/calls")" = codex ]
