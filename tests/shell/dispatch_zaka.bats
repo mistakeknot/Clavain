@@ -87,9 +87,9 @@ teardown() {
 }
 
 @test "zaka: -m becomes --model" {
-    run bash "$DISPATCH_SCRIPT" --via zaka -m custom/model --dry-run "test prompt"
+    run bash "$DISPATCH_SCRIPT" --via zaka -m claude-opus-5-6 --dry-run "test prompt"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"--model custom/model"* ]]
+    [[ "$output" == *"--model claude-opus-5-6"* ]]
 }
 
 @test "zaka: codex-only options warn and are dropped" {

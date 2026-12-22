@@ -156,6 +156,9 @@ class Policy:
                 return
             if isinstance(node, dict):
                 for key, value in node.items():
+                    if path == ["dispatch", "provider_fallbacks"]:
+                        # The key is a model we request, so audit it as a pin.
+                        walk(str(key), path)
                     walk(value, path + [str(key)])
             elif isinstance(node, list):
                 for index, value in enumerate(node):
@@ -301,9 +304,17 @@ def audit(policy, models, records, retired, role=None, execution=None):
             check_model(model, f"alias:{alias}")
             check_alias(alias, model, f"alias:{alias}")
 
+        for problem in policy.catalog.provider_fallback_problems():
+            add("provider-fallback", "policy:dispatch.provider_fallbacks", problem)
         for path, value in policy.model_strings():
             model = policy.canonical(value)
             subject = f"policy:{path}"
+            if path.startswith("dispatch.provider_fallbacks."):
+                # Models the provider may serve are observations, not pins: a
+                # retired model can still be served. Forbidden models still fail.
+                if model in policy.forbidden:
+                    add("retired-pin", subject, f"forbidden model {model}")
+                continue
             check_alias(value, model, subject)
             if any(fnmatch.fnmatchcase(model, pattern) for pattern in retired):
                 add("retired-pin", subject, f"retired model {model}")

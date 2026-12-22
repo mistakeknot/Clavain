@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -272,8 +273,12 @@ def invoke_profiler(profiler, manifest):
     return report, result.returncode
 
 
-def require_reviewer_native_evidence(enrollment, reviewer, bindings):
-    """Ask the strict producer to verify native identity before recording a verdict."""
+def require_reviewer_native_evidence(enrollment, reviewer, bindings, status):
+    """Ask the strict producer to verify native identity before recording a verdict.
+
+    An acceptance also needs proof of the effort that the reviewer's lab must
+    review at. A rejection stands without it.
+    """
     task = context(enrollment) | dict(decision_id=enrollment["id"])
     manifest = dict(schema_version=1, cohort_id=task["cohort_id"], tasks=[task], bindings=bindings)
     with tempfile.TemporaryDirectory(prefix="task-delivery-reviewer-") as temp:
@@ -283,6 +288,61 @@ def require_reviewer_native_evidence(enrollment, reviewer, bindings):
     if not any(p.get("binding_decision_id") == reviewer["binding_decision_id"] and
                p.get("native_identity_verified") is True for p in report.get("binding_identity_evidence", [])):
         raise ValueError("independent acceptance requires valid matching reviewer native evidence")
+    if status == "accepted":
+        require_review_effort(reviewer)
+
+
+def _sibling(name):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.pop(0)
+
+
+def _catalog():
+    return _sibling("model_catalog").load_catalog()
+
+
+def require_review_effort(reviewer):
+    """Refuse a pass whose session record does not show the required effort throughout."""
+    required_effort = _sibling("model_catalog").REVIEW_EFFORT.get(_catalog().lab_of(reviewer["model"]))
+    if required_effort is None:
+        return
+    answers, reason = _sibling("claude_session_effort").file_answers(
+        reviewer.get("evidence_path") or "", reviewer.get("session_id") or reviewer.get("thread_id"))
+    if reason or set(answers.values()) != {(reviewer["model"], required_effort)}:
+        raise ValueError(f"acceptance requires native evidence that every answer ran on {reviewer['model']} "
+                         f"at effort {required_effort}" + (f": {reason}" if reason else ""))
+
+
+def _same_lab(left, right):
+    """True if one lab made both models. Raises ValueError if a lab is unknown."""
+    try:
+        return _catalog().same_lab(left, right)
+    except ValueError as exc:
+        raise ValueError(f"independent review cannot be shown: {exc}") from exc
+
+
+def require_review_seat(reviewer, producers):
+    """Refuse a reviewer that the current policy does not seat for this review."""
+    catalog = _catalog()
+    for producer in producers:
+        try:
+            catalog.review_seat(reviewer["role"], reviewer["model"], producer)
+        except ValueError as exc:
+            raise ValueError(f"acceptance requires an eligible independent reviewer: {exc}") from exc
+
+
+def require_one_served_model(binding):
+    """Refuse a binding whose own fields say another model answered, or may have."""
+    served = binding.get("observed_models")
+    if (binding.get("evidence_incomplete") or binding.get("mixed_models", False) is not False
+            or binding.get("observed_model_matches_requested", True) is not True
+            or binding.get("provider_fallback") or binding.get("model_mismatch")
+            or (served is not None and served != [binding["model"]])
+            or binding.get("observed_model", binding["model"]) != binding["model"]):
+        raise ValueError("acceptance requires evidence that only the reviewer's model answered")
 
 
 def validate_record(kind, value, records, *, verify_native=True):
@@ -367,6 +427,9 @@ def validate_record(kind, value, records, *, verify_native=True):
             raise ValueError("unknown acceptance status")
         if value["reviewer_identity"] == value["producer_identity"] or value["reviewer_model"] == value["producer_model"]:
             raise ValueError("acceptance requires independent reviewer identity and model")
+        # New records only: an export must still read acceptances recorded earlier.
+        if verify_native and _same_lab(value["reviewer_model"], value["producer_model"]):
+            raise ValueError("acceptance requires an independent reviewer: a model from another lab than the producer's")
         if not isinstance(value.get("evidence_refs"), list) or not value["evidence_refs"]:
             raise ValueError("acceptance requires independent evidence_refs")
         bindings = [context(r) | dict(binding_decision_id=r["id"]) for r in records
@@ -383,8 +446,21 @@ def validate_record(kind, value, records, *, verify_native=True):
             reviewer.get("model") != value["reviewer_model"] or
             value["reviewer_identity"] not in {reviewer.get("session_id"), reviewer.get("thread_id")}):
             raise ValueError("independent acceptance must match enrolled producers and an authoritative reviewer binding")
+        # New records only, as above. A plan reviewer judged the work but did not produce it.
         if verify_native:
-            require_reviewer_native_evidence(enrollment, reviewer, bindings)
+            named = {b.get("model") for b in producers
+                     if value["producer_identity"] in {b.get("session_id"), b.get("thread_id")}}
+            if value["producer_identity"] == parent["parent_session_id"]:
+                named.add(parent["model"])
+            if named != {value["producer_model"]}:
+                raise ValueError("acceptance names a model that its producer identity did not use")
+            for producer in producers:
+                if producer.get("role") != "plan-review" and _same_lab(value["reviewer_model"], producer["model"]):
+                    raise ValueError("acceptance requires an independent reviewer: "
+                                     "a model from another lab than every producer's")
+            require_review_seat(reviewer, {p["model"] for p in producers if p.get("role") != "plan-review"})
+            require_one_served_model(reviewer)
+            require_reviewer_native_evidence(enrollment, reviewer, bindings, value["status"])
     elif kind == "execution":
         required(value, "execution_status", "attempt_id")
         if value["execution_status"] not in {"started", "running", "completed", "failed", "abandoned", "cancelled"}:
@@ -514,6 +590,11 @@ def export_manifest(records, cohort):
             session_id=execution.get("session_id") or None, thread_id=execution.get("thread_id") or None,
             attempt_id=attempt, dispatch_id=dispatch_id, run_id=value.get("run_id"),
             role=value.get("role", request.get("role")), model=execution.get("model"),
+            # `model` is the request. These say what answered, so a run that
+            # another model joined is not counted as evidence about `model`.
+            **{key: execution[key] for key in ("observed_model", "observed_models", "mixed_models",
+                                               "provider_fallback", "model_mismatch", "evidence_incomplete",
+                                               "observed_model_matches_requested") if key in execution},
             configuration_sha256=execution.get("configuration_sha256"),
             executable=execution.get("executable"), executable_sha256=execution.get("executable_sha256"),
             parent_session_id=value.get("parent_session_id"), evidence_path=execution.get("event_log") or None,

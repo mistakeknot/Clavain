@@ -18,17 +18,26 @@ setup() {
     printf 'SECRET-PROMPT-TEXT\n' > "$T/prompt.md"
     printf '{"decision":"x"}\n' > "$T/ctx.json"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | awk '{print $1}')"
-    # Fake `ic` accepts every call; fake `claude` answers with one result event.
+    # Fake `ic` accepts every call; fake `claude` names its
+    # model, then answers with one result event.
     printf '#!/usr/bin/env bash\nexit "${FAKE_IC_EXIT:-0}"\n' > "$T/bin/ic"
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
 cat > /dev/null
 if [[ -n "${FAKE_SLEEP:-}" ]]; then echo $$ > "$FAKE_PIDFILE"; sleep "$FAKE_SLEEP" & wait $!; fi
+# Like the real CLI, leave proof of the model and effort: a required review checks it.
+model=
+while [ "$#" -gt 0 ]; do
+  [ "$1" != --model ] || model="$2"
+  shift
+done
+bash "$SERVED_EVIDENCE" claude "$model"
 jq -cn --arg body "${FAKE_BODY:-done}" --argjson u "${FAKE_USAGE:-null}" '{type:"result",subtype:"success",is_error:false,result:$body} + (if $u then {usage:$u} else {} end)'
 exit "${FAKE_EXIT:-0}"
 FAKE
     chmod +x "$T/bin/ic" "$T/bin/claude"
     export PATH="$T/bin:$PATH"
+    export SERVED_EVIDENCE="$ROOT/tests/fixtures/served-evidence.sh" CLAUDE_CONFIG_DIR="$T/claude-home"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
     unset CLAVAIN_BEAD_ID BB_THREAD_ID BB_ENVIRONMENT_ID BB_PROJECT_ID BB_CLI
@@ -39,9 +48,9 @@ teardown() { rm -rf "$T"; }
 
 governed() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$T/repo" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
+        --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
 }
 
@@ -120,7 +129,7 @@ FAKE
 
     for repo in Example/Widget Other/Widget; do
         FAKE_BODY=$'Findings: none\n\nVERDICT: PASS' run governed --role cross-lab-review \
-            --producer-identity gpt-6.2-sol --model claude-opus-5-5 \
+            --producer-identity gpt-6.1-sol --model claude-opus-5-5 \
             --repo "$repo" --repo-id R_test --pr 23 --head "$head" --base "$base"
         [ "$status" -eq 0 ]
         receipt="$T/reviews/${repo//\//__}/23-$head.json"
@@ -141,9 +150,9 @@ FAKE
     [ "$(jq -r .schema_version <<< "$r")" = 1 ]
     [ "$(jq -r .role <<< "$r")" = validation ]
     [ "$(jq -r .backend <<< "$r")" = claude ]
-    [ "$(jq -r .model <<< "$r")" = m1 ]
+    [ "$(jq -r .model <<< "$r")" = claude-opus-5-5 ]
     [ "$(jq -r .effort <<< "$r")" = high ]
-    [ "$(jq -r .producer_identity <<< "$r")" = prod-model ]
+    [ "$(jq -r .producer_identity <<< "$r")" = gpt-6.1-sol ]
     [ "$(jq -r .bead_id <<< "$r")" = mk-test ]
     [ "$(jq -r .thread_id <<< "$r")" = thr_x ]
     [ "$(jq -r .session_id <<< "$r")" = sess_1 ]
@@ -185,7 +194,7 @@ FAKE
 }
 
 @test "an ungoverned dispatch writes no receipt" {
-    run bash "$DISPATCH" --to claude --model m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --to claude --model claude-opus-5-6 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [ ! -e "$T/state/receipts.jsonl" ]
 }
@@ -295,11 +304,13 @@ printf '{"type":"thread.started","thread_id":"01a0f12b-4441-7732-b494-da5347122c
 FAKE
     chmod +x "$T/bin/codex"
     run bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
-        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to codex --model gpt-6.2-sol --reasoning-effort high -C "$T/repo" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"claude-sonnet-5-5\"}" \
+        --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity claude-sonnet-5-5 \
+        --to codex --model gpt-6.1-sol --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
-    [ "$status" -eq 0 ]
+    # Another model answered: the receipt says so and the review does not count.
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"codex served gpt-6.2-astra, not only the routed gpt-6.1-sol"* ]]
     [ "$(jq -r .observed_model "$T/state/receipts.jsonl")" = gpt-6.2-astra ]
     [ "$(jq -r .observed_model_matches_requested "$T/state/receipts.jsonl")" = false ]
     [ "$(jq -r .observed_thread_id "$T/state/receipts.jsonl")" = "$tid" ]

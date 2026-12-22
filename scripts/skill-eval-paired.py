@@ -232,7 +232,9 @@ def read_receipt_identity(receipt_file: Path, role: str) -> str:
     Uses ``observed_model`` only; ``model`` is the requested model and is never
     trusted. Dispatch writes "unknown" when the model could not be observed,
     which fails closed, as do a missing or blank value, no completed exit-0
-    receipt for ``role``, or receipts that disagree. A mismatch between the
+    receipt for ``role``, or receipts that disagree. So does evidence the
+    observer could not read to the end: ``evidence_incomplete``, or a
+    ``mixed_models`` that is present but not false. A mismatch between the
     observed and requested model is fine: the observed value is the truth.
     """
     models: set[str] = set()
@@ -248,6 +250,12 @@ def read_receipt_identity(receipt_file: Path, role: str) -> str:
                 if not isinstance(value, str) or value.strip().lower() in ("", "unknown"):
                     # a completed receipt with no usable identity is never skipped
                     raise RuntimeError("a completed dispatch receipt has no observed model")
+                served = rec.get("observed_models")
+                if (rec.get("evidence_incomplete") or rec.get("mixed_models", False) is not False
+                        or rec.get("provider_fallback") or rec.get("model_mismatch")
+                        or (served is not None and served != [value])):
+                    # Two models wrote this answer, or not the one asked for, or nobody can tell.
+                    raise RuntimeError("a completed dispatch receipt is not from one requested model")
                 models.add(value.strip())
     if len(models) != 1:
         raise RuntimeError(

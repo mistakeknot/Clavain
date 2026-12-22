@@ -77,9 +77,32 @@ def write_failure_class(value):
 
 def completion_evidence_matches(row,args,read_only):
     expected_permission='plan' if read_only else 'auto'
+    models={args.model}
+    fallback=row.get('model_fallback')
+    # A read-only seat is a required review, which only its own model can give.
+    if not read_only and fallback and fallback['listed'] is True:
+        models.add(fallback['served'])
     return (row['outcome']=='completed' and row['cleanup']=='archived' and
-            row['actual_model']==args.model and row['actual_effort']==args.effort and
+            row['actual_model'] in models and row['actual_effort']==args.effort and
             row['effective_permission_mode']==expected_permission)
+
+
+def model_fallback(catalog,requested,data):
+    """Describe BB's provider/modelFallback event for the receipt.
+
+    `listed` is true or false when the event names both models, and null when it
+    does not: a missing name is missing evidence, not a permitted fallback.
+    """
+    names=[data.get(key) for key in ('originalModel','fallbackModel')] if isinstance(data,dict) else [None,None]
+    original,served=[n[:200] if isinstance(n,str) and n.strip() else None for n in names]
+    reason=data.get('reason') if isinstance(data,dict) else None
+    listed=None
+    if original and served:
+        try: same=catalog.claude_launch_model(original)==catalog.claude_launch_model(requested)
+        except ValueError: same=original==requested
+        listed=same and catalog.is_provider_fallback(requested,served)
+    return {'requested':original,'served':served,'listed':listed,
+            'reason':reason if reason in ('provider','refusal') else None}
 
 
 def atomic(path, value):
@@ -228,6 +251,23 @@ def supervise(args):
         raise SeatError('Resolved route must be an object')
     spec=importlib.util.spec_from_file_location('bb_host',Path(__file__).with_name('bb-host.py'))
     host_module=importlib.util.module_from_spec(spec);spec.loader.exec_module(host_module)
+    _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
+    _cat_mod=importlib.util.module_from_spec(_cat_spec)
+    sys.modules[_cat_spec.name]=_cat_mod  # dataclasses look their module up here
+    _cat_spec.loader.exec_module(_cat_mod)
+    policy=os.environ.get('CLAVAIN_ROUTING_POLICY') or None
+    catalog=_cat_mod.load_catalog(policy)
+    if args.backend=='claude':
+        # Before BB is asked anything: only an active catalog model, by its ID.
+        try: args.model=catalog.claude_launch_model(args.model)
+        except ValueError as error: raise SeatError(f'Claude launch refused: {error}') from error
+    # dispatch.sh asks the same question, but this entry point can be started
+    # without it, so a review must show its producer and seat here too.
+    try:
+        _cat_mod.admit_launch({'role':args.role,'model':args.model,'effort':args.effort,
+                               'producer':args.producer_identity,
+                               'decision':route,'profile_ref':args.profile_ref},policy)
+    except (OSError,ValueError) as error: raise SeatError(f'review launch refused: {error}') from error
     host=host_module.bb_host()
     if not host: raise SeatError('BB seat requires an enrolled host')
     work=Path(args.workdir).resolve(strict=True)
@@ -242,11 +282,9 @@ def supervise(args):
     model=next((m for m in models if m.get('id')==args.model),{})
     if args.effort not in [r['reasoningEffort'] for r in model.get('supportedReasoningEfforts',[])]:
         raise SeatError('Requested model/effort unsupported')
-    # mk-hpwq: Sonnet 5.5 is capped at xhigh whatever BB advertises.
-    _cat_spec=importlib.util.spec_from_file_location('model_catalog',Path(__file__).with_name('model_catalog.py'))
-    _cat_mod=importlib.util.module_from_spec(_cat_spec);_cat_spec.loader.exec_module(_cat_mod)
+    # mk-hpwq: the routing catalog's effort cap holds whatever BB advertises.
     if _cat_mod.is_effort_capped(args.model, args.effort):
-        raise SeatError('Claude Sonnet 5.5 is capped at xhigh; effort max is refused')
+        raise SeatError(f'Claude model {args.model} is capped at {_cat_mod.effort_cap(args.model)}; effort {args.effort} is refused')
     tier='default' if args.service_tier=='standard' else args.service_tier
     if tier not in [t['id'] for t in available[0].get('serviceTiers',[])]:
         raise SeatError('Requested service tier unsupported by BB provider')
@@ -360,7 +398,12 @@ def supervise(args):
                             record_plan(subject.get('itemId'),subject.get('plan'))
                         row['outcome']='waiting'
                     if kind=='provider/modelFallback':
-                        row['outcome']='model-changed'
+                        # A review stops here: what follows is not the requested
+                        # model's work. Other work goes on only when the provider
+                        # may serve this model for the requested one.
+                        row['model_fallback']=model_fallback(catalog,args.model,data)
+                        if read_only or row['model_fallback']['listed'] is not True:
+                            row['outcome']='model-changed'
                     if kind=='provider/error' and data.get('willRetry'):
                         row['outcome']='provider-retry'  # dispatch alone owns retries
                     if kind=='turn/completed':
@@ -403,6 +446,7 @@ def main():
     parser.add_argument('--sandbox',default='workspace-write')
     parser.add_argument('--resolved-route-json',default='{}')
     parser.add_argument('--profile-ref',default='')
+    parser.add_argument('--producer-identity',default='')
     parser.add_argument('--timeout',type=float,default=300)
     args=parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout<=0:

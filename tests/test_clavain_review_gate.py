@@ -193,6 +193,9 @@ class GateTests(unittest.TestCase):
                         reviewer_model=MODEL, reviewer_provider="claude", quota_json=self.quota)
         elif command == "record-receipt":
             opts.update(observed_model=MODEL, observed_family="anthropic", verdict="PASS")
+            if changes.get("verdict", "PASS") in ("PASS", "PASS WITH NOTES"):
+                opts.update(evidence_sha256="a" * 64, evidence_source="provider-record",
+                            observed_effort="high")
         opts.update(changes)
         args = [command]
         for key, value in opts.items():
@@ -240,6 +243,41 @@ class GateTests(unittest.TestCase):
                       head_sha=changes.get("head_sha", HEAD))
         return aid
 
+    def test_a_pass_is_recorded_only_with_served_evidence(self):
+        aid = self.consumed()
+        for missing in (dict(notes="pinned_adapter_identity"), dict(evidence_sha256=None),
+                        dict(evidence_source=None), dict(observed_effort=None),
+                        dict(observed_effort="medium"), dict(observed_effort="max")):
+            for verdict in ("PASS", "PASS WITH NOTES"):
+                with self.subTest(missing=missing, verdict=verdict):
+                    self.assertEqual(self.run_gate("record-receipt", admission_id=aid, verdict=verdict,
+                                                   denied=True, **missing)["reason"],
+                                     "reviewer_evidence_required")
+        self.run_gate("check-merge", ci_passed="true", denied=True)
+        self.run_gate("record-receipt", admission_id=aid)
+        self.run_gate("check-merge", ci_passed="true")
+
+    def test_a_failing_verdict_needs_no_served_evidence(self):
+        self.review("FAIL")
+        self.assertEqual(self.run_gate("check-merge", ci_passed="true", denied=True)["reason"],
+                         "unchanged_candidate")
+
+    def test_a_pass_recorded_before_evidence_was_sealed_clears_no_merge(self):
+        self.review("PASS")
+        self.run_gate("check-merge", ci_passed="true")
+        path, = self.state.glob("commits/*/*/receipts/*.json")
+        receipt = json.loads(path.read_text())
+        del receipt["served_evidence"], receipt["receipt_sha256"]
+        receipt = gate.sealed(dict(receipt, notes="structured_observed_identity"), "receipt_sha256")
+        path.write_text(json.dumps(receipt))
+        path = path.parent.with_name("admissions") / path.name
+        admission = json.loads(path.read_text())
+        del admission["state_sha256"]
+        path.write_text(json.dumps(gate.sealed(
+            dict(admission, receipt_sha256=receipt["receipt_sha256"]), "state_sha256")))
+        self.assertEqual(self.run_gate("check-merge", ci_passed="true", denied=True)["reason"],
+                         "passing_review_required")
+
     def test_same_lab_unknown_and_disguised_models(self):
         for patch in (dict(producer_family="anthropic"), dict(producer_family="claude"),
                       dict(reviewer_family="google"), dict(producer_family="unknown"),
@@ -254,6 +292,16 @@ class GateTests(unittest.TestCase):
                       "gpt-6.2-astra2", "gpt-6.2-nova", "gpt-6.2-codex", "gpt-6.3-astra"):
             self.run_gate("admit", producer_family="anthropic", reviewer_family="openai",
                           reviewer_provider="codex", reviewer_model=model, denied="6.2" in model)
+
+    def test_admission_needs_an_active_concrete_reviewer(self):
+        # Active for other work is not enough: each lab has one required review model.
+        for model, reason in (("claude-opus-5-6", "reviewer_model_not_active"),
+                              ("claude-sonnet-5-6", "reviewer_model_not_active"),
+                              ("claude-opus-5", "reviewer_model_not_active"),
+                              ("claude-opus-5-99", "reviewer_model_not_active"),
+                              ("opus", "model_provider_mismatch")):
+            self.assertIn(reason, json.dumps(
+                self.run_gate("admit", denied=True, reviewer_model=model)))
 
     def test_tier_binding_and_shape(self):
         for patch in (dict(base_sha=HEAD), dict(head_sha=BASE), dict(policy_sha256="0"*64),

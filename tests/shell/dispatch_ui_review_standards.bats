@@ -12,7 +12,8 @@ setup() {
     export CLAVAIN_BB_DIRECT_POOL=0
     export LC_ALL=C
     mkdir -p "$T/bin" "$T/home"
-    export HOME="$T/home"
+    export HOME="$T/home" CODEX_HOME="$T/codex-home"
+    export SERVED_EVIDENCE="$BATS_TEST_DIRNAME/../fixtures/served-evidence.sh"
     unset CLAVAIN_UI_REVIEW CLAVAIN_UI_REVIEW_STANDARDS CLAVAIN_UI_CRAFT_DIR CLAUDE_CONFIG_DIR
 
     # A stand-in ui-craft skill directory, with the two companion files.
@@ -57,7 +58,7 @@ EOF
     cat > "$T/bin/ic" <<'SH'
 #!/usr/bin/env bash
 if [[ "$*" == *"route list"* ]]; then echo '[]'
-elif [[ "$*" == *"route identity"* ]]; then echo '{"model_identity":"gpt-6.2-sol"}'
+elif [[ "$*" == *"route identity"* ]]; then echo '{"model_identity":"gpt-6.1-sol"}'
 elif [[ "$*" == *"route record"* ]]; then exit 0
 else exit 3; fi
 SH
@@ -70,6 +71,7 @@ printf '%s\n' "\$@" > "$T/codex.argv"
 cat > "$T/codex.stdin"
 outfile=""
 while [[ \$# -gt 0 ]]; do case "\$1" in -o) outfile="\$2"; shift 2 ;; *) shift ;; esac; done
+bash "\$SERVED_EVIDENCE" codex gpt-6.1-sol
 printf 'Findings: none\n\nVERDICT: PASS\n' > "\$outfile"
 exit 0
 EOF
@@ -78,7 +80,7 @@ EOF
     OUT="$T/out.md"
     POLICY_HASH="$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)"
     ROUTE_JSON="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.2-sol",model_identity:"gpt-6.2-sol"}}')"
+        '{policy_hash:$h, producer_model:"claude-sonnet-5-5", profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
 }
 
 teardown() { rm -rf "$T"; }
@@ -96,7 +98,7 @@ commit_paths() {
 
 run_review() {
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role cross-lab-review \
-        --to codex --model gpt-6.2-sol --resolved-route-json "$ROUTE_JSON" \
+        --to codex --model gpt-6.1-sol --resolved-route-json "$ROUTE_JSON" \
         --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" \
         --prompt-file "${REVIEW_PROMPT:-$T/prompt.md}" -o "$OUT" "$@"
 }
@@ -138,7 +140,7 @@ brief() { cat "$T/codex.argv" "$T/codex.stdin" 2>/dev/null; }
     cat > "$T/panel-dispatch" <<'SH'
 #!/usr/bin/env bash
 export PATH="$PANEL_BIN:$PATH"
-exec bash "$PANEL_DISPATCH" --role-resolved --to codex --model gpt-6.2-sol \
+exec bash "$PANEL_DISPATCH" --role-resolved --to codex --model gpt-6.1-sol \
     --resolved-route-json "$PANEL_ROUTE" "$@"
 SH
     cat > "$T/bin/codex" <<'SH'
@@ -153,6 +155,7 @@ touch "$PANEL_STARTED/${outfile##*/}"
 for ((attempt=0; attempt<400; attempt++)); do
     if [[ -f "$PANEL_STARTED/lens-general.md" && -f "$PANEL_STARTED/lens-safety.md" \
         && -f "$PANEL_STARTED/lens-correctness.md" ]]; then
+        bash "$SERVED_EVIDENCE" codex gpt-6.1-sol
         printf 'Findings: none\n\nVERDICT: PASS\n' > "$outfile"
         exit 0
     fi

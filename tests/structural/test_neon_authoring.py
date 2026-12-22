@@ -34,6 +34,7 @@ if args[:2] == ["route", "capabilities"] or args[:3] == ["--json", "route", "cap
     print(json.dumps({
         "capabilities": [
             "dispatch_models",
+            "producer_lab_exclusion",
             "model_aliases",
             "forbidden_model_enforcement",
             "role_effort_minimums",

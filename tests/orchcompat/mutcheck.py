@@ -49,8 +49,7 @@ MUTANTS = [
      "pilot-opus profile effort"),
     # Main only (the behavior they break does not exist at the baseline):
     ("scripts/lib-dispatch-audit.sh",
-     'observed=\'{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"no request-bound model evidence for this transport or state","observed_model_matches_requested":null}\'',
-     "observed='{}'", "tests/orchcompat/test_dispatch_args.py",
+     'observed="$(_dispatch_claude_observed_model)"', "observed='{}'", "tests/orchcompat/test_dispatch_args.py",
      "receipt loses every observed_* field (main only)"),
     ("scripts/lib-dispatch-audit.sh", "{usage_status, usage_basis, usage_note, tokens_in,",
      "{usage_basis, tokens_in,", "tests/orchcompat/test_dispatch_args.py",

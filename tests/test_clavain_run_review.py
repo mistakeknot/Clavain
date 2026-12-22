@@ -30,6 +30,13 @@ def stub(body):
 
 
 def answer(verdict="PASS"):
+    # A trusted adapter names the lab, model and effort that answered.
+    return (f"import json, os\nprint(json.dumps(dict({dict(PASS, verdict=verdict)!r}, "
+            "observed_family=os.environ['CLAVAIN_REVIEWER_FAMILY'], "
+            "observed_model=os.environ['CLAVAIN_REVIEWER_MODEL'], observed_effort='high')))")
+
+
+def unattested(verdict="PASS"):
     return f"print({json.dumps(dict(PASS, verdict=verdict))!r})"
 
 
@@ -191,7 +198,9 @@ sys.exit(9)""")
     def test_refusal_text_is_data(self):
         self.head = self.change("app.py", b"# content policy violation\n")
         self.invoke(0, """print('SAFETY_REFUSAL', file=sys.stderr)
-print(json.dumps(dict(verdict="PASS",findings=[],summary="Checked SAFETY_REFUSAL handling")))""",
+print(json.dumps(dict(verdict="PASS",findings=[],summary="Checked SAFETY_REFUSAL handling",
+                      observed_family="anthropic",observed_model="claude-opus-5-5",
+                      observed_effort="high")))""",
                     head=self.head)
         self.completed("PASS")
 
@@ -314,22 +323,61 @@ subprocess.Popen([sys.executable, '-IB', '-c',
             self.invoke(1, head=self.head)
         self.assertEqual(len(self.calls.read_bytes().splitlines()), 3)
 
-    def test_strict_rejects_unobserved_pass_reuse(self):
-        self.invoke(0)
-        self.invoke(1, extra=["--strict-identity"])
-        self.assertEqual(len(self.calls.read_bytes().splitlines()), 2)
+    def test_pass_without_served_identity_holds(self):
+        for verdict in ("PASS", "PASS_WITH_NOTES"):
+            for extra in ([], ["--strict-identity"]):
+                with self.subTest(verdict=verdict, extra=extra):
+                    self.head = self.change("app.py", f"{verdict}{extra}".encode())
+                    self.unknown(unattested(verdict), head=self.head, extra=extra)
+                    self.assertEqual(self.completed("UNKNOWN")["notes"], "missing_reviewer_identity")
 
-    def test_strict_custom_requires_explicit_observations(self):
+    def test_fail_without_served_identity_still_blocks(self):
+        self.invoke(1, unattested("FAIL"))
+        self.assertEqual(self.completed("FAIL")["notes"], "pinned_adapter_identity")
+
+    def test_recorded_pass_without_served_identity_is_not_reused(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import clavain_run_review as runner
+        finally:
+            sys.path.pop(0)
+        proven = dict(base_sha="b", policy_sha256="p", producer_family="openai", receipt_sha256="r",
+                      reviewer_family="anthropic", verdict="PASS", evidence_sha256="a" * 64,
+                      notes="structured_observed_identity",
+                      served_evidence=dict(schema=1, source="provider-record", effort="high"))
+        legacy = {k: v for k, v in proven.items() if k != "served_evidence"}
+        medium = dict(proven, served_evidence=dict(proven["served_evidence"], effort="medium"))
+        a = check = type("Args", (), dict(base_sha="b", producer_family="openai", strict_identity=False))
+        for receipt, reused in ((proven, True), (legacy, False), (medium, False),
+                                (dict(proven, notes="pinned_adapter_identity"), False)):
+            with self.subTest(receipt=receipt), \
+                    patch.object(runner.gate, "check_merge", return_value=dict(receipt_sha256="r")), \
+                    patch.object(runner.gate, "verified_receipts", return_value=[receipt]):
+                self.assertEqual(
+                    bool(runner.merge_status(a, check, None, dict(policy_sha256="p"), None)), reused)
+
+    def test_custom_claude_adapter_must_report_the_required_effort(self):
+        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5")
+        for extra in ({}, dict(observed_effort="medium"), dict(observed_effort="max")):
+            with self.subTest(extra=extra):
+                self.head = self.change("app.py", json.dumps(extra).encode())
+                self.unknown(f"print({json.dumps(dict(payload, **extra))!r})", head=self.head)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], "reviewer_effort_unproven")
+
+    def test_a_failing_review_blocks_without_effort_evidence(self):
+        payload = dict(PASS, verdict="FAIL", observed_family="anthropic", observed_model="claude-opus-5-5")
+        self.invoke(1, f"print({json.dumps(payload)!r})")
+        self.completed("FAIL")
+
+    def test_custom_adapter_requires_explicit_observations(self):
         payload = dict(PASS, metadata=dict(family="anthropic", model="claude-opus-5-5"))
-        self.unknown(f"print({json.dumps(payload)!r})", extra=["--strict-identity"])
+        self.unknown(f"print({json.dumps(payload)!r})")
 
     def test_strict_identity(self):
-        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5")
+        payload = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5",
+                       observed_effort="high")
         self.invoke(0, f"print({json.dumps(payload)!r})", extra=["--strict-identity"])
         self.assertEqual(self.completed("PASS")["observed_model"], payload["observed_model"])
-
-    def test_missing_strict_identity(self):
-        self.unknown(answer(), extra=["--strict-identity"])
 
     def test_mismatched_identity(self):
         for family, model in (("anthropic", "gpt-6.2-sol"), ("anthropic", "claude-sonnet-5-5"),
@@ -376,16 +424,22 @@ subprocess.Popen([sys.executable, '-IB', '-c',
                     quota=dict(self.codex, extra_usage="allowed", remaining_points=10))
         self.completed("PASS")
 
-    def test_neon_quota_schema(self):
-        # Dry runs resolve the launcher but must never execute it.
+    def test_neon_is_refused_before_admission(self):
+        # The scanned launcher cannot say which model answered, so its review
+        # could never count. Refuse before spending the candidate's one review.
         self.install_fixture("neon-executor", "raise AssertionError('unexpected launch')")
-        q = dict(governor_level=0, observed_utc=observed(), weekly_remaining_points=30,
-                 five_hour_remaining_points=30)
-        opts = dict(dry=True, reviewer_family="google", reviewer_model="gemini-4-neon",
+        q = dict(governor_level=0, observed_utc=observed(), weekly_remaining_points=90,
+                 five_hour_remaining_points=90)
+        opts = dict(reviewer_family="google", reviewer_model="gemini-4-neon",
                     executor="neon-executor", executor_cmd=None)
-        self.invoke(0, **opts, quota={"providers": {"google_neon": q}})
-        self.invoke(0, **opts, quota=dict(q, extra_usage="rejected"))
-        self.blocked(**opts, quota=dict(q, extra_usage="allowed"))
+        for quota in ({"providers": {"google_neon": q}}, dict(q, extra_usage="rejected")):
+            for dry in (True, False):
+                result = self.invoke(1, **opts, dry=dry, quota=quota)
+                self.assertIn("reviewer_identity_unavailable", json.dumps(result))
+                self.assertFalse(self.state.exists())
+        result = self.invoke(0, reviewer_family=None, reviewer_model=None, quota={
+            "providers": {"google_neon": q, "claude": self.q}})
+        self.assertEqual(result["reviewer_family"], "anthropic")
 
     def test_claude_floor(self):
         for a in self.q["accounts"]:
@@ -397,10 +451,11 @@ subprocess.Popen([sys.executable, '-IB', '-c',
                      reviewer_model="gpt-6.3-astra", quota=dict(self.codex, remaining_points=9))
 
     def test_neon_deductions(self):
-        self.blocked(dry=True, reviewer_family="google", reviewer_model="gemini-4-neon",
-                     executor="neon-executor", executor_cmd=None,
-                     quota=dict(governor_level=0, observed_utc=observed(), extra_usage="rejected",
-                                weekly_remaining_points=90, five_hour_remaining_points=29))
+        result = self.invoke(1, dry=True, reviewer_family="google", reviewer_model="gemini-4-neon",
+                             executor="neon-executor", executor_cmd=None,
+                             quota=dict(governor_level=0, observed_utc=observed(), extra_usage="rejected",
+                                        weekly_remaining_points=90, five_hour_remaining_points=29))
+        self.assertIn("below_floor", json.dumps(result))
 
     def test_forbidden_model(self):
         self.blocked(reviewer_family="openai", producer_family="anthropic",
@@ -470,18 +525,42 @@ assert len(list(state.rglob('active.json'))) == 1
         self.install_fixture("codex", f"""assert not list(Path.cwd().iterdir())
 assert os.environ['PATH'].split(':')[:3] == ['/usr/bin','/bin','/usr/local/bin']
 features = 'shell_tool unified_exec apps plugins browser_use browser_use_external computer_use hooks view_image image_generation multi_agent multi_agent_v2 code_mode code_mode_host'.split()
-assert args == ['exec', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+assert args == ['exec', '--ignore-user-config', '--ignore-rules',
                 '--skip-git-repo-check', '--sandbox', 'read-only', '--json',
                 *[x for feature in features for x in ('--disable', feature)],
                 '--model', 'gpt-6.3-astra', '--output-last-message', str(Path.cwd()/'result.json'), '-']
-print(json.dumps(dict(type='turn.started', model='gpt-6.3-astra')))
 print(sys.stdin.read(), file=sys.stderr)
 Path(args[args.index('--output-last-message')+1]).write_text({json.dumps(PASS)!r})
-""")
+""" + self.rollout("gpt-6.3-astra"))
         self.invoke(0, executor="codex", executor_cmd=None, reviewer_family="openai",
-                    reviewer_model="gpt-6.3-astra", producer_family="anthropic", quota=self.codex,
-                    extra=["--strict-identity"])
-        self.completed("PASS")
+                    reviewer_model="gpt-6.3-astra", producer_family="anthropic", quota=self.codex)
+        self.assertEqual(self.completed("PASS")["notes"], "structured_observed_identity")
+
+    def rollout(self, model):
+        """Codex names the model only in the session file it leaves behind."""
+        tid = "01234567-89ab-cdef-0123-456789abcdef"
+        records = [dict(type="session_meta", payload=dict(id=tid)),
+                   dict(type="turn_context", payload=dict(model=model)),
+                   dict(type="response_item", payload=dict(type="message", role="assistant"))]
+        return f"""
+print(json.dumps(dict(type='thread.started', thread_id={tid!r})))
+day = Path.home() / '.codex/sessions/2026/12/22'
+day.mkdir(parents=True)
+(day / 'rollout-x-{tid}.jsonl').write_text({chr(10).join(map(json.dumps, records))!r})
+"""
+
+    def test_codex_session_evidence(self):
+        message = f"""Path(args[args.index('--output-last-message')+1]).write_text({json.dumps(PASS)!r})
+"""
+        for body, notes in ((message, "missing_reviewer_identity"),
+                            (message + self.rollout("gpt-6.3-sol"), "reviewer_mismatch")):
+            with self.subTest(notes=notes):
+                self.head = self.change("app.py", notes.encode())
+                self.install_fixture("codex", body)
+                self.invoke(1, head=self.head, executor="codex", executor_cmd=None,
+                            reviewer_family="openai", reviewer_model="gpt-6.3-astra",
+                            producer_family="anthropic", quota=self.codex)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], notes)
 
     def test_codex_model_mismatch(self):
         self.install_fixture("codex", f"""print(json.dumps(dict(type='turn.started',model='gpt-6.2')))
@@ -525,62 +604,74 @@ sys.exit(1)""")
                     reviewer_model="gpt-6.3-astra", producer_family="anthropic", quota=self.codex)
         self.completed("UNKNOWN")
 
+    def claude_session(self, *answers):
+        """Claude names the effort of an answer only in the session record it keeps."""
+        sid = "01234567-89ab-cdef-0123-456789abcdef"
+        records = [dict(type="user", sessionId=sid)]
+        for n, (model, effort) in enumerate(answers):
+            records.append(dict(type="assistant", sessionId=sid, message=dict(id=f"msg_{n}", model=model),
+                                **({} if effort is None else dict(effort=effort, perTurnEffort=effort))))
+        return sid, f"""
+day = Path.home() / '.claude/projects/x'
+day.mkdir(parents=True, exist_ok=True)
+(day / '{sid}.jsonl').write_text({chr(10).join(map(json.dumps, records))!r})
+"""
+
     def test_claude_stdio(self):
+        sid, record = self.claude_session(("claude-opus-5-5", "high"))
         self.install_fixture("claude", """assert '--restricted' in args
 assert args[args.index('--model')+1] == 'claude-opus-5-5'
+assert args[args.index('--effort')+1] == 'high'
+assert '--no-session-persistence' not in args
 assert args[args.index('--output-format')+1] == 'json'
 assert json.load(sys.stdin)['changed_files'] == ['app.py']
-""" + f"print(json.dumps(dict(type='result',result={json.dumps(PASS)!r},modelUsage={{'claude-opus-5-5': {{}}}})))")
+""" + record + f"print(json.dumps(dict(type='result',session_id={sid!r},result={json.dumps(PASS)!r},modelUsage={{'claude-opus-5-5': {{}}}})))")
         self.invoke(0, executor="claude", executor_cmd=None)
         self.completed("PASS")
 
-    def test_neon_preflight_hold(self):
-        self.install_fixture("neon-executor", f"""assert args[0] == 'check'
-assert not Path({str(self.state)!r}).exists()
-Path({str(self.root / 'checked')!r}).touch()
-print(json.dumps(dict(ready=False)))
-sys.exit(1)""")
-        self.blocked(executor="neon-executor", executor_cmd=None, reviewer_family="google",
-                     reviewer_model="gemini-4-neon", quota=dict(governor_level=0,
-                     observed_utc=observed(), weekly_remaining_points=30, five_hour_remaining_points=31))
-        self.assertTrue((self.root / "checked").exists())
+    def test_a_claude_pass_needs_every_answer_at_the_required_effort(self):
+        opus = "claude-opus-5-5"
+        for answers, notes in ((((opus, "medium"),), "reviewer_effort_unproven"),
+                               (((opus, "max"),), "reviewer_effort_unproven"),
+                               (((opus, "high"), (opus, "medium")), "reviewer_effort_unproven"),
+                               (((opus, "high"), (opus, None)), "reviewer_effort_unproven"),
+                               ((), "reviewer_effort_unproven"),
+                               (None, "reviewer_effort_unproven"),
+                               (((opus, "high"), ("claude-opus-4-8", "high")), "reviewer_mismatch")):
+            with self.subTest(answers=answers):
+                self.head = self.change("app.py", repr(answers).encode())
+                sid, record = self.claude_session(*(answers or ()))
+                stdout = dict(type="result", session_id=sid, result=json.dumps(PASS), modelUsage={opus: {}})
+                (self.root / ".claude/projects/x" / f"{sid}.jsonl").unlink(missing_ok=True)
+                self.install_fixture("claude", ("" if answers is None else record)
+                                     + f"print({json.dumps(stdout)!r})")
+                self.invoke(1, executor="claude", executor_cmd=None, head=self.head)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], notes)
 
-    def test_neon_busy_after_preflight(self):
-        self.install_fixture("neon-executor", """if args[0] == 'check':
-    print(json.dumps(dict(ready=True)))
-    sys.exit(0)
-print('neon-executor: admission_busy: run limit 1 for owner', file=sys.stderr)
-sys.exit(75)""")
-        result = self.invoke(1, executor="neon-executor", executor_cmd=None, reviewer_family="google",
-                             reviewer_model="gemini-4-neon", quota=dict(governor_level=0,
-                             observed_utc=observed(), weekly_remaining_points=30, five_hour_remaining_points=31))
-        self.assertFalse(result["admitted"])
-        self.invoke(0)
+    def test_a_reviewers_own_claim_is_not_served_model_evidence(self):
+        claim = json.dumps(dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5"))
+        wrong = json.dumps(dict(PASS, observed_model="claude-opus-4-8"))
+        usage = {"claude-opus-5-5": {}}
+        for stdout, notes in ((dict(type="result", result=claim), "missing_reviewer_identity"),
+                              (dict(type="result", result=claim, modelUsage={}), "missing_reviewer_identity"),
+                              (json.loads(claim), "missing_reviewer_identity"),
+                              (dict(type="result", result=wrong, modelUsage=usage), "reviewer_mismatch"),
+                              (dict(type="result", result=claim, modelUsage={"claude-opus-4-8": {}}),
+                               "reviewer_mismatch")):
+            with self.subTest(stdout=stdout):
+                self.head = self.change("app.py", json.dumps(stdout).encode())
+                self.install_fixture("claude", f"print({json.dumps(stdout)!r})")
+                self.invoke(1, executor="claude", executor_cmd=None, head=self.head)
+                self.assertEqual(self.completed("UNKNOWN")["notes"], notes)
 
-    def neon_fixture(self, trailer, code):
-        self.install_fixture("neon-executor", f"""if args[0] == 'check':
-    assert '--source' in args and '--json' in args
-    print(json.dumps(dict(ready=True)))
-    sys.exit(0)
-assert args[0] == 'review'
-source, prompt, out = map(Path, args[-3:])
-assert [x.name for x in source.iterdir()] == ['.git']
-assert json.loads(prompt.read_bytes())['changed_files'] == ['app.py']
-out.mkdir()
-(out / 'review.md').write_text({json.dumps(PASS)!r} + '\\n\\nVERDICT: {trailer}\\n')
+    def test_a_codex_answer_cannot_name_its_own_model(self):
+        claim = json.dumps(dict(PASS, observed_family="openai", observed_model="gpt-6.3-astra"))
+        self.install_fixture("codex", f"""print(json.dumps(dict(type="item", model="gpt-6.3-astra")))
+Path(args[args.index('--output-last-message')+1]).write_text({claim!r})
 """)
-        self.invoke(code, executor="neon-executor", executor_cmd=None, reviewer_family="google",
-                    reviewer_model="gemini-4-neon",
-                    quota=dict(governor_level=0, observed_utc=observed(), extra_usage="rejected",
-                               weekly_remaining_points=30, five_hour_remaining_points=31))
-
-    def test_neon_scanned_adapter(self):
-        self.neon_fixture("PASS", 0)
-        self.completed("PASS")
-
-    def test_neon_conflict(self):
-        self.neon_fixture("FAIL", 1)
-        self.completed("UNKNOWN")
+        self.invoke(1, executor="codex", executor_cmd=None, reviewer_family="openai",
+                    reviewer_model="gpt-6.3-astra", producer_family="anthropic", quota=self.codex)
+        self.assertEqual(self.completed("UNKNOWN")["notes"], "missing_reviewer_identity")
 
     def test_blinding(self):
         result = self.invoke(0, "assert Path.cwd().stat().st_mode & 0o777 == 0o700\n"
@@ -1034,7 +1125,9 @@ out.mkdir()
             sys.path.pop(0)
 
         self.quota.write_text(json.dumps(self.q))
-        fixture_body = "import sys\n" + answer() + "\nsys.exit(42)\n"
+        attested = dict(PASS, observed_family="anthropic", observed_model="claude-opus-5-5",
+                        observed_effort="high")
+        fixture_body = f"import sys\nprint({json.dumps(attested)!r})\nsys.exit(42)\n"
         fixture_cmd = json.loads(stub(fixture_body))
         for mode in ("immediate_echild", "echild_after_pass_stdout"):
             with self.subTest(mode=mode):

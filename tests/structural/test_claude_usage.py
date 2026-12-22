@@ -55,6 +55,11 @@ with open(os.environ['CALLS'], 'a') as f: f.write('called\\n')
 for event in json.loads(Path(os.environ['FIXTURE']).read_text()):
     text = event if isinstance(event, str) else json.dumps(event)
     print(text.replace('$SESSION', session), flush=True)
+if os.environ.get('REVIEW_FIXTURE') == '1':  # a required review must prove its model and effort
+    record = Path(os.environ['CLAUDE_CONFIG_DIR'])/'projects/fixture'/(session+'.jsonl')
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(dict(type='assistant', sessionId=session, effort='high', perTurnEffort='high',
+                                      message=dict(id='msg1', model=sys.argv[sys.argv.index('--model')+1]))))
 if os.environ.get('PROVIDER_WAIT') == '1': time.sleep(30)
 print(os.environ['PROVIDER_STDERR'], file=sys.stderr)
 sys.exit(int(os.environ['PROVIDER_EXIT']))
@@ -165,7 +170,8 @@ def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path
     if review:
         pool_env.update({f'BB_THREAD_{suffix}': 'fixture' for suffix in ('STORAGE', 'FUTURE_CONTEXT')})
         pool_env.update(BB_PROJECT_ID='proj_fixture', BB_THREADING_FIXTURE='unrelated',
-                        CLAVAIN_DISPATCH_RECEIPT_FILE=str(receipt_file), REVIEW_FIXTURE='1')
+                        CLAVAIN_DISPATCH_RECEIPT_FILE=str(receipt_file), REVIEW_FIXTURE='1',
+                        CLAUDE_CONFIG_DIR=str(tmp_path/'claude-home'))
     try:
         stream = events()
         if mode == 'wrong-model':
@@ -279,6 +285,35 @@ def meter():
             return model
 
     return LocalMeter(MODEL, "dispatch", "invocation", "$SESSION", "unused")
+
+
+def fallback_meter(meter, *, strict=False):
+    policy = str(ROOT / "config/routing.yaml")
+    return type(meter)("claude-opus-5-6", "dispatch", "invocation", "$SESSION", policy, strict_model=strict)
+
+
+def test_meter_records_a_listed_provider_fallback(meter):
+    subject = fallback_meter(meter)
+    subject.bind_model("claude-opus-5-6")
+    assert subject.provider_fallback is None
+    subject.bind_model("claude-opus-5-5")
+    assert subject.provider_fallback == {"requested": "claude-opus-5-6", "served": "claude-opus-5-5"}
+    assert subject.observed_identity == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize("served", ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"])
+def test_meter_rejects_a_fallback_for_a_required_review(meter, served):
+    subject = fallback_meter(meter, strict=True)
+    with pytest.raises(ValueError, match="required review needs the routed model"):
+        subject.bind_model(served)
+
+
+@pytest.mark.parametrize("served", ["claude-sonnet-5-6", "claude-opus-5-99", "gpt-6.3-astra"])
+def test_meter_rejects_an_unlisted_substitute(meter, served):
+    subject = fallback_meter(meter)
+    with pytest.raises(ValueError, match="differs from routed model"):
+        subject.bind_model(served)
+    assert subject.provider_fallback is None
 
 
 def tool_record(name="Bash", source="stream", tool_id="tool-parent"):
@@ -518,7 +553,7 @@ def test_incomplete_or_inconsistent_usage_never_passes(tmp_path, change):
     elif change == "bad_json":
         stream.insert(-1, '{"type":"assistant"')
     elif change == "mismatch":
-        stream[0]["model"] = "claude-opus-5"
+        stream[0]["model"] = "claude-sonnet-5-6"
     elif change == "zeroed":
         stream[-1]["modelUsage"][MODEL]["inputTokens"] = 0
     else:

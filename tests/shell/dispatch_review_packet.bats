@@ -14,6 +14,7 @@ setup() {
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off
     export CLAVAIN_BB_DIRECT_POOL=0
     T="$FIXTURE_DIR"
+    export CLAUDE_CONFIG_DIR="$T/claude-home" CODEX_HOME="$T/codex-home"
     mkdir -p "$T/bin" "$T/repo"
     git -C "$T/repo" init -q
     printf 'x\n' > "$T/repo/f.txt"
@@ -59,7 +60,7 @@ elif [[ "$*" == *"route identity"* ]]; then
         printf '{"model_identity":"gpt-6.2-astra"}\n'
     fi
 elif [[ "$*" == *"route capabilities"* ]]; then
-    echo '{"capabilities":["dispatch_models"]}'
+    echo '{"capabilities":["dispatch_models", "producer_lab_exclusion"]}'
 elif [[ "$*" == *"route dispatch"* ]]; then
     cat "$IC_ROUTE_DISPATCH_JSON"
 elif [[ "$*" == *"route record"* ]]; then
@@ -107,9 +108,29 @@ fake_backend() {
 printf '%s\n' "\$@" > "$T/$1.argv.\$\$"
 cat > "$T/$1.stdin.\$\$"
 ${3:-}
+if [[ "$1" == claude ]]; then
+  served=""; prev=""; for a in "\$@"; do [[ "\$prev" != --model ]] || served="\$a"; prev="\$a"; done
+  bash "$REPO_ROOT/tests/fixtures/served-evidence.sh" claude "\$served"
+elif printf '%s\n' "\$@" | grep -qx gpt-6.3-astra; then
+  bash "$REPO_ROOT/tests/fixtures/served-evidence.sh" codex gpt-6.3-astra
+else
+  bash "$REPO_ROOT/tests/fixtures/served-evidence.sh" codex gpt-6.1-sol
+fi
 exit ${2:-0}
 EOF
     chmod +x "$T/bin/$1"
+}
+
+# A Codex reviewer needs work that another lab produced.
+claude_made_the_work() {
+    sed -i 's/gpt-6\.2-astra/claude-sonnet-5-5/g; s/"backend": "codex"/"backend": "claude"/' \
+        "$INPUT_DIR/producer_receipt.json"
+    export IC_IDENTITY_OVERRIDE=claude-sonnet-5-5 IC_IDENTITY_OVERRIDE_MODEL=claude-sonnet-5-5
+}
+
+# The part of a resolved decision that every replayed review launch must carry.
+replayed_decision() {
+    jq -cn --arg policy "$REAL_POLICY_HASH" '{policy_hash:$policy, producer_model:"gpt-6.2-astra"}'
 }
 
 @test "packet opt-in requires complete evidence before backend start" {
@@ -119,7 +140,7 @@ EOF
     fake_backend claude 0
 
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role-resolved --role plan-review \
-        --to claude --model gpt-6.2-astra --review-input "$INPUT_JSON" -C "$T/repo"
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$(replayed_decision)" --review-input "$INPUT_JSON" -C "$T/repo"
     [ "$status" -ne 0 ]
     [[ "$output" == *"failed to build review packet"* ]]
     # No backend should ever start on a build failure.
@@ -131,7 +152,7 @@ EOF
     build_packet
 
     run bash "$DISPATCH" --dry-run --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --review-packet "$PACKET" --plan "$T/repo/f.txt" -C "$T/repo"
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$(replayed_decision)" --review-packet "$PACKET" --plan "$T/repo/f.txt" -C "$T/repo"
     [ "$status" -ne 0 ]
     [[ "$output" == *"--plan cannot be combined"* ]]
 }
@@ -142,11 +163,11 @@ EOF
 
     local route_json
     route_json="$(jq -n --arg policy "$REAL_POLICY_HASH" \
-        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
+        '{policy_hash:$policy, producer_model:"gpt-6.2-astra", profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
 
     fake_backend claude 0
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$route_json" \
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$route_json" \
         --review-packet "$PACKET" -C "$T/repo"
     [ "$status" -eq 0 ]
     cat "$T"/claude.stdin.* > "$T/claude_stdin.captured" 2>/dev/null
@@ -159,11 +180,14 @@ EOF
     [ "$(python3 -c "print(open('$T/claude_stdin.captured').read().count(open('$PACKET').read().rstrip(chr(10))))")" -eq 1 ]
     rm -f "$T"/claude.stdin.* "$T"/claude.argv.*
 
+    claude_made_the_work
+    install_fake_ic
+    build_packet
     route_json="$(jq -n --arg policy "$REAL_POLICY_HASH" \
-        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
+        '{policy_hash:$policy, producer_model:"claude-sonnet-5-5", profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"}}')"
     fake_backend codex 0
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role validation \
-        --to codex --model gpt-6.2-astra --resolved-route-json "$route_json" \
+        --to codex --model gpt-6.1-sol --resolved-route-json "$route_json" \
         --review-packet "$PACKET" -C "$T/repo"
     [ "$status" -eq 0 ]
     cat "$T"/codex.argv.* > "$T/codex_argv.captured" 2>/dev/null
@@ -171,35 +195,36 @@ EOF
 }
 
 @test "fallback and pool retry reuse one packet" {
+    claude_made_the_work
     install_fake_ic
     install_builder_spy
-    fake_backend codex 1 'echo "429 rate limited" >&2'
-    fake_backend claude 0
+    # Both seats are Codex: the work is Claude's, so no Claude seat may review it.
+    fake_backend codex 0 '! printf "%s\n" "$@" | grep -qx gpt-6.1-sol || { echo "429 rate limited" >&2; exit 1; }'
 
     IC_ROUTE_DISPATCH_JSON="$T/route-dispatch.json"
     jq -n --arg policy "$REAL_POLICY_HASH" \
-        '{policy_hash:$policy,
-          profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"},
-          fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}]}' \
+        '{policy_hash:$policy, producer_model:"claude-sonnet-5-5",
+          profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.1-sol",model_identity:"gpt-6.1-sol"},
+          fallback_chain:[{profile_ref:"fallback",profile:{backend:"codex",model:"gpt-6.3-astra",model_identity:"gpt-6.3-astra"}}]}' \
         > "$IC_ROUTE_DISPATCH_JSON"
     export IC_ROUTE_DISPATCH_JSON
 
-    PATH="$T/bin:$PATH" run bash "$DISPATCH" --role plan-review \
-        --producer-identity gpt-6.2-astra --review-input "$INPUT_JSON" -C "$T/repo" -o "$T/out.md"
+    PATH="$T/bin:$PATH" run bash "$DISPATCH" --role cross-lab-review \
+        --producer-identity claude-sonnet-5-5 --review-input "$INPUT_JSON" -C "$T/repo" -o "$T/out.md"
     [ "$status" -eq 0 ]
 
     # Built exactly once (from --review-input), never rebuilt across candidates.
     [ "$(wc -l < "$BUILD_COUNT_FILE" | tr -d ' ')" -eq 1 ]
-    codex_argv="$(cat "$T"/codex.argv.* 2>/dev/null)"
-    claude_stdin="$(cat "$T"/claude.stdin.* 2>/dev/null)"
     packet_path="$(find "$T/repo/.clavain/review-packets" -name packet.md)"
     [ -f "$packet_path" ]
     packet_content="$(cat "$packet_path")"
     # A role-resolved dispatch wraps PROMPT in the mandatory reasoning
     # contract, so match the packet content as a substring, not the whole
     # payload -- both candidates still carry the identical, unrebuilt packet.
-    [[ "$codex_argv" == *"$packet_content"* ]]
-    [[ "$claude_stdin" == *"$packet_content"* ]]
+    for model in gpt-6.1-sol gpt-6.3-astra; do
+        argv="$(grep -lx "$model" "$T"/codex.argv.*)"
+        [[ "$(cat "$argv")" == *"$packet_content"* ]]
+    done
 }
 
 @test "producer flag mismatch fails before resolution" {
@@ -222,7 +247,7 @@ EOF
     install_builder_spy
 
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --dry-run --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --review-packet "$PACKET" -C "$T/repo"
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$(replayed_decision)" --review-packet "$PACKET" -C "$T/repo"
     [ "$status" -eq 0 ]
     [ ! -s "$BUILD_COUNT_FILE" ]
     grep -q "route identity" "$IC_LOG"
@@ -249,13 +274,14 @@ EOF
     export CLAVAIN_CONTEXT_GATEWAY_MODE=on
 
     run bash "$DISPATCH" --dry-run --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --review-packet "$PACKET" -C "$T/repo"
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$(replayed_decision)" --review-packet "$PACKET" -C "$T/repo"
     [ "$status" -eq 0 ]
     [ ! -s "$GATEWAY_COUNT_FILE" ]
 
     # Control: the same gateway DOES run for an ordinary (non-packet) prompt.
     run bash "$DISPATCH" --dry-run --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra -C "$T/repo" "ordinary prompt"
+        --producer-identity gpt-6.2-astra \
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$(replayed_decision)" -C "$T/repo" "ordinary prompt"
     [ "$status" -eq 0 ]
     [ -s "$GATEWAY_COUNT_FILE" ]
 }
@@ -289,12 +315,13 @@ EOF
     fake_backend claude 0
     local route_json
     route_json="$(jq -n --arg policy "$REAL_POLICY_HASH" \
-        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
+        '{policy_hash:$policy, producer_model:"gpt-6.2-astra", profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-5",model_identity:"claude-opus-5-5"}}')"
     # Real (non-dry) run: a role-resolved dispatch wraps PROMPT in a multi-KB
     # reasoning contract, so a dry-run's truncated preview can't be trusted to
     # surface a marker placed at the end of the assembled prompt.
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$route_json" \
+        --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$route_json" \
+        --producer-identity gpt-6.2-astra \
         --plan "$T/repo/f.txt" --prompt-file "$T/prompt.md" -C "$T/repo"
     [ "$status" -eq 0 ]
     claude_argv="$(cat "$T"/claude.argv.* 2>/dev/null)"
@@ -306,7 +333,7 @@ EOF
 }
 
 @test "nonreview plan behavior is unchanged" {
-    run bash "$DISPATCH" --dry-run --to claude --model m --plan "$T/repo/f.txt" -C "$T/repo" "a plain prompt"
+    run bash "$DISPATCH" --dry-run --to claude --model claude-opus-5-5 --plan "$T/repo/f.txt" -C "$T/repo" "a plain prompt"
     [ "$status" -eq 0 ]
     [[ "$output" == *"a plain prompt"* ]]
     [[ "$output" == *"--add-dir $T/repo"* ]]
@@ -318,7 +345,7 @@ capture_role_prompt() {
     export PROMPT_CAPTURE="$T/captured-prompt"
     run bash -c 'trap '\''printf "%s" "${PROMPT:-}" > "$PROMPT_CAPTURE"'\'' EXIT; source "$@"' _ \
         "$DISPATCH" --dry-run --role-resolved --role "$role" \
-        --to claude --model gpt-6.2-astra -C "$T/repo" -o "$T/out.md" "$@"
+        --producer-identity gpt-6.2-astra --to claude --model claude-opus-5-5 --reasoning-effort high --resolved-route-json "$(replayed_decision)" -C "$T/repo" -o "$T/out.md" "$@"
     [ "$status" -eq 0 ]
     captured_prompt="$(cat "$PROMPT_CAPTURE")"
 }

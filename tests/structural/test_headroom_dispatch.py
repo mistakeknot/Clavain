@@ -75,8 +75,9 @@ if '-o' in sys.argv: Path(sys.argv[sys.argv.index('-o')+1]).write_text('VERDICT:
 print('{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}')
 ''',
         'claude': '''#!/usr/bin/env python3
-import sys
+import os, subprocess, sys
 sys.stdin.read()
+subprocess.run(['bash', os.environ['SERVED_EVIDENCE'], 'claude', sys.argv[sys.argv.index('--model')+1]], check=True)
 print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: CLEAN"}')
 ''',
     }
@@ -104,7 +105,8 @@ print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: 
                    POOL_FIXTURE=json.dumps({'accounts': accounts}), POOL_CALLS=str(calls),
                    RECEIPTS=str(receipt), CLAVAIN_CONTEXT_GATEWAY_MODE='off',
                    CLAVAIN_BB_DIRECT_POOL='0', CLAVAIN_POOL_HEADROOM='0' if disabled else '1',
-                   CLAVAIN_REQUIRE_USAGE='0', **(extra_env or {}))
+                   CLAVAIN_REQUIRE_USAGE='0', CLAUDE_CONFIG_DIR=str(tmp_path/'claude-home'),
+                   SERVED_EVIDENCE=str(ROOT/'tests/fixtures/served-evidence.sh'), **(extra_env or {}))
         args = ['bash', str(ROOT/'scripts/dispatch.sh'), '--role', role, '--context-file', str(context),
                 '-C', str(work), '-o', str(tmp_path/'out')]
         if role in ('plan-review', 'validation', 'cross-lab-review'):
@@ -156,7 +158,7 @@ def test_forecast_exclusion_has_evidence_and_separate_label(dispatch):
     p, rows, _, work = dispatch([account('codex', .99), account('claude', .2)])
     assert p.returncode == 0, p.stderr
     r = rows[-1]
-    assert r['execution']['model'] == 'claude-sonnet-5-5'
+    assert r['execution']['model'] == 'claude-sonnet-5-6'
     assert r['headroom_exclusion'] == ['gpt-6.1-sol']
     assert r['resolved_route']['headroom_exclusion'] == ['gpt-6.1-sol']
     assert not any(e['reason'] == 'model_unavailable' for e in r['resolved_route'].get('excluded', []))
@@ -180,13 +182,13 @@ def test_coordination_excludes_exhausted_claude(dispatch):
     p, rows, _, _ = dispatch([account('codex', .2), account('claude', .99)], 'coordination')
     assert p.returncode == 0, p.stderr
     assert rows[-1]['execution']['model'] == 'gpt-6.1-sol'
-    assert rows[-1]['headroom_exclusion'] == ['claude-sonnet-5-5']
+    assert rows[-1]['headroom_exclusion'] == ['claude-sonnet-5-6']
 
 
 def test_coordination_unknown_pool_keeps_route(dispatch):
     p, rows, _, _ = dispatch([], 'coordination')
     assert p.returncode == 0, p.stderr
-    assert rows[-1]['execution']['model'] == 'claude-sonnet-5-5'
+    assert rows[-1]['execution']['model'] == 'claude-sonnet-5-6'
 
 
 @pytest.mark.parametrize('role', ['plan-review', 'validation', 'escalation', 'planning', 'cross-lab-review'])

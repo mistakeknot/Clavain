@@ -138,7 +138,7 @@ CORE_RECEIPT = {
 # history of the checkout (o.dispatch_feature), never from the receipt itself.
 OBSERVED_RECEIPT = {
     "observed_model": "unknown", "observed_source": "unavailable",
-    "observed_reason": "no request-bound model evidence for this transport or state",
+    "observed_reason": "no assistant message names a model",
     "observed_model_matches_requested": None,
     "usage_status": "unavailable",
     "usage_note": "no claude result usage in provider events",

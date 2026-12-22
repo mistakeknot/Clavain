@@ -1,6 +1,8 @@
 """Tests for resolve.py — AI conflict resolution via claude -p."""
 import json
+import re
 import subprocess
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 from clavain_sync.resolve import analyze_conflict, ConflictDecision
 
@@ -94,3 +96,49 @@ def test_analyze_falls_back_when_claude_missing():
         )
     assert result.decision == "needs_human"
     assert result.risk == "high"
+
+
+@patch("clavain_sync.resolve.shutil.which", return_value="/usr/bin/claude")
+@patch("clavain_sync.resolve.subprocess.run")
+def test_analyze_names_an_admitted_model_and_effort(mock_run, mock_which):
+    mock_run.return_value = MagicMock(returncode=0, stdout=_mock_claude_result())
+    sides = dict(local_path="skills/foo.md", local_content="local", upstream_content="upstream",
+                 ancestor_content="ancestor", blocklist=[])
+    assert analyze_conflict(**sides).decision == "accept_upstream"
+    command = mock_run.call_args.args[0]
+    assert command[command.index("--model") + 1] == "claude-sonnet-5-6"
+    assert command[command.index("--effort") + 1] == "medium"
+
+    mock_run.reset_mock()
+    with patch("clavain_sync.resolve._model_args", side_effect=ValueError("not admitted")):
+        assert analyze_conflict(**sides).decision == "needs_human"
+    mock_run.assert_not_called()
+
+
+def test_the_shell_analysis_names_an_admitted_model_and_effort(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    script = (root / "scripts/sync-upstreams.sh").read_text()
+    body = re.search(r"^analyze_conflict\(\) \{.*?^\}\n", script, re.M | re.S).group()
+    (tmp_path / "local.md").write_text("local")
+    (tmp_path / "upstream.md").write_text("upstream")
+    harness = f"""set -euo pipefail
+PROJECT_ROOT={tmp_path}; SCRIPT_DIR="$1"; BLOCKLIST_TERMS=(x)
+get_ancestor_content() {{ echo ancestor; }}
+apply_namespace_replacements() {{ echo "$1"; }}
+apply_namespace_replacements_to_file() {{ :; }}
+claude() {{ printf '%s\\n' "$@" > {tmp_path}/argv; echo '{{"decision":"keep_local"}}'; }}
+{body}
+analyze_conflict local.md {tmp_path}/upstream.md c l b f
+"""
+    def run(scripts):
+        done = subprocess.run(["bash", "-c", harness, "bash", str(scripts)], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)["decision"]
+
+    assert run(root / "scripts") == "keep_local"
+    argv = (tmp_path / "argv").read_text().splitlines()
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5-6"
+    assert argv[argv.index("--effort") + 1] == "medium"
+    (tmp_path / "argv").unlink()
+    assert run(tmp_path / "no-catalog") == "needs_human"
+    assert not (tmp_path / "argv").exists()
