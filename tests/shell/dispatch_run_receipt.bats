@@ -47,7 +47,7 @@ teardown() { rm -rf "$T"; }
 
 governed() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"gpt-6.1-sol\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity gpt-6.1-sol \
         --to claude --model claude-opus-5-5 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
@@ -303,7 +303,7 @@ printf '{"type":"thread.started","thread_id":"01a0f12b-4441-7732-b494-da5347122c
 FAKE
     chmod +x "$T/bin/codex"
     run bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"claude-sonnet-5-5\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity claude-sonnet-5-5 \
         --to codex --model gpt-6.1-sol --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"

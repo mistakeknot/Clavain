@@ -127,7 +127,7 @@ dispatch_resolved() {
     esac
     bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model "$model" \
         --producer-identity "$producer" \
-        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\",\"producer_model\":\"$producer\"}" \
         -C "$T/repo" -o "$T/out" "${@:3}"
 }
 

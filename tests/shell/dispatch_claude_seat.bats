@@ -158,7 +158,8 @@ EOF
 }
 
 @test "no-tools: enforced on the resolved profile when dispatched with --role" {
-    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
+    route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "gpt-6.1-sol" '{policy_hash:$h,producer_model:$p}')"
+    run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity gpt-6.1-sol --resolved-route-json "$route" --to claude --model claude-sonnet-5-5 --no-tools -C "$T/repo" "prompt"
     [ "$status" -eq 0 ]
     [[ "$output" == *"--tools "* ]]
     [[ "$output" == *"--disallowedTools"* ]]
@@ -168,7 +169,8 @@ EOF
 @test "no-tools: a role resolving to codex or kimi still fails closed" {
     for seat in "codex gpt-6.1-sol claude-sonnet-5-5" "kimi kimi-code/k3 gpt-6.1-sol"; do
         read -r to model producer <<< "$seat"
-        run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity "$producer" --to "$to" --model "$model" --no-tools -C "$T/repo" "prompt"
+        route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "$producer" '{policy_hash:$h,producer_model:$p}')"
+        run bash "$DISPATCH" --dry-run --role validation --role-resolved --producer-identity "$producer" --resolved-route-json "$route" --to "$to" --model "$model" --no-tools -C "$T/repo" "prompt"
         [ "$status" -eq 1 ]
         [[ "$output" == *"--no-tools is enforceable only for a direct --to claude seat"* ]]
     done

@@ -195,8 +195,10 @@ STUB
     chmod +x "$T/bin/ic"
     local model=gpt-6.1-sol
     [ "$1" != plan-review ] || model=gpt-6.3-astra
+    local route
+    route="$(jq -cn --arg h "$(sha256sum "$BATS_TEST_DIRNAME/../../config/routing.yaml" | cut -d' ' -f1)" --arg p "claude-sonnet-5-5" '{policy_hash:$h,producer_model:$p}')"
     PATH="$T/bin:$PATH" bash "$DISPATCH" --role "$1" --role-resolved --to codex --dry-run \
-        --model "$model" --producer-identity claude-sonnet-5-5 \
+        --model "$model" --producer-identity claude-sonnet-5-5 --resolved-route-json "$route" \
         -C "$T/repo" -o "$T/out" "${@:2}" 'Review it' 2>&1
 }
 

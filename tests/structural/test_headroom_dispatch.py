@@ -77,6 +77,7 @@ print('{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}')
         'claude': '''#!/usr/bin/env python3
 import sys
 sys.stdin.read()
+print('{"type":"assistant","message":{"model":"%s","content":[]}}' % sys.argv[sys.argv.index('--model')+1])
 print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: CLEAN"}')
 ''',
     }

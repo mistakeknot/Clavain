@@ -27,7 +27,7 @@ if [[ "$*" == *"route capabilities"* ]]; then
   exit 0
 fi
 if [[ "$*" == *"route dispatch"* ]]; then
-  cat <<'JSON' | jq --arg args "$*" --arg policy "$FAKE_ROUTING_POLICY" --arg hash "$FAKE_POLICY_HASH" '.policy_source=$policy | .policy_hash=$hash | if env.FAKE_ROUTE_KIMI_FIRST == "1" then .profile_ref="unsupported-kimi" | .profile.backend="kimi" | .profile.model="kimi-code/k3" else . end | if ($args | contains("--producer-identity=")) then .producer_model="gpt-6.2-astra" | .validator_relationship="different-model" | .fallback_reason="producer_model_conflict" | .profile_ref=.fallback_chain[0].profile_ref | .profile=.fallback_chain[0].profile | .fallback_chain=[] else . end | if env.FAKE_ROUTE_CROSS_LAB_REORDER == "1" then .cross_lab_reorder={"from":["a","b"],"to":["b","a"]} else . end | if env.FAKE_ROUTE_REVIEW_SEAT == "1" then .requested_role="validation" | .profile.role="validation" | .profile.model="gpt-6.1-sol" | .producer_model="claude-opus-5-6" | .validator_relationship="different-lab" else . end'
+  cat <<'JSON' | jq --arg args "$*" --arg policy "$FAKE_ROUTING_POLICY" --arg hash "$FAKE_POLICY_HASH" '.policy_source=$policy | .policy_hash=$hash | if env.FAKE_ROUTE_KIMI_FIRST == "1" then .profile_ref="unsupported-kimi" | .profile.backend="kimi" | .profile.model="kimi-code/k3" else . end | if ($args | contains("--producer-identity=")) then .producer_model="gpt-6.2-astra" | .validator_relationship="different-model" | .fallback_reason="producer_model_conflict" | .profile_ref=.fallback_chain[0].profile_ref | .profile=.fallback_chain[0].profile | .fallback_chain=[] else . end | if env.FAKE_ROUTE_CROSS_LAB_REORDER == "1" then .cross_lab_reorder={"from":["a","b"],"to":["b","a"]} else . end | if env.FAKE_ROUTE_REVIEW_SEAT == "1" then .requested_role="validation" | .profile_ref="validation-sol" | .profile.role="validation" | .profile.model="gpt-6.1-sol" | .producer_model=env.FAKE_ROUTE_PRODUCER | .validator_relationship="different-lab" else . end'
 {
   "requested_role": "deep-execution",
   "profile_ref": "deep-astra",
@@ -304,12 +304,12 @@ FAKE_CODEX_VERSION=0.150.0 bash "$ROOT/scripts/dispatch.sh" --role deep-executio
 
 : > "$FAKE_CODEX_LOG"
 # A resolver that answers with a seat in the producer's own lab launches nothing.
-if FAKE_ROUTE_REVIEW_SEAT=1 bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity codex/gpt-6.2-astra -C "$TMP_ROOT/work" "hi" >"$TMP_ROOT/same-lab.out" 2>&1; then
+if FAKE_ROUTE_REVIEW_SEAT=1 FAKE_ROUTE_PRODUCER=gpt-6.2-astra bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity codex/gpt-6.2-astra -C "$TMP_ROOT/work" "hi" >"$TMP_ROOT/same-lab.out" 2>&1; then
   fail "a validator from the producer's lab was accepted"
 fi
-grep -q "review launch refused" "$TMP_ROOT/same-lab.out" || fail "same-lab validator refused for the wrong reason: $(cat "$TMP_ROOT/same-lab.out")"
+grep -q "review launch refused: .* come from the same lab" "$TMP_ROOT/same-lab.out" || fail "same-lab validator refused for the wrong reason: $(cat "$TMP_ROOT/same-lab.out")"
 [[ ! -s "$FAKE_CODEX_LOG" ]] || fail "same-lab validator launched: $(cat "$FAKE_CODEX_LOG")"
-FAKE_ROUTE_REVIEW_SEAT=1 bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity claude-opus-5-6 -C "$TMP_ROOT/work" "hi" >"$TMP_ROOT/other-lab.out" 2>&1 \
+FAKE_ROUTE_REVIEW_SEAT=1 FAKE_ROUTE_PRODUCER=claude-opus-5-6 bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity claude-opus-5-6 -C "$TMP_ROOT/work" "hi" >"$TMP_ROOT/other-lab.out" 2>&1 \
   || fail "a validator from another lab failed: $(cat "$TMP_ROOT/other-lab.out")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] \
   || fail "expected the validation seat, got: $(cat "$FAKE_CODEX_LOG")"
