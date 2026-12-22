@@ -6,12 +6,42 @@ import json
 from pathlib import Path
 import sys
 
-import yaml
 
 POLICY = Path(__file__).resolve().parents[2] / "config/routing.yaml"
 FIELDS = {"task_class", "complexity", "role", "agent", "privacy", "pinned",
           "available", "budget_ms"}
 ABSTAIN = {"applied": "native", "model": None, "effort": None}
+
+
+TASK_CLASSES = {"tagging", "extraction", "classification", "summarization",
+                "compression", "coding", "brainstorming", "design", "preliminary-review"}
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def valid_task(task):
+    """Caller metadata is bounded. Role always comes from dispatch."""
+    return (isinstance(task, dict) and not task.keys() - (FIELDS - {"role"})
+            and isinstance(task.get("task_class"), str) and task["task_class"] in TASK_CLASSES
+            and task.get("complexity", "C1") in ("C1", "C2", "C3", "C4", "C5")
+            and task.get("privacy", "public") == "public"
+            and task.get("agent", "") in ("", "fd-safety", "fd-correctness")
+            and all(type(task.get(k, False)) is bool for k in ("pinned", "available"))
+            and type(task.get("budget_ms", 1)) is int and 0 < task.get("budget_ms", 1) <= 86400000)
+
+
+def from_receipt(row):
+    if not isinstance(row, dict) or row.get("kind") != "dispatch-run-receipt":
+        return None
+    task = row.get("b5_task")
+    if not valid_task(task) or row.get("task_class") != task["task_class"]:
+        return None
+    return dict(task, role=row.get("role"))
 
 
 def decide(row, policy):
@@ -53,8 +83,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--shadow", action="store_true", required=True)
     parser.add_argument("--policy", type=Path, default=POLICY)
-    parser.add_argument("--one", nargs=6, metavar=("CLASS", "ROLE", "LEVEL", "AGENT", "PUBLIC_UNPINNED", "AVAILABLE"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--normalize", action="store_true")
+    mode.add_argument("--receipts", action="store_true")
+    mode.add_argument("--one", nargs=6, metavar=("CLASS", "ROLE", "LEVEL", "AGENT", "PUBLIC_UNPINNED", "AVAILABLE"))
     args = parser.parse_args()
+    if args.normalize:
+        try:
+            raw = sys.stdin.buffer.read(1025)
+            if len(raw) <= 1024:
+                task = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+                if valid_task(task):
+                    print(json.dumps(task, separators=(",", ":")))
+                    return
+        except (ValueError, RecursionError):
+            pass
+        raise SystemExit(2)
+    import yaml
     policy = yaml.safe_load(args.policy.read_bytes())["local_models"]
     if args.one:
         name, role, level, agent, permitted, available = args.one
@@ -65,7 +110,9 @@ def main():
         return
     for line in sys.stdin.buffer:
         try:
-            row = json.loads(line)
+            row = json.loads(line, object_pairs_hook=unique_object)
+            if args.receipts:
+                row = from_receipt(row)
         except (ValueError, RecursionError):
             row = None
         print(json.dumps(decide(row, policy)))

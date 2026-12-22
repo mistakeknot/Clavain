@@ -2,13 +2,16 @@
 # routing-b5-shadow-report.sh — Analyze Track B5 (local model) shadow routing logs.
 # Shows would-route-locally count, ineligible count, unavailable count, and enforce readiness.
 #
-# Usage: bash routing-b5-shadow-report.sh [--days N]
+# Usage: bash routing-b5-shadow-report.sh [--days N | --tasks | --receipts]
 #   A bare number is also read as the day count. --json is accepted but the
 #   report is text only.
 
 set -euo pipefail
 
 # Explicit offline replay. Never scan session logs or contact a backend here.
+if [[ $# == 1 && "$1" == --receipts ]]; then
+  exec python3 "$(dirname "${BASH_SOURCE[0]}")/clavain_selector/b5_shadow.py" --shadow --receipts
+fi
 if [[ $# == 1 && "$1" == --tasks ]]; then
   exec python3 "$(dirname "${BASH_SOURCE[0]}")/clavain_selector/b5_shadow.py" --shadow
 fi

@@ -42,3 +42,42 @@ The new alias takes precedence over `INTERFERE_ROUTING_MODE` and accepts
 only shadow. Other nonempty values switch B5 off. Unset both to return to
 the configured default. Untagged calls retain the existing complexity path,
 including its shadow health probe. Do not use legacy enforce for task trials.
+
+## Caller metadata in dispatch receipts
+
+Add `--b5-task` before the prompt on a governed dispatch. This optional
+argument describes one bounded subtask. The existing `--class` option
+controls automatic executor selection and stays independent. For example,
+add this option to a routine public coding task when placement is unpinned,
+a suitable model is available and the caller allows 15 seconds.
+
+```sh
+--b5-task '{"task_class":"coding","complexity":"C2","privacy":"public","pinned":false,"available":true,"budget_ms":15000}'
+```
+
+Use only allowed metadata. Never put prompts, identifiers, filenames or
+secrets in the argument. Omit it for private or sensitive work. A class
+alone is enough to measure demand. Missing eligibility signals abstain.
+
+| Field | Allowed value |
+|---|---|
+| task_class | Required. tagging, extraction, classification, summarization, compression, coding, brainstorming, design or preliminary-review |
+| complexity | C1 through C5 |
+| privacy | public |
+| pinned, available | JSON booleans supplied by the caller |
+| budget_ms | Positive integer up to 86400000 |
+| agent | Only fd-safety or fd-correctness to mark a protected agent. Omit for standalone work. |
+
+Dispatch rejects duplicate fields, repeated flags, unknown values and
+objects over 1024 UTF-8 bytes before a worker runs. The normalized object
+travels across internal retries. Each terminal dispatch receipt gets
+`task_class` and `b5_task`. No new fields are written for untagged calls.
+Caller metadata cannot set the actual dispatch role, select a provider,
+change effort, or authorize a placement. No second inference is requested.
+
+For offline analysis, pipe terminal receipts to
+`bash scripts/routing-b5-shadow-report.sh --receipts`. The report uses the
+recorded role, checks that the two class fields agree, and applies the
+checkout's current B5 mapping. An untagged or malformed receipt produces
+an invalid abstention. Count attempts separately from unique dispatches
+when measuring fallback rates. The forecast says nothing about success.
