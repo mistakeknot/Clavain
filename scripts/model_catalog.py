@@ -451,6 +451,20 @@ class ModelCatalog:
             )
         )
 
+    def required_reviewers(self) -> dict[str, str]:
+        """The one model per lab that may fill a required independent review.
+
+        Being active for other work does not qualify a model for this seat.
+        """
+        reviewers = {
+            "anthropic": self.resolve_slot("anthropic_required_review"),
+            "openai": self.resolve_slot("openai_frontier"),
+        }
+        reviewers.update((("google", m) for m in self.active_models_for_lab("google")[:1]))
+        active = self.active_models()
+        return {lab: m for lab, m in reviewers.items()
+                if m in active and active[m]["lab"] == lab}
+
     def is_forbidden(self, model: str) -> bool:
         try:
             resolved = self.resolve_slot(model)

@@ -9,10 +9,14 @@ on stdin and returns one JSON object on stdout. Exit 42, a SAFETY_REFUSAL
 verdict or a structured safety_refusal event stops all retries. A custom
 adapter must enforce CLAVAIN_REVIEWER_FAMILY and CLAVAIN_REVIEWER_MODEL
 without fallback. Report observed_family and observed_model with the verdict.
-Use --strict-identity to require observation even for pinned adapters.
+A pass counts only when the output, or the Codex session record, names the
+model that answered. Without that the review is UNKNOWN and holds. A failing
+review still blocks. The Neon launcher reports no model, so it is refused.
+--strict-identity is accepted for older callers. It also turns a failing
+review without that evidence into UNKNOWN.
 Only reserve exit 75 with the sole diagnostic "Nothing started." for a
-proven pre-launch hold. Neon reserves 75 for admission_busy. Such holds
-expire the reservation without spending a review. Uncertain starts stay held.
+proven pre-launch hold. Such holds expire the reservation without spending a
+review. Uncertain starts stay held.
 
 Quota is a gate snapshot for a specified provider/model or a providers map
 keyed by claude, codex or google. Omit the family and model to rank compatible
@@ -29,6 +33,7 @@ merge approval. Output is JSON except for --help (exit 0). No merge is run.
 """
 import argparse
 from hashlib import sha256
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -52,18 +57,28 @@ finally:
 
 
 def _load_routes():
-    google_models = _model_catalog.active_models_for_lab("google")
-    if not google_models:
-        raise RuntimeError("routing catalog missing active google model for review routing")
-    return {
-        "anthropic": ("claude", "claude", _model_catalog.resolve_slot("anthropic_required_review")),
-        "openai": ("codex", "codex", _model_catalog.resolve_slot("openai_frontier")),
-        "google": ("google", "neon-executor", google_models[0]),
-    }
+    reviewers = _model_catalog.load_catalog().required_reviewers()
+    routes = {"anthropic": ("claude", "claude"), "openai": ("codex", "codex"),
+              "google": ("google", "neon-executor")}
+    if set(reviewers) != set(routes):
+        raise RuntimeError("routing catalog missing an active required reviewer")
+    return {family: (*route, reviewers[family]) for family, route in routes.items()}
+
+
+def _load_codex_observer():
+    path = Path(__file__).resolve().parent / "codex-observed-model.py"
+    spec = importlib.util.spec_from_file_location("codex_observed_model", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 # Each route has one canonical quota provider and one production launcher.
 ROUTES = _load_routes()
+codex_observer = _load_codex_observer()
+# These launchers never report the model that answered, so their review could
+# not count. Refuse them before admission: an unproven review is final.
+UNATTESTED_LAUNCHERS = frozenset({"neon-executor"})
 LIMIT = 1024 * 1024
 INSTRUCTIONS = (
     'Review only the pinned changes for correctness, regressions and safety. '
@@ -234,6 +249,8 @@ def select(a, policy, interrupt):
             gate.require(family != "google" or model == default, "neon_model_mismatch")
             gate.require(model == default, "reviewer_model_not_active")
             points, score = reserves(policy, provider, q)
+            gate.require((a.executor or launcher) not in UNATTESTED_LAUNCHERS,
+                         "reviewer_identity_unavailable")
         except gate.Denied as exc:
             denial = str(exc)
             continue
@@ -243,7 +260,7 @@ def select(a, policy, interrupt):
     return family, model, points, q
 
 
-def packet(check, neon):
+def packet(check):
     repo = check.repo_dir.resolve(strict=True)
     base, head = check.base_sha, check.head_sha
     changes = list(classifier._changes(repo, base, head))
@@ -266,13 +283,9 @@ def packet(check, neon):
     # The gate's identifier filter also rejects source expressions such as
     # password = load(). Inspect values in code, retaining the gate for paths.
     gate.validate(not SECRET.search(diff), "unsafe_diff")
-    instructions = INSTRUCTIONS
-    if neon:
-        instructions += (" Put the object in REVIEW.md, followed only by the required matching "
-                         "VERDICT line. Use FAIL on the final line for SAFETY_REFUSAL.")
     return gate.encode(dict(repo_id=check.repo_id, base_sha=base, head_sha=head,
                             tree_sha=check.tree_sha, changed_files=paths, diff=diff,
-                            instructions=instructions))
+                            instructions=INSTRUCTIONS))
 
 
 def resolve_launcher(a, family):
@@ -283,7 +296,7 @@ def resolve_launcher(a, family):
     return launcher, os.path.abspath(executable)
 
 
-def execution(a, family, model, scratch, prompt, interrupt):
+def execution(a, family, model, scratch):
     env = environment()
     launcher, executable = resolve_launcher(a, family)
     output = None
@@ -293,35 +306,14 @@ def execution(a, family, model, scratch, prompt, interrupt):
     elif launcher == "claude":
         cmd = ["claude", "-p", "--restricted", "--strict-mcp-config", "--tools", "",
                "--no-session-persistence", "--model", model, "--output-format", "json"]
-    elif launcher == "codex":
+    else:
+        # Keep the session record: it is the only place Codex names its model.
         output = scratch / "result.json"
-        cmd = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+        cmd = ["codex", "exec", "--ignore-user-config", "--ignore-rules",
                "--skip-git-repo-check", "--sandbox", "read-only", "--json",
                *[x for feature in CODEX_DISABLED for x in ("--disable", feature)],
                "--model", model, "--output-last-message", str(output), "-"]
-    else:
-        # The scanned launcher clones its source. Give it only an empty Git
-        # tree and the blinded prompt, never the candidate checkout or history.
-        for key in ("BB_THREAD_ID", "BB_PROJECT_ID", "NEON_SEAT"):
-            if key in os.environ:
-                env[key] = os.environ[key]
-        source = scratch / "source"
-        source.mkdir()
-        for args in (["init", "--template="], ["commit", "--allow-empty", "-m", "Review"]):
-            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Review",
-                            "-c", "user.email=review@invalid", *args], cwd=source, check=True,
-                           env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"},
-                           capture_output=True, timeout=10)
-        output = scratch / "out" / "review.md"
-        cmd = ["neon-executor", "review", "--effort", "high",
-               str(source), str(prompt), str(output.parent)]
     cmd[0] = executable
-    if launcher == "neon-executor":
-        code, raw, _, failure = capture([cmd[0], "check", "--source", str(source), "--json"],
-                                        env, scratch, subprocess.DEVNULL,
-                                        min(30, a.timeout_seconds), interrupt)
-        gate.require(code == 0 and not failure and decode(raw).get("ready") is True,
-                     "neon_preflight_failed")
     return cmd, env, output, launcher
 
 
@@ -361,15 +353,12 @@ def refusal_event(event):
     return norm in REFUSAL_ERROR_CODES or bool(REFUSAL_CODE_RE.fullmatch(norm))
 
 
-def parse_answer(obj, trailer):
+def parse_answer(obj):
     required = {"verdict", "findings", "summary"}
     gate.validate(set(obj) - {"observed_family", "observed_model", "metadata"} == required
                   and isinstance(obj["findings"], list) and gate.nonblank(obj["summary"])
                   and obj["verdict"] in ("PASS", "PASS_WITH_NOTES", "FAIL"), "invalid_verdict")
-    verdict = obj["verdict"].replace("PASS_WITH_NOTES", "PASS WITH NOTES")
-    if trailer is not None:
-        gate.validate(trailer == verdict.encode(), "conflicting_verdict")
-    return verdict
+    return obj["verdict"].replace("PASS_WITH_NOTES", "PASS WITH NOTES")
 
 
 def identity(records, family, model, strict):
@@ -538,6 +527,15 @@ def capture(cmd, env, cwd, stdin, timeout, interrupt):
     return code, bytes(stdout), bytes(stderr), failure
 
 
+def codex_evidence(stdout, env, scratch):
+    """The served model as an identity record, or nothing when it is unproven."""
+    events = scratch / "events.jsonl"
+    events.write_bytes(stdout)
+    seen = codex_observer.observe(events, Path(env["HOME"]) / ".codex/sessions")
+    models = seen["observed_models"]
+    return {"modelUsage": dict.fromkeys(models)} if models else {}
+
+
 def review(a, spec, scratch, prompt, interrupt, family, model):
     cmd, env, output, launcher = spec
     with prompt.open("rb") as stdin:
@@ -555,7 +553,6 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
         return refusal
 
     raw = stdout
-    trailer = None
     if output is not None:
         raw = b""
         if gate.present(output):
@@ -564,12 +561,6 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
                 raw = stream.read(LIMIT + 1)
             if len(raw) > LIMIT:
                 failure = "output_limit"
-        if launcher == "neon-executor":
-            body, sep, trailer = raw.rstrip(b"\n").rpartition(b"\n\nVERDICT: ")
-            if sep:
-                raw = body
-            else:
-                trailer = b""
     elif launcher == "claude" and events[0].get("type") == "result":
         envelope = events[0]
         if envelope.get("is_error") or envelope.get("subtype", "success") != "success":
@@ -581,17 +572,13 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
     if obj.get("verdict") == "SAFETY_REFUSAL" or refusal_event(obj):
         return refusal
     if code == os.EX_TEMPFAIL and not failure and not interrupt.stopped:
-        # Neon reserves this exit exclusively for admission_busy. Generic
         # EX_TEMPFAIL alone does not prove that a custom provider never ran.
         empty_output = output is None or not gate.present(output)
         proof = (b"Nothing started.", b"Nothing started")
-        neon_busy = (launcher == "neon-executor" and not stdout.strip()
-                     and (stderr.strip() in (b"", *proof) or re.fullmatch(
-                         rb"neon-executor: admission_busy: [^\r\n]+", stderr.strip())))
         adapter_hold = (launcher == "custom-cmd" and
                         ((not stdout and stderr.strip() in proof)
                          or (not stderr and stdout.strip() in proof)))
-        if empty_output and (neon_busy or adapter_hold):
+        if empty_output and adapter_hold:
             raise NotStarted("prelaunch_hold")
 
     digest = sha256(raw).hexdigest()
@@ -600,16 +587,20 @@ def review(a, spec, scratch, prompt, interrupt, family, model):
     if interrupt.stopped or failure or code:
         reason = "interrupted" if interrupt.stopped else failure or "executor_failed"
         return "UNKNOWN", reason, digest, (None, None)
-    verdict = parse_answer(obj, trailer)
+    verdict = parse_answer(obj)
     if interrupt.stopped:
         return "UNKNOWN", "interrupted", digest, (None, None)
     try:
-        observed = identity([*events, diagnostic, obj], family, model, a.strict_identity)
+        records = [*events, diagnostic, obj]
+        if launcher == "codex":
+            records.append(codex_evidence(stdout, env, scratch))
+        observed = identity(records, family, model, a.strict_identity)
         attested = bool(observed[1])
         if launcher == "custom-cmd":
             attested = any("observed_family" in data and "observed_model" in data
                            for data in (obj, obj.get("metadata", {})))
-        gate.require(not a.strict_identity or attested, "missing_reviewer_identity")
+        gate.require(attested or (verdict == "FAIL" and not a.strict_identity),
+                     "missing_reviewer_identity")
     except gate.Denied as exc:
         if interrupt.stopped:
             return "UNKNOWN", "interrupted", digest, (None, None)
@@ -649,7 +640,7 @@ def one_turn(a, check, policy, tier, plan, quota, data, interrupt):
         scratch.mkdir(mode=0o700)
         prompt = root / "packet.json"
         prompt.write_bytes(data)
-        spec = execution(a, family, model, scratch, prompt, interrupt)
+        spec = execution(a, family, model, scratch)
         snapshot = root / "quota.json"
         snapshot.write_bytes(gate.encode(quota))
         admit = argparse.Namespace(**vars(check))
@@ -719,7 +710,7 @@ def merge_status(a, check, commit, policy, tier):
             if (receipt["base_sha"] == check.base_sha
                     and receipt["policy_sha256"] == policy["policy_sha256"]
                     and receipt["producer_family"] == a.producer_family
-                    and (not a.strict_identity or receipt["notes"] == "structured_observed_identity")):
+                    and receipt["notes"] == "structured_observed_identity"):
                 result["receipt_sha256"] = receipt["receipt_sha256"]
                 return result
         return None
@@ -742,7 +733,7 @@ def run(a, check, plan, interrupt):
             gate.require(not gate.present(gate.tree_dir(check) / "active.json"), "active_admission")
     if not result:
         family, model, points, q = select(a, policy, interrupt)
-        data = packet(check, family == "google")
+        data = packet(check)
         plan.update(reviewer_family=family, reviewer_model=model, quota_check=points,
                     packet_sha256=sha256(data).hexdigest())
         if a.dry_run:

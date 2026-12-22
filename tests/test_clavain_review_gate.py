@@ -256,7 +256,10 @@ class GateTests(unittest.TestCase):
                           reviewer_provider="codex", reviewer_model=model, denied="6.2" in model)
 
     def test_admission_needs_an_active_concrete_reviewer(self):
-        for model, reason in (("claude-opus-5", "reviewer_model_not_active"),
+        # Active for other work is not enough: each lab has one required review model.
+        for model, reason in (("claude-opus-5-6", "reviewer_model_not_active"),
+                              ("claude-sonnet-5-6", "reviewer_model_not_active"),
+                              ("claude-opus-5", "reviewer_model_not_active"),
                               ("claude-opus-5-99", "reviewer_model_not_active"),
                               ("opus", "model_provider_mismatch")):
             self.assertIn(reason, json.dumps(

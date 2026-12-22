@@ -864,8 +864,8 @@ def verified_receipts(args, commit):
     return result
 
 
-def active_reviewer(model):
-    """Require a concrete model that the installed catalog lists as active.
+def active_reviewer(family, model):
+    """Require the model the installed catalog names for this lab's reviews.
 
     For new admissions only: a recorded review stays readable after its model
     is retired.
@@ -875,20 +875,20 @@ def active_reviewer(model):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import model_catalog
-        active = model_catalog.ModelCatalog.load(
-            Path(__file__).resolve().parent.parent / "config/routing.yaml").active_models()
+        reviewers = model_catalog.ModelCatalog.load(
+            Path(__file__).resolve().parent.parent / "config/routing.yaml").required_reviewers()
     except (OSError, ValueError, ImportError):
-        active = {}
+        reviewers = {}
     finally:
         sys.path.pop(0)
-    require(model in active, "reviewer_model_not_active")
+    require(reviewers.get(family) == model, "reviewer_model_not_active")
 
 
 def admit(args, commit, policy, tier):
     verified_receipts(args, commit)
     independent(args.producer_family, args.reviewer_family, args.reviewer_provider, args.reviewer_model)
     model_check(args.reviewer_provider, args.reviewer_model, policy)
-    active_reviewer(args.reviewer_model)
+    active_reviewer(args.reviewer_family, args.reviewer_model)
     quota = read_json(args.quota_json)
     require(all(quota.get(key, args.reviewer_model) == args.reviewer_model
                 for key in ("model", "reviewer_model")), "quota_model_mismatch")
