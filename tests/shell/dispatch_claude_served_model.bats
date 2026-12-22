@@ -156,3 +156,33 @@ EOF
         [[ "$output" == *"--model $model"* ]]
     done
 }
+
+@test "launch: an omitted model is bound to the catalog's concrete default" {
+    run bash "$DISPATCH" --dry-run --to claude -C "$T/repo" "prompt"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--model claude-opus-5-6"* ]]
+    SERVED="claude-opus-5-5" run bash "$DISPATCH" --to claude -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -eq 0 ]
+    grep -q -i "fallback" <<< "$output"
+    SERVED="claude-haiku-5-5" run bash "$DISPATCH" --to claude -C "$T/repo" -o "$T/out.md" "prompt"
+    [ "$status" -ne 0 ]
+}
+
+@test "launch: a tier with no Claude mapping is refused before a process starts" {
+    SERVED="claude-opus-5-6" run bash "$DISPATCH" --to claude --tier review-opus -C "$T/repo" "prompt"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"review-opus"* ]]
+    [ ! -e "$T/calls" ]
+}
+
+@test "launch: zaka gets the concrete ID, never an alias or no model" {
+    for agent in claude claude-code; do
+        run bash "$DISPATCH" --via zaka --to "$agent" --model opus --dry-run "prompt"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"--model claude-opus-5-6"* ]]
+        [[ "$output" != *"--model opus"* ]]
+        run bash "$DISPATCH" --via zaka --to "$agent" --dry-run "prompt"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"--model claude-opus-5-6"* ]]
+    done
+}

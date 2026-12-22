@@ -2045,7 +2045,7 @@ resolve_tier_model_claude() {
     fast) model="${CLAVAIN_CLAUDE_MODEL_FAST:-sonnet}" ;;
     deep) model="${CLAVAIN_CLAUDE_MODEL_DEEP:-opus}" ;;
     *)
-      echo "Warning: tier '$tier' has no claude mapping — using claude default model" >&2
+      echo "Error: tier '$tier' has no claude mapping (fast and deep do)" >&2
       return 1
       ;;
   esac
@@ -2162,9 +2162,13 @@ _claude_effort_cap() {
 # active, so a mistyped or invented ID stops here and not at the provider. This
 # sets MODEL to the concrete ID: the CLI reads an alias such as `opus` its own
 # way, and the served model is later checked against the ID launched here. With
-# no --model there is no ID to check and the host default applies.
+# no --model the host's own default would run unchecked, so the deep-tier model
+# is launched instead.
 _claude_launch_model_bind() {
-  [[ -n "$MODEL" ]] || return 0
+  if [[ -z "$MODEL" ]]; then
+    MODEL="$(resolve_tier_model_claude deep)" || return 1
+    echo "Note: no Claude model was named; using '$MODEL' from the routing catalog" >&2
+  fi
   local answer="" rc=0
   answer="$(python3 -B "$DISPATCH_SCRIPT_DIR/model_catalog.py" check-claude-launch "$MODEL" \
     --policy "${CLAVAIN_ROUTING_POLICY:-$DISPATCH_SCRIPT_DIR/../config/routing.yaml}" 2>&1)" || rc=$?
@@ -4039,11 +4043,9 @@ if [[ -n "$TIER" ]]; then
     fi
     # If resolution fails, warning already printed — MODEL stays empty (kimi default_model)
   elif [[ "$ENGINE" == "claude" ]]; then
-    if RESOLVED_MODEL=$(resolve_tier_model_claude "$TIER"); then
-      MODEL="$RESOLVED_MODEL"
-      echo "Tier '$TIER' resolved to claude model: $MODEL" >&2
-    fi
-    # On failure the warning is printed — MODEL stays empty (claude CLI default)
+    # An unmapped tier is refused: its caller asked for a specific seat.
+    MODEL="$(resolve_tier_model_claude "$TIER")" || exit 1
+    echo "Tier '$TIER' resolved to claude model: $MODEL" >&2
   else
     # Default engine (codex): walk the tier's own declared `fallbacks:` chain
     # from routing.yaml (mk ruling 2026-09-25 — Codex exhaustion must never
@@ -4604,6 +4606,7 @@ if [[ "$VIA" == "zaka" ]]; then
   if [[ -n "$WORKDIR" ]]; then
     ZAKA_SPAWN+=(--workdir "$WORKDIR")
   fi
+  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_bind || exit 1 ;; esac
   if [[ -n "$MODEL" ]]; then
     ZAKA_SPAWN+=(--model "$MODEL")
   fi
@@ -4614,7 +4617,6 @@ if [[ "$VIA" == "zaka" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;; *) echo "Error: unsupported Claude effort" >&2; exit 1 ;; esac
     _claude_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
-  case "$ZAKA_AGENT" in claude|claude-code) _claude_launch_model_bind || exit 1 ;; esac
   if [[ "$ZAKA_AGENT" != codex && -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: service tier unsupported by this host adapter" >&2; exit 1
   fi

@@ -145,7 +145,7 @@ _dispatch_claude_observed_model() {
           or (.provider_fallback | type == "object" and (.requested | text) and (.served | text)))
         and (.observed_model == "unknown" or (.observed_model_matches_requested | type == "boolean" or . == null)))
     ' <<< "$raw" 2>/dev/null && return 0
-  printf '%s\n' '{"observed_model":"unknown","observed_effort":"unknown","observed_source":"unavailable","observed_reason":"served-model evidence could not be read","observed_model_matches_requested":null,"mixed_models":null,"provider_fallback":null,"model_mismatch":false}'
+  printf '%s\n' '{"observed_model":"unknown","observed_effort":"unknown","observed_source":"unavailable","observed_reason":"served-model evidence could not be read","observed_model_matches_requested":null,"mixed_models":null,"provider_fallback":null,"model_mismatch":false,"evidence_incomplete":true}'
 }
 
 # Shared by routing audits and the per-run JSONL attribution receipt.

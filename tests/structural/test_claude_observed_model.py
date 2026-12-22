@@ -100,3 +100,49 @@ def test_unreadable_evidence_is_unknown_and_never_a_match(tmp_path, body):
     assert result["observed_model"] == "unknown"
     assert result["observed_model_matches_requested"] is not True
     assert result["observed_reason"] == "served-model evidence could not be read"
+
+
+def observe_text(tmp_path, body, requested="claude-opus-5-6"):
+    stream = tmp_path / "events.jsonl"
+    stream.write_text(body)
+    run = subprocess.run(
+        ["bash", "-c", f'DISPATCH_SCRIPT_DIR="{ROOT}/scripts"; source "{ROOT}/scripts/lib-dispatch-audit.sh"; '
+         f'PROVIDER_EVENTS="{stream}" MODEL="{requested}" _dispatch_claude_observed_model'],
+        capture_output=True, text=True, check=True)
+    return json.loads(run.stdout)
+
+
+def answer_line(model, text=""):
+    return json.dumps({"type": "assistant", "message": {"id": "m" + model, "model": model, "content": text}}) + "\n"
+
+
+def test_a_very_long_event_still_shows_its_fallback(tmp_path):
+    result = observe_text(tmp_path, answer_line("claude-opus-5-6")
+                          + answer_line("claude-opus-4-8", "x" * (9 << 20)) + answer_line("claude-opus-5-6"))
+    assert result["provider_fallback"]["served"] == "claude-opus-4-8"
+    assert result["observed_model_matches_requested"] is False
+    assert result["evidence_incomplete"] is False
+
+
+@pytest.mark.parametrize("damage", [
+    '{"type":"assistant","message":{"model":"claude-opus-4-8"\n', "not json\n", "[]\n",
+    '{"type":"assistant","message":{"id":"x"}}\n', '{"type":"assistant","message":"x"}\n'])
+def test_a_damaged_event_is_never_a_match(tmp_path, damage):
+    result = observe_text(tmp_path, answer_line("claude-opus-5-6") + damage)
+    assert result["observed_model"] == "claude-opus-5-6"
+    assert result["evidence_incomplete"] is True
+    assert result["observed_model_matches_requested"] is None
+    assert "1 event" in result["observed_reason"]
+
+
+def test_damage_does_not_hide_a_mismatch(tmp_path):
+    result = observe_text(tmp_path, "not json\n" + answer_line("claude-haiku-5-5"))
+    assert result["model_mismatch"] is True
+    assert result["observed_model_matches_requested"] is False
+
+
+def test_oversized_names_do_not_hide_a_mismatch(tmp_path):
+    for names in (["z" * 20000], [f"\u20ac\"{n}" * 90 for n in range(300)]):
+        result = observe_text(tmp_path, "".join(map(answer_line, names)))
+        assert result["model_mismatch"] is True
+        assert result["observed_model"] != "unknown"
