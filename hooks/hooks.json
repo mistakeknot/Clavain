@@ -87,6 +87,17 @@
         ]
       },
       {
+        "matcher": "mcp__t3-code__delegate_task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/review-launch-gate.py",
+            "timeout": 10,
+            "args": []
+          }
+        ]
+      },
+      {
         "matcher": "Bash|Skill|mcp__.*",
         "hooks": [
           {
