@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -168,14 +169,6 @@ func TestDaemonState(t *testing.T) {
 		t.Errorf("activeCount = %d, want 0 after remove", state.activeCount())
 	}
 
-	// Shutdown
-	if state.isShutdown() {
-		t.Error("isShutdown should be false initially")
-	}
-	state.setShutdown()
-	if !state.isShutdown() {
-		t.Error("isShutdown should be true after setShutdown")
-	}
 }
 
 func TestDaemonStateConcurrent(t *testing.T) {
@@ -246,6 +239,7 @@ while [[ $# -gt 0 ]]; do
 done
 cmd="${args[0]:-}"
 case "$cmd" in
+  where) printf '{"path":"%s/.beads"}\n' "$PWD" ;;
   ready)
     echo '[{"id":"iv-d1","title":"Demo bead","priority":2,"labels":[]}]'
     ;;
@@ -253,7 +247,7 @@ case "$cmd" in
     echo '[]'
     ;;
   show)
-    echo '[]'
+    printf '[{"id":"iv-d1","status":"in_progress","assignee":"%s"}]\n' "$(cat "$DAEMON_OWNER")"
     ;;
   state)
     echo "(no ${args[2]:-state} state set)"
@@ -267,6 +261,7 @@ case "$cmd" in
       [[ "$tok" == "--claim" ]] && has_claim=1
     done
     if [[ "$has_claim" -eq 1 ]]; then
+      echo "$actor" > "$DAEMON_OWNER"
       tid="${actor:-${T3CODE_THREAD_ID:-${BB_THREAD_ID:-}}}"
       if [[ ! "$tid" =~ ^(thr_[a-z0-9]{10}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$ ]]; then
         echo "Claim needs thread id. Pass --actor or set T3CODE_THREAD_ID/BB_THREAD_ID." >&2
@@ -291,12 +286,19 @@ echo "dispatch_env:T3=${T3CODE_THREAD_ID:-}:BB=${BB_THREAD_ID:-}:BD=${BD_ACTOR:-
 
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
 	t.Setenv("CLAVAIN_DIR", clavainDir)
+	t.Setenv("DAEMON_OWNER", filepath.Join(root, "owner"))
 
 	origWD, err := os.Getwd()
 	if err == nil {
 		t.Cleanup(func() { _ = os.Chdir(origWD) })
 	}
 	return projDir, logDir, eventLog
+}
+
+func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir string) error {
+	state.claimDir = logDir
+	state.finished = make(chan daemonResult, 1)
+	return spawnAgentContext(context.Background(), state, cfg, bead, logDir)
 }
 
 func withWorkerThreadAllocator(t *testing.T, fn func(cfg daemonConfig, bead bdReadyEntry) (string, error)) {
@@ -379,7 +381,14 @@ func TestDaemon_SpawnAgentObtainsWorkerThreadBeforeClaimThenDispatches(t *testin
 	if err := spawnAgent(state, cfg, bead, logDir); err != nil {
 		t.Fatalf("spawnAgent returned unexpected error: %v", err)
 	}
-	waitForAgents(state, 10*time.Second)
+	select {
+	case result := <-state.finished:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker did not finish")
+	}
 
 	data, err := os.ReadFile(eventLog)
 	if err != nil {
@@ -469,7 +478,8 @@ func TestDaemon_SpawnAgentSurfacesRollbackErrorWithWorkerActor(t *testing.T) {
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
 case "${1:-}" in
-  list|show) echo '[]'; exit 0 ;;
+  list) echo '[]'; exit 0 ;;
+  show) echo '[{"id":"iv-d1","status":"in_progress","assignee":"thr_worker0005"}]'; exit 0 ;;
 esac
 for tok in "$@"; do
   if [[ "$tok" == "--status=open" ]]; then
@@ -518,7 +528,8 @@ exit 0
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
 case "${1:-}" in
-  list|show) echo '[]'; exit 0 ;;
+  list) echo '[]'; exit 0 ;;
+  show) echo '[{"id":"iv-d1","status":"in_progress","assignee":"thr_worker0006"}]'; exit 0 ;;
 esac
 for tok in "$@"; do
   if [[ "$tok" == "claimed_by=released" ]]; then
@@ -953,8 +964,10 @@ exit 0
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
 case "${1:-}" in
+  where) printf '{"path":"%s/.beads"}\n' "$PWD" ;;
   ready) echo '[{"id":"iv-d1","title":"Demo","priority":2,"labels":[]}]' ;;
-  list|show) echo '[]' ;;
+  list) echo '[]' ;;
+  show) echo '[{"id":"iv-d1","status":"in_progress","assignee":"thr_worker0025"}]' ;;
   state) echo "(no ${3:-state} state set)" ;;
   *)
     for tok in "$@"; do
@@ -992,8 +1005,10 @@ esac
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
 case "${1:-}" in
+  where) printf '{"path":"%s/.beads"}\n' "$PWD" ;;
   ready) echo '[{"id":"iv-d1","title":"One","priority":2,"labels":[]},{"id":"iv-d2","title":"Two","priority":2,"labels":[]}]' ;;
-  list|show) echo '[]' ;;
+  list) echo '[]' ;;
+  show) echo '[{"id":"iv-d1","status":"in_progress","assignee":"thr_dup0000001"}]' ;;
   state) echo "(no ${3:-state} state set)" ;;
   *) exit 0 ;;
 esac
@@ -1075,8 +1090,10 @@ esac
 set -euo pipefail
 echo "bd:$*" >> "` + eventLog + `"
 case "${1:-}" in
+  where) printf '{"path":"%s/.beads"}\n' "$PWD" ;;
   ready) echo '[{"id":"iv-d1","title":"One","priority":2,"labels":[]},{"id":"iv-d2","title":"Two","priority":2,"labels":[]}]' ;;
-  list|show) echo '[]' ;;
+  list) echo '[]' ;;
+  show) echo '[{"id":"iv-d1","status":"in_progress","assignee":"thr_dup0000001"}]' ;;
   state) echo "(no ${3:-state} state set)" ;;
   *) exit 0 ;;
 esac
@@ -1140,12 +1157,10 @@ echo $! > "`+pidFile+`"
 printf '%s\n' "$CLAVAIN_WORKER_THREAD_ID" > "$CLAVAIN_WORKER_ACK_FILE"
 wait
 `)
-		origGrace := shutdownGraceTimeout
-		shutdownGraceTimeout = 150 * time.Millisecond
-		t.Cleanup(func() { shutdownGraceTimeout = origGrace })
-
-		state := &daemonState{active: make(map[string]*agentInfo)}
-		if err := spawnAgent(state, daemonConfig{
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		state := &daemonState{claimDir: logDir, finished: make(chan daemonResult, 1)}
+		if err := spawnAgentContext(ctx, state, daemonConfig{
 			ProjectDir:        projDir,
 			WorkerThreadCmd:   allocScript,
 			WorkerDispatchCmd: dispatchScript,
@@ -1153,61 +1168,17 @@ wait
 			t.Fatalf("spawnAgent: %v", err)
 		}
 
-		raw, err := os.ReadFile(pidFile)
-		if err != nil {
-			t.Fatalf("read dispatch child pid: %v", err)
+		pid, err := strconv.Atoi(awaitDaemonFile(t, pidFile))
+		if err != nil || pid <= 0 {
+			t.Fatal("invalid child pid")
 		}
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-
-		shutdownAgents(state)
+		cancel()
+		if result := <-state.finished; result.err == nil {
+			t.Error("expected cancellation failure")
+		}
 		if err := syscall.Kill(pid, 0); err == nil {
 			t.Errorf("dispatch hook descendant PID %d survived shutdownAgents", pid)
 		}
 	})
 
-	t.Run("daemon restart reconciles stranded pending claim from crashed daemon", func(t *testing.T) {
-		projDir, logDir, eventLog := setupDaemonPolicyFixture(t)
-		binDir := t.TempDir()
-		bdScript := `#!/usr/bin/env bash
-set -euo pipefail
-echo "bd:$*" >> "` + eventLog + `"
-case "${1:-}" in
-  ready) echo '[]' ;;
-  list) echo '[]' ;;
-  show) echo '[{"id":"iv-stranded","status":"in_progress","assignee":"thr_worker0026"}]' ;;
-  *) exit 0 ;;
-esac
-`
-		if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(bdScript), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-
-		// Simulate a prior daemon process (dead PID) that crashed after claiming iv-stranded.
-		pending := pendingClaimPath(logDir, "iv-stranded")
-		if err := os.WriteFile(pending, []byte(`{"bead_id":"iv-stranded","worker_thread_id":"thr_worker0026","daemon_pid":99999999,"claimed_at":1700000000}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		hooksDir := t.TempDir()
-		allocScript := writeExecutableScript(t, hooksDir, "alloc", "#!/usr/bin/env bash\necho 'thr_worker0027'\n")
-
-		if err := cmdDaemon([]string{"--once", "--project-dir", projDir, "--worker-thread-cmd", allocScript}); err != nil {
-			t.Fatalf("cmdDaemon restart failed: %v", err)
-		}
-		events, _ := os.ReadFile(eventLog)
-		logStr := string(events)
-		for _, want := range []string{
-			"bd:--actor thr_worker0026 update iv-stranded --status=open --assignee=",
-			"bd:--actor thr_worker0026 set-state iv-stranded claimed_by=released",
-			"bd:--actor thr_worker0026 set-state iv-stranded claimed_at=0",
-		} {
-			if !strings.Contains(logStr, want) {
-				t.Errorf("expected startup reconciliation call %q; events:\n%s", want, logStr)
-			}
-		}
-		if _, err := os.Stat(pending); !os.IsNotExist(err) {
-			t.Errorf("expected pending file removed after successful reconciliation, stat err=%v", err)
-		}
-	})
 }

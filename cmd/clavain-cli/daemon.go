@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // workerThreadIDForBead overrides worker-thread allocation for tests. When nil,
@@ -32,10 +35,6 @@ var workerThreadCmdTimeout = 30 * time.Second
 // workerDispatchStartTimeout bounds how long --worker-dispatch-cmd has to
 // acknowledge worker startup via --ack-file / CLAVAIN_WORKER_ACK_FILE.
 var workerDispatchStartTimeout = 30 * time.Second
-
-// shutdownGraceTimeout bounds how long shutdownAgents waits after SIGTERM
-// before force-killing surviving process groups with SIGKILL.
-var shutdownGraceTimeout = 60 * time.Second
 
 var daemonPIDActorPattern = regexp.MustCompile(`^daemon-[0-9]+$`)
 
@@ -58,48 +57,19 @@ type agentInfo struct {
 	BeadID         string
 	Title          string
 	WorkerThreadID string
-	PGID           int
-	Cmd            *exec.Cmd
-	StartTime      time.Time
-	LogFile        string
-
-	mu       sync.Mutex
-	exited   bool
-	exitCode int
 }
 
-func (a *agentInfo) markExited(code int) {
-	a.mu.Lock()
-	a.exited = true
-	a.exitCode = code
-	a.mu.Unlock()
-}
-
-func (a *agentInfo) status() (exited bool, exitCode int) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.exited, a.exitCode
+type daemonResult struct {
+	beadID string
+	err    error
 }
 
 // daemonState holds the daemon's runtime state.
 type daemonState struct {
-	mu            sync.Mutex
-	active        map[string]*agentInfo // bead ID → agent
-	activeThreads map[string]string     // worker thread ID → bead ID (in-flight + active)
-	failedCount   int
-	shutdown      bool
-}
-
-func (s *daemonState) isShutdown() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.shutdown
-}
-
-func (s *daemonState) setShutdown() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.shutdown = true
+	claimDir string
+	mu       sync.Mutex
+	active   map[string]*agentInfo // bead ID → agent
+	finished chan daemonResult
 }
 
 func (s *daemonState) activeCount() int {
@@ -115,57 +85,12 @@ func (s *daemonState) addAgent(bead string, info *agentInfo) {
 		s.active = make(map[string]*agentInfo)
 	}
 	s.active[bead] = info
-	if info.WorkerThreadID != "" {
-		if s.activeThreads == nil {
-			s.activeThreads = make(map[string]string)
-		}
-		s.activeThreads[info.WorkerThreadID] = bead
-	}
 }
 
 func (s *daemonState) removeAgent(bead string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if info, ok := s.active[bead]; ok && info.WorkerThreadID != "" {
-		delete(s.activeThreads, info.WorkerThreadID)
-	}
 	delete(s.active, bead)
-}
-
-func (s *daemonState) reserveWorkerThread(workerThreadID, beadID string) (existingBead string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.activeThreads == nil {
-		s.activeThreads = make(map[string]string)
-	}
-	if existing, taken := s.activeThreads[workerThreadID]; taken {
-		return existing, false
-	}
-	for id, info := range s.active {
-		if info.WorkerThreadID == workerThreadID {
-			return id, false
-		}
-	}
-	s.activeThreads[workerThreadID] = beadID
-	return "", true
-}
-
-func (s *daemonState) releaseWorkerThread(workerThreadID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.activeThreads, workerThreadID)
-}
-
-func (s *daemonState) recordFailure() {
-	s.mu.Lock()
-	s.failedCount++
-	s.mu.Unlock()
-}
-
-func (s *daemonState) failures() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.failedCount
 }
 
 func (s *daemonState) isActive(bead string) bool {
@@ -249,35 +174,31 @@ func cmdDaemon(args []string) error {
 		return fmt.Errorf("daemon: cannot create log dir: %w", err)
 	}
 
-	// Recover any claims stranded between claim and dispatch by a crashed daemon.
+	state := &daemonState{finished: make(chan daemonResult)}
 	if !cfg.DryRun {
-		if err := reconcilePendingClaims(logDir); err != nil {
-			return fmt.Errorf("daemon: failed to reconcile pending claims: %w", err)
+		lock, err := lockDaemonTracker()
+		if err != nil {
+			return fmt.Errorf("daemon: cannot lock tracker: %w", err)
+		}
+		defer lock.Close()
+		// Keep records with the resolved workspace so a restart from a
+		// different project sees them too. Also report legacy local records.
+		state.claimDir = filepath.Join(filepath.Dir(lock.Name()), ".clavain", "daemon")
+		if err := os.MkdirAll(state.claimDir, 0700); err != nil {
+			return err
+		}
+		if err := reportPendingClaims(state.claimDir); err != nil {
+			return err
+		}
+		if state.claimDir != logDir {
+			if err := reportPendingClaims(logDir); err != nil {
+				return err
+			}
 		}
 	}
 
-	state := &daemonState{
-		active:        make(map[string]*agentInfo),
-		activeThreads: make(map[string]string),
-	}
-
-	// Propagate SIGTERM/SIGINT immediately into active allocations and claims.
-	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stopSignals()
-	ctx, cancel := context.WithCancel(sigCtx)
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		<-ctx.Done()
-		if sigCtx.Err() != nil {
-			log.Printf("daemon: received shutdown signal, shutting down")
-			state.setShutdown()
-		}
-	}()
-	defer func() {
-		cancel()
-		<-watchDone
-	}()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
 
 	mode := "continuous"
 	if cfg.Once {
@@ -289,79 +210,77 @@ func cmdDaemon(args []string) error {
 	log.Printf("daemon: started (%s, poll=%s, max=%d, complexity≤%d, priority≤P%d)",
 		mode, cfg.PollInterval, cfg.MaxConcurrent, cfg.MaxComplexity, cfg.MinPriority)
 
-	var spawnErrs []error
-
-	// Main loop
-	for {
-		if state.isShutdown() || ctx.Err() != nil {
-			break
-		}
-
-		// Reap completed agents
-		reapCompleted(state, cfg)
-
-		// Check available slots
+	// Only this loop admits new claims. Workers send one result after their
+	// whole process group is gone and the handoff record has been finalized.
+	var failure error
+	collect := func(result daemonResult) {
+		state.removeAgent(result.beadID)
+		failure = errors.Join(failure, result.err)
+	}
+	for ctx.Err() == nil && failure == nil {
 		slots := cfg.MaxConcurrent - state.activeCount()
 		if slots > 0 {
 			beads, err := pollEligible(state, cfg)
 			if err != nil {
-				log.Printf("daemon: poll error: %v", err)
-			} else if len(beads) > 0 {
-				// Dispatch up to available slots
-				if len(beads) > slots {
-					beads = beads[:slots]
+				failure = fmt.Errorf("daemon: poll: %w", err)
+				break
+			}
+			for _, b := range beads[:min(slots, len(beads))] {
+				if ctx.Err() != nil {
+					break
 				}
-				for _, b := range beads {
-					if state.isShutdown() || ctx.Err() != nil {
-						break
-					}
-					if cfg.DryRun {
-						log.Printf("daemon: [dry-run] would dispatch %s — %s (P%d)", b.ID, b.Title, b.Priority)
-					} else {
-						if err := spawnAgentContext(ctx, state, cfg, b, logDir); err != nil {
-							log.Printf("daemon: spawn %s failed: %v", b.ID, err)
-							if !errors.Is(err, context.Canceled) {
-								spawnErrs = append(spawnErrs, fmt.Errorf("%s: %w", b.ID, err))
-							}
-						}
-					}
+				if cfg.DryRun {
+					log.Printf("daemon: [dry-run] would dispatch %s — %s (P%d)", b.ID, b.Title, b.Priority)
+				} else if err := spawnAgentContext(ctx, state, cfg, b, logDir); err != nil {
+					failure = fmt.Errorf("daemon: spawn %s: %w", b.ID, err)
+					break
 				}
 			}
 		}
-
-		if cfg.Once {
-			// One-shot: wait for all agents to complete, then exit
-			if !cfg.DryRun && !state.isShutdown() {
-				waitForAgents(state, 0) // 0 = wait indefinitely
-			}
+		if cfg.Once || failure != nil {
 			break
 		}
-
-		// Sleep until next poll (interruptible by signal)
 		select {
 		case <-ctx.Done():
+		case result := <-state.finished:
+			collect(result)
 		case <-time.After(cfg.PollInterval):
 		}
 	}
-
-	// Graceful shutdown
-	shutdownAgents(state)
-
-	completed := 0
-	for _, a := range state.allAgents() {
-		if exited, _ := a.status(); exited {
-			completed++
-		}
+	// Signal cancellation reaches every worker, including during --once.
+	// An unrelated dispatch error stops admission but lets started work finish.
+	for state.activeCount() > 0 {
+		collect(<-state.finished)
 	}
-	log.Printf("daemon: stopped (agents completed: %d)", completed)
-	if cfg.Once && (len(spawnErrs) > 0 || state.failures() > 0) {
-		if len(spawnErrs) > 0 {
-			return fmt.Errorf("daemon: one-shot cycle failed (%d spawn error(s), %d failed worker(s)): %w",
-				len(spawnErrs), state.failures(), errors.Join(spawnErrs...))
-		}
-		return fmt.Errorf("daemon: one-shot cycle had %d failed worker(s)", state.failures())
+	return failure
+}
+
+func lockDaemonTracker() (*os.File, error) {
+	// bd where follows redirects and workspace overrides across project roots.
+	out, err := runBDCapture("where", "--json")
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	var where struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(out, &where) != nil || !filepath.IsAbs(where.Path) {
+		return nil, errors.New("bd where --json returned no absolute tracker path")
+	}
+	// Lock the directory inode itself so there is no stale lockfile to remove.
+	path, err := filepath.EvalSymlinks(where.Path)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		dir.Close()
+		return nil, fmt.Errorf("exclusive daemon lock on %s (only one live daemon per tracker): %w", where.Path, err)
+	}
+	return dir, nil
 }
 
 // parseDaemonFlags parses daemon CLI flags.
@@ -375,8 +294,8 @@ func parseDaemonFlags(args []string) (daemonConfig, error) {
 	projDir := fs.String("project-dir", ".", "project root directory")
 	dryRun := fs.Bool("dry-run", false, "log what would be dispatched without spawning")
 	once := fs.Bool("once", false, "run one poll cycle then exit")
-	workerThreadCmd := fs.String("worker-thread-cmd", "", "executable that allocates and prints a worker thread ID before claiming")
-	workerDispatchCmd := fs.String("worker-dispatch-cmd", "", "optional executable invoked after claim succeeds to run the worker")
+	workerThreadCmd := fs.String("worker-thread-cmd", "", "required for live claims, prints one dedicated ID within 30s (one daemon per tracker, cross-host daemons unsupported)")
+	workerDispatchCmd := fs.String("worker-dispatch-cmd", "", "foreground worker after claim, write the thread ID to --ack-file on start and stay in the group (group killed on exit or shutdown)")
 
 	if err := fs.Parse(args); err != nil {
 		return daemonConfig{}, err
@@ -561,26 +480,47 @@ func runBDClaimAsActor(actor string, args ...string) error {
 	return nil
 }
 
-// releaseUnstartedClaim returns a bead to open and clears its advisory claim
-// state as the worker actor when dispatch fails after claiming but before the
-// worker process starts. If reopening fails, advisory claim markers are left
-// intact so the still-in-progress bead is not marked released. Any rollback
-// error is returned so callers surface both the dispatch failure and rollback failure.
+// A metadata thread ID may outlive a reassignment. Only the current
+// assignee and status from a fresh show can authorize rollback.
+func ownsClaim(beadID, actor string) (bool, error) {
+	out, err := runBDCapture("show", beadID, "--json")
+	if err != nil {
+		return false, err
+	}
+	var entries []bdTrackerEntry
+	if len(out) > 0 && out[0] == '{' {
+		out = append(append([]byte{'['}, out...), ']')
+	}
+	if err := json.Unmarshal(out, &entries); err != nil {
+		return false, err
+	}
+	if len(entries) != 1 || entries[0].ID != beadID {
+		return false, fmt.Errorf("cannot confirm ownership of %s", beadID)
+	}
+	return entries[0].Status == "in_progress" && entries[0].Assignee == actor, nil
+}
+
 func releaseUnstartedClaim(beadID, actor string) error {
+	owned, err := ownsClaim(beadID, actor)
+	if err != nil {
+		return fmt.Errorf("rollback failed: %w", err)
+	}
+	if !owned {
+		return fmt.Errorf("rollback refused: %s is no longer in progress under %s", beadID, actor)
+	}
 	if err := runBDClaimAsActor(actor, "update", beadID, "--status=open", "--assignee="); err != nil {
 		return fmt.Errorf("rollback failed (reopen bead %s; advisory claim state left intact): %w", beadID, err)
 	}
-	var errs []string
-	if err := runBDClaimAsActor(actor, "set-state", beadID, "claimed_by=released"); err != nil {
-		errs = append(errs, fmt.Sprintf("clear claimed_by for %s: %v", beadID, err))
-	}
-	if err := runBDClaimAsActor(actor, "set-state", beadID, "claimed_at=0"); err != nil {
-		errs = append(errs, fmt.Sprintf("clear claimed_at for %s: %v", beadID, err))
-	}
-	if len(errs) > 0 {
-		return fmt.Errorf("rollback failed (%s)", strings.Join(errs, "; "))
+	if err := clearAdvisory(beadID, actor); err != nil {
+		return fmt.Errorf("rollback failed: %w", err)
 	}
 	return nil
+}
+
+func clearAdvisory(beadID, actor string) error {
+	return errors.Join(
+		runBDClaimAsActor(actor, "set-state", beadID, "claimed_by=released"),
+		runBDClaimAsActor(actor, "set-state", beadID, "claimed_at=0"))
 }
 
 // resolveDaemonCommand validates and resolves an executable path or PATH name
@@ -614,48 +554,10 @@ func resolveDaemonCommand(name string) (string, error) {
 	return filepath.Abs(path)
 }
 
-// killProcessGroup sends sig to every process in pgid, ignoring ESRCH.
-func killProcessGroup(pgid int, sig syscall.Signal) {
-	if pgid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pgid, sig)
-}
-
-// killProcessGroupAndWait force-kills pgid and waits briefly until no process
-// remains in the group (ESRCH) so descendants cannot outlive timeout/shutdown.
-func killProcessGroupAndWait(pgid int, maxWait time.Duration) {
-	if pgid <= 0 {
-		return
-	}
-	deadline := time.Now().Add(maxWait)
-	for {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		if time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// pendingClaimRecord persists an in-flight claim-to-dispatch handoff so a
-// daemon crash or failed rollback can be reconciled on restart.
+// A pending record is evidence for an operator, never permission to reopen.
 type pendingClaimRecord struct {
 	BeadID         string `json:"bead_id"`
 	WorkerThreadID string `json:"worker_thread_id"`
-	DaemonPID      int    `json:"daemon_pid"`
-	ClaimedAt      int64  `json:"claimed_at"`
 }
 
 func pendingClaimPath(logDir, beadID string) string {
@@ -666,38 +568,33 @@ func writePendingClaim(logDir, beadID, workerThreadID string) (string, error) {
 	rec := pendingClaimRecord{
 		BeadID:         beadID,
 		WorkerThreadID: workerThreadID,
-		DaemonPID:      os.Getpid(),
-		ClaimedAt:      time.Now().Unix(),
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return "", err
 	}
 	path := pendingClaimPath(logDir, beadID)
-	tmp, err := os.CreateTemp(logDir, ".pending-*.tmp")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+var plainDaemonArg = regexp.MustCompile(`^[a-zA-Z0-9_./:@+-]+$`)
+
+func recoveryMessage(path, bead, actor string) error {
+	quote := func(s string) string {
+		if plainDaemonArg.MatchString(s) {
+			return s
+		}
+		return shellReviewQuote(s)
+	}
+	return fmt.Errorf("pending claim %s\nInspect bd show %s and check for a live worker. Only if unstarted and still in_progress under %s, run\n  bd --actor %s update %s --status=open --assignee=\nRemove the record after resolving it.", path, quote(bead), quote(actor), quote(actor), quote(bead))
 }
 
 type bdTrackerEntry struct {
@@ -757,9 +654,6 @@ func checkWorkerThreadUnusedInTracker(workerThreadID string) error {
 	if err != nil {
 		return fmt.Errorf("cannot verify whether worker thread ID %q is already assigned in tracker: %w", workerThreadID, err)
 	}
-	if len(out) == 0 || string(out) == "null" {
-		return nil
-	}
 	var entries []bdTrackerEntry
 	if err := json.Unmarshal(out, &entries); err != nil {
 		return fmt.Errorf("cannot parse in-progress tracker entries while checking worker thread ID %q: %w", workerThreadID, err)
@@ -772,66 +666,61 @@ func checkWorkerThreadUnusedInTracker(workerThreadID string) error {
 	return nil
 }
 
-// reconcilePendingClaims releases any unstarted claim stranded in logDir by a
-// prior daemon crash or failed rollback.
-func reconcilePendingClaims(logDir string) error {
-	matches, err := filepath.Glob(filepath.Join(logDir, "*.pending.json"))
+func reportPendingClaims(logDir string) error {
+	files, err := os.ReadDir(logDir)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, path := range matches {
+	var problems []error
+	for _, file := range files {
+		if !strings.HasSuffix(file.Name(), ".pending.json") {
+			continue
+		}
+		path := filepath.Join(logDir, file.Name())
 		data, err := os.ReadFile(path)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("read %s: %w", filepath.Base(path), err))
-			continue
-		}
 		var rec pendingClaimRecord
-		if err := json.Unmarshal(data, &rec); err != nil || rec.BeadID == "" || rec.WorkerThreadID == "" {
-			errs = append(errs, fmt.Errorf("invalid pending claim record %s", filepath.Base(path)))
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.BeadID == "" || rec.WorkerThreadID == "" {
+			problems = append(problems, fmt.Errorf("inspect unreadable pending claim %s", path))
 			continue
 		}
-		if rec.DaemonPID != os.Getpid() && processAlive(rec.DaemonPID) {
-			continue // another live daemon still owns this handoff window
-		}
-		out, err := runBDCapture("show", rec.BeadID, "--json")
-		if err != nil {
-			errs = append(errs, fmt.Errorf("inspect pending claim %s: %w", rec.BeadID, err))
-			continue
-		}
-		var shown []bdTrackerEntry
-		if len(out) > 0 {
-			if err := json.Unmarshal(out, &shown); err != nil {
-				var single bdTrackerEntry
-				if err2 := json.Unmarshal(out, &single); err2 != nil {
-					errs = append(errs, fmt.Errorf("parse pending claim %s: %w", rec.BeadID, err))
-					continue
-				}
-				shown = []bdTrackerEntry{single}
-			}
-		}
-		stillOwned := false
-		for _, entry := range shown {
-			if entry.Status == "in_progress" &&
-				(entry.Assignee == rec.WorkerThreadID || threadIDFromMetadata(entry.Metadata) == rec.WorkerThreadID) {
-				stillOwned = true
-				break
-			}
-		}
-		if stillOwned {
-			log.Printf("daemon: reconciling stranded unstarted claim for %s (actor %s)", rec.BeadID, rec.WorkerThreadID)
-			if err := releaseUnstartedClaim(rec.BeadID, rec.WorkerThreadID); err != nil {
-				errs = append(errs, fmt.Errorf("reconcile %s: %w", rec.BeadID, err))
-				continue
-			}
-		}
-		_ = os.Remove(path)
+		problems = append(problems, recoveryMessage(path, rec.BeadID, rec.WorkerThreadID))
 	}
-	return errors.Join(errs...)
+	return errors.Join(problems...)
 }
 
-// runWorkerThreadCmd executes --worker-thread-cmd directly (no shell) to
-// allocate a dedicated worker thread ID for bead before claiming.
+// Observe the leader without reaping it. Only finishGroup calls Wait, so
+// the kernel cannot reuse this process group ID before the final signal.
+func leaderExit(cmd *exec.Cmd) <-chan error {
+	exited := make(chan error, 1)
+	go func() { exited <- waitDaemonLeader(cmd.Process.Pid) }()
+	return exited
+}
+
+// Hooks must stay in the foreground and keep descendants in their group.
+// Kill stragglers even on normal leader exit. After Wait only probe for
+// disappearance. If we cannot confirm it, retain the claim and markers.
+func finishGroup(cmd *exec.Cmd) error {
+	pgid := cmd.Process.Pid
+	killErr := syscall.Kill(-pgid, syscall.SIGKILL)
+	if errors.Is(killErr, syscall.ESRCH) {
+		killErr = nil
+	}
+	err := cmd.Wait()
+	// The caller interprets the leader exit status.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		err = nil
+	}
+	deadline := time.Now().Add(time.Second)
+	for !errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("cannot confirm exit of process group %d", pgid)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return errors.Join(killErr, err)
+}
+
 func runWorkerThreadCmd(parentCtx context.Context, cfg daemonConfig, bead bdReadyEntry) (string, error) {
 	if err := parentCtx.Err(); err != nil {
 		return "", fmt.Errorf("worker-thread-cmd cancelled before start: %w", err)
@@ -848,19 +737,12 @@ func runWorkerThreadCmd(parentCtx context.Context, cfg daemonConfig, bead bdRead
 	defer cancel()
 
 	cleanTitle := sanitizeTitle(bead.Title)
-	cmd := exec.CommandContext(ctx, cmdPath,
+	cmd := exec.Command(cmdPath,
 		"--bead", bead.ID,
 		"--project-dir", cfg.ProjectDir,
 		"--title", cleanTitle,
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			killProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 250 * time.Millisecond
 	if cfg.ProjectDir != "" {
 		cmd.Dir = cfg.ProjectDir
 	}
@@ -870,39 +752,60 @@ func runWorkerThreadCmd(parentCtx context.Context, cfg daemonConfig, bead bdRead
 		"CLAVAIN_PROJECT_DIR="+cfg.ProjectDir,
 		"CLAVAIN_BEAD_TITLE="+cleanTitle,
 	)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// Read both streams concurrently. A successful allocator must close its
+	// output on exit, even if it left a descendant holding the pipes.
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return "", err
+	}
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("worker-thread-cmd %s failed to start: %w", cmdPath, err)
 	}
-	pgid := cmd.Process.Pid
-	err := cmd.Wait()
-	if err != nil {
-		// Kill the entire process group on any failure (timeout, shutdown cancel,
-		// or WaitDelay expiry when a descendant holds stdout/stderr open).
-		killProcessGroupAndWait(pgid, 250*time.Millisecond)
-		if parentCtx.Err() != nil {
-			return "", fmt.Errorf("worker-thread-cmd %s cancelled: %w", cmdPath, parentCtx.Err())
-		}
-		if ctx.Err() == context.DeadlineExceeded {
-			return "", fmt.Errorf("worker-thread-cmd %s timed out after %s", cmdPath, workerThreadCmdTimeout)
-		}
-		if errors.Is(err, exec.ErrWaitDelay) {
-			return "", fmt.Errorf("worker-thread-cmd %s left descendant holding stdio open: %w", cmdPath, err)
-		}
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = strings.TrimSpace(stdout.String())
-		}
-		if detail != "" {
-			return "", fmt.Errorf("worker-thread-cmd %s failed: %s: %w", cmdPath, detail, err)
-		}
-		return "", fmt.Errorf("worker-thread-cmd %s failed: %w", cmdPath, err)
+	var out, detail bytes.Buffer
+	drained := make(chan error, 2)
+	go func() { _, err := io.Copy(&out, stdout); drained <- err }()
+	go func() { _, err := io.Copy(&detail, stderr); drained <- err }()
+	var cause error
+	select {
+	case cause = <-leaderExit(cmd):
+	case <-ctx.Done():
+		cause = ctx.Err()
 	}
-	// Even on clean parent exit, ensure no lingering allocator descendants remain.
-	killProcessGroupAndWait(pgid, 250*time.Millisecond)
-	return stdout.String(), nil
+	// Bound the drain even if a child inherited a pipe.
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	for n := 0; n < 2; n++ {
+		if cause == nil {
+			select {
+			case cause = <-drained:
+				continue
+			case <-timer.C:
+				cause = errors.New("allocator descendant holding stdio open")
+			case <-ctx.Done():
+				cause = ctx.Err()
+			}
+		}
+		stdout.Close()
+		stderr.Close()
+		<-drained
+	}
+	if err := finishGroup(cmd); err != nil {
+		return "", err
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return "", fmt.Errorf("worker-thread-cmd %s timed out after %s", cmdPath, workerThreadCmdTimeout)
+	}
+	if cause != nil {
+		return "", fmt.Errorf("worker-thread-cmd %s: %w", cmdPath, cause)
+	}
+	if !cmd.ProcessState.Success() {
+		return "", fmt.Errorf("worker-thread-cmd %s failed: %s: %s", cmdPath, cmd.ProcessState, strings.TrimSpace(detail.String()))
+	}
+	return out.String(), nil
 }
 
 // resolveWorkerThreadID obtains a worker thread ID from the test hook or
@@ -939,7 +842,7 @@ func validateWorkerThreadID(beadID, raw string) (string, error) {
 	if id == "" {
 		return "", fmt.Errorf("daemon claim path disabled for %s: empty worker thread ID", beadID)
 	}
-	if strings.ContainsAny(id, " \t\r\n\v\f") {
+	if !utf8.ValidString(id) || strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.ContainsRune(id, 0) {
 		return "", fmt.Errorf("invalid worker thread ID for %s: expected a single token with at most one trailing line ending", beadID)
 	}
 	if strings.HasPrefix(id, "-") {
@@ -984,70 +887,84 @@ func buildWorkerDispatchCommand(cfg daemonConfig, bead bdReadyEntry, workerThrea
 	return governedReviewCommand(script, cfg.ProjectDir, promptPath, responsePath, bead.ID, "routine-execution"), nil
 }
 
-func dispatchAckMatches(ackPath, workerThreadID string) bool {
-	data, err := os.ReadFile(ackPath)
-	if err != nil {
-		return false
+// Acknowledgement is sticky. Check again after the group has stopped so a
+// fast nonzero exit cannot race the last write. Only a normal, unacknowledged
+// hook exit is proof of non-start. The default dispatcher has no ack protocol.
+func monitorDispatch(ctx context.Context, cmd *exec.Cmd, ackPath, actor string) (unstarted bool, err error) {
+	exited := leaderExit(cmd)
+	var ticks <-chan time.Time
+	var timeout <-chan time.Time
+	if ackPath != "" {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		ticks = ticker.C
+		timer := time.NewTimer(workerDispatchStartTimeout)
+		defer timer.Stop()
+		timeout = timer.C
 	}
-	return stripSingleLineEnding(string(data)) == workerThreadID
-}
-
-// waitForDispatchStartAck waits for --worker-dispatch-cmd to write its worker
-// thread ID to ackPath before treating the worker as started.
-func waitForDispatchStartAck(ctx context.Context, ackPath, workerThreadID string, pgid int, waitDone <-chan struct{}, info *agentInfo) error {
-	if dispatchAckMatches(ackPath, workerThreadID) {
+	acknowledged := false
+	checkAck := func() error {
+		data, err := os.ReadFile(ackPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if stripSingleLineEnding(string(data)) == actor {
+			acknowledged = true
+			ticks, timeout = nil, nil
+		}
 		return nil
 	}
-	timer := time.NewTimer(workerDispatchStartTimeout)
-	defer timer.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-
+wait:
 	for {
 		select {
-		case <-waitDone:
-			_, exitCode := info.status()
-			if exitCode == 0 && dispatchAckMatches(ackPath, workerThreadID) {
-				return nil
-			}
-			killProcessGroupAndWait(pgid, 250*time.Millisecond)
-			if exitCode != 0 {
-				return fmt.Errorf("dispatch hook exited with code %d before acknowledging worker start", exitCode)
-			}
-			return fmt.Errorf("dispatch hook exited without acknowledging worker start in %s", filepath.Base(ackPath))
-		case <-ticker.C:
-			if dispatchAckMatches(ackPath, workerThreadID) {
-				return nil
-			}
-		case <-timer.C:
-			if dispatchAckMatches(ackPath, workerThreadID) {
-				return nil
-			}
-			killProcessGroupAndWait(pgid, 250*time.Millisecond)
-			<-waitDone
-			if dispatchAckMatches(ackPath, workerThreadID) {
-				return nil
-			}
-			return fmt.Errorf("dispatch hook timed out after %s without acknowledging worker start", workerDispatchStartTimeout)
+		case err = <-exited:
+			break wait
 		case <-ctx.Done():
-			killProcessGroupAndWait(pgid, 250*time.Millisecond)
-			<-waitDone
-			if dispatchAckMatches(ackPath, workerThreadID) {
-				return nil
+			err = ctx.Err()
+			break wait
+		case <-ticks:
+			if err = checkAck(); err != nil {
+				break wait
 			}
-			return fmt.Errorf("daemon shutting down before dispatch hook acknowledged worker start: %w", ctx.Err())
+		case <-timeout:
+			err = checkAck()
+			if err != nil {
+				break wait
+			}
+			if !acknowledged {
+				err = fmt.Errorf("dispatch hook timed out after %s", workerDispatchStartTimeout)
+				break wait
+			}
 		}
 	}
+	if err = errors.Join(err, finishGroup(cmd)); err != nil {
+		return false, err
+	}
+	code := cmd.ProcessState.ExitCode()
+	if code < 0 {
+		return false, fmt.Errorf("dispatch interrupted: %s", cmd.ProcessState)
+	}
+	if ackPath != "" && !acknowledged {
+		if err := checkAck(); err != nil {
+			return false, err
+		}
+		if !acknowledged {
+			return true, fmt.Errorf("dispatch hook exited with code %d without acknowledging worker start", code)
+		}
+	}
+	if code != 0 {
+		return false, fmt.Errorf("dispatch exited with code %d", code)
+	}
+	return false, nil
 }
 
-// spawnAgent obtains a worker thread ID, claims a bead as that actor, and
+// spawnAgentContext obtains a worker thread ID, claims a bead as that actor, and
 // dispatches the worker only after the claim succeeds.
-func spawnAgent(state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir string) error {
-	return spawnAgentContext(context.Background(), state, cfg, bead, logDir)
-}
-
 func spawnAgentContext(ctx context.Context, state *daemonState, cfg daemonConfig, bead bdReadyEntry, logDir string) error {
-	if state.isShutdown() || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return fmt.Errorf("daemon shutting down before allocating worker thread for %s: %w", bead.ID, context.Canceled)
 	}
 
@@ -1060,63 +977,52 @@ func spawnAgentContext(ctx context.Context, state *daemonState, cfg daemonConfig
 		return err
 	}
 
-	// Recheck shutdown before claiming so SIGTERM during allocation never claims.
-	if state.isShutdown() || ctx.Err() != nil {
-		return fmt.Errorf("daemon shutting down before claiming %s: %w", bead.ID, context.Canceled)
-	}
-
-	// Reject duplicate worker thread IDs across both active workers and tracker state.
-	if existingBead, ok := state.reserveWorkerThread(workerThreadID, bead.ID); !ok {
-		return fmt.Errorf("worker thread ID %q is already active for bead %s", workerThreadID, existingBead)
-	}
-	releaseReservation := true
-	defer func() {
-		if releaseReservation {
-			state.releaseWorkerThread(workerThreadID)
+	for _, active := range state.allAgents() {
+		if active.WorkerThreadID == workerThreadID {
+			return fmt.Errorf("worker thread ID %q is already active for bead %s", workerThreadID, active.BeadID)
 		}
-	}()
+	}
 	if err := checkWorkerThreadUnusedInTracker(workerThreadID); err != nil {
 		return err
 	}
 
-	// Persist pending claim handoff before claiming so crash recovery can
-	// reconcile a claim stranded between `bd --claim` and worker start.
-	pendingPath, err := writePendingClaim(logDir, bead.ID, workerThreadID)
+	pendingPath, err := writePendingClaim(state.claimDir, bead.ID, workerThreadID)
 	if err != nil {
 		return fmt.Errorf("record pending claim for %s: %w", bead.ID, err)
 	}
-
-	// Claim the bead explicitly as the worker thread actor before dispatching.
-	if err := runBDClaimAsActor(workerThreadID, "update", bead.ID, "--claim"); err != nil {
-		_ = os.Remove(pendingPath)
-		return fmt.Errorf("claim failed for %s (actor %s): %w", bead.ID, workerThreadID, err)
+	retain := func(cause error) error {
+		return errors.Join(cause, recoveryMessage(pendingPath, bead.ID, workerThreadID))
 	}
-
 	rollbackUnstarted := func(cause error) error {
-		rbErr := releaseUnstartedClaim(bead.ID, workerThreadID)
-		if rbErr != nil {
-			// Keep pendingPath on disk so a subsequent restart can retry recovery.
-			return fmt.Errorf("%w; %v", cause, rbErr)
+		if err := releaseUnstartedClaim(bead.ID, workerThreadID); err != nil {
+			return retain(errors.Join(cause, err))
 		}
-		_ = os.Remove(pendingPath)
-		return cause
+		return errors.Join(cause, os.Remove(pendingPath))
 	}
-
-	// Write claim identity using the worker thread ID (not daemon PID).
-	_ = runBDClaimAsActor(workerThreadID, "set-state", bead.ID, fmt.Sprintf("claimed_by=%s", workerThreadID))
-	_ = runBDClaimAsActor(workerThreadID, "set-state", bead.ID, fmt.Sprintf("claimed_at=%d", time.Now().Unix()))
-
-	// Recheck shutdown after claiming so SIGTERM never launches a new worker.
-	if state.isShutdown() || ctx.Err() != nil {
-		return rollbackUnstarted(fmt.Errorf("daemon shutting down before dispatching %s: %w", bead.ID, context.Canceled))
+	// The tracker lookup and record creation may both have blocked.
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, os.Remove(pendingPath))
+	}
+	if err := runBDClaimAsActor(workerThreadID, "update", bead.ID, "--claim"); err != nil {
+		// A failed response does not prove the tracker did not commit.
+		return retain(fmt.Errorf("claim failed for %s: %w", bead.ID, err))
+	}
+	for _, marker := range []string{"claimed_by=" + workerThreadID, fmt.Sprintf("claimed_at=%d", time.Now().Unix())} {
+		if err := ctx.Err(); err != nil {
+			return rollbackUnstarted(err)
+		}
+		if err := runBDClaimAsActor(workerThreadID, "set-state", bead.ID, marker); err != nil {
+			return rollbackUnstarted(err)
+		}
 	}
 
 	prompt := fmt.Sprintf("Read project guidance and Beads work %s in this project. Execute its approved scope through Clavain's workflow and required checks. Preserve blockers and human approval gates.", bead.ID)
 	promptPath := filepath.Join(logDir, bead.ID+".prompt.md")
 	responsePath := filepath.Join(logDir, bead.ID+".response.md")
-	ackPath := filepath.Join(logDir, fmt.Sprintf("%s.%d.ack", bead.ID, time.Now().UnixNano()))
-	_ = os.Remove(ackPath)
-	defer os.Remove(ackPath)
+	ackPath := ""
+	if cfg.WorkerDispatchCmd != "" {
+		ackPath = filepath.Join(logDir, fmt.Sprintf("%s.%d.ack", bead.ID, time.Now().UnixNano()))
+	}
 
 	if err := os.WriteFile(promptPath, []byte(prompt), 0600); err != nil {
 		return rollbackUnstarted(err)
@@ -1159,139 +1065,41 @@ func spawnAgentContext(ctx context.Context, state *daemonState, cfg daemonConfig
 	cmd.Stdout = f
 	cmd.Stderr = f
 
+	defer f.Close()
+	if err := ctx.Err(); err != nil {
+		return rollbackUnstarted(err)
+	}
 	if err := cmd.Start(); err != nil {
-		f.Close()
 		return rollbackUnstarted(fmt.Errorf("start failed: %w", err))
 	}
-
-	pgid := cmd.Process.Pid
-	info := &agentInfo{
-		BeadID:         bead.ID,
-		Title:          bead.Title,
-		WorkerThreadID: workerThreadID,
-		PGID:           pgid,
-		Cmd:            cmd,
-		StartTime:      time.Now(),
-		LogFile:        logFile,
-	}
-
-	// Wait for completion in background and publish exit status safely.
-	waitDone := make(chan struct{})
+	state.addAgent(bead.ID, &agentInfo{BeadID: bead.ID, Title: bead.Title, WorkerThreadID: workerThreadID})
+	log.Printf("daemon: dispatching %s — %s (thread %s, PID %d, log: %s)", bead.ID, sanitizeTitle(bead.Title), workerThreadID, cmd.Process.Pid, logFile)
 	go func() {
-		defer close(waitDone)
-		err := cmd.Wait()
-		code := 0
-		if err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				code = exitErr.ExitCode()
-			} else {
-				code = -1
+		unstarted, err := monitorDispatch(ctx, cmd, ackPath, workerThreadID)
+		switch {
+		case unstarted:
+			err = rollbackUnstarted(err)
+		case err != nil:
+			err = retain(fmt.Errorf("worker %s (log %s): %w", bead.ID, logFile, err))
+		default:
+			// A worker can close or hand off its own bead. Never clear a new
+			// owner's markers on completion.
+			owned, showErr := ownsClaim(bead.ID, workerThreadID)
+			err = showErr
+			if owned {
+				err = clearAdvisory(bead.ID, workerThreadID)
 			}
-		} else if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
+			if err == nil {
+				err = os.Remove(pendingPath)
+			}
+			if err != nil {
+				err = retain(err)
+			}
 		}
-		f.Close()
-		info.markExited(code)
+		if ackPath != "" && err == nil {
+			_ = os.Remove(ackPath)
+		}
+		state.finished <- daemonResult{bead.ID, err}
 	}()
-
-	// Custom dispatch hooks must acknowledge that the worker actually started
-	// before the claim is handed off; otherwise roll back the unstarted claim.
-	if cfg.WorkerDispatchCmd != "" {
-		if err := waitForDispatchStartAck(ctx, ackPath, workerThreadID, pgid, waitDone, info); err != nil {
-			return rollbackUnstarted(err)
-		}
-	}
-
-	_ = os.Remove(pendingPath)
-	releaseReservation = false
-	state.addAgent(bead.ID, info)
-
-	log.Printf("daemon: dispatched %s — %s (thread %s, PID %d, log: %s)",
-		bead.ID, sanitizeTitle(bead.Title), workerThreadID, pgid, logFile)
-
 	return nil
-}
-
-// releaseClaim releases a bead claim by setting sentinel values.
-func releaseClaim(beadID string) {
-	_, _ = runBD("set-state", beadID, "claimed_by=released")
-	_, _ = runBD("set-state", beadID, "claimed_at=0")
-}
-
-// reapCompleted checks for finished agents and removes them from active state.
-func reapCompleted(state *daemonState, cfg daemonConfig) {
-	for _, agent := range state.allAgents() {
-		if exited, exitCode := agent.status(); exited {
-			duration := time.Since(agent.StartTime).Round(time.Second)
-			if exitCode == 0 {
-				log.Printf("daemon: completed %s — %s (exit=0, duration=%s)",
-					agent.BeadID, sanitizeTitle(agent.Title), duration)
-			} else {
-				log.Printf("daemon: failed %s — %s (exit=%d, duration=%s)",
-					agent.BeadID, sanitizeTitle(agent.Title), exitCode, duration)
-				state.recordFailure()
-			}
-			releaseClaim(agent.BeadID)
-			state.removeAgent(agent.BeadID)
-		}
-	}
-}
-
-// waitForAgents blocks until all agents complete or timeout expires.
-// timeout=0 means wait indefinitely.
-func waitForAgents(state *daemonState, timeout time.Duration) {
-	deadline := time.Time{}
-	if timeout > 0 {
-		deadline = time.Now().Add(timeout)
-	}
-
-	for state.activeCount() > 0 {
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-		reapCompleted(state, daemonConfig{})
-	}
-}
-
-// shutdownAgents gracefully stops all running agents and their process groups.
-func shutdownAgents(state *daemonState) {
-	agents := state.allAgents()
-	if len(agents) == 0 {
-		return
-	}
-
-	log.Printf("daemon: shutting down %d agent(s)...", len(agents))
-
-	// Send SIGTERM to each agent's process group so hook descendants terminate too.
-	for _, a := range agents {
-		if a.PGID > 0 {
-			killProcessGroup(a.PGID, syscall.SIGTERM)
-		} else if exited, _ := a.status(); !exited && a.Cmd.Process != nil {
-			_ = a.Cmd.Process.Signal(syscall.SIGTERM)
-		}
-	}
-
-	// Wait up to shutdownGraceTimeout for graceful exit.
-	waitForAgents(state, shutdownGraceTimeout)
-
-	// Kill any remaining active agents and any surviving process-group descendants.
-	for _, a := range state.allAgents() {
-		if a.PGID > 0 {
-			log.Printf("daemon: killing %s (PGID %d) — did not exit gracefully",
-				a.BeadID, a.PGID)
-			killProcessGroupAndWait(a.PGID, 250*time.Millisecond)
-		} else if exited, _ := a.status(); !exited && a.Cmd.Process != nil {
-			log.Printf("daemon: killing %s (PID %d) — did not exit gracefully",
-				a.BeadID, a.Cmd.Process.Pid)
-			_ = a.Cmd.Process.Kill()
-		}
-		releaseClaim(a.BeadID)
-		state.removeAgent(a.BeadID)
-	}
-	for _, a := range agents {
-		if a.PGID > 0 {
-			killProcessGroupAndWait(a.PGID, 250*time.Millisecond)
-		}
-	}
 }
