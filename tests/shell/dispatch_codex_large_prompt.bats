@@ -12,13 +12,13 @@ setup() {
     export CLAVAIN_DECISION_CONTEXT="$T/context.json"
     echo '{"reasons":[],"rationale":"offline validator fixture"}' > "$T/context.json"
     jq -cn --arg h "$(sha256sum "$CLAVAIN_ROUTING_POLICY" | cut -d' ' -f1)" \
-        '{policy_hash:$h,producer_model:"claude-producer",requested_role:"validation",
-          profile_ref:"validation-test",profile:{backend:"codex",model:"gpt-test",reasoning_effort:"high"},
+        '{policy_hash:$h,producer_model:"claude-opus-5-5",requested_role:"validation",
+          profile_ref:"validation-sol",profile:{backend:"codex",model:"gpt-6.1-sol",reasoning_effort:"medium"},
           fallback_chain:[]}' > "$T/route"
     cat > "$T/bin/ic" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
-    *"route capabilities"*) echo '{"capabilities":["dispatch_models","role_effort_minimums"]}' ;;
+    *"route capabilities"*) echo '{"capabilities":["dispatch_models","role_effort_minimums","producer_lab_exclusion"]}' ;;
     *"route dispatch"*) cat "$T/route" ;;
 esac
 FAKE
@@ -36,7 +36,7 @@ FAKE
 }
 
 dispatch() {
-    bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity claude-producer \
+    bash "$ROOT/scripts/dispatch.sh" --role validation --producer-identity claude-opus-5-5 \
         -s read-only -C "$T/work" -o "$T/out" "$@"
 }
 
