@@ -243,7 +243,12 @@ func main() {
 
 	// Daemon
 	case "daemon":
-		err = cmdDaemon(args)
+		// A nested bd ExitError also satisfies ExitCoder below, but has
+		// not printed the daemon's recovery instructions.
+		if err := cmdDaemon(args); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 
 	// Intent contract
 	case "intent":
@@ -436,7 +441,15 @@ Daemon:
   daemon          [flags]  Run continuous dispatch loop
                   --poll=30s  --max-concurrent=3  --max-complexity=3
                   --min-priority=3  --label=<filter>  --project-dir=.
+                  --worker-thread-cmd=<path>  --worker-dispatch-cmd=<path>
                   --dry-run  --once
+                  Live claims require an allocator and one daemon per tracker.
+                  Windows supports dry runs only. Cross-host daemons are unsupported.
+                  Hooks must stay in the foreground and clean up separate sessions
+                  on TERM. Shutdown allows up to 2s before killing the group.
+                  Dispatch scripts should exec their supervisor or trap TERM.
+                  Write the worker ID to --ack-file on startup within 30s.
+                  Resolve reported pending claims manually before restarting.
 
 Intent Contract:
   intent submit   Submit a typed intent (JSON on stdin preferred; flags: --type, --bead, --session, --key)
