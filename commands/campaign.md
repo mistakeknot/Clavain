@@ -149,7 +149,7 @@ done
 
 For each feature in the current phase:
 
-1. **Claim:** `bd update "$feature_id" --claim`, then claim-identity pattern.
+1. **Claim:** `bd update "$feature_id" --claim`, then claim-identity pattern. If the claim is refused by policy (e.g., missing thread attribution) or fails for a non-contention reason, halt immediately and report the refusal without retrying, skipping to another bead, or falling back to `--status=in_progress`.
 2. **Set campaign context:** `bd set-state "$feature_id" "campaign_epic=$EPIC_ID"`, `bd set-state "$feature_id" "campaign_phase=$phase_num"`
 3. **Inject intent:** If `lane_intent` exists, pass it as context when dispatching.
 4. **Dispatch:** `CLAVAIN_BEAD_ID="$feature_id"` → invoke `/route` via Skill tool.

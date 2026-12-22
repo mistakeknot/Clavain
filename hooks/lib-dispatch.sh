@@ -70,6 +70,17 @@ _dispatch_cap_increment() {
     intercore_state_set "dispatch_count" "$session_id" "{\"count\":$count}" 2>/dev/null || return 2
 }
 
+# Refund a dispatch cap reservation when a claim is permanently refused before
+# any work is claimed or dispatched.
+_dispatch_cap_decrement() {
+    local session_id="$1"
+    local count
+    count=$(_dispatch_counter_get "dispatch_count" "$session_id") || return 2
+    (( count > 0 )) || return 0
+    count=$((count - 1))
+    intercore_state_set "dispatch_count" "$session_id" "{\"count\":$count}" 2>/dev/null || return 2
+}
+
 # ─── Circuit Breaker ──────────────────────────────────────────────
 
 # Check if circuit breaker is tripped (infrastructure failures only).
@@ -294,7 +305,8 @@ dispatch_rescore() {
 # On race loss: re-scan fresh, rescore, try next candidate (max 2 attempts total).
 # Args: $1 = session_id
 # Output: "bead_id|score" on success, empty string on failure
-# Returns: 0 on success, 1 on failure
+# Returns: 0 on success, 1 on contention/no-candidates/cap/infra,
+#          2 on permanent claim refusal (detail written to stderr)
 dispatch_attempt_claim() {
     local session_id="$1"
     local attempt reserved=false
@@ -364,12 +376,28 @@ dispatch_attempt_claim() {
                 fi
                 reserved=true
             fi
-            # Attempt atomic claim — only emit result on confirmed success
-            if bead_claim "$bead_id" "$session_id" 2>/dev/null; then
+            # Attempt atomic claim — only emit result on confirmed success.
+            # Capture stderr so permanent policy refusals stop immediately and
+            # propagate instead of retrying as race losses.
+            local claim_err="" claim_rc=0
+            claim_err=$(bead_claim "$bead_id" "$session_id" 2>&1) || claim_rc=$?
+            if [[ "$claim_rc" -eq 0 ]]; then
                 _dispatch_circuit_reset "$session_id"
                 dispatch_log "$session_id" "$bead_id" "$score" "claimed"
                 echo "${bead_id}|${score}"
                 return 0
+            fi
+
+            # Only status 1 means a race or exhausted contention. Let bead_claim
+            # classify the diagnostic once, even if it contains an issue name.
+            if [[ "$claim_rc" -ne 1 ]]; then
+                if [[ "$reserved" == true ]]; then
+                    _dispatch_cap_decrement "$session_id" || true
+                    reserved=false
+                fi
+                dispatch_log "$session_id" "$bead_id" "$score" "claim_refused"
+                [[ -n "$claim_err" ]] && printf '%s\n' "$claim_err" >&2
+                return 2
             fi
 
             # Claim race loss — NOT an infrastructure failure, don't count toward breaker

@@ -213,12 +213,29 @@ if [[ -z "$REASON" && "${CLAVAIN_SELF_DISPATCH:-}" == "true" ]]; then
                         fi
                         if [[ "${_wip_count:-0}" -eq 0 ]]; then
                             _dispatch_result=""
-                            _dispatch_result=$(dispatch_attempt_claim "$SESSION_ID" 2>/dev/null) || _dispatch_result=""
-                            if [[ -n "$_dispatch_result" ]]; then
+                            _dispatch_err_file=""
+                            _dispatch_err_file=$(mktemp 2>/dev/null) || _dispatch_err_file=""
+                            _dispatch_rc=0
+                            if [[ -n "$_dispatch_err_file" ]]; then
+                                _dispatch_result=$(dispatch_attempt_claim "$SESSION_ID" 2>"$_dispatch_err_file") || _dispatch_rc=$?
+                            else
+                                _dispatch_result=$(dispatch_attempt_claim "$SESSION_ID" 2>&1) || _dispatch_rc=$?
+                            fi
+                            if [[ "$_dispatch_rc" -eq 0 && -n "$_dispatch_result" ]]; then
                                 _d_bead="${_dispatch_result%%|*}"
                                 _d_score="${_dispatch_result#*|}"
                                 REASON="Self-dispatch: claimed ${_d_bead} (score ${_d_score}). Run /clavain:route ${_d_bead}"
+                            elif [[ "$_dispatch_rc" -eq 2 ]]; then
+                                _dispatch_err=""
+                                if [[ -n "$_dispatch_err_file" && -f "$_dispatch_err_file" ]]; then
+                                    _dispatch_err=$(tr '\n' ' ' < "$_dispatch_err_file" | sed 's/[[:space:]]\+$//') || _dispatch_err=""
+                                else
+                                    _dispatch_err=$(printf '%s' "$_dispatch_result" | tr '\n' ' ' | sed 's/[[:space:]]\+$//') || _dispatch_err=""
+                                fi
+                                [[ -n "$_dispatch_err" ]] && printf '%s\n' "$_dispatch_err" >&2
+                                REASON="Self-dispatch halted: bead claim refused (${_dispatch_err:-missing thread attribution}). Do not retry as a claim race; fix the claim attribution error before dispatching."
                             fi
+                            [[ -n "$_dispatch_err_file" ]] && { rm -f "$_dispatch_err_file" 2>/dev/null || true; }
                         fi
                     fi
                 fi
