@@ -1027,22 +1027,37 @@ delegation:
   # Categories below this get advisory-only routing even in enforce mode
   min_category_pass_rate: 0.70
 
-# Local model routing via interfer (Track B5)
+# Local model routing via Alephforge (formerly interfer, Track B5)
 #
-# Routes eligible tasks to local MLX models served by the interfer plugin.
+# Routes eligible tasks to local MLX models served by the Alephforge plugin.
 # Complexity tiers map to local model tiers; confidence cascade escalates
 # to cloud when local model confidence is too low.
 #
 # mode:
 #   off     — No local routing. All tasks use cloud models. (default)
 #   shadow  — Log what would route locally, but use cloud models.
-#   enforce — Route eligible tasks to local models via interfer.
+#   enforce — Route eligible tasks to local models via Alephforge.
 #
-# Env override: INTERFERE_ROUTING_MODE=shadow (or enforce)
-# Escape hatch: unset INTERFERE_ROUTING_MODE, set mode="off", or stop the interfer server
+# Shadow alias: ALEPHFORGE_ROUTING_MODE=shadow. See docs/reference/b5-task-shadow.md.
+# Legacy override: INTERFERE_ROUTING_MODE=shadow (or enforce)
+# Escape hatch: unset INTERFERE_ROUTING_MODE, set mode="off", or stop the Alephforge server
 local_models:
   mode: "off"  # Opt-in via INTERFERE_ROUTING_MODE=shadow on darwin/arm64 (mk-f313.17).
   endpoint: "http://localhost:8421"
+
+  # Offline task shadow only. These are candidates, never executor IDs.
+  # p95_ms is the rounded 30-task local replay p95, not an SLA.
+  # Unmeasured routes abstain when a latency budget is supplied.
+  task_shadow:
+    tagging:            {model: qwen3-4b-instruct-2507, effort: none}
+    extraction:         {model: qwen3-4b-instruct-2507, effort: none}
+    classification:     {model: qwen3-4b-instruct-2507, effort: none}
+    summarization:      {model: muse-glimmer-1.5-30b-iq3_xxs, effort: low, p95_ms: 13960}
+    compression:        {model: muse-glimmer-1.5-30b-iq3_xxs, effort: low, p95_ms: 13960}
+    coding:             {model: inkling-2-mini-q2_k_xl, effort: minimal, p95_ms: 12210}
+    brainstorming:      {model: muse-glimmer-1.5-30b-iq3_xxs, effort: medium, p95_ms: 26000}
+    design:             {model: muse-glimmer-1.5-30b-iq3_xxs, effort: medium, p95_ms: 26000}
+    preliminary-review: {model: muse-glimmer-1.5-30b-iq3_xxs, effort: medium, p95_ms: 26000}
 
   # Map local model identifiers to Clavain model tiers (1=haiku, 2=sonnet, 3=opus)
   # Updated 2026-04-29 (Sylveste-2ss): C2 promoted to Qwen3.6-35B-A3B after LCB v6

@@ -57,7 +57,7 @@ ROLE_OWNED_VALUE_FLAGS = frozenset({
 OTHER_DISPATCH_VALUE_FLAGS = frozenset({
     "-o", "--output-last-message", "-s", "--sandbox", "--via", "--timeout",
     "--policy", "--policy-profile", "--bead", "--round-head", "--review-head",
-    "--repo", "--repo-id", "--pr", "--head", "--base", "--phase", "--class",
+    "--repo", "--repo-id", "--pr", "--head", "--base", "--phase", "--b5-task", "--class",
     "--name", "--held-manifest-sha256", "--held-max-age", "--context-gateway",
     "--color", "-a", "--ask-for-approval", "--experiment-task-type",
     "--producer-identity", "--validator-relationship", "--capacity-substitute",

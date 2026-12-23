@@ -1288,3 +1288,40 @@ YAML
     [[ "$status" -ne 0 ]]
     [[ -z "$output" ]]
 }
+
+@test "B5: Alephforge shadow alias takes precedence and never opts into enforcement" {
+    export INTERFERE_ROUTING_MODE=enforce ALEPHFORGE_ROUTING_MODE=shadow
+    _source_routing
+    _routing_load_cache
+    [ "$_ROUTING_B5_MODE" = shadow ]
+}
+
+_use_b5_test_python() {
+    # The pytest step installs PyYAML in tests/.venv. Bats runs in a fresh shell.
+    if [[ -x "$BATS_TEST_DIRNAME/../.venv/bin/python3" ]]; then
+        export PATH="$BATS_TEST_DIRNAME/../.venv/bin:$PATH"
+    fi
+    python3 -c 'import yaml'
+}
+
+@test "B5: task replay is isolated from live resolver and legacy enforcement" {
+    _use_b5_test_python
+    export INTERFERE_ROUTING_MODE=enforce
+    run bash "$SCRIPTS_DIR/routing-b5-shadow-report.sh" --tasks <<<'{"task_class":"design","complexity":"C1","role":"routine-execution","available":true,"privacy":"public","pinned":false}'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'"applied": "native"'* && "$output" == *'"effort": "medium"'* ]]
+}
+
+@test "B5: opt-in class forecast leaves the base result intact without a health probe" {
+    _use_b5_test_python
+    _source_routing
+    export CLAVAIN_ROUTING_CONFIG="$SCRIPTS_DIR/../config/routing.yaml"
+    export ALEPHFORGE_ROUTING_MODE=shadow
+    curl() { touch "$TEST_DIR/probed"; return 1; }
+    base="$(routing_resolve_model_complex --complexity C2 --category workflow 2>/dev/null)"
+    rm -f "$TEST_DIR/probed"
+    result="$(routing_resolve_model_complex --complexity C2 --category workflow --task-class design --task-role routine-execution --task-public-unpinned --task-available 2>"$TEST_DIR/trace")"
+    [ "$result" = "$base" ]
+    grep -q 'muse-glimmer' "$TEST_DIR/trace"
+    [ ! -e "$TEST_DIR/probed" ]
+}

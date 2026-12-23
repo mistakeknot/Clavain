@@ -72,6 +72,7 @@
     "scripts/clavain_selector/adapters/base.py",
     "scripts/clavain_selector/adapters/claude_code.py",
     "scripts/clavain_selector/adapters/stubs.py",
+    "scripts/clavain_selector/b5_shadow.py",
     "scripts/clavain_selector/burn.py",
     "scripts/clavain_selector/contract.py",
     "scripts/clavain_selector/credentials.py",
