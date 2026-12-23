@@ -14,7 +14,7 @@ policy and optional store header each host sees before you dispatch work.
 
 ## What you get
 
-Clavain includes 22 skills, 4 agents, and 61 commands.
+Clavain includes 22 skills, 4 agents, and 54 commands.
 
 - A guided path from feature idea to tested, reviewed code.
 - Standalone commands for planning, debugging, review, and finishing a change.
@@ -120,9 +120,9 @@ hooks, customization, and routing. Advanced permission handoffs are covered in
 
 [Specialist agents](docs/component-reference.md#all-agents-4).
 
-### Commands (61)
+### Commands (54)
 
-[Command inventory](docs/component-reference.md#all-commands-61).
+[Command inventory](docs/component-reference.md#all-commands-54).
 
 ## Other install options
 

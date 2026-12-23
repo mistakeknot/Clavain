@@ -5,7 +5,7 @@
       "source": "config/CLAUDE.md"
     }
   },
-  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 61 commands, 22 skills, 0 MCP servers. Companions: interphase, interline, intercraft, interdev.",
+  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 54 commands, 22 skills, 0 MCP servers. Companions: interphase, interline, intercraft, interdev.",
   "environment": {
     "DISPLAY": ":99",
     "CHROME_PATH": "/usr/local/bin/google-chrome-wrapper"

@@ -1,9 +1,9 @@
 {
-  "generated": "2026-12-22T11:18:27Z",
+  "generated": "2026-12-23T07:13:42Z",
   "counts": {
     "skills": 22,
     "agents": 4,
-    "commands": 61,
+    "commands": 54,
     "hooks": 23,
     "mcp_servers": 0,
     "review": 1,
@@ -203,20 +203,8 @@
       "description": "Slash-command entry that enforces the pre-execution gate, records the phase transition, then runs a written plan via the executing-plans skill. Use the executing-plans skill directly when no gate or phase tracking is wanted."
     },
     {
-      "name": "fixbuild",
-      "description": "Run build, capture error, fix it, re-run \u2014 fast loop for type errors and build failures without heavyweight debugging"
-    },
-    {
-      "name": "freeze",
-      "description": "Restrict file edits to declared paths \u2014 scope-lock for parallel-session safety"
-    },
-    {
       "name": "galiana",
       "description": "Discipline analytics \u2014 view KPIs, report defects, or reset cache"
-    },
-    {
-      "name": "generate-command",
-      "description": "Create a new custom slash command following conventions and best practices"
     },
     {
       "name": "goal-form",
@@ -229,10 +217,6 @@
     {
       "name": "handoff",
       "description": "Generate a concise session handoff summary as a dated markdown file, grounded in intercore run state"
-    },
-    {
-      "name": "heal-skill",
-      "description": "Fix incorrect SKILL.md files when a skill has wrong instructions or outdated API references"
     },
     {
       "name": "interserve",
@@ -295,10 +279,6 @@
       "description": "Read a session, a PR with its session, or a week of merged PRs and propose ranked changes to the environment that would have stopped repeated mistakes"
     },
     {
-      "name": "review-doc",
-      "description": "Quick single-pass document refinement \u2014 assess clarity, score quality, fix issues, offer iteration"
-    },
-    {
       "name": "route",
       "description": "Universal entry point \u2014 discovers work, resumes sprints, classifies tasks, and dispatches to /sprint or /work"
     },
@@ -319,10 +299,6 @@
       "description": "10-step OODARC phase sequencer. Use /route for smart dispatch."
     },
     {
-      "name": "sprint-dag",
-      "description": "Visualize sprint execution as a DAG \u2014 shows phases, dispatches, and artifacts"
-    },
-    {
       "name": "sprint-status",
       "description": "Deep sprint workflow scan \u2014 session continuity, pipeline, plan, beads, recommendations."
     },
@@ -337,10 +313,6 @@
     {
       "name": "triage",
       "description": "Triage and categorize findings for the CLI todo system"
-    },
-    {
-      "name": "unfreeze",
-      "description": "Lift the /freeze scope lock \u2014 restore full edit permissions"
     },
     {
       "name": "update-check",

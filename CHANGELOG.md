@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Removed
+
+- Remove seven commands: `/clavain:fixbuild`, `/clavain:generate-command`, `/clavain:heal-skill`, `/clavain:sprint-dag`, `/clavain:review-doc`, `/clavain:freeze` and `/clavain:unfreeze`. Use `/clavain:repro-first-debugging` for failing builds, `/clavain:create-agent-skill` for new skills or agents, `/clavain:correct` for wrong instructions, and `/clavain:plan-review` or `interflux:aleph-flux` for documents. `freeze` said that a hookify rule would block edits outside a scope, but Clavain does not install hookify and recommends disabling it. To reserve files, use Interlock. If an old `freeze` left a hookify rule in a project's `.claude/` folder, delete that file.
+
 ## 0.6.349
 
 ### Added
