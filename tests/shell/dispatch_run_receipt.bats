@@ -372,9 +372,10 @@ EOF
 
 @test "observed model: each run starts its own session and its receipt names the model that answered" {
     fake_claude_stream claude-opus-5-5
-    # Neither an inherited session nor an inherited observation may be believed.
+    # No session, observation or failure inherited from the caller may be believed.
     export DISPATCH_CLAUDE_SESSION=01a0f12b-4441-7732-b494-da5347122cea
     export DISPATCH_CLAUDE_OBSERVATION='{"observed_model":"claude-opus-5-6","observed_model_matches_requested":true}'
+    export DISPATCH_CLAUDE_CAPTURE_FAILURE='left over from another run'
     for _ in 1 2; do
         run governed --model claude-opus-5-6
         [ "$status" -eq 0 ]
@@ -405,6 +406,18 @@ EOF
     run governed --model claude-opus-5-6
     [ "$(jq -r '"\(.observed_model) \(.observed_model_matches_requested)"' "$CLAVAIN_DISPATCH_RECEIPT_FILE")" = "unknown null" ]
     [[ "$(jq -r .observed_reason "$CLAVAIN_DISPATCH_RECEIPT_FILE")" == *"recording the provider events"* ]]
+}
+
+@test "observed model: a run never adds to an events file that already exists" {
+    fake_claude_stream claude-opus-5-6
+    printf '#!/usr/bin/env bash\necho 00000000-0000-4000-8000-000000000000\n' > "$T/bin/uuidgen"
+    chmod +x "$T/bin/uuidgen"
+    run governed --model claude-opus-5-6
+    [ "$status" -eq 0 ]
+    run governed --model claude-opus-5-6
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot create a new provider events file"* ]]
+    [ "$(wc -l < "$T/sessions")" -eq 1 ]
 }
 
 @test "observed model: a stream from some other session proves nothing" {
