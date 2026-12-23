@@ -15,6 +15,7 @@ test_role_resolution.py).
 import json
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -48,7 +49,13 @@ def test_claude_seat_runs_claude_with_resolved_profile(rig):
     assert r.returncode == 0, r.stderr
     (call,) = rig.calls()
     assert call["cli"] == "claude"
-    assert call["argv"] == [
+    # Every run starts its own Claude session, so the ID differs each time.
+    argv = call["argv"]
+    assert argv.count("--session-id") == 1
+    at = argv.index("--session-id")
+    session = argv[at + 1]
+    assert str(uuid.UUID(session)) == session.lower()
+    assert argv[:at] + argv[at + 2:] == [
         "--effort", "high", "--model", "claude-sonnet-5-5", "--permission-mode", "dontAsk",
         "--allowedTools", "Bash,Edit,Write,NotebookEdit", "--setting-sources", "project,local",
         "-p", "--output-format", "stream-json", "--verbose"]
@@ -138,7 +145,8 @@ CORE_RECEIPT = {
 # history of the checkout (o.dispatch_feature), never from the receipt itself.
 OBSERVED_RECEIPT = {
     "observed_model": "unknown", "observed_source": "unavailable",
-    "observed_reason": "no request-bound model evidence for this transport or state",
+    # The fake CLI's one event names no session, so it proves nothing.
+    "observed_reason": "result event is not from the session this attempt started",
     "observed_model_matches_requested": None,
     "usage_status": "unavailable",
     "usage_note": "no claude result usage in provider events",

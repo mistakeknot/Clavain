@@ -31,15 +31,16 @@ def regular(path):
     except OSError: return False
 
 def lines(f):
-    """(line, oversized): reads at most MAX_LINE bytes of a line at a time, so a huge record cannot balloon memory."""
+    """(line, oversized) from a file opened in binary: reads at most MAX_LINE bytes of a line at a time,
+    so a huge record cannot balloon memory."""
     while True:
         line = f.readline(MAX_LINE + 1)
         if not line: return
-        if len(line) > MAX_LINE and not line.endswith('\n'):
+        if len(line) > MAX_LINE and not line.endswith(b'\n'):
             while True:  # drain the rest of the oversized record without keeping it
                 rest = f.readline(MAX_LINE)
-                if not rest or rest.endswith('\n'): break
-            yield '', True
+                if not rest or rest.endswith(b'\n'): break
+            yield b'', True
         else:
             yield line, False
 
@@ -47,10 +48,10 @@ def thread_ids(events):
     ids = []
     if not regular(events): return ids
     try:
-        with open(events, errors='replace') as f:
+        with open(events, 'rb') as f:
             for line, big in lines(f):
                 if big: continue
-                try: o = json.loads(line)
+                try: o = json.loads(line.decode('utf-8'))
                 except ValueError: continue
                 t = o.get('thread_id') if isinstance(o, dict) and o.get('type') == 'thread.started' else None
                 if isinstance(t, str) and UUID.fullmatch(t) and t not in ids: ids.append(t)
@@ -72,11 +73,11 @@ def read_rollout(path, tid):
     record, a turn without a valid model, or a turn with no assistant message
     (a configured-but-refused turn, e.g. a usage limit, is not a model that ran)."""
     models, effort, meta_ok, answered = [], None, False, True
-    with open(path, errors='replace') as f:
+    with open(path, 'rb') as f:
         for line, big in lines(f):
             if big: return [], None
             if not line.strip(): continue
-            try: o = json.loads(line)
+            try: o = json.loads(line.decode('utf-8'))
             except ValueError: return [], None  # a damaged record could be a damaged turn
             if not isinstance(o, dict): return [], None
             p = o.get('payload')

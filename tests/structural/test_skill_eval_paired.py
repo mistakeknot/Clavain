@@ -310,6 +310,22 @@ def test_known_receipt_next_to_bad_one_fails_closed(tmp_path, bad):
         sep.read_receipt_identity(_receipt(tmp_path, _rec(), other), "routine-execution")
 
 
+@pytest.mark.parametrize("extra", [
+    {"observed_models": ["gpt-6.2-sol", "claude-opus-5-5"]},
+    {"observed_subagent_models": ["claude-haiku-5-5"]},
+    {"observed_models": "gpt-6.2-sol"}, {"observed_models": None}, {"observed_subagent_models": [""]},
+    {"observed_models": ["gpt-6.2-sol", 7]},
+])
+def test_receipt_with_several_or_malformed_answering_models_fails_closed(tmp_path, extra):
+    with pytest.raises(RuntimeError):
+        sep.read_receipt_identity(_receipt(tmp_path, _rec(**extra)), "routine-execution")
+
+
+def test_receipt_listing_one_answering_model_is_accepted(tmp_path):
+    rec = _rec(observed_models=["gpt-6.2-sol"], observed_subagent_models=["gpt-6.2-sol"])
+    assert sep.read_receipt_identity(_receipt(tmp_path, rec), "routine-execution") == "gpt-6.2-sol"
+
+
 def test_failed_receipt_without_identity_is_ignored(tmp_path):
     bad = _rec(outcome="failed", exit_code=1, observed_model="unknown")
     assert sep.read_receipt_identity(_receipt(tmp_path, bad, _rec()), "routine-execution") == "gpt-6.2-sol"
@@ -338,6 +354,12 @@ def _run_pair(tmp_path, exec_model, judge_model):
 def test_judge_on_producer_model_rejected(tmp_path):
     with pytest.raises(RuntimeError, match="not cross-model"):
         _run_pair(tmp_path, "gpt-6.2-sol", "gpt-6.2-sol")
+
+
+def test_judge_on_a_dated_snapshot_of_the_producer_model_rejected(tmp_path):
+    for pair in (("claude-haiku-5-5", "claude-haiku-5-5-20261001"), ("claude-haiku-5-5-20261001", "claude-haiku-5-5")):
+        with pytest.raises(RuntimeError):
+            _run_pair(tmp_path, *pair)
 
 
 def test_judge_with_unknown_or_missing_observed_model_rejected(tmp_path):
