@@ -50,6 +50,12 @@ models:
     lab: anthropic
     family: opus
     snapshot_name: Claude Opus 5.5
+  # claude-opus-5-6 (bead mk-6b3r5) is newer than the pinned snapshot, which the
+  # generator cannot verify until a newer one is pinned (same gap as Fable 5.2).
+  claude-opus-5-6:
+    lab: anthropic
+    family: opus
+    snapshot_name: Claude Opus 5.6
   claude-sonnet-5:
     lab: anthropic
     family: sonnet

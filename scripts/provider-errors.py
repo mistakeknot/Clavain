@@ -17,8 +17,11 @@ CONFIG = {"invalid_request_error", "authentication_error", "unauthorized", "401"
 USAGE_LIMIT_MESSAGE = re.compile(r"^You[’']ve hit your usage limit\.")
 # Claude reports a subscription limit as error "rate_limit" (shared with
 # transient 429s) and says which in the text; only the text marks capacity.
+# A per-model limit reads "You've reached your Fable limit. Switch to another
+# model, ..." and can carry a version ("Fable 5.2"), so a dot may join
+# digits; it may not end a sentence before "limit".
 CLAUDE_LIMIT_MESSAGE = re.compile(
-    r"^(?:You[’']ve hit your (?:[\w’' -]{0,40}?limit\b|team[’']s shared budget\b)"
+    r"^(?:You[’']ve (?:hit|reached) your (?:(?:[\w’'-]+(?:\.\d+)* ){0,5}limit\b|team[’']s shared budget\b)"
     r"|Claude AI usage limit reached\b)"
 )
 # The Claude CLI marks an assistant event "authentication_failed" when it has

@@ -18,7 +18,7 @@ The user's 2026-09-10 ruling makes Opus the capacity substitute for a frontier
 seat, including independent plan review. That substitution lives in
 the packaged default policy rather than in a per-caller snapshot. Since
 2026-09-25 Opus 5.5 (`claude-opus-5-5`) has replaced both Fable 5.1 and Opus 5
-in every seat: it is the only Claude entry in `reasoning.frontier_models`, the
+in every default Opus seat: it is the
 `plan-review` primary and the `planning` primary (`planning-opus`);
 `deep-opus`,
 `routine-sonnet`, `scout-sonnet` and `release-sonnet` are the last entries of the
@@ -329,6 +329,30 @@ When no tracker resolves, dispatch files nothing, still writes the sidecar, and
 prints a loud stderr warning naming the sidecar and
 `CLAVAIN_RECHECK_BEADS_DIR`. The receipt carries
 `recheck_bead` (the filed bead's id, or `null` when nothing was filed).
+
+### When Fable reaches a usage limit
+
+Opus 5.6 (`claude-opus-5-6`) at high takes over the same work (bead mk-6b3r5).
+It has two routes, and no other seat selects it.
+
+- **One-shot authoring is automatic.** `one-shot-author` is the only default role
+  that runs Fable. When the Claude CLI reports a Fable usage limit, the ordinary
+  `scripts/dispatch.sh --role one-shot-author` launch records the failed Fable
+  attempt and retries on `one-shot-opus`, with no flag, profile or saved receipt.
+  A run with `CLAVAIN_REQUIRE_USAGE=1` or `--submit-held` never retries on another
+  seat; it reports the limit.
+- **A plan review that was running on Fable outside this policy is opt-in.** No
+  default review seat runs Fable, so there is nothing to fall back from. After
+  the limit, run the review with `--role plan-review --policy-profile fable-limit`,
+  the plan author's `--producer-identity`, and a decision context containing
+  `"scope": "fable-limit"`. Another lab still goes first for a Claude-authored
+  plan, and the producer's own model never reviews. Without that scope the
+  profile is refused.
+
+A permission or policy denial, a timeout, a passing 429 or a bare nonzero exit
+stops and is reported. Dispatch's other availability failures, such as a model or
+login that is not available, already moved on to the next declared seat and still
+do; they are recorded under their own failure class, not as a usage limit.
 
 ### Execution headroom forecasts
 

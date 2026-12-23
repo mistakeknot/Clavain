@@ -56,6 +56,10 @@ def claude_limit_events(text):
     "You’ve hit your session limit · resets 3am (UTC)",
     "You've hit your Opus limit · resets Sep 26, 7pm (UTC)",
     "You've hit your team's shared budget. /model to switch models.",
+    "You've reached your Fable limit. Switch to another model, or manage usage credits at "
+    "claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+    "You’ve reached your Fable 5.2 limit.",
+    "You've hit your Fable 5.2 limit · resets 3pm (UTC)",
     "Claude AI usage limit reached|1790000000",
 ])
 def test_claude_subscription_limit_is_quota_exhausted(text):
@@ -71,6 +75,15 @@ def test_claude_rate_limit_without_limit_text_stays_terminal():
     # subscription-limit text makes it a capacity failure.
     events = claude_limit_events("API Error: Request rejected (429) · retry later")
     assert provider_errors.classify(events) == "terminal_error"
+
+
+@pytest.mark.parametrize("text", [
+    "You've reached your destination. The rate limit was not the cause.",
+    "You're close to your Fable limit",
+    "The log says: You've reached your Fable limit.",
+])
+def test_claude_text_that_only_resembles_a_limit_stays_terminal(text):
+    assert provider_errors.classify(claude_limit_events(text)) == "terminal_error"
 
 
 def test_claude_limit_text_in_ordinary_output_is_not_a_failure():

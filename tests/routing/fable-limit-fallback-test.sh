@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# mk-6b3r5: replay the Claude CLI's real Fable limit message through dispatch.sh
+# and assert that the same work runs on Opus 5.6 at high. one-shot-author-test.sh
+# covers what `ic` resolves; this covers what dispatch.sh runs. No model starts:
+# claude and codex are fakes.
+set -euo pipefail
+unset CLAVAIN_ROUTING_POLICY CLAVAIN_DECISION_CONTEXT CLAVAIN_POLICY_PROFILE CLAVAIN_SELECTED_ROOT CLAVAIN_REQUIRE_USAGE
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+command -v ic >/dev/null 2>&1 || { echo "FAIL: real ic required" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "FAIL: jq required" >&2; exit 1; }
+
+TMP_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/work" "$TMP_ROOT/state"
+git -C "$TMP_ROOT/work" init -q
+git -C "$TMP_ROOT/work" -c user.email=test@example.com -c user.name=test commit -q --allow-empty -m init
+fail() { echo "FAIL: $1" >&2; exit 1; }
+
+cat > "$TMP_ROOT/bin/codex" <<'FAKE_CODEX'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then echo "codex-cli 0.177.1"; exit 0; fi
+echo codex >> "$FAKE_LOG"
+echo '{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"}}'
+FAKE_CODEX
+
+# Logs "<model> <effort>". Fable answers with FAKE_FABLE_TEXT as a rate_limit
+# error (or FAKE_FABLE_ERROR), the shape the CLI's stream-json uses; every other model succeeds.
+cat > "$TMP_ROOT/bin/claude" <<'FAKE_CLAUDE'
+#!/usr/bin/env bash
+model="" effort=""
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  [[ "${args[$i]}" == "--model" ]] && model="${args[$((i+1))]:-}"
+  [[ "${args[$i]}" == "--effort" ]] && effort="${args[$((i+1))]:-}"
+done
+printf '%s %s\n' "$model" "$effort" >> "$FAKE_LOG"
+cat >/dev/null
+if [[ "$model" == claude-fable-5-2 ]]; then
+  jq -cn --arg t "$FAKE_FABLE_TEXT" --arg e "${FAKE_FABLE_ERROR:-rate_limit}" '{type:"assistant",message:{content:[{type:"text",text:$t}]},error:$e}'
+  jq -cn --arg t "$FAKE_FABLE_TEXT" '{type:"result",subtype:"success",is_error:true,result:$t}'
+  exit 1
+fi
+jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: PASS\nCRITERION: none"}'
+FAKE_CLAUDE
+chmod +x "$TMP_ROOT/bin/codex" "$TMP_ROOT/bin/claude"
+
+export PATH="$TMP_ROOT/bin:$PATH"
+export FAKE_LOG="$TMP_ROOT/launches.log"
+export XDG_STATE_HOME="$TMP_ROOT/state"
+export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0 CLAVAIN_RECHECK_BEADS_DIR=""
+export CLAVAIN_ROUTING_POLICY="$ROOT/config/routing.yaml"
+printf '%s\n' '{"reasons":[],"rationale":"replayed Fable limit"}' > "$TMP_ROOT/routine.json"
+printf '%s\n' '{"reasons":[],"rationale":"replayed Fable limit","scope":"fable-limit"}' > "$TMP_ROOT/scoped.json"
+(cd "$TMP_ROOT/work" && ic init >/dev/null 2>&1) || true
+
+LIMIT="You've reached your Fable limit. Switch to another model, or manage usage credits at claude.ai/settings/usage?from=cc_cli_limit_message, to continue."
+run() { # fable text, context, then dispatch arguments
+  export FAKE_FABLE_TEXT="$1"
+  local context="$2"; shift 2
+  : > "$FAKE_LOG"; rc=0
+  bash "$ROOT/scripts/dispatch.sh" "$@" --context-file "$TMP_ROOT/$context.json" \
+    -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer.md" "do the work" >/dev/null 2>"$TMP_ROOT/err" || rc=$?
+  launches="$(paste -sd, "$FAKE_LOG")"
+}
+
+for text in "$LIMIT" "You've reached your Fable 5.2 limit." "You've hit your Fable limit · resets 3pm (UTC)"; do
+  run "$text" routine --role one-shot-author
+  [[ "$rc" == 0 && "$launches" == "claude-fable-5-2 high,claude-opus-5-6 high" ]] ||
+    fail "'$text' must move the work to Opus 5.6 high, got exit $rc, launches '$launches': $(tail -3 "$TMP_ROOT/err")"
+done
+
+# Not a usage limit: report it and stop.
+run "API Error: Request rejected (429) · retry later" routine --role one-shot-author
+[[ "$rc" != 0 && "$launches" != *opus* ]] ||
+  fail "a transient error must not start the fallback, got exit $rc, launches '$launches'"
+
+# A denial stops too.
+export FAKE_FABLE_ERROR=permission_denied
+run "Permission denied by policy." routine --role one-shot-author
+unset FAKE_FABLE_ERROR
+[[ "$rc" != 0 && "$launches" == "claude-fable-5-2 high" ]] ||
+  fail "a denial must not start the fallback, got exit $rc, launches '$launches'"
+
+# A measured run never swaps seats.
+CLAVAIN_REQUIRE_USAGE=1 run "$LIMIT" routine --role one-shot-author
+[[ "$rc" != 0 && "$launches" != *opus* ]] ||
+  fail "CLAVAIN_REQUIRE_USAGE=1 must report the limit, got exit $rc, launches '$launches'"
+
+# The opt-in plan review runs Opus 5.6 high for another lab's plan.
+run "$LIMIT" scoped --role plan-review --policy-profile fable-limit --producer-identity gpt-6.3-astra
+[[ "$rc" == 0 && "$launches" == "claude-opus-5-6 high" ]] ||
+  fail "fable-limit plan review must run Opus 5.6 high, got exit $rc, launches '$launches': $(tail -3 "$TMP_ROOT/err")"
+
+echo "PASS: a replayed Fable limit runs the same work on Opus 5.6 at high"

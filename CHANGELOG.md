@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- A Fable usage limit now moves one-shot authoring to Opus 5.6 at high. The Claude CLI's "You've reached your Fable limit" message was not recognized as a limit, so `scripts/dispatch.sh` stopped instead of trying the next seat, and that seat was Opus 5.5. An opt-in `fable-limit` policy profile gives a plan review the same stand-in. Default seats and reviewer rules do not change (mk-6b3r5).
+
 ## 0.6.349
 
 ### Added
