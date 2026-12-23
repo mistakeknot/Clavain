@@ -5,6 +5,8 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 
 # Clavain Help
 
+This is a selection of the most useful commands. For every command, see the [full inventory](https://github.com/mistakeknot/Clavain/blob/main/docs/component-reference.md).
+
 ## Daily Drivers
 
 | Command | Purpose | Example |
@@ -43,7 +45,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:execute-plan` | Execute a plan continuously with a final review |
 | `/clavain:sprint` | Full autonomous pipeline |
 | `/clavain:resolve` | Auto-resolve findings |
-| `/clavain:fixbuild` | Fix build/test failures |
 
 ### Review
 | `/interflux:flux-drive` | Deep multi-agent review |
@@ -51,7 +52,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:code-review-discipline` | Disciplined code review + feedback triage (skill) |
 | `/clavain:quality-gates` | Quick review from git diff |
 | `/clavain:clavain-review` | PR-focused multi-agent review |
-| `/clavain:review-doc` | Single-pass doc refinement |
 | `/interpeer:interpeer` | Cross-AI peer review |
 | `/clavain:migration-safety` | DB migration safety checks |
 | `/clavain:pr-triage` | Batch PR triage with fd-* agents; `owner/repo#N` for one follow-up pass on your PR |
@@ -71,11 +71,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 |---|---|
 | `/clavain:refactor-safely` | Refactors with duplication/risk controls (skill) |
 
-### Guardrails
-| `/clavain:freeze` | Restrict edits to declared paths (scope lock) |
-|---|---|
-| `/clavain:unfreeze` | Lift the scope lock |
-
 ### Meta
 | `/clavain:project-onboard` | Set up project with Sylveste automation |
 |---|---|
@@ -84,8 +79,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:clavain-doctor` | Health check |
 | `/clavain:codex-bootstrap` | Keep Codex installation fresh |
 | `/clavain:create-agent-skill` | Create agent skills |
-| `/clavain:generate-command` | Scaffold a new command |
-| `/clavain:heal-skill` | Fix broken skills |
 | `/clavain:clodex-toggle` | Toggle Codex delegation mode |
 | `/clavain:sprint-status` | Sprint workflow state + recommendations |
 | `/clavain:model-routing` | Configure model routing |
@@ -102,7 +95,6 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:deepen` | Rewrite an ask as a deeper version, not a bigger one |
 | `/clavain:campaign` | Orchestrate epic execution across phases |
 | `/clavain:bead-sweep` | Find stale beads already implemented |
-| `/clavain:sprint-dag` | Visualize sprint execution as a DAG |
 | `/clavain:reflect` | Capture sprint learnings |
 | `/clavain:describe-pr` | PR title + description from branch commits |
 | `/clavain:clavain-init` | Scaffold .clavain/ in the current project |

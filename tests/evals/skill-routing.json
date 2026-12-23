@@ -40,11 +40,6 @@
     "why": "resolve findings from any source"
   },
   {
-    "prompt": "Quickly tighten up this design doc: score clarity and fix issues",
-    "expected": "review-doc",
-    "why": "single-pass document refinement"
-  },
-  {
     "prompt": "Triage all open PRs on the repo and give me a report by theme",
     "expected": "pr-triage",
     "why": "batch PR triage"
@@ -190,11 +185,6 @@
     "why": "distill docs"
   },
   {
-    "prompt": "Run the build, fix the type error, and re-run until it passes",
-    "expected": "fixbuild",
-    "why": "build-fix loop"
-  },
-  {
     "prompt": "Plan and execute a safe refactor of the dispatch module with characterization tests",
     "expected": "refactor-safely",
     "why": "significant refactor"
@@ -302,7 +292,7 @@
   {
     "prompt": "The build suddenly fails with a mysterious runtime panic after the dependency bump; diagnose the root cause first",
     "expected": "aleph-debug",
-    "why": "root-cause diagnosis of unexpected failure belongs to aleph-debug rather than fixbuild"
+    "why": "root-cause diagnosis of unexpected failure belongs to aleph-debug"
   },
   {
     "prompt": "Implement rate-limit bucket refill by writing a failing regression test first, then the minimal fix",

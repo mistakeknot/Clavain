@@ -5,7 +5,7 @@
       "source": "config/CLAUDE.md"
     }
   },
-  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 61 commands, 22 skills, 0 MCP servers. Companions: interphase, interline, intercraft, interdev.",
+  "description": "Recursively self-improving multi-agent rig — brainstorm to ship. 4 agents, 54 commands, 22 skills, 0 MCP servers. Companions: interphase, interline, intercraft, interdev.",
   "environment": {
     "DISPLAY": ":99",
     "CHROME_PATH": "/usr/local/bin/google-chrome-wrapper"
@@ -421,7 +421,7 @@
   "postInstall": {
     "message": [
       "Try: /sprint add user export feature",
-      "Run /help to see all 46 commands, or /doctor to verify your setup.",
+      "Run /clavain:clavain-help to see the main commands, or /clavain:setup --check-only to verify your setup.",
       "",
       "Auto-proceed authz (v1.5): run scripts/authz-init.sh from each project",
       "root to enable signed audit records for bd close / git push / ic publish.",
