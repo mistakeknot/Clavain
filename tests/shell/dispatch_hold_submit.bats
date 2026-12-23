@@ -502,7 +502,7 @@ FAKE
         # Review prompts intentionally gain this paragraph; all other bytes
         # must still match the pinned ordinary-dispatch baseline.
         python3 - "$ROOT/scripts/review-role-preamble.md" "$engine" "$T/new-prompt" "$T/new-argv" <<'PY'
-import pathlib, sys
+import pathlib, sys, uuid
 instruction = pathlib.Path(sys.argv[1]).read_bytes().rstrip(b'\n') + b'\n\n'
 # Codex also carries the prompt in argv; Claude receives it on stdin.
 for name in sys.argv[3:4] if sys.argv[2] == 'claude' else sys.argv[3:]:
@@ -510,7 +510,8 @@ for name in sys.argv[3:4] if sys.argv[2] == 'claude' else sys.argv[3:]:
     text = path.read_bytes()
     assert text.count(instruction) == 1
     path.write_bytes(text.replace(instruction, b'', 1))
-# Normalize only the intentional read-tool expansion in Claude's argv.
+# Normalize only the intentional changes in Claude's argv: the read-tool
+# expansion, and the fresh session ID that ties the events to this run.
 if sys.argv[2] == 'claude':
     path = pathlib.Path(sys.argv[4])
     args = path.read_bytes().split(b'\0')
@@ -518,6 +519,11 @@ if sys.argv[2] == 'claude':
     index = args.index(b'--allowedTools') + 1
     assert args[index] == b'Bash,Read,Glob,Grep'
     args[index] = b'Bash'
+    assert args.count(b'--session-id') == 1
+    index = args.index(b'--session-id')
+    session = args[index + 1].decode()
+    assert str(uuid.UUID(session)) == session.lower()
+    del args[index:index + 2]
     path.write_bytes(b'\0'.join(args))
 PY
         tail -1 "$T/receipts" > "$T/new-receipt"
