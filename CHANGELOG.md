@@ -4,7 +4,7 @@
 
 ### Added
 
-- Add `scripts/skill-eval-onoff.py`, which runs the same small coding task with and without a skill and scores whether the "done" claim was true. It ships with four `aleph-verify` cases and runs live only in an isolated guest.
+- Add `scripts/skill-eval-onoff.py`, which runs the same small coding task with and without a skill and scores whether the "done" claim was true. It ships with four `aleph-verify` cases. Live runs need an isolated guest and a `CLAUDE_CODE_OAUTH_TOKEN`; submitted code runs in a sandbox with no network, home or repository.
 
 ## 0.6.349
 
