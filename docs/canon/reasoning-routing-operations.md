@@ -350,9 +350,11 @@ It has two routes, and no other seat selects it.
   profile is refused.
 
 A permission or policy denial, a timeout, a passing 429 or a bare nonzero exit
-stops and is reported. Dispatch's other availability failures, such as a model or
-login that is not available, already moved on to the next declared seat and still
-do; they are recorded under their own failure class, not as a usage limit.
+stops and is reported, even when its text also mentions a limit: only the limit
+names the Claude CLI prints count, and a denial or terminal error in the same run
+wins. Dispatch's other availability failures, such as a model or login that is
+not available, already moved on to the next declared seat and still do; they are
+recorded under their own failure class, not as a usage limit.
 
 ### Execution headroom forecasts
 

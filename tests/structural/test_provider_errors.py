@@ -61,6 +61,11 @@ def claude_limit_events(text):
     "You’ve reached your Fable 5.2 limit.",
     "You've hit your Fable 5.2 limit · resets 3pm (UTC)",
     "Claude AI usage limit reached|1790000000",
+    "You've hit your limit · resets 3pm (UTC)",
+    "You've hit your 5-hour limit · resets 3pm (UTC)",
+    "You've hit your org's monthly usage limit",
+    "You've hit your monthly spend limit. See Usage in Settings",
+    "You've reached your Fable limit for this week. Switch models?",
 ])
 def test_claude_subscription_limit_is_quota_exhausted(text):
     # Without this, a Claude seat that runs out of quota classifies as
@@ -81,9 +86,39 @@ def test_claude_rate_limit_without_limit_text_stays_terminal():
     "You've reached your destination. The rate limit was not the cause.",
     "You're close to your Fable limit",
     "The log says: You've reached your Fable limit.",
+    "You've reached your time limit.",
+    "You've reached your context window limit.",
+    "You've reached your request rate limit (429). Please retry after 1 second.",
+    "You've reached your usage limit (429). Please retry after 1 second.",
 ])
 def test_claude_text_that_only_resembles_a_limit_stays_terminal(text):
     assert provider_errors.classify(claude_limit_events(text)) == "terminal_error"
+    assert provider_errors.classify(claude_limit_events(text)[1:]) == "terminal_error"
+
+
+FABLE_LIMIT = "You've reached your Fable limit."
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    ("timeout", "terminal_error"),
+    ("server_error", "terminal_error"),
+    ({"type": "timeout"}, "terminal_error"),
+    ("permission_denied", "terminal_policy"),
+])
+def test_another_structured_error_outranks_limit_text(error, expected):
+    assistant, result = claude_limit_events(FABLE_LIMIT)
+    assert provider_errors.classify([{**assistant, "error": error}]) == expected
+    assert provider_errors.classify([{**assistant, "error": error}, result]) == expected
+    assert provider_errors.classify([{**result, "error": error}]) == expected
+
+
+def test_a_result_that_lists_errors_outranks_limit_text():
+    assistant, result = claude_limit_events(FABLE_LIMIT)
+    listed = {**result, "subtype": "error_during_execution", "errors": ["permission_denied"]}
+    assert provider_errors.classify([listed]) == "terminal_error"
+    assert provider_errors.classify([assistant, listed]) == "terminal_error"
+    assert provider_errors.classify([{**listed, "error": "permission_denied"}]) == "terminal_policy"
+    assert provider_errors.classify([{**result, "errors": []}]) == "quota_exhausted"
 
 
 def test_claude_limit_text_in_ordinary_output_is_not_a_failure():

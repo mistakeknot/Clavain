@@ -17,13 +17,19 @@ CONFIG = {"invalid_request_error", "authentication_error", "unauthorized", "401"
 USAGE_LIMIT_MESSAGE = re.compile(r"^You[’']ve hit your usage limit\.")
 # Claude reports a subscription limit as error "rate_limit" (shared with
 # transient 429s) and says which in the text; only the text marks capacity.
-# A per-model limit reads "You've reached your Fable limit. Switch to another
-# model, ..." and can carry a version ("Fable 5.2"), so a dot may join
-# digits; it may not end a sentence before "limit".
+# The limit names are the ones the CLI prints ("session limit", "org's monthly
+# usage limit", "Fable 5.2 limit"). An unknown name stops the run, because a
+# time, request rate or context window limit is not used-up quota.
 CLAUDE_LIMIT_MESSAGE = re.compile(
-    r"^(?:You[’']ve (?:hit|reached) your (?:(?:[\w’'-]+(?:\.\d+)* ){0,5}limit\b|team[’']s shared budget\b)"
+    r"^(?:You[’']ve (?:hit|reached) your (?:"
+    r"(?:(?:org|team|channel)[’']s )?"
+    r"(?:(?:session|5-hour|weekly|monthly|usage|spend|(?:Fable|Opus|Sonnet|Haiku)(?: \d+(?:\.\d+)*)?) ){0,3}limit\b"
+    r"|team[’']s shared budget\b)"
     r"|Claude AI usage limit reached\b)"
 )
+# Text that asks for a retry reports a passing condition, whatever it calls it.
+CLAUDE_TRANSIENT_MESSAGE = re.compile(
+    r"\b429\b|\bretry(?:ing)? (?:after|in|later)\b|\btimed? ?out\b", re.IGNORECASE)
 # The Claude CLI marks an assistant event "authentication_failed" when it has
 # no usable login ("Not logged in · Please run /login"; mk-7bzyr). In a
 # `claude -p` run this reaches stdout only, never stderr, and the closing
@@ -158,6 +164,10 @@ def _claude_error_text(event, kind):
     return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
 
 
+def _is_claude_limit(text):
+    return bool(CLAUDE_LIMIT_MESSAGE.match(text)) and not CLAUDE_TRANSIENT_MESSAGE.search(text)
+
+
 def classify(events, stderr=""):
     failures = set()
     transient_errors = set()
@@ -194,10 +204,13 @@ def classify(events, stderr=""):
             failures.add("terminal_policy")
         elif codes & CONFIG:
             failures.add("terminal_configuration")
+        elif kind == "result" and event.get("errors"):
+            # The run listed its own errors, so its text does not explain the failure.
+            failures.add("terminal_error")
         elif codes & QUOTA or (isinstance(error, dict) and USAGE_LIMIT_MESSAGE.match(
                 str(error.get('message', '')))):
             failures.add("quota_exhausted")
-        elif CLAUDE_LIMIT_MESSAGE.match(_claude_error_text(event, kind).strip()):
+        elif codes <= {"", "rate_limit"} and _is_claude_limit(_claude_error_text(event, kind).strip()):
             failures.add("quota_exhausted")
         elif isinstance(error, dict) and CODEX_EXHAUSTED_429.match(str(error.get("message", ""))):
             target.add("rate_limited")

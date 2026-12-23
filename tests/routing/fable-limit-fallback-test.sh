@@ -25,7 +25,9 @@ echo '{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"
 FAKE_CODEX
 
 # Logs "<model> <effort>". Fable answers with FAKE_FABLE_TEXT as a rate_limit
-# error (or FAKE_FABLE_ERROR), the shape the CLI's stream-json uses; every other model succeeds.
+# error (or FAKE_FABLE_ERROR, plus FAKE_FABLE_ERRORS on the result), the shape the
+# CLI's stream-json uses; every other model succeeds. Token counts are included
+# so that a measured run can reconcile them.
 cat > "$TMP_ROOT/bin/claude" <<'FAKE_CLAUDE'
 #!/usr/bin/env bash
 model="" effort=""
@@ -37,8 +39,14 @@ done
 printf '%s %s\n' "$model" "$effort" >> "$FAKE_LOG"
 cat >/dev/null
 if [[ "$model" == claude-fable-5-2 ]]; then
-  jq -cn --arg t "$FAKE_FABLE_TEXT" --arg e "${FAKE_FABLE_ERROR:-rate_limit}" '{type:"assistant",message:{content:[{type:"text",text:$t}]},error:$e}'
-  jq -cn --arg t "$FAKE_FABLE_TEXT" '{type:"result",subtype:"success",is_error:true,result:$t}'
+  jq -cn --arg m "$model" '{type:"system",subtype:"init",model:$m}'
+  [[ "${FAKE_FABLE_ERROR:-}" == none ]] ||
+    jq -cn --arg m "$model" --arg t "$FAKE_FABLE_TEXT" --arg e "${FAKE_FABLE_ERROR:-rate_limit}" \
+      '{type:"assistant",message:{id:"msg1",model:$m,usage:{input_tokens:3,output_tokens:1},content:[{type:"text",text:$t}]},error:$e}'
+  jq -cn --arg m "$model" --arg t "$FAKE_FABLE_TEXT" --argjson errors "${FAKE_FABLE_ERRORS:-[]}" \
+    '{type:"result",subtype:"success",is_error:true,result:$t,usage:{input_tokens:3,output_tokens:1},
+      modelUsage:{($m):{inputTokens:3,outputTokens:1}}}
+     + (if $errors == [] then {} else {subtype:"error_during_execution",errors:$errors} end)'
   exit 1
 fi
 jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: PASS\nCRITERION: none"}'
@@ -70,22 +78,34 @@ for text in "$LIMIT" "You've reached your Fable 5.2 limit." "You've hit your Fab
     fail "'$text' must move the work to Opus 5.6 high, got exit $rc, launches '$launches': $(tail -3 "$TMP_ROOT/err")"
 done
 
-# Not a usage limit: report it and stop.
-run "API Error: Request rejected (429) · retry later" routine --role one-shot-author
-[[ "$rc" != 0 && "$launches" != *opus* ]] ||
-  fail "a transient error must not start the fallback, got exit $rc, launches '$launches'"
-
-# A denial stops too.
+# Anything else is reported and stops after the one Fable launch.
+stops() { # what it is, fable text
+  run "$2" routine --role one-shot-author
+  [[ "$rc" != 0 && "$launches" == "claude-fable-5-2 high" ]] ||
+    fail "$1 must not start the fallback, got exit $rc, launches '$launches'"
+}
+stops "a passing 429" "API Error: Request rejected (429) · retry later"
+stops "a request rate limit" "You've reached your request rate limit (429). Please retry after 1 second."
+stops "a context window limit" "You've reached your context window limit."
 export FAKE_FABLE_ERROR=permission_denied
-run "Permission denied by policy." routine --role one-shot-author
-unset FAKE_FABLE_ERROR
-[[ "$rc" != 0 && "$launches" == "claude-fable-5-2 high" ]] ||
-  fail "a denial must not start the fallback, got exit $rc, launches '$launches'"
+stops "a denial" "Permission denied by policy."
+export FAKE_FABLE_ERROR=timeout
+stops "a timeout" "You've reached your time limit."
+stops "a timeout that quotes the limit" "$LIMIT"
+export FAKE_FABLE_ERROR=none FAKE_FABLE_ERRORS='["permission_denied"]'
+stops "a result that lists a denial" "$LIMIT"
+unset FAKE_FABLE_ERROR FAKE_FABLE_ERRORS
 
-# A measured run never swaps seats.
-CLAVAIN_REQUIRE_USAGE=1 run "$LIMIT" routine --role one-shot-author
-[[ "$rc" != 0 && "$launches" != *opus* ]] ||
-  fail "CLAVAIN_REQUIRE_USAGE=1 must report the limit, got exit $rc, launches '$launches'"
+# A measured run launches Fable once, reconciles its tokens, reports the limit
+# and never swaps seats.
+export CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_REVIEW_EVENTS="$TMP_ROOT/usage.jsonl"
+stops "a measured run" "$LIMIT"
+unset CLAVAIN_REQUIRE_USAGE CLAVAIN_REVIEW_EVENTS
+jq -se '[.[] | select(.terminal)] | length == 1 and .[0].complete and .[0].status == "failed" and .[0].budget_tokens == 4' \
+  "$TMP_ROOT/usage.jsonl" >/dev/null ||
+  fail "a measured run must record complete usage for the failed attempt: $(tail -1 "$TMP_ROOT/usage.jsonl")"
+grep -qF "reached your Fable limit" "$TMP_ROOT/answer.md" ||
+  fail "a measured run must report the limit, got: $(head -5 "$TMP_ROOT/answer.md")"
 
 # The opt-in plan review runs Opus 5.6 high for another lab's plan.
 run "$LIMIT" scoped --role plan-review --policy-profile fable-limit --producer-identity gpt-6.3-astra

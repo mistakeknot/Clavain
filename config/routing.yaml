@@ -126,9 +126,9 @@ reasoning:
   # every other seat stays as it was. Fable-authored work is reviewed by another
   # lab through cross_lab_first (see the note above `cross_lab_first`).
   # anthropic_oneshot_fallback (claude-opus-5-6, Opus 5.6) takes over when Fable
-  # reaches a usage limit (bead mk-6b3r5): one-shot-opus automatically, and
-  # review-opus-fable-limit only through the opt-in `fable-limit` profile. No
-  # other seat selects it, so Opus 5.5 keeps every default Opus seat.
+  # reaches a usage limit (bead mk-6b3r5): one-shot-opus automatically, and, in
+  # role dispatch, review-opus-fable-limit only through the opt-in `fable-limit`
+  # profile. No other seat selects it, so Opus 5.5 keeps every default Opus seat.
   frontier_models: [openai_frontier, anthropic_frontier, anthropic_oneshot, anthropic_oneshot_fallback]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
@@ -506,7 +506,8 @@ dispatch:
       # this seat never ran at), same mandatory escalation/48h-revert terms as
       # planning-astra above.
       fallbacks: [review-astra]
-    # Reached only through the opt-in `fable-limit` profile (bead mk-6b3r5).
+    # Governed role dispatch reaches this only through the opt-in `fable-limit`
+    # profile (bead mk-6b3r5). A bare `--tier` call can name it, like any tier.
     review-opus-fable-limit:
       role: plan-review
       backend: claude
