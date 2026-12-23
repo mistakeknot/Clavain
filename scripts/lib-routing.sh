@@ -663,8 +663,13 @@ _routing_load_cache() {
     _ROUTING_CAL_MODE_CONFIGURED=1
   fi
 
-  # Env override for B5 local model mode
-  if [[ -n "${INTERFERE_ROUTING_MODE:-}" ]]; then
+  # Alephforge alias is observation-only. Keep the legacy mode contract.
+  if [[ -n "${ALEPHFORGE_ROUTING_MODE:-}" ]]; then
+    case "$ALEPHFORGE_ROUTING_MODE" in
+      shadow) _ROUTING_B5_MODE=shadow ;;
+      *) _ROUTING_B5_MODE=off ;;
+    esac
+  elif [[ -n "${INTERFERE_ROUTING_MODE:-}" ]]; then
     _ROUTING_B5_MODE="$INTERFERE_ROUTING_MODE"
   fi
 
@@ -1093,6 +1098,22 @@ _routing_b5_resolve() {
   local mode="${_ROUTING_B5_MODE:-off}"
   [[ "$mode" == "off" ]] && return 0
 
+  # A declared task class is exclusively for B5 observation. Never probe or
+  # dispatch it, even when the older complexity-only route is enforcing.
+  if [[ -n "${5:-}" ]]; then
+    if [[ "$mode" == shadow ]]; then
+      local event
+      if event=$(python3 "$_ROUTING_LIB_DIR/clavain_selector/b5_shadow.py" --shadow \
+          --policy "$_ROUTING_CONFIG_PATH" --one "$5" "${6:-}" "$complexity" "$agent" \
+          "${7:-no}" "${8:-no}" </dev/null 2>/dev/null); then
+        printf '[B5-task-shadow] %s\n' "$event" >&2
+      else
+        echo '[B5-task-shadow] unavailable' >&2
+      fi
+    fi
+    return 0
+  fi
+
   # Determine which local model would serve this
   local local_model=""
   if [[ -n "$complexity" && -n "${_ROUTING_B5_CX_MODEL[$complexity]:-}" ]]; then
@@ -1387,8 +1408,13 @@ routing_resolve_model_complex() {
   _routing_load_cache
 
   local complexity="" phase="" category="" agent=""
+  local task_class="" task_role="" public_unpinned=no available=no
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --task-class) [[ $# -ge 2 ]] || return 2; task_class="${2:-unknown}"; shift 2 ;;
+      --task-role) [[ $# -ge 2 ]] || return 2; task_role="$2"; shift 2 ;;
+      --task-public-unpinned) public_unpinned=yes; shift ;;
+      --task-available) available=yes; shift ;;
       --complexity) complexity="$2"; shift 2 ;;
       --phase)      phase="$2"; shift 2 ;;
       --category)   category="$2"; shift 2 ;;
@@ -1432,7 +1458,7 @@ routing_resolve_model_complex() {
       shadow_result=$(_routing_apply_safety_floor "$agent" "$shadow_result" "routing_resolve_model_complex(shadow)")
     fi
     # B5: check local model routing (shadow logs independently)
-    _routing_b5_resolve "$shadow_result" "$complexity" "$agent" "$phase" >/dev/null
+    _routing_b5_resolve "$shadow_result" "$complexity" "$agent" "$phase" "$task_class" "$task_role" "$public_unpinned" "$available" >/dev/null
     [[ -n "$shadow_result" ]] && echo "$shadow_result"
     return 0
   fi
@@ -1448,7 +1474,7 @@ routing_resolve_model_complex() {
 
   # B5: attempt local model routing (enforce returns local model, shadow logs only)
   local b5_result
-  b5_result=$(_routing_b5_resolve "$final_result" "$complexity" "$agent" "$phase")
+  b5_result=$(_routing_b5_resolve "$final_result" "$complexity" "$agent" "$phase" "$task_class" "$task_role" "$public_unpinned" "$available")
   if [[ -n "$b5_result" ]]; then
     final_result="$b5_result"
   fi

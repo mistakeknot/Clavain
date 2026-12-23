@@ -286,6 +286,8 @@ CLAUDE_UNSAFE=false
 NO_TOOLS=false  # --no-tools / CLAVAIN_SEAT_TOOLS=none: text-in/text-out Claude seat, every tool disabled
 [[ "${CLAVAIN_SEAT_TOOLS:-}" != none ]] || NO_TOOLS=true
 TASK_CLASS=""
+unset B5_TASK_JSON
+B5_TASK_JSON=""
 FLERE_TIMEOUT=120
 PROMPT_FILE=""
 TEMPLATE_FILE=""
@@ -1874,6 +1876,7 @@ Options:
                                   of building one; same restrictions as --review-input
   --validator-relationship <R> Validator relationship recorded with the routing decision
   --phase <NAME>                Sprint phase context (stored for future phase-aware dispatch)
+  --b5-task <JSON>              Optional bounded task metadata for offline shadow replay
   --class <NAME>                Task class for --to auto executor routing
   -i, --image <FILE>            Attach image to prompt (repeatable)
   --inject-docs[=SCOPE]         Prepend docs from working dir to prompt
@@ -3358,6 +3361,28 @@ while [[ $# -gt 0 ]]; do
       require_arg "$1" "${2:-}"
       PHASE="$2"
       shift 2
+      ;;
+    --b5-task|--b5-task=*)
+      if [[ "$1" == --b5-task ]]; then
+        require_arg "$1" "${2:-}"
+        b5_input="$2"
+        shift 2
+      else
+        b5_input="${1#*=}"
+        shift
+      fi
+      if [[ -n "$B5_TASK_JSON" ]] || ! B5_TASK_JSON="$(printf '%s' "$b5_input" |
+        python3 -I "$DISPATCH_SCRIPT_DIR/clavain_selector/b5_shadow.py" --shadow --normalize 2>/dev/null)"; then
+        echo 'Invalid --b5-task metadata or duplicate flag' >&2
+        exit 2
+      fi
+      unset b5_input
+      # Keep only normalized metadata across internal re-exec and fallback.
+      if [[ "$_pt_arg1" == --b5-task ]]; then
+        _pt_arg2="$B5_TASK_JSON"
+      else
+        _pt_arg1="--b5-task=$B5_TASK_JSON"
+      fi
       ;;
     --class)
       require_arg "$1" "${2:-}"
