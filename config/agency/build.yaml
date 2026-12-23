@@ -9,7 +9,8 @@ meta:
 
 agents:
   - phase: planned
-    command: /pollard:flux-drive
+    # Saved into the sprint, so it keeps the former name; see defaultActions in sprint.go.
+    command: /interflux:flux-drive
     args: ["${artifact:plan}"]
     mode: interactive
     priority: 0

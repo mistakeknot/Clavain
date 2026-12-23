@@ -213,6 +213,34 @@ _mock_intercore_available() {
     assert_output "iv-test1"
 }
 
+# ─── 5b. saved commands stay readable after undoing the pollard rename ───
+
+@test "commands saved into a sprint keep the former plugin name, and both names are read" {
+    _mock_intercore_available
+    _source_sprint_lib
+    bd() { [[ "$1" == create ]] && echo "✓ Created issue: iv-names1"; return 0; }
+    export -f bd
+    intercore_run_create() { echo "$7" > "$TEST_PROJECT/saved.json"; echo "run-names1"; }
+    intercore_run_phase() { echo "brainstorm"; }
+    export -f intercore_run_create intercore_run_phase
+
+    sprint_create "Saved names" >/dev/null
+    run jq -r '[.brainstorm, .strategized, .planned][].command' "$TEST_PROJECT/saved.json"
+    [ "$status" -eq 0 ]
+    [ "$output" = $'/interflux:flux-review\n/interflux:flux-drive\n/interflux:flux-drive' ]
+    # Stage files are saved into the sprint as well (ic agency load).
+    run grep -rn '/pollard:' "$BATS_TEST_DIRNAME/../../config/agency"
+    [ "$status" -eq 1 ]
+
+    export CLAVAIN_BEAD_ID="iv-names1"
+    _sprint_resolve_run_id() { echo "run-names1"; }
+    for name in pollard interflux; do
+        eval "intercore_run_action_list() { echo '[{\"command\":\"/$name:flux-drive\"}]'; }"
+        run sprint_next_step planned
+        [ "$output" = "flux-drive" ]
+    done
+}
+
 # ─── 6. sprint_create fails when ic run creation fails ───────────
 
 @test "sprint_create cancels bead when ic run creation fails" {
