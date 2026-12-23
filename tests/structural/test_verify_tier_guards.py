@@ -40,8 +40,10 @@ scripts/route-only-recovery.py scripts/sync-agent-instructions.py
 
 
 def _files():
+    """List files to check, including new ones not yet added to git."""
     names = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "scripts", "hooks", "config", "cmd"], cwd=ROOT)
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+         "--", "scripts", "hooks", "config", "cmd"], cwd=ROOT)
     return [n for n in names.decode().split("\0")
             if n and not TESTS.search(n) and (ROOT / n).exists()]
 

@@ -305,5 +305,8 @@
     "config/routing-overrides.schema.json",
     "scripts/gates/README.md",
     "scripts/roster/generate.py"
+  ],
+  "lists the files that are not guards; an independent reviewer checks every label": [
+    "config/not-guards.json"
   ]
 }
