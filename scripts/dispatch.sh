@@ -326,6 +326,7 @@ HELD_MANIFEST_JSON=""; HELD_MODE=false; HELD_CLAIMED=false
 HELD_STATE=""; HELD_OUTCOME=""; HELD_EXEC_SPEC=null; HELD_DECISION=null
 HELD_ARGV_SPEC=null; HELD_WORKDIR=""; HELD_WORKDIR_ID=""; HELD_WORKDIR_GIT=null
 FINAL_PROMPT_SHA256=""; FINAL_PROMPT_BYTES=0
+CODEX_PROMPT_STDIN=false
 CONTEXT_GATEWAY_INVOKED=false; CONTEXT_GATEWAY_CHANGED_PROMPT=false
 HELD_LEAK_SCAN=""; CAPACITY_SUBSTITUTE_SOURCE="current_route"
 HELD_SKIPPED_CANDIDATES="${CLAVAIN_HELD_SKIPPED_CANDIDATES:-[]}"
@@ -915,7 +916,17 @@ _hold_before_launch() {
   fi
 }
 
+_codex_prompt_needs_stdin() {
+  # Linux with 4 KiB pages limits one argument to 128 KiB including the NUL.
+  local LC_ALL=C
+  (( ${#PROMPT} >= 131072 ))
+}
+
 _hold_launch() {
+  if [[ "$CODEX_PROMPT_STDIN" == true ]]; then
+    # Feed only the final prompt, without a here-string's extra newline.
+    exec 0< <(printf '%s' "$PROMPT") || return 1
+  fi
   if [[ -n "$SUBMIT_HELD" ]]; then
     (
       cd -P -- "$HELD_WORKDIR" || { _hold_complete_state completed:refused; exit 2; }
@@ -5683,7 +5694,12 @@ with tempfile.TemporaryDirectory(dir=p) as d:
     echo "Error: elench_option_like_prompt_forbidden: bound launch refuses prompt starting with '-'" >&2
     exit 2
   fi
-  CMD+=("$PROMPT")
+  if _codex_prompt_needs_stdin; then
+    CODEX_PROMPT_STDIN=true
+    CMD+=(-)
+  else
+    CMD+=("$PROMPT")
+  fi
   [[ "$HELD_MODE" != true ]] || CMD+=(--json)
   if [[ -n "$SCRATCH_CODEX_TMPDIR" && "$DRY_RUN" != true ]]; then
     # TMPDIR only for the codex process, not for dispatch's own temp files.
@@ -5784,6 +5800,7 @@ if [[ "$DRY_RUN" == true ]]; then
     fi
     for img in "${IMAGES[@]+"${IMAGES[@]}"}"; do DISPLAY_CMD+=(-i "$img"); done
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then DISPLAY_CMD+=("${EXTRA_ARGS[@]}"); fi
+    if [[ "$CODEX_PROMPT_STDIN" == true ]]; then DISPLAY_CMD+=(-); fi
     printf '%q ' "${DISPLAY_CMD[@]}"
     echo ""
   fi

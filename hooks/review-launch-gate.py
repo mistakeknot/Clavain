@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""PreToolUse: apply the review-round limit to delegate_task reviews (mk-ua8z8).
+"""PreToolUse: guard delegate_task launches against forbidden models and review-round limits.
 
-Only calls with role "review" are looked at. The first non-blank line of the task
-must read:
+1. Refuses any delegate_task call requesting a forbidden model (the GPT 6.2 family or
+   any model marked status: forbidden in config/routing.yaml), regardless of role,
+   with no silent fallback.
+2. For calls with role "review", enforces the review-round limit. The first
+   non-blank line of the task must read:
 
   Review: bead=<id> round=<n> class=prototype|live|protected [stage=plan] [replaces=<id>] [approved="..."]
 
@@ -14,6 +17,8 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
+import stat
 import sys
 
 FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
@@ -21,6 +26,83 @@ FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
 TOKEN = re.compile(r'\s+([a-z]+)=("[^"]*"|[^\s"]+)')
 BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}
+# Same family rule as scripts/eval-skill-routing.py: any provider prefix, never gpt-6.20.
+FORBIDDEN_GPT62 = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)
+DATED_MODEL = re.compile(r"^(.+)-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
+POLICY_MAX_BYTES = 1 << 20
+POLICY_SECONDS = 2  # hooks.json allows 10 for the policy and the review count together
+
+
+def load_script(name, filename):
+    """Import a sibling script without writing bytecode into an installed plugin."""
+    sys.dont_write_bytecode = True
+    scripts = Path(__file__).resolve().parent.parent / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location(name, scripts / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def model_names(value):
+    """Every name a model string may carry: the whole string and each provider-separated part."""
+    whole = value.strip().lower().split("[", 1)[0].strip()
+    names = {whole, *re.split(r"[/:\s]+", whole)} - {""}
+    return names | {match.group(1) for match in map(DATED_MODEL.match, names) if match}
+
+
+def read_policy_text(path):
+    """Read a regular file of bounded size. A FIFO or device is refused without blocking."""
+    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("routing policy is not a regular file")
+        data = stream.read(POLICY_MAX_BYTES + 1)
+    if len(data) > POLICY_MAX_BYTES:
+        raise ValueError("routing policy is too large")
+    return data.decode("utf-8")
+
+
+def policy_forbidden_models():
+    """Lowercase model IDs marked status: forbidden in routing.yaml.
+
+    Empty when the policy cannot be read in time: the GPT 6.2 rule and the
+    review-round limit do not depend on it.
+    """
+    def expire(signum, frame):
+        raise TimeoutError("routing policy took too long")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, POLICY_SECONDS)
+        try:
+            catalog = load_script("model_catalog", "model_catalog.py")
+            raw = catalog.parse_policy_text(read_policy_text(catalog.resolve_policy_path()))
+            return {model.lower() for model in catalog.ModelCatalog.from_dict(raw).forbidden_models()}
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    except Exception:
+        return set()
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+
+def forbidden_model_reason(args):
+    """Return a refusal reason if delegate_task requests a forbidden model, else None."""
+    target = args.get("target")
+    requested = [target.get("model") if isinstance(target, dict) else None, args.get("model")]
+    requested = [model for model in requested if isinstance(model, str) and model.strip()]
+    if not requested:
+        return None
+    blocked = next((model for model in requested if FORBIDDEN_GPT62.search(model.strip())), None)
+    if blocked is None:  # the policy is read only after the built-in rule has passed
+        forbidden = policy_forbidden_models()
+        blocked = next((model for model in requested if model_names(model) & forbidden), None)
+    if blocked is None:
+        return None
+    return (f"Dispatch refused: model '{blocked}' is forbidden by policy "
+            "(the GPT 6.2 family is prohibited as primary or fallback; use an "
+            "allowed model from config/routing.yaml). No fallback applied.")
 
 
 def parse_header(task):
@@ -47,8 +129,8 @@ def parse_header(task):
     return fields
 
 
-def review_call(payload):
-    """Return (antigravity, delegate_task arguments when this is a review)."""
+def delegate_call(payload):
+    """Return (antigravity, delegate_task arguments dict or None)."""
     call = payload.get("toolCall")
     antigravity = isinstance(call, dict)
     if antigravity:
@@ -62,8 +144,15 @@ def review_call(payload):
             args = json.loads(args)
         except ValueError:
             args = None
-    if (isinstance(name, str) and name.endswith("delegate_task")
-            and isinstance(args, dict) and args.get("role") == "review"):
+    if isinstance(name, str) and name.endswith("delegate_task") and isinstance(args, dict):
+        return antigravity, args
+    return antigravity, None
+
+
+def review_call(payload):
+    """Return (antigravity, delegate_task arguments when this is a review)."""
+    antigravity, args = delegate_call(payload)
+    if args is not None and args.get("role") == "review":
         return antigravity, args
     return antigravity, None
 
@@ -72,12 +161,7 @@ def admit(args):
     fields = parse_header(args.get("task"))
     if fields is None:
         return f"the first line of a review task must be:\n{FORMAT}"
-    sys.dont_write_bytecode = True  # an installed plugin directory stays untouched
-    scripts = Path(__file__).resolve().parent.parent / "scripts"
-    sys.path.insert(0, str(scripts))
-    spec = importlib.util.spec_from_file_location("review_round_limit", scripts / "review-round-limit.py")
-    limiter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(limiter)
+    limiter = load_script("review_round_limit", "review-round-limit.py")
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "clavain"
     reviews = Path(os.environ.get("CLAVAIN_REVIEW_RECEIPT_DIR") or state / "reviews")
     ledger = Path(os.environ.get("CLAVAIN_DISPATCH_RECEIPT_FILE") or state / "dispatch-receipts.jsonl")
@@ -95,18 +179,20 @@ def admit(args):
 def main():
     try:
         payload = json.load(sys.stdin)
-        antigravity, args = review_call(payload)
-    except Exception:  # not a payload we can read, so not known to be a review
+        antigravity, args = delegate_call(payload)
+    except Exception:  # not a payload we can read
         return
     reason = None
     if args is not None:
-        try:
-            reason = admit(args)
-        except Exception as error:
-            # Name the failure only: receipts may contain private data.
-            reason = f"cannot check the review-round limit ({type(error).__name__})."
-    if reason is not None:
-        reason = f"Review launch refused: {reason}"
+        reason = forbidden_model_reason(args)
+        if reason is None and args.get("role") == "review":
+            try:
+                review_reason = admit(args)
+            except Exception as error:
+                # Name the failure only: receipts may contain private data.
+                review_reason = f"cannot check the review-round limit ({type(error).__name__})."
+            if review_reason is not None:
+                reason = f"Review launch refused: {review_reason}"
     if antigravity:
         print(json.dumps({"decision": "allow"} if reason is None else {"decision": "deny", "reason": reason}))
     elif reason is not None:

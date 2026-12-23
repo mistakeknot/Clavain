@@ -199,16 +199,20 @@ def _parse_dispatch_stdlib(text: str) -> dict[str, Any]:
     }
 
 
-def _load_raw_policy(policy_path: Path) -> dict[str, Any]:
-    text = policy_path.read_text(encoding="utf-8")
+def parse_policy_text(text: str, source: str | Path = "text") -> dict[str, Any]:
+    """Parse routing policy text into a mapping (PyYAML, else the stdlib parser)."""
     if yaml is not None:
         loaded = yaml.safe_load(text)
         if loaded is None:
             return {}
         if not isinstance(loaded, dict):
-            raise ValueError(f"routing policy {policy_path} must be a YAML mapping")
+            raise ValueError(f"routing policy {source} must be a YAML mapping")
         return loaded
     return _parse_dispatch_stdlib(text)
+
+
+def _load_raw_policy(policy_path: Path) -> dict[str, Any]:
+    return parse_policy_text(policy_path.read_text(encoding="utf-8"), policy_path)
 
 
 class ModelCatalog:
