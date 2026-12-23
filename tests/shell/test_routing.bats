@@ -1288,3 +1288,12 @@ YAML
     [[ "$status" -ne 0 ]]
     [[ -z "$output" ]]
 }
+
+@test "shipped safety floors name the reviewers both ways, as ic still builds the former name" {
+    local policy="$BATS_TEST_DIRNAME/../../config/routing.yaml" plugin agent
+    for plugin in pollard interflux; do
+        for agent in fd-safety fd-correctness; do
+            grep -qx "    $plugin:review:$agent: sonnet" "$policy"
+        done
+    done
+}

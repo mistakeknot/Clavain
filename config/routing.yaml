@@ -56,6 +56,10 @@ subagents:
     pollard:review:fd-correctness: sonnet
     pollard:fd-safety: sonnet
     pollard:fd-correctness: sonnet
+    # `ic route batch` still builds the former plugin name (inferAgentID in intercore),
+    # so its two floors stay until ic changes.
+    interflux:review:fd-safety: sonnet
+    interflux:review:fd-correctness: sonnet
 
   phases:
     brainstorm:
