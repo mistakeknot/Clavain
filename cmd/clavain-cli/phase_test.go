@@ -64,6 +64,8 @@ func TestCommandToStep(t *testing.T) {
 		{"/clavain:write-plan", "write-plan"},
 		{"/pollard:flux-drive", "flux-drive"},
 		{"/interflux:flux-drive", "flux-drive"},
+		{"/pollard:flux-review", "flux-review"},
+		{"/interflux:flux-review", "flux-review"},
 		{"/clavain:work", "work"},
 		{"/clavain:quality-gates", "quality-gates"},
 		{"/clavain:resolve", "resolve"},
