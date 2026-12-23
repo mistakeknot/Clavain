@@ -412,7 +412,7 @@ class DiffTests(unittest.TestCase):
             "review-round-limit.py", "docs/admission-check.md", "src/enforcers/x.md",
             "AGENTS.override.md", "docs/CLAUDE.local.md", "tests/GEMINI.foo.md",
             "ci/fleet/new.py", "tests/structural/test_review_round_limit.py",
-            "fixtures/hethor.py", "scripts/fnmatch.py", "docs/scripts/helper.md",
+            "fixtures/hethor.py",
             "tests/clavain-review-gate.py", "tests/clavain_review_gate.py",
             "tests/test_admission.py", "tests/test_enforcer.py", "tests/test_verify_tier.py",
         ):
@@ -421,6 +421,89 @@ class DiffTests(unittest.TestCase):
                 data = self.classify(head, base)
                 base = head
                 self.assert_high(data, name, human=True)
+
+    def test_any_script_is_human_owned_without_clavains_guard_list(self):
+        base = self.base
+        for name in ("scripts/fnmatch.py", "scripts/build.sh", "docs/scripts/helper.md"):
+            with self.subTest(name=name):
+                head = self.commit({name: "new"})
+                self.assert_high(self.classify(head, base), name, human=True)
+                base = head
+
+    def test_change_cannot_opt_its_own_repository_into_the_guard_list(self):
+        head = self.commit({"scripts/build.sh": "new",
+                            verify._GUARD_LIST_MARKER: "new"})
+        self.assertTrue(self.classify(head)["human_enforcer_change"])
+        # Only the base commit counts, even when the head deletes the marker.
+        self.git("rm", "-q", verify._GUARD_LIST_MARKER)
+        self.assertTrue(self.classify(self.commit_index())["human_enforcer_change"])
+
+    def test_unreadable_marker_keeps_the_wider_rule(self):
+        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        head = self.commit({"scripts/build.sh": "new"})
+        self.assert_high(self.classify(head, base), "scripts/build.sh")
+        git = verify._git
+
+        def fail(repo, *args, **kwargs):
+            if verify._GUARD_LIST_MARKER in args:
+                raise ValueError("unreadable")
+            return git(repo, *args, **kwargs)
+        with patch.object(verify, "_git", side_effect=fail):
+            self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
+
+    def test_marker_must_be_a_regular_file(self):
+        (self.repo / "scripts").mkdir()
+        (self.repo / verify._GUARD_LIST_MARKER).symlink_to("../docs/guide.md")
+        base = self.commit({})
+        head = self.commit({"scripts/build.sh": "new"})
+        self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
+
+    def test_named_guards_and_import_shadows_need_a_human_merge(self):
+        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        for name in (
+            *sorted(verify._GUARDS), "Scripts/Dispatch.sh", "scripts/clavain_review_gate.py",
+            "scripts/review-round-limit.py", "AGENTS.md", "config/fleet-policy.yaml",
+            "scripts/fnmatch.py", "scripts/yaml.py", "scripts/yaml/__init__.py",
+            "scripts/json/decoder.py", "scripts/re.cpython-312-x86_64-linux-gnu.so",
+            "scripts/model_catalog/__init__.py", "scripts/review_policy.abi3.so",
+            "scripts/__pycache__/model_catalog.cpython-312.pyc", "hooks/signal.py",
+        ):
+            with self.subTest(name=name):
+                self.git("checkout", "-q", "--detach", base)
+                head = self.commit({name: "new"})
+                self.assert_high(self.classify(head, base), name, human=True)
+
+    def test_deleting_or_renaming_a_guard_needs_a_human_merge(self):
+        base = self.commit({verify._GUARD_LIST_MARKER: "x", "scripts/dispatch.sh": "run"})
+        self.git("mv", "scripts/dispatch.sh", "scripts/launch.sh")
+        self.assert_high(self.classify(self.commit_index(), base),
+                         "scripts/dispatch.sh", "scripts/launch.sh", human=True)
+
+    def test_ordinary_scripts_need_review_but_not_a_human_merge(self):
+        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        for name in (
+            "scripts/build.sh", "scripts/report.py", "scripts/notes.md", "scripts/data.json",
+            "docs/scripts/helper.md", "tests/scripts/test_new.py", "scripts/tests/test_new.py",
+            "scripts/elench/types.py", "hooks/session-start.sh", "config/other.yaml",
+            "scripts/dispatch.sh.md",
+        ):
+            with self.subTest(name=name):
+                self.git("checkout", "-q", "--detach", base)
+                head = self.commit({name: "new"})
+                self.assert_high(self.classify(head, base), name)
+
+    def test_guard_symlinks_protect_their_targets(self):
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/dispatch.sh").symlink_to("../docs/run.md")
+        (self.repo / "scripts/build.sh").symlink_to("../docs/build.md")
+        (self.repo / "hooks").symlink_to("docs/hook-files")
+        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        for name, human in (("docs/run.md", True), ("docs/build.md", False),
+                            ("docs/hook-files/review-launch-gate.md", True)):
+            with self.subTest(name=name):
+                self.git("checkout", "-q", "--detach", base)
+                head = self.commit({name: "new"})
+                self.assert_high(self.classify(head, base), name, human=human)
 
     def test_instruction_and_ci_directories_even_under_tests(self):
         names = [f"tests/{folder}/note.md" for folder in (

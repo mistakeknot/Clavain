@@ -18,6 +18,7 @@ from pathlib import Path
 import posixpath
 import re
 import subprocess
+import sys
 from urllib.parse import unquote
 
 import yaml
@@ -220,6 +221,50 @@ _INSTRUCTION_NAMES = {"skill.md", "agent.md", "warp.md", "qwen.md", "crush.md",
                       "conventions.md", "copilot-instructions.md"}
 _ENFORCERS = ("verify_tier", "verify-tier", "review_gate", "review-gate",
               "review-round-limit", "review_round_limit", "hethor", "admission", "enforcer")
+# Clavain's own guards: a change to one needs a human merge. Every other file
+# under scripts/ or hooks/ still needs independent review (TIER_1).
+# tests/structural/test_verify_tier_guards.py fails when a guard is missing from this list.
+_GUARDS = frozenset({
+    "config/agent-instructions.md",
+    "config/codex-instructions.md",
+    "config/experiment-profiles.json",
+    "config/routing.yaml",
+    "hooks/hooks.json",
+    "hooks/lib-verdict.sh",
+    "hooks/review-launch-gate.py",
+    "scripts/build-review-packet.py",
+    "scripts/capacity-fallback.sh",
+    "scripts/clavain_run_review.py",
+    "scripts/codex-observed-model.py",
+    "scripts/collect-zaka.sh",
+    "scripts/dispatch.sh",
+    "scripts/lib-review-receipt.sh",
+    "scripts/lib-routing.sh",
+    "scripts/lib-verdict.sh",
+    "scripts/model_catalog.py",
+    "scripts/move-review-round-authority.py",
+    "scripts/provider-error-vocabulary.txt",
+    "scripts/provider-errors.py",
+    "scripts/receipt-findings.py",
+    "scripts/review-packet-preamble.md",
+    "scripts/review-role-preamble.md",
+    "scripts/review-round-decision.py",
+    "scripts/review_policy.py",
+    "scripts/review_round_decision.py",
+    "scripts/route-spawn.sh",
+    "scripts/routing-check.py",
+    "scripts/tier-fallback-chain.py",
+})
+# The list describes Clavain only. A repository whose base commit lacks this
+# file keeps the wider rule: any scripts/ directory needs a human merge.
+_GUARD_LIST_MARKER = "scripts/clavain_verify_tier.py"
+# Names Python would import from a guard's own directory in place of the module
+# the guard meant. A package or extension module wins over a sibling .py file.
+_SHADOW_DIRS = ("scripts", "hooks")
+_SHADOW_NAMES = frozenset(
+    {name.casefold() for name in sys.stdlib_module_names}
+    | {"yaml", "sitecustomize", "usercustomize", "__pycache__"}
+    | {path.split("/")[1][:-3] for path in _GUARDS if path.endswith(".py")})
 _BUILD_NAMES = ("makefile", "dockerfile*", "docker-compose*", "*.sh", "*.bash", "*.zsh",
                 "*.ps1", "*.service", "*.timer", "package.json", "pnpm-lock.yaml",
                 "go.mod", "go.sum", "cargo.toml", "pyproject.toml", "cmakelists.txt",
@@ -246,20 +291,42 @@ def _class_b_path(path):
     return parts[0] in _FIXTURE_ROOTS and name.endswith(_FIXTURE_SUFFIXES)
 
 
-def _boundary(path):
-    """Return (mandatory rule, human-owned) before applying any exceptions."""
+def _guard(folded):
+    """Match a named guard, a stand-in for its directory, or an import shadow."""
+    if folded in _GUARDS or any(path.startswith(folded + "/") for path in _GUARDS):
+        return True
+    top, _, rest = folded.partition("/")
+    return top in _SHADOW_DIRS and rest.split("/")[0].split(".")[0] in _SHADOW_NAMES
+
+
+def _uses_guard_list(repo, base):
+    """Read the base commit, so a change cannot opt its own repository in."""
+    try:
+        entry = _git(repo, "ls-tree", base.lower(), "--", _GUARD_LIST_MARKER)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return entry.startswith((b"100644 blob ", b"100755 blob "))
+
+
+def _boundary(path, named=False):
+    """Return (mandatory rule, human-owned) before applying any exceptions.
+
+    With named, only listed guards make a scripts/ change human-owned.
+    """
     folded = path.casefold()
     parts = folded.split("/")
     name = parts[-1]
     # A symlink can itself stand in for a protected directory.
     components = set(parts)
     if ((name.startswith(_INSTRUCTION_PREFIXES) and name.endswith(".md"))
-            or name == "gates.json" or "scripts" in components
+            or name == "gates.json"
+            or (_guard(folded) if named else "scripts" in components)
             or "/ci/fleet/" in f"/{folded}/"
             or any(p.startswith(("fleet-policy", "policy-v")) for p in parts)
             or any(marker in folded for marker in _ENFORCERS)):
         return "agents_policy_and_prompt_instructions", True
-    if _instruction_root(parts) or "/docs/plans/" in f"/{folded}/":
+    if ("scripts" in components or _instruction_root(parts)
+            or "/docs/plans/" in f"/{folded}/"):
         return "agents_policy_and_prompt_instructions", False
     if (components & {".github", "ci"}
             or any(p.startswith(("requirements", "constraints")) for p in parts)
@@ -380,7 +447,7 @@ def _trace_instructions(roots, links, blobs, children, read):
     return protected
 
 
-def _tree_protections(repo, sha, cache):
+def _tree_protections(repo, sha, cache, named=False):
     """Map protected file/subtree targets to their human-review requirement."""
     raw = _git(repo, "ls-tree", "-r", "-z", sha.lower(), "--")
     records = raw.split(b"\0")
@@ -449,7 +516,7 @@ def _tree_protections(repo, sha, cache):
     while pending:
         pending = False
         for source in links:
-            rule, human = _boundary(source)
+            rule, human = _boundary(source, named)
             inherited = [protected[p] for p in _prefixes(source) if p in protected]
             prod_source = (source not in root_docs_lower
                            and source.split("/", 1)[0] not in tier2_roots)
@@ -482,10 +549,11 @@ def _classify(repo, changes, report):
     reasons = report["reasons"]
     report["files_inspected"] = len(changes)
     # Retain direct human boundaries even if a tree or instruction blob is missing.
-    boundaries = {c.path: _boundary(c.path) for c in changes}
+    named = _uses_guard_list(repo, report["base_sha"])
+    boundaries = {c.path: _boundary(c.path, named) for c in changes}
     report["human_enforcer_change"] = any(human for _, human in boundaries.values())
     cache = {}
-    protections = [_tree_protections(repo, report[key], cache)
+    protections = [_tree_protections(repo, report[key], cache, named)
                    for key in ("base_sha", "head_sha")]
     for change in changes:
         path = change.path
