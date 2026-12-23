@@ -346,3 +346,16 @@ func TestNextStep_AllPhasesUnique(t *testing.T) {
 		}
 	}
 }
+
+// A sprint's steps are saved when it is created. A program from before the
+// pollard rename reads "/interflux:flux-drive" but not the new name, so the
+// saved name stays old: undoing the rename must not strand open sprints.
+func TestSavedPlanReviewStepReadsBeforeAndAfterRename(t *testing.T) {
+	saved := defaultActions["planned"].(map[string]string)["command"]
+	if saved != "/interflux:flux-drive" {
+		t.Errorf("saved plan review command = %q, want /interflux:flux-drive", saved)
+	}
+	if got := commandToStep(saved); got != "flux-drive" {
+		t.Errorf("commandToStep(%q) = %q, want flux-drive", saved, got)
+	}
+}
