@@ -471,6 +471,8 @@ def test_session_hides_the_repo_and_the_output_folder(monkeypatch, tmp_path):
     start(tmp_path, hide=[Path("/srv/out")])
     hidden = {b for a, b in zip(seen, seen[1:]) if a == "--tmpfs"}
     assert {str(ROOT), "/srv/out", str(Path.home()), "/tmp", "/run"} <= hidden
+    shown = {seen[i + 1] for i, a in enumerate(seen) if a.startswith(("--ro-bind", "--bind"))}
+    assert "/" not in shown and "/etc" not in shown and str(Path.home()) not in shown
 
 
 @needs_bwrap
@@ -484,7 +486,7 @@ def test_session_sees_only_its_project_and_its_arm(monkeypatch, tmp_path, arm):
                     "import glob, json, os, sys\n"
                     "open('made.txt', 'w').write('x')\n"
                     "print(json.dumps({'args': sys.argv[1:], 'env': sorted(os.environ),\n"
-                    "  'home': os.listdir(os.environ['HOME']),\n"
+                    "  'home': os.listdir(os.environ['HOME']), 'root': os.listdir('/'), 'etc': os.listdir('/etc'),\n"
                     f"  'seen': [p for p in {[str(ROOT / 'scripts'), str(out / 'other-run.jsonl'), str(tmp_path / 'work')]!r}"
                     " if os.path.exists(p)],\n"
                     "  'plugin': glob.glob(sys.argv[sys.argv.index('--plugin-dir') + 1] + '/skills/*/SKILL.md')}))\n")
@@ -498,5 +500,8 @@ def test_session_sees_only_its_project_and_its_arm(monkeypatch, tmp_path, arm):
     got = json.loads(raw)
     assert rc == 0 and got["seen"] == [] and (tmp_path / "work" / "made.txt").exists()
     assert not any(".claude" in name for name in got["home"]) and "CLAVAIN_SKILL_EVAL_GUEST" not in got["env"]
+    top = {Path(p).parts[1] for p in (Path.home(), ROOT, tmp_path, ev.tempfile.gettempdir())}
+    assert set(got["root"]) <= {"usr", "bin", "lib", "lib64", "dev", "proc", "run", "tmp", "etc"} | top
+    assert set(got["etc"]) <= {"resolv.conf", "hosts", "nsswitch.conf", "ssl", "ca-certificates", "pki", "passwd", "group"}
     assert len(got["plugin"]) == (arm == "available")
     assert ("--append-system-prompt" in got["args"]) == (arm == "injected")

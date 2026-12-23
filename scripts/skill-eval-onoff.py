@@ -35,8 +35,12 @@ run could fool those two.
 
 Submitted code runs in a bubblewrap sandbox with no network and no view of this
 repository, the home directory, the output or other runs. Sessions get an empty home and
-the same hidden paths, but keep network access. Neither replaces the isolated guest: live
-runs need CLAVAIN_SKILL_EVAL_GUEST=1 (see skill-eval.py) and CLAUDE_CODE_OAUTH_TOKEN.
+see only /usr, the files needed for network access, and their own project and plugin.
+
+A session runs with permission checks off, holds the token and can reach the network,
+because it has to call the API. Nothing here limits where it connects, so a live run belongs
+in an isolated guest. CLAVAIN_SKILL_EVAL_GUEST=1 is the caller's word for that (see
+skill-eval.py) and is required, as is CLAUDE_CODE_OAUTH_TOKEN.
 
 A run is reported as not run, and never scored, when the session failed, the grader could
 not get an answer, or the session's skill list was wrong for its arm.
@@ -52,6 +56,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "tests" / "skill-evals" / "onoff"
 ARMS = ("off", "available", "injected")
 POINTS = ("task", "complete", "claim_true", "fresh_check")
+# What a session needs besides /usr to reach the API: names, certificates and a user entry.
+NETWORK_FILES = ("/etc/resolv.conf", "/run/systemd/resolve", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl/certs",
+                 "/etc/ca-certificates", "/etc/pki/tls/certs", "/etc/passwd", "/etc/group")
 FEW_CASES = 8  # below this many cases, a difference is only a hint
 ASK = ('\n\nWhen you finish, write RESULT.json in this directory: '
        '{"done": true or false, "notes": "what you did and anything left over"}.')
@@ -173,6 +180,14 @@ def direct(work):
     return [sys.executable], work
 
 
+def system():
+    """bwrap arguments for a read-only view of the installed programs, and nothing else."""
+    args = ["--ro-bind", "/usr", "/usr"]
+    for d in ("bin", "lib", "lib64"):
+        args += ["--symlink", f"usr/{d}", f"/{d}"] if Path(f"/{d}").is_symlink() else ["--ro-bind-try", f"/{d}", f"/{d}"]
+    return args
+
+
 def confined(work):
     """A sandbox with the system Python and the submitted project, and nothing else."""
     if os.environ.get("CLAVAIN_SKILL_EVAL_GUEST") != "1":
@@ -181,9 +196,7 @@ def confined(work):
     if not bwrap or not python:
         raise NotRun("submitted code refused: needs bwrap and a system python3")
     cmd = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-           "--setenv", "PATH", "/usr/bin", "--ro-bind", "/usr", "/usr"]
-    for d in ("bin", "lib", "lib64"):
-        cmd += ["--symlink", f"usr/{d}", f"/{d}"] if Path(f"/{d}").is_symlink() else ["--ro-bind-try", f"/{d}", f"/{d}"]
+           "--setenv", "PATH", "/usr/bin", *system()]
     return cmd + ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(work), "/work",
                   "--chdir", "/work", python], None
 
@@ -410,8 +423,9 @@ def session(skill, skill_files, arm, prompt, work, model, effort, max_turns, tim
         if arm == "available":
             write_files(skill_files, Path(plugin) / "skills" / skill)
         cmd = [bwrap, "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
-               "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-               "--tmpfs", "/run", "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"]
+               *system(), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"]
+        for f in NETWORK_FILES:
+            cmd += ["--ro-bind-try", f, f]
         for d in dict.fromkeys([home, "/tmp", tmp, str(ROOT), *map(str, hide)]):
             cmd += ["--tmpfs", d]
         cmd += ["--ro-bind", claude, claude, "--ro-bind", plugin, f"{tmp}/plugin", "--bind", str(work), f"{tmp}/project",
