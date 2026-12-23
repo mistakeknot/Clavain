@@ -5,6 +5,8 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 
 # Clavain Help
 
+This is a selection of the most useful commands. For every command, see the [full inventory](https://github.com/mistakeknot/Clavain/blob/main/docs/component-reference.md).
+
 ## Daily Drivers
 
 | Command | Purpose | Example |
