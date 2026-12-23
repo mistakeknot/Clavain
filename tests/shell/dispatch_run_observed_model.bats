@@ -41,3 +41,35 @@ rollout() {
     [ "$(jq -r .observed_model_matches_requested <<< "$output")" = null ]
     [[ "$(jq -r .observed_reason <<< "$output")" == *"no session rollout for thread $TID"* ]]
 }
+
+claude_events() {  # claude_events MODEL...: one assistant event per model, then the result
+    local m
+    for m in "$@"; do
+        printf '{"type":"assistant","message":{"model":"%s"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$m" "$TID"
+    done > "$PROVIDER_EVENTS"
+    printf '{"type":"result","subtype":"success","session_id":"%s"}\n' "$TID" >> "$PROVIDER_EVENTS"
+}
+@test "JSONL receipt records the answering model of a direct Claude run" {
+    ENGINE=claude MODEL=claude-opus-5-6
+    claude_events claude-opus-5-6
+    run _build_dispatch_run_receipt 0
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .observed_model <<< "$output")" = claude-opus-5-6 ]
+    [ "$(jq -r .observed_source <<< "$output")" = claude-stream-events ]
+    [ "$(jq -r .observed_model_matches_requested <<< "$output")" = true ]
+}
+@test "JSONL receipt shows when Claude handed the request to another model" {
+    ENGINE=claude MODEL=claude-opus-5-6
+    claude_events claude-opus-5-6 claude-opus-5-5
+    run _build_dispatch_run_receipt 0
+    [ "$(jq -r .model <<< "$output")" = claude-opus-5-6 ]
+    [ "$(jq -r .observed_model <<< "$output")" = claude-opus-5-5 ]
+    [ "$(jq -r .observed_model_matches_requested <<< "$output")" = false ]
+}
+@test "JSONL receipt makes no claim for a Claude run through bb" {
+    ENGINE=claude MODEL=claude-opus-5-6 VIA=bb
+    claude_events claude-opus-5-6
+    run _build_dispatch_run_receipt 0
+    [ "$(jq -r .observed_model <<< "$output")" = unknown ]
+    [ "$(jq -r .observed_model_matches_requested <<< "$output")" = null ]
+}

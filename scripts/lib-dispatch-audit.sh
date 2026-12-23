@@ -122,6 +122,14 @@ _prepare_role_audit() {
   fi
 }
 
+# True for a finished run whose transport can show which model answered: codex
+# directly or through bb, and claude directly.
+_dispatch_model_observable() {
+  [[ "$1" == completed || "$1" == failed ]] || return 1
+  [[ "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]] || return 1
+  [[ "$ENGINE" == codex || ( "$ENGINE" == claude && "${VIA:-}" != bb ) ]]
+}
+
 # Shared by routing audits and the per-run JSONL attribution receipt.
 _dispatch_observed_model() {
   local state="$1" bb_receipt="${2:-null}"
@@ -129,8 +137,10 @@ _dispatch_observed_model() {
   # The requested model is not evidence of the model that ran. On a finished
   # codex run record the observed one: from the bb seat receipt on the bb path,
   # else from the session rollout named by the captured thread.started event.
-  local observed=null
-  if [[ "$ENGINE" == codex && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
+  # A direct claude run names the model in every assistant event it streamed.
+  local observed=null helper=codex-observed-model.py
+  [[ "$ENGINE" != claude ]] || helper=claude-observed-model.py
+  if _dispatch_model_observable "$state"; then
     if [[ "${VIA:-}" == bb ]]; then
       # The installed BB emits no turn event attesting the model (bb-seat.py
       # leaves actual_model "unknown"), so this is "unknown" until BB does.
@@ -144,7 +154,7 @@ _dispatch_observed_model() {
       [[ -n "$findings_helper" ]] || findings_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
       # Bounded: evidence gathering may never stall or fail a finished dispatch.
       local -a bound=(); command -v timeout >/dev/null 2>&1 && bound=(timeout "${OBSERVED_MODEL_TIMEOUT:-30}")
-      observed="$("${bound[@]}" python3 "$findings_helper/codex-observed-model.py" "${PROVIDER_EVENTS:-/dev/null}" --requested-model "$MODEL" 2>/dev/null | head -c 8192 || true)"
+      observed="$("${bound[@]}" python3 "$findings_helper/$helper" "${PROVIDER_EVENTS:-/dev/null}" --requested-model "$MODEL" 2>/dev/null | head -c 8192 || true)"
     fi
     jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || \
       observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"observed-model capture failed","observed_model_matches_requested":null}'
@@ -187,7 +197,7 @@ _role_audit_context() {
     jq -e 'type == "object"' <<< "$findings" >/dev/null 2>&1 || findings=null
   fi
   local observed=null
-  if [[ "$ENGINE" == codex && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
+  if _dispatch_model_observable "$state"; then
     observed="$(_dispatch_observed_model "$state" "$bb_receipt")"
   fi
   head_after="$(git -C "${WORKDIR:-.}" rev-parse HEAD 2>/dev/null || true)"

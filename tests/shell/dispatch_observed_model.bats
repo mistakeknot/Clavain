@@ -94,14 +94,25 @@ exec_of() { _role_audit_context "$1" "${2:-0}" "${3:-success}" | jq -c '.executi
     [ "$(jq -r .observed_reason <<< "$output")" = "no bb seat receipt for this attempt" ]
 }
 
-@test "started state, zaka transport and non-codex engines carry no observed-model claim" {
+@test "started state, zaka transport and engines without model evidence carry no observed-model claim" {
     rollout gpt-6.2-sol
     run exec_of started
     [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
     VIA=zaka run exec_of completed
     [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
-    ENGINE=claude run exec_of completed
+    ENGINE=kimi run exec_of completed
     [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
+    ENGINE=claude VIA=bb run exec_of completed
+    [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
+}
+
+@test "a direct claude run records the model that answered, not the one requested" {
+    ENGINE=claude MODEL=claude-opus-5-6
+    printf '{"type":"assistant","message":{"model":"claude-opus-5-5"},"session_id":"%s"}\n{"type":"result","session_id":"%s"}\n' "$TID" "$TID" > "$PROVIDER_EVENTS"
+    run exec_of completed
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .observed_model <<< "$output")" = claude-opus-5-5 ]
+    [ "$(jq -r .observed_model_matches_requested <<< "$output")" = false ]
 }
 
 @test "a hung observed-model helper is bounded and degrades to unknown" {

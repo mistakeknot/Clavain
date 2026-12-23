@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Record the model that answered on direct Claude dispatches, read from the assistant events in the run's stream. Receipts said `unknown` before, so `skill-eval-paired.py` refused to score Claude seats. A run where any part of the answer came from another model is marked as not matching the requested model. Runs through bb, and runs with `CLAVAIN_REQUIRE_USAGE=1`, still say `unknown` (mk-d1lqw).
+
 ## 0.6.349
 
 ### Added
