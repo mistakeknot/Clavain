@@ -17,9 +17,11 @@ observed_effort is always "unknown".
 Anything it cannot prove is "unknown" plus observed_reason; it never guesses from
 the requested model and always exits 0 so evidence gathering cannot fail a run.
 """
-import argparse, importlib.util, json, re, signal
+import argparse, importlib.util, json, re, signal, sys
 from pathlib import Path
 
+# Importing the sibling must not leave a __pycache__ in the installed plugin.
+sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location('codex_observed_model', Path(__file__).with_name('codex-observed-model.py'))
 codex = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(codex)
