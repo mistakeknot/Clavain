@@ -91,10 +91,10 @@ _routing_model_tier() {
   esac
 }
 
-# --- Retire the fable tier ---
+# --- Legacy `fable` tier alias ---
 # Usage: _routing_retire_fable <model> <context>
-# Fable is retired (2026-09-25): Opus 5.5 took every Fable seat. A
-# legacy `fable` from an older routing.yaml, agency spec, complexity override or
+# The `fable` subagent tier is retired (mk-3b8z); governed one-shot dispatch to
+# Fable does not pass through here. A legacy `fable` from an older routing.yaml, agency spec, complexity override or
 # safety floor always leaves the resolver as opus.
 _routing_retire_fable() {
   if [[ "${1:-}" == "fable" ]]; then

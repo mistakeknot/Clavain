@@ -32,7 +32,7 @@ models:
   planned:
     default: sonnet
     categories:
-      review: opus       # fable until mk-3b8z (Opus 5.5 replaced Fable 5.1)
+      review: opus
   executing:
     default: sonnet
     categories:

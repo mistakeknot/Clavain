@@ -194,9 +194,7 @@ error event as `quota_exhausted`; a `rate_limit` without it stays terminal.
 `tests/routing/plan-review-capacity-test.sh` drives the real dispatch walk in both
 directions, and the case where every non-producer seat is out still blocks.
 
-**Opus 5.5 replaces Fable 5.1.** the owner ruled on 2026-09-25 that Opus 5.5
-outperforms Fable 5.1 and takes every Fable and Opus 5 seat. Fable is removed from
-routing entirely. `plan-review` now has two frontier seats, Opus 5.5 then Astra,
+**When both frontier seats cannot be used.** `plan-review` has two frontier seats, Opus 5.5 then Astra,
 so each reviews the other's plans. An Opus-authored plan with Astra out therefore
 has no distinct routed reviewer, and routing fails closed rather than admitting a
 same-model review. The agent then applies mk's adversarial orthogonal same-model
@@ -240,10 +238,10 @@ any change as `cross_lab_reorder: {from, to}` over the seats that survive the
 reasoning contract. For `validation`, Claude-produced code therefore reaches Sol
 first. When the Codex lane is out, observed as a capacity failure, the same-lab
 substitute is Opus 5.5, or Sonnet 5.5 when Opus produced the work. Do not wait for
-the Codex reset; Fable is retired. Codex-produced work keeps the policy
+the Codex reset. Codex-produced work keeps the policy
 order, with Opus first. `cross-lab-review` keeps its Claude first-pass seat, now
-`crosslab-opus` (it was `crosslab-fable`); for a Claude producer it resolves Sol
-first, then the Astra seat `crosslab-astra` (GPT-6 Astra at xhigh, Codex >= 0.153.1)
+`crosslab-opus`; for a Claude producer it resolves Sol
+first, then the Astra seat `crosslab-astra` (Astra at xhigh)
 when Sol is unavailable, and never the producer's own model. The chain is
 `crosslab-sol -> crosslab-astra -> crosslab-opus` (mk-xlio); an Astra-produced
 review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `ic` at or

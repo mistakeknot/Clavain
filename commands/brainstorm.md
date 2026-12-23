@@ -192,7 +192,8 @@ reviewers, and future sessions load FIRST — keep it current when rulings
 land, and never let it grow past one page.
 
 **Review the captured design.** After the doc (and one-pager) are written,
-review it with `/interflux:flux-drive <brainstorm doc>` by default. Use
+start with one investigator, `/interflux:pollard <brainstorm doc>`, when the
+design makes a real choice; skip it for routine work. Use
 `/interflux:flux-melange <brainstorm doc> --goal="stress-test this design:
 what makes it fail, what is it missing"` only for the high-stakes cases above,
 with the balanced three-round profile; use to-dry only when the user asks.

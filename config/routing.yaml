@@ -15,14 +15,9 @@
 #
 # When this file is absent, all consumers fall back to their existing defaults.
 #
-# Capability-routing doctrine (frontier-tier sessions):
-#   see docs/reference/model-routing-doctrine.md § "Capability-routing doctrine" — frontier plans/reviews,
-#   sonnet executes, opus validates against plan criteria, two-strikes escalation.
+# Rules for who plans, executes, reviews and escalates: docs/canon/reasoning-routing.md.
+# This file holds the seats those rules resolve to.
 
-# Executor routing (CLI-backend dimension) — ported from FLUXrig doctrine.
-# Per task CLASS, an ordered backend list; first that succeeds wins (free-first).
-# A class is added ONLY after its parity eval passes (executor-parity-eval).
-# Unmapped class -> `default` (safe: paid/stronger).
 # S1 design choice: opt-in observations only; enforce is rejected by decide.
 decision_models:
   flux_triage: {backend: heuristic, mode: shadow}
@@ -30,6 +25,10 @@ decision_models:
   review_exit: {backend: heuristic, mode: shadow}
   learned_router: {backend: heuristic, mode: shadow}
 
+# Executor routing (CLI-backend dimension) — ported from FLUXrig doctrine.
+# Per task CLASS, an ordered backend list; first that succeeds wins (free-first).
+# A class is added ONLY after its parity eval passes (executor-parity-eval).
+# Unmapped class -> `default` (safe: paid/stronger).
 executor_routing:
   mode: enforce            # off | shadow | enforce
   classes:
@@ -59,7 +58,7 @@ subagents:
 
   phases:
     brainstorm:
-      model: opus  # frontier tier; Opus 5.5 replaced Fable 5.1 (mk ruling 2026-09-25, mk-3b8z)
+      model: opus  # frontier tier
       categories:
         # Research agents stay cheap even during brainstorm
         research: haiku
@@ -72,9 +71,8 @@ subagents:
     # plan authoring and plan review carry the doctrine's highest leverage —
     # a plan defect replicates into every downstream consumer (§1 asymmetry,
     # restated by the parley as fan-out multiplicity: count the consumers).
-    # opus on these phases (Fable 5.1 until mk ruled on 2026-09-25 that Opus 5.5
-    # outperforms it, mk-3b8z). DOSE GUARD (parley consensus 7): the phase
-    # default is for the author/verdict agent — bulk categories stay cheap so
+    # DOSE GUARD (parley consensus 7): the phase default is for the
+    # author/verdict agent — bulk categories stay cheap so
     # a 10-lens plan review never becomes 10 opus calls.
     # PILOT-1 EVIDENCE (n=1/arm, provisional): both fable- and opus-authored
     # plans produced exact code and DEFECTIVE VERIFY GAUGES — gauge review by
@@ -108,10 +106,9 @@ subagents:
       model: sonnet
 
 reasoning:
-  # openai_frontier (gpt-6.3-astra) and anthropic_frontier (claude-opus-5-5) are
-  # the two frontier authors. mk ruled on 2026-09-25 (mk-3b8z) that Opus 5.5
-  # outperforms Fable 5.1 and replaces it, and that every Opus seat runs
-  # Opus 5.5; claude-fable-5-1 and claude-opus-5 are no longer selectable.
+  # openai_frontier and anthropic_frontier are the two frontier authors. mk
+  # ruled on 2026-09-25 (mk-3b8z) that every default Opus seat runs Opus 5.5;
+  # claude-fable-5-1 and claude-opus-5 are not selectable.
   # Listing a slot here is the eligibility half of the two-gate contract; the
   # selection half is the ordered `fallbacks:` on each tier below. Both are
   # required — a chain entry that is not frontier-eligible is dropped with
@@ -120,15 +117,11 @@ reasoning:
   # another model, routing fails closed and the agent applies mk's adversarial
   # orthogonal same-model Opus review by hand, declared as such (routable seat
   # tracked in mk-2e1e).
-  # anthropic_oneshot (claude-fable-5-2, Fable 5.2) is listed for the
-  # one-shot-author seat only (bead mk-f0z9d). Eligibility is not selection: no
-  # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
-  # every other seat stays as it was. Fable-authored work is reviewed by another
-  # lab through cross_lab_first (see the note above `cross_lab_first`).
-  # anthropic_oneshot_fallback (claude-opus-5-6, Opus 5.6) takes over when Fable
+  # anthropic_oneshot (Fable) serves the one-shot-author seat only (bead
+  # mk-f0z9d). anthropic_oneshot_fallback (Opus 5.6) takes over when Fable
   # reaches a usage limit (bead mk-6b3r5): one-shot-opus automatically, and, in
   # role dispatch, review-opus-fable-limit only through the opt-in `fable-limit`
-  # profile. No other seat selects it, so Opus 5.5 keeps every default Opus seat.
+  # profile. No other seat selects either slot.
   frontier_models: [openai_frontier, anthropic_frontier, anthropic_oneshot, anthropic_oneshot_fallback]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
@@ -165,14 +158,6 @@ reasoning:
     # A protected path or unclassifiable change keeps full review.
     keep_list: [spend, credentials, sign-ins, payments, save-formats-and-migrations, releases-and-publishes, instruction-files, hooks, ci-workflows]
   profiles:
-    # mk ruling 2026-09-27 (mk-h73i): all coordinator seats run Sonnet 5 (Sonnet 5.5, claude-sonnet-5-5, from 2026-09-28: mk-hpwq).
-    # Reverses the mk-42j9.25/mk-42j9.5 per-project Opus coordinator-seat
-    # table (its 9 project-*: {coordinator-seat: coordinator-seat-opus}
-    # profiles were removed by bf23c82) — coordinator-seat now resolves to
-    # coordinator-seat-sonnet everywhere via the bare
-    # `coordinator-seat: coordinator-seat-sonnet` default fallback (see the
-    # `reasoning:` seats block), so no per-project override is needed. Review
-    # and execution seats are unchanged.
     experiment-mk-d0h1j.1-sol-medium:
       scope: mk-d0h1j.1
       roles:
@@ -194,10 +179,9 @@ reasoning:
         routine-execution: pilot-sonnet
         validation: validation-sol
   # route-spawn.sh uses this table and maps; ic ignores unknown reasoning keys.
-  # Flat list, no former-Opus/Sonnet split: route-spawn.sh needs every slug
-  # here regardless of whether a project_profiles override exists, to resolve
-  # project_aliases and to reject an unknown --project for coordinator-seat
-  # (mk-h73i). project_profiles being empty does not shrink this set.
+  # route-spawn.sh needs every slug here, with or without a project_profiles
+  # override, to resolve project_aliases and to reject an unknown --project for
+  # coordinator-seat (mk-h73i).
   projects:
     - aleph
     - clavain
@@ -214,12 +198,9 @@ reasoning:
     - cujgel
     - agmodb
     - linsenkasten
-  # project_profiles held the 9 project-*: {coordinator-seat: coordinator-seat-opus}
-  # overrides removed by mk's 2026-09-27 ruling (mk-h73i, reverses
-  # mk-42j9.25/mk-42j9.5). No project currently overrides any role, so the
-  # mapping is empty; route-spawn.sh treats a missing/empty project_profiles
-  # as "no per-project override" and falls through to the fleet roles table
-  # above (coordinator-seat: coordinator-seat-sonnet for every project).
+  # mk ruling 2026-09-27 (mk-h73i): every project's coordinator seat runs
+  # Sonnet, so no project overrides a role. route-spawn.sh treats an empty or
+  # missing map as "no override" and uses dispatch.roles.
   project_profiles: {}
   # Dedicated bb projects, verified live 2026-09-27. proj_personal and
   # proj_bnq4zi2wiv ("projects/Sylveste") are shared projects and deliberately
@@ -348,11 +329,9 @@ dispatch:
     release-preparation: release-sol
     release-authority: release-authority-main
     # mk ruling 2026-09-26 / fleet-policy v1.3: cross-lab review runs on
-    # openai_fast (gpt-6.1-sol; gpt-6.2-sol is forbidden) at medium,
-    # except the authority seats (main-sol, release-authority-sol), the
-    # planning seat (planning-sol) and the deep-execution seats (deep,
-    # deep-clavain, deep-sol), which all run at high (roster Rule 6 bars
-    # Sol-medium from authority/judgment roles; mk-rpnv.17, mk-42j9.27).
+    # openai_fast at medium. The Sol seats that run at high are listed above
+    # `tiers`: roster Rule 6 bars Sol-medium from authority and judgment roles
+    # (mk-rpnv.17, mk-42j9.27).
     # cross_lab_first still moves crosslab-opus ahead for OpenAI-produced work.
     cross-lab-review: crosslab-sol
     # mk ruling 2026-09-25 (mk-42j9.5): relaying, waiting and status reports
@@ -401,11 +380,9 @@ dispatch:
   effort_floor_exemptions:
     cross-lab-review: [difficult-verification]
 
-  # Astra seats use openai_frontier (gpt-6.3-astra, min_cli 0.177.1 inherited
-  # from dispatch.models) and Sol seats use openai_fast (gpt-6.1-sol). All
-  # forbidden gpt-6.2-* models are removed from active seats, fallbacks, and
-  # frontier_models per config/fleet-policy.yaml.
-  # Cross-lab independence, frontier floors and authority boundaries are unchanged.
+  # Astra seats use openai_frontier and Sol seats use openai_fast. The
+  # gpt-6.2-* models are forbidden (config/fleet-policy.yaml) and appear in no
+  # seat, fallback or frontier_models.
   # Floored resolution reads effort ladders from dispatch.models (requires
   # ic with capability `dispatch_models`).
   # Seats and effort (14): medium = fast, fast-clavain, scout-sol,
@@ -414,8 +391,7 @@ dispatch:
   # release-authority-sol.
   # MEASURED (mk-51s7, n=2 per arm): 6.1 at low and medium on cross-lab review
   # recall and on four hidden-test execution tasks matched 6 high/xhigh.
-  # UNMEASURED at the seat's effort, watch receipts for the first week
-  # (2026-09-29..10-06):
+  # UNMEASURED at the seat's effort when it was set (2026-09-29):
   #   - every high seat (deep, deep-clavain, deep-sol, main-sol, planning-sol,
   #     release-authority-sol): no 6.1 high execution, planning or authority
   #     data; 6.1 high has one review sample only (mk-utqf).
@@ -459,8 +435,7 @@ dispatch:
       # to the review lane also became reachable from planning, and a frontier-
       # planning receipt reported `role: plan-review`. The two lanes stay
       # independent, so a review-side seat cannot silently change who authors a
-      # plan. planning-opus runs Opus 5.5, the Anthropic frontier author since
-      # mk-3b8z replaced planning-fable.
+      # plan.
       description: Cross-lab reviewer and fallback frontier author when Opus is unavailable (mk-g8wd0)
     planning-opus:
       role: frontier-planning
@@ -493,7 +468,7 @@ dispatch:
       model: anthropic_frontier
       reasoning_effort: medium
       service_tier: standard
-      # Declared plan-review head (was review-fable).
+      # Declared plan-review head.
       # cross_lab_first promotes Astra for Claude producers,
       # retaining Opus as the declared same-lab fallback for Sonnet producers.
       # An Opus-authored plan
@@ -516,8 +491,8 @@ dispatch:
       service_tier: standard
       fallbacks: [review-astra]
       description: Plan review moved off Fable by a usage limit, Opus 5.6 at high
-    # bead mk-f0z9d: one-shot author seats. Fable 5.2 first; Opus 5.6 (bead
-    # mk-6b3r5, was Opus 5.5) and then Astra only when the Fable lane is out
+    # bead mk-f0z9d: one-shot author seats. Fable first; Opus 5.6 (bead
+    # mk-6b3r5) and then Astra only when the Fable lane is out
     # (capacity, not a capability call).
     # The reviewer of a one-shot is never selected from this chain: the review
     # roles pick the producer's other lab first (cross_lab_first), and
@@ -690,11 +665,8 @@ dispatch:
       service_tier: standard
       fallbacks: [main-sonnet]
     coordinator-seat-opus:
-      # mk-h73i: no role or profile points at this tier any more — every
-      # project resolves coordinator-seat to coordinator-seat-sonnet. Kept
-      # defined (not deleted) because mk-h73i is a resolution ruling, not a
-      # deletion; it remains directly selectable via `--tier=coordinator-seat-opus`
-      # for an operator who explicitly wants it.
+      # No role or profile points here (mk-h73i, see project_profiles). Kept for
+      # an operator who explicitly passes `--tier=coordinator-seat-opus`.
       role: coordinator-seat
       backend: claude
       model: anthropic_frontier
