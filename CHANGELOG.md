@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.6.349
+
+### Added
+
+- Add a `PreToolUse` hook on T3 `delegate_task` that applies the review-round limit. A task launched with `role: "review"` must start with a `Review:` line naming its bead, round and class; the 2nd prototype review and the 3rd live review of a bead are refused unless the line records an approved extra round (PR #348).
+- Refuse `delegate_task` launches that name a GPT 6.2 model, or any model marked `status: forbidden` in `config/routing.yaml`. The hook picks no replacement. A launch that names no model is not checked (PR #350).
+
+### Fixed
+
+- Stream Codex prompts of 131,072 bytes or more through stdin in `scripts/dispatch.sh`, so large prompts no longer fail with E2BIG on Linux (PR #352).
+
 ## 0.6.348
 
 ### Added
