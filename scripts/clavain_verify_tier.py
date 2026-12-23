@@ -18,7 +18,6 @@ from pathlib import Path
 import posixpath
 import re
 import subprocess
-import sys
 from urllib.parse import unquote
 
 import yaml
@@ -221,120 +220,6 @@ _INSTRUCTION_NAMES = {"skill.md", "agent.md", "warp.md", "qwen.md", "crush.md",
                       "conventions.md", "copilot-instructions.md"}
 _ENFORCERS = ("verify_tier", "verify-tier", "review_gate", "review-gate",
               "review-round-limit", "review_round_limit", "hethor", "admission", "enforcer")
-# Clavain's own guards: a change to one needs a human merge. Each decides whether
-# a review is required or counts, which model, effort or account may run, or what
-# is approved, or it is a source of policy or agent instructions. Every other file
-# under scripts/ or hooks/ still needs independent review (TIER_1).
-# config/not-guards.json gives the reason for every other file beside these, and
-# tests/structural/test_verify_tier_guards.py fails when a file is in neither list.
-_GUARDS = frozenset({
-    "cmd/clavain-cli/authz.go",
-    "cmd/clavain-cli/authz_sign.go",
-    "cmd/clavain-cli/authz_token.go",
-    "cmd/clavain-cli/compose.go",
-    "cmd/clavain-cli/policy.go",
-    "cmd/clavain-cli/prepare.go",
-    "cmd/clavain-cli/prepare_worker.go",
-    "cmd/clavain-cli/quality_gates.go",
-    "cmd/clavain-cli/review.go",
-    "cmd/clavain-cli/review_calibration.go",
-    "cmd/clavain-cli/review_process_unix.go",
-    "cmd/clavain-cli/review_process_windows.go",
-    "cmd/clavain-cli/review_usage.go",
-    "cmd/clavain-cli/review_worker.go",
-    "cmd/clavain-cli/routing_calibration.go",
-    "config/agent-instructions.md",
-    "config/bb-integration.json",
-    "config/codex-instructions.md",
-    "config/default-policy.yaml",
-    "config/experiment-profiles.json",
-    "config/fleet-registry.yaml",
-    "config/host-adapters.json",
-    "config/policy.yaml.example",
-    "config/roster-families.yaml",
-    "config/routing.yaml",
-    "hooks/gauge-gate-executor-spawn.sh",
-    "hooks/hooks.json",
-    "hooks/lib-verdict.sh",
-    "hooks/lib.sh",
-    "hooks/review-launch-gate.py",
-    "scripts/_verification.py",
-    "scripts/authz-init.sh",
-    "scripts/bb-host.py",
-    "scripts/bb-pool-eligibility.py",
-    "scripts/bb-seat.py",
-    "scripts/build-review-packet.py",
-    "scripts/capacity-fallback.sh",
-    "scripts/capacity.py",
-    "scripts/claude-response.py",
-    "scripts/claude_usage.py",
-    "scripts/clavain_run_review.py",
-    "scripts/codex-observed-model.py",
-    "scripts/codex_pool.py",
-    "scripts/collect-zaka.sh",
-    "scripts/dispatch.sh",
-    "scripts/dispatch_attribution.py",
-    "scripts/flere-worker.py",
-    "scripts/gates/_common.sh",
-    "scripts/gates/bd-push-dolt.sh",
-    "scripts/gates/bead-close.sh",
-    "scripts/gates/git-push-main.sh",
-    "scripts/gates/ic-publish-patch.sh",
-    "scripts/lib-bb.sh",
-    "scripts/lib-dispatch-audit.sh",
-    "scripts/lib-fleet.sh",
-    "scripts/lib-review-receipt.sh",
-    "scripts/lib-routing.sh",
-    "scripts/lib-ship-class.sh",
-    "scripts/lib-ui-review-standards.sh",
-    "scripts/lib-verdict.sh",
-    "scripts/model_catalog.py",
-    "scripts/move-review-round-authority.py",
-    "scripts/native-readiness.py",
-    "scripts/neon-authoring.py",
-    "scripts/orchestrate.py",
-    "scripts/pattern-f-verdict.sh",
-    "scripts/plan-gauge-lint.py",
-    "scripts/pool-headroom.py",
-    "scripts/pool-headroom.sh",
-    "scripts/pool_receipt.py",
-    "scripts/provider-error-vocabulary.txt",
-    "scripts/provider-errors.py",
-    "scripts/provider_usage.py",
-    "scripts/quality-gates-gate.sh",
-    "scripts/read-routing-calibration.py",
-    "scripts/readiness.py",
-    "scripts/receipt-findings.py",
-    "scripts/receipt_append.py",
-    "scripts/review-packet-preamble.md",
-    "scripts/review-role-preamble.md",
-    "scripts/review-round-decision.py",
-    "scripts/review-round.sh",
-    "scripts/review_policy.py",
-    "scripts/review_round_decision.py",
-    "scripts/route-only-recovery.py",
-    "scripts/route-spawn.sh",
-    "scripts/routing-check.py",
-    "scripts/routing-mode.sh",
-    "scripts/sprint-gate.sh",
-    "scripts/sync-agent-instructions.py",
-    "scripts/sync-codex-instructions.py",
-    "scripts/task-delivery.py",
-    "scripts/tier-fallback-chain.py",
-    "scripts/verification_runner.py",
-})
-# The list describes Clavain only, known by the first commit in its history. Any
-# other repository keeps the wider rule: any scripts/ directory needs a human merge.
-_CLAVAIN_ROOT = "431cf92c0074ecdff12d530f9ec419cfc533a89e"
-# Names Python would import from a guard's own directory in place of the module
-# the guard meant. A package or extension module wins over a sibling .py file.
-# Python run inline by a shell guard searches the current directory, so the same
-# names count at the repository root.
-_SHADOW_DIRS = ("scripts", "hooks")
-_SHADOW_NAMES = frozenset(
-    {name.casefold() for name in sys.stdlib_module_names}
-    | {"yaml", "sitecustomize", "usercustomize", "__pycache__"}
-    | {path.split("/")[1][:-3] for path in _GUARDS if path.endswith(".py")})
 _BUILD_NAMES = ("makefile", "dockerfile*", "docker-compose*", "*.sh", "*.bash", "*.zsh",
                 "*.ps1", "*.service", "*.timer", "package.json", "pnpm-lock.yaml",
                 "go.mod", "go.sum", "cargo.toml", "pyproject.toml", "cmakelists.txt",
@@ -361,50 +246,60 @@ def _class_b_path(path):
     return parts[0] in _FIXTURE_ROOTS and name.endswith(_FIXTURE_SUFFIXES)
 
 
-def _guard(folded):
-    """Match a named guard, a stand-in for its directory, or an import shadow."""
-    if folded in _GUARDS or any(path.startswith(folded + "/") for path in _GUARDS):
-        return True
-    top, _, rest = folded.partition("/")
-    if top in _SHADOW_DIRS:
-        return rest.split("/")[0].split(".")[0] in _SHADOW_NAMES
-    # A plain directory such as cmd/ shadows nothing until it is a package.
-    return top.split(".")[0] in _SHADOW_NAMES and (
-        rest.startswith("__init__.") if rest else top.endswith((".py", ".pyc", ".so")))
+# Changes to these files need the usual review, but not a human merge. Nothing
+# that launches, reviews, approves or merges work relies on them by default.
+# Keep exact paths: a file nobody listed must still reach a human.
+_NOT_ENFORCERS = frozenset((
+    "scripts/clavain-doctor.sh",
+    "scripts/clavain_selector/quota_authority.py",
+    "scripts/clavain_selector/quota_io.py",
+    "scripts/clavain_selector/quota_picker.py",
+    "scripts/clavain_selector/quota_router.py",
+    "scripts/clavain_selector/quota_router_mcp.py",
+    "scripts/clavain_selector/quota_snapshot.py",
+    "scripts/clavain_selector/quota_state.py",
+    "scripts/clavain_selector/quota_switch.py",
+    "scripts/clavain_selector/quota_telemetry.py",
+    "scripts/elench-route.py",
+    "scripts/elench/__init__.py",
+    "scripts/elench/__main__.py",
+    "scripts/elench/adapters.py",
+    "scripts/elench/baseline.py",
+    "scripts/elench/cli.py",
+    "scripts/elench/engine.py",
+    "scripts/elench/funes.py",
+    "scripts/elench/launch.py",
+    "scripts/eval-skill-routing.py",
+    "scripts/skill-eval-paired.py",
+    "scripts/skill-eval.py",
+    "scripts/wayfind.py",
+))
 
 
-def _uses_guard_list(repo, base):
-    """Recognize Clavain by its history, which a change cannot rewrite.
+def _not_enforcer(change):
+    """True for an edit to, or removal of, a listed file that stays a regular file.
 
-    A shallow clone, a history joined to another project's, or a failed lookup
-    keeps the wider rule.
+    Additions and symlinks do not qualify, so a listed name cannot be reused
+    to bring in or point at something else.
     """
-    try:
-        roots = _git(repo, "rev-list", "--max-parents=0", base.lower())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return roots.decode("ascii").split() == [_CLAVAIN_ROOT]
+    return (change.path in _NOT_ENFORCERS and change.status in ("M", "D")
+            and {change.old_mode, change.new_mode} <= {"000000", "100644", "100755"})
 
 
-def _boundary(path, named=False):
-    """Return (mandatory rule, human-owned) before applying any exceptions.
-
-    With named, only listed guards make a scripts/ change human-owned.
-    """
+def _boundary(path):
+    """Return (mandatory rule, human-owned) before applying any exceptions."""
     folded = path.casefold()
     parts = folded.split("/")
     name = parts[-1]
     # A symlink can itself stand in for a protected directory.
     components = set(parts)
     if ((name.startswith(_INSTRUCTION_PREFIXES) and name.endswith(".md"))
-            or name == "gates.json"
-            or (_guard(folded) if named else "scripts" in components)
+            or name == "gates.json" or "scripts" in components
             or "/ci/fleet/" in f"/{folded}/"
             or any(p.startswith(("fleet-policy", "policy-v")) for p in parts)
             or any(marker in folded for marker in _ENFORCERS)):
         return "agents_policy_and_prompt_instructions", True
-    if ("scripts" in components or _instruction_root(parts)
-            or "/docs/plans/" in f"/{folded}/"):
+    if _instruction_root(parts) or "/docs/plans/" in f"/{folded}/":
         return "agents_policy_and_prompt_instructions", False
     if (components & {".github", "ci"}
             or any(p.startswith(("requirements", "constraints")) for p in parts)
@@ -525,7 +420,7 @@ def _trace_instructions(roots, links, blobs, children, read):
     return protected
 
 
-def _tree_protections(repo, sha, cache, named=False):
+def _tree_protections(repo, sha, cache):
     """Map protected file/subtree targets to their human-review requirement."""
     raw = _git(repo, "ls-tree", "-r", "-z", sha.lower(), "--")
     records = raw.split(b"\0")
@@ -594,7 +489,7 @@ def _tree_protections(repo, sha, cache, named=False):
     while pending:
         pending = False
         for source in links:
-            rule, human = _boundary(source, named)
+            rule, human = _boundary(source)
             inherited = [protected[p] for p in _prefixes(source) if p in protected]
             prod_source = (source not in root_docs_lower
                            and source.split("/", 1)[0] not in tier2_roots)
@@ -627,11 +522,13 @@ def _classify(repo, changes, report):
     reasons = report["reasons"]
     report["files_inspected"] = len(changes)
     # Retain direct human boundaries even if a tree or instruction blob is missing.
-    named = _uses_guard_list(repo, report["base_sha"])
-    boundaries = {c.path: _boundary(c.path, named) for c in changes}
+    boundaries = {}
+    for change in changes:
+        rule, human = _boundary(change.path)
+        boundaries[change.path] = rule, human and not _not_enforcer(change)
     report["human_enforcer_change"] = any(human for _, human in boundaries.values())
     cache = {}
-    protections = [_tree_protections(repo, report[key], cache, named)
+    protections = [_tree_protections(repo, report[key], cache)
                    for key in ("base_sha", "head_sha")]
     for change in changes:
         path = change.path

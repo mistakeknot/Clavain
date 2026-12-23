@@ -412,7 +412,7 @@ class DiffTests(unittest.TestCase):
             "review-round-limit.py", "docs/admission-check.md", "src/enforcers/x.md",
             "AGENTS.override.md", "docs/CLAUDE.local.md", "tests/GEMINI.foo.md",
             "ci/fleet/new.py", "tests/structural/test_review_round_limit.py",
-            "fixtures/hethor.py",
+            "fixtures/hethor.py", "scripts/fnmatch.py", "docs/scripts/helper.md",
             "tests/clavain-review-gate.py", "tests/clavain_review_gate.py",
             "tests/test_admission.py", "tests/test_enforcer.py", "tests/test_verify_tier.py",
         ):
@@ -422,109 +422,75 @@ class DiffTests(unittest.TestCase):
                 base = head
                 self.assert_high(data, name, human=True)
 
-    def test_any_script_is_human_owned_without_clavains_guard_list(self):
-        base = self.base
-        for name in ("scripts/fnmatch.py", "scripts/build.sh", "docs/scripts/helper.md"):
+    def test_listed_non_enforcers_can_be_edited_or_removed(self):
+        listed = sorted(verify._NOT_ENFORCERS)
+        self.assertEqual(len(listed), 23)
+        base = self.commit(dict.fromkeys(listed, "before"))
+        # Adding them is still for a human, so a retired name cannot be reused.
+        self.assert_high(self.classify(base), *listed, human=True)
+        for name in listed:
             with self.subTest(name=name):
-                head = self.commit({name: "new"})
+                edited = self.commit({name: "after"})
+                self.assert_high(self.classify(edited, base), name)
+                base = self.commit({name: None})
+                self.assert_high(self.classify(base, edited), name)
+                self.assertFalse((self.repo / name).exists())
+
+    def test_listed_non_enforcer_mode_change(self):
+        name = "scripts/wayfind.py"
+        base = self.commit({name: "x"})
+        self.git("update-index", "--chmod=+x", name)
+        self.assert_high(self.classify(self.commit_index(), base), name)
+
+    def test_near_misses_of_listed_non_enforcers_are_human_owned(self):
+        names = (
+            "scripts/elench/new.py", "scripts/elench/sub/cli.py", "scripts/elench.py",
+            "scripts/clavain_selector/quota_new.py", "scripts/clavain_selector/flags.py",
+            "scripts/skill-eval-new.py", "scripts/clavain-doctor.py", "scripts/wayfind",
+            "other/scripts/wayfind.py", "scripts/Wayfind.py", "scripts/token-leak-scan.py",
+        )
+        base = self.commit(dict.fromkeys(names, "before"))
+        for name in names:
+            with self.subTest(name=name):
+                head = self.commit({name: "after"})
                 self.assert_high(self.classify(head, base), name, human=True)
                 base = head
 
-    def as_clavain(self):
-        """Treat this test's repository as Clavain."""
-        started = patch.object(verify, "_CLAVAIN_ROOT", self.base)
-        started.start()
-        self.addCleanup(started.stop)
+    def test_listed_non_enforcer_does_not_cover_other_files(self):
+        listed, guard = "scripts/wayfind.py", "scripts/dispatch.sh"
+        base = self.commit({listed: "a", guard: "guard"})
+        head = self.commit({listed: "b", guard: "changed"})
+        self.assert_high(self.classify(head, base), listed, guard, human=True)
+        # Moving a guard onto a listed name, or a listed file onto a guard.
+        for source, target in ((guard, listed), (listed, guard)):
+            with self.subTest(source=source):
+                self.git("mv", "-f", source, target)
+                moved = self.commit_index()
+                self.assert_high(self.classify(moved, head), listed, guard, human=True)
+                self.git("reset", "-q", "--hard", head)
 
-    def test_another_repository_cannot_use_the_guard_list(self):
-        # Same path, same content as Clavain's own classifier.
-        base = self.commit({"scripts/clavain_verify_tier.py": SCRIPT.read_text()})
-        head = self.commit({"scripts/build.sh": "new"})
-        self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
-
-    def test_history_joined_to_another_project_keeps_the_wider_rule(self):
-        self.as_clavain()
-        self.git("checkout", "-q", "--orphan", "other")
-        other = self.commit({"docs/other.md": "x"})
-        self.git("checkout", "-q", "--detach", self.base)
-        self.git("merge", "-q", "--allow-unrelated-histories", "-s", "ours",
-                 "-m", "join", other)
-        base = self.git("rev-parse", "HEAD").strip()
-        head = self.commit({"scripts/build.sh": "new"})
-        self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
-
-    def test_shallow_clone_keeps_the_wider_rule(self):
-        self.as_clavain()
-        base = self.commit({"docs/more.md": "x"})
-        head = self.commit({"scripts/build.sh": "new"})
-        self.assert_high(self.classify(head, base), "scripts/build.sh")
-        (self.repo / ".git/shallow").write_text(base + "\n")
-        self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
-
-    def test_failed_history_lookup_keeps_the_wider_rule(self):
-        self.as_clavain()
-        head = self.commit({"scripts/build.sh": "new"})
-        self.assert_high(self.classify(head), "scripts/build.sh")
-        git = verify._git
-
-        def fail(repo, *args, **kwargs):
-            if args[0] == "rev-list":
-                raise ValueError("unreadable")
-            return git(repo, *args, **kwargs)
-        with patch.object(verify, "_git", side_effect=fail):
-            self.assert_high(self.classify(head), "scripts/build.sh", human=True)
-
-    def test_named_guards_and_import_shadows_need_a_human_merge(self):
-        self.as_clavain()
-        base = self.base
-        for name in (
-            *sorted(verify._GUARDS), "Scripts/Dispatch.sh", "scripts/clavain_review_gate.py",
-            "scripts/review-round-limit.py", "AGENTS.md", "config/fleet-policy.yaml",
-            "scripts/fnmatch.py", "scripts/yaml.py", "scripts/yaml/__init__.py",
-            "scripts/json/decoder.py", "scripts/re.cpython-312-x86_64-linux-gnu.so",
-            "scripts/model_catalog/__init__.py", "scripts/review_policy.abi3.so",
-            "scripts/__pycache__/model_catalog.cpython-312.pyc", "hooks/signal.py",
-            "yaml.py", "json.abi3.so", "yaml/__init__.py", "cmd/__init__.py",
-        ):
-            with self.subTest(name=name):
-                self.git("checkout", "-q", "--detach", base)
-                head = self.commit({name: "new"})
-                self.assert_high(self.classify(head, base), name, human=True)
-
-    def test_deleting_or_renaming_a_guard_needs_a_human_merge(self):
-        self.as_clavain()
-        base = self.commit({"scripts/dispatch.sh": "run"})
-        self.git("mv", "scripts/dispatch.sh", "scripts/launch.sh")
-        self.assert_high(self.classify(self.commit_index(), base),
-                         "scripts/dispatch.sh", "scripts/launch.sh", human=True)
-
-    def test_ordinary_scripts_need_review_but_not_a_human_merge(self):
-        self.as_clavain()
-        base = self.base
-        for name in (
-            "scripts/build.sh", "scripts/report.py", "scripts/notes.md", "scripts/data.json",
-            "docs/scripts/helper.md", "tests/scripts/test_new.py", "scripts/tests/test_new.py",
-            "scripts/elench/types.py", "hooks/session-start.sh", "config/other.yaml",
-            "scripts/dispatch.sh.md", "cmd/tool/main.go", "json/data.txt", "config/not-guards.json",
-        ):
-            with self.subTest(name=name):
-                self.git("checkout", "-q", "--detach", base)
-                head = self.commit({name: "new"})
-                self.assert_high(self.classify(head, base), name)
-
-    def test_guard_symlinks_protect_their_targets(self):
-        (self.repo / "scripts").mkdir()
-        (self.repo / "scripts/dispatch.sh").symlink_to("../docs/run.md")
-        (self.repo / "scripts/build.sh").symlink_to("../docs/build.md")
-        (self.repo / "hooks").symlink_to("docs/hook-files")
-        self.as_clavain()
-        base = self.commit({})
-        for name, human in (("docs/run.md", True), ("docs/build.md", False),
-                            ("docs/hook-files/review-launch-gate.md", True)):
-            with self.subTest(name=name):
-                self.git("checkout", "-q", "--detach", base)
-                head = self.commit({name: "new"})
-                self.assert_high(self.classify(head, base), name, human=human)
+    def test_listed_non_enforcer_and_symlinks(self):
+        listed, guard = "scripts/wayfind.py", "scripts/dispatch.sh"
+        base = self.commit({listed: "a", guard: "guard"})
+        path = self.repo / listed
+        path.unlink()
+        path.symlink_to("dispatch.sh")
+        link = self.commit({})
+        self.assert_high(self.classify(link, base), listed, human=True)
+        path.unlink()
+        path.symlink_to("other.sh")
+        self.assert_high(self.classify(self.commit({}), link), listed, human=True)
+        # The link itself is refused, even when the tree cannot be read.
+        for status, old, new in (("M", "120000", "120000"), ("D", "120000", "000000")):
+            self.assertFalse(verify._not_enforcer(
+                verify._Change(listed, status, old, new, "1" * 40, "2" * 40)))
+        path.unlink()
+        self.assert_high(self.classify(self.commit({listed: "a"}), link), listed, human=True)
+        # A guard that is a link to a listed file makes that file a guard too.
+        (self.repo / guard).unlink()
+        (self.repo / guard).symlink_to("wayfind.py")
+        linked = self.commit({})
+        self.assert_high(self.classify(self.commit({listed: "b"}), linked), listed, human=True)
 
     def test_instruction_and_ci_directories_even_under_tests(self):
         names = [f"tests/{folder}/note.md" for folder in (

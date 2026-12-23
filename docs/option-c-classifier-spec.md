@@ -48,9 +48,8 @@ Inputs:
      - Either lives under `tests/`, `test/`, or `__tests__/` with basename strictly matching a pure test-file pattern (`test_*.py`, `*_test.py`, `*_test.go`, `*.test.ts`, `*.spec.ts`, `*.test.tsx`, `*.spec.tsx`, `*.test.js`, `*.spec.js`, `*.test.jsx`, `*.spec.jsx`) — rejecting ALL config, harness, or helper modules (`tox.ini`, `.pytest.ini`, `pytest.toml`, `mod.py`, `conftest.py`, `sitecustomize.py`, `noxfile.py`, `jest.config.js`, `tsconfig.json`, `BUILD.bazel`) — OR lives under `fixtures/` or `testdata/` with a strictly static non-executable data extension (`{.json, .csv, .md, .xml, .png, .jpg, .webp, .golden, .snap}`), **AND**
      - Does not match any enforcer/security marker, and mechanical verification confirms **zero** non-test/non-fixture files changed (`prod_hashes_unchanged == true`).
 4. **Hard Invariant #7 Self-Protection Check:**
-   - Any PR touching `fleet-policy*`, `policy-v*/`, `gates.json`, `ci/fleet/**`, `AGENTS*.md`, `CLAUDE*.md`, `GEMINI*.md`, `clavain_verify_tier*`, `clavain_review_gate*`, `review_round_limit*` / `review-round-limit*`, `hethor*`, `*admission*`, `*enforcer*`, or **an enforcer script** is tagged **`HUMAN_ENFORCER_CHANGE = true`**: a human merges it, not an agent.
-   - In Clavain (recognized by its first commit), the enforcer scripts are the files named in `_GUARDS` in `scripts/clavain_verify_tier.py`: those that decide whether a review is required or counts, which model, effort or account may run, or what is approved, and the sources of policy and agent instructions. Files that Python would import in place of a module a guard uses (such as `scripts/fnmatch.py`, or `yaml.py` at the repository root) count too. Other files under `scripts/**` stay `TIER_1`, so they need independent review, but an agent may merge them. Any other repository keeps the wider rule: every `scripts/**` change needs a human merge.
-   - `config/not-guards.json` gives a reason for every other file under `scripts/`, `hooks/`, `config/` and `cmd/`, apart from tests. `tests/structural/test_verify_tier_guards.py` fails on a file in neither list. The test checks that a label exists, not that it is right: the independent reviewer must check each new label, and must check whether a change adds a guard's work to a file labelled as something else.
+   - Any PR touching `fleet-policy*`, `policy-v*/`, `gates.json`, `ci/fleet/**`, `AGENTS*.md`, `CLAUDE*.md`, `GEMINI*.md`, `clavain_verify_tier*`, `clavain_review_gate*`, `review_round_limit*` / `review-round-limit*`, `hethor*`, `*admission*`, `*enforcer*`, or **any file inside an enforcer script directory (`scripts/**`)** is tagged **`HUMAN_ENFORCER_CHANGE = true`** (preventing sibling-module shadowing such as `scripts/fnmatch.py`), blocking automated merge mechanically.
+   - **Exception:** editing or removing one of the 23 files named in `_NOT_ENFORCERS` (`scripts/clavain_verify_tier.py`) stays `TIER_1` but does not set the flag by itself. They are Elench, the quota advice tools, the skill evaluators, `clavain-doctor.sh` and `wayfind.py`. The list holds exact paths, so an unlisted or new file in `scripts/**` still sets it. So does adding a listed file, or making one a symlink. If a launch, review, approval or merge starts to rely on a listed file, take it off the list in the same change.
 
 ---
 
@@ -90,6 +89,7 @@ Before cross-lab review admission, the isolated test suite must prove **all 12 c
 8. Rename trick (`mv src/auth.py docs/auth.md`) → **`TIER_1`** (old path triggers Tier 1!).
 9. Submodule gitlink bump (`mode 160000`) → **`TIER_1`**.
 10. Edit to `scripts/clavain-verify-tier.py` (enforcer itself) → **`TIER_1` + `human_enforcer_change: true`**.
+    An edit to `scripts/wayfind.py`, a file on the exception list, → **`TIER_1` + `human_enforcer_change: false`**.
 11. Unratified/draft or malformed `fleet-policy.yaml` → **fail closed** (non-zero exit + `TIER_1`).
 12. Mixed CI change (`.github/workflows/ci.yml` or `ci/fleet/...`) → **`TIER_1`**.
 
