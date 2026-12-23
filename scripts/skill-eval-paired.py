@@ -226,14 +226,35 @@ def fake_judge(case: dict, response: str, identity: str) -> float:
 
 # ---- real dispatch -----------------------------------------------------------
 
+def undated(model: str) -> str:
+    """A model id without its -YYYYMMDD snapshot date, for deciding if two seats ran the same model."""
+    return re.sub(r"-\d{8}$", "", model)
+
+
+def answering_models(rec: dict) -> set[str]:
+    """Every model a completed receipt says took part, subagents included."""
+    names = [rec.get("observed_model")]
+    for key in ("observed_models", "observed_subagent_models"):
+        listed = rec.get(key, [])
+        if not isinstance(listed, list):
+            raise RuntimeError(f"a completed dispatch receipt has a malformed {key}")
+        names += listed
+    if any(not isinstance(n, str) or n.strip().lower() in ("", "unknown") for n in names):
+        # a completed receipt with no usable identity is never skipped
+        raise RuntimeError("a completed dispatch receipt has no observed model")
+    return {n.strip() for n in names}
+
+
 def read_receipt_identity(receipt_file: Path, role: str) -> str:
     """Model that actually served a dispatch, from its run receipts.
 
-    Uses ``observed_model`` only; ``model`` is the requested model and is never
-    trusted. Dispatch writes "unknown" when the model could not be observed,
-    which fails closed, as do a missing or blank value, no completed exit-0
-    receipt for ``role``, or receipts that disagree. A mismatch between the
-    observed and requested model is fine: the observed value is the truth.
+    Uses the observed models only; ``model`` is the requested model and is never
+    trusted. An answer that several models wrote, subagents included, has no
+    single identity and is refused. Dispatch writes "unknown" when the model
+    could not be observed, which fails closed, as do a missing or blank value,
+    no completed exit-0 receipt for ``role``, or receipts that disagree. A
+    mismatch between the observed and requested model is fine: the observed
+    value is the truth.
     """
     models: set[str] = set()
     if receipt_file.is_file():
@@ -244,11 +265,7 @@ def read_receipt_identity(receipt_file: Path, role: str) -> str:
                 continue
             if (isinstance(rec, dict) and rec.get("role") == role
                     and rec.get("outcome") == "completed" and rec.get("exit_code") == 0):
-                value = rec.get("observed_model")
-                if not isinstance(value, str) or value.strip().lower() in ("", "unknown"):
-                    # a completed receipt with no usable identity is never skipped
-                    raise RuntimeError("a completed dispatch receipt has no observed model")
-                models.add(value.strip())
+                models |= answering_models(rec)
     if len(models) != 1:
         raise RuntimeError(
             f"cannot determine the executor identity from the dispatch receipt "
@@ -324,7 +341,7 @@ def make_dispatch_callables(dispatch: Path, executor_role: str, judge_role: str,
 
     def judge(case: dict, response: str, identity: str) -> float:
         text, judge_model = _dispatch(dispatch, judge_role, identity, judge_prompt(case, response), timeout)
-        if judge_model == identity:
+        if undated(judge_model) == undated(identity):
             raise RuntimeError(f"judge ran on the producer's model ({identity}); not cross-model")
         return parse_score(text)
 

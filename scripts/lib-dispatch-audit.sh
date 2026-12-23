@@ -123,23 +123,43 @@ _prepare_role_audit() {
 }
 
 # True for a finished run whose transport can show which model answered: codex
-# directly or through bb, and claude directly.
+# directly or through bb, and claude directly. A usage-required claude run writes
+# no events of its own, so whatever the events file holds is not its evidence.
 _dispatch_model_observable() {
   [[ "$1" == completed || "$1" == failed ]] || return 1
   [[ "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]] || return 1
-  [[ "$ENGINE" == codex || ( "$ENGINE" == claude && "${VIA:-}" != bb ) ]]
+  [[ "$ENGINE" == codex || ( "$ENGINE" == claude && "${VIA:-}" != bb && "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ) ]]
+}
+
+# One bounded helper call: evidence gathering may never stall or fail a finished dispatch.
+_dispatch_run_observer() {
+  local helper="$1" dir="${DISPATCH_SCRIPT_DIR:-}"; shift
+  [[ -n "$dir" ]] || dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local -a bound=(); command -v timeout >/dev/null 2>&1 && bound=(timeout "${OBSERVED_MODEL_TIMEOUT:-30}")
+  "${bound[@]}" python3 "$dir/$helper" "${PROVIDER_EVENTS:-/dev/null}" "$@" --requested-model "$MODEL" 2>/dev/null | head -c 8192 || true
+}
+
+# Read a direct claude attempt's events once and keep the answer for every receipt.
+# Call it in the dispatch shell, not a subshell, right after the run ends.
+_dispatch_observe_claude() {
+  DISPATCH_CLAUDE_OBSERVATION=""
+  [[ "$ENGINE" == claude ]] && _dispatch_model_observable completed || return 0
+  if [[ -n "${DISPATCH_CLAUDE_CAPTURE_FAILURE:-}" ]]; then
+    DISPATCH_CLAUDE_OBSERVATION="$(jq -cn --arg why "$DISPATCH_CLAUDE_CAPTURE_FAILURE" \
+      '{observed_model:"unknown",observed_source:"unavailable",observed_reason:$why,observed_model_matches_requested:null}' || true)"
+    return 0
+  fi
+  DISPATCH_CLAUDE_OBSERVATION="$(_dispatch_run_observer claude-observed-model.py --session-id "${DISPATCH_CLAUDE_SESSION:-}")"
 }
 
 # Shared by routing audits and the per-run JSONL attribution receipt.
 _dispatch_observed_model() {
   local state="$1" bb_receipt="${2:-null}"
-  local findings_helper="${DISPATCH_SCRIPT_DIR:-}"
   # The requested model is not evidence of the model that ran. On a finished
   # codex run record the observed one: from the bb seat receipt on the bb path,
   # else from the session rollout named by the captured thread.started event.
-  # A direct claude run names the model in every assistant event it streamed.
-  local observed=null helper=codex-observed-model.py
-  [[ "$ENGINE" != claude ]] || helper=claude-observed-model.py
+  # A direct claude run was observed once, when it ended.
+  local observed=null
   if _dispatch_model_observable "$state"; then
     if [[ "${VIA:-}" == bb ]]; then
       # The installed BB emits no turn event attesting the model (bb-seat.py
@@ -150,11 +170,10 @@ _dispatch_observed_model() {
         else {observed_model:"unknown",observed_effort:"unknown",observed_source:"unavailable",
               observed_reason:(if type == "object" and .attempt_id == $attempt then "bb seat receipt does not attest the model that ran" else "no bb seat receipt for this attempt" end),
               observed_model_matches_requested:null} end' <<< "$bb_receipt" 2>/dev/null || true)"
+    elif [[ "$ENGINE" == claude ]]; then
+      observed="${DISPATCH_CLAUDE_OBSERVATION:-}"
     else
-      [[ -n "$findings_helper" ]] || findings_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-      # Bounded: evidence gathering may never stall or fail a finished dispatch.
-      local -a bound=(); command -v timeout >/dev/null 2>&1 && bound=(timeout "${OBSERVED_MODEL_TIMEOUT:-30}")
-      observed="$("${bound[@]}" python3 "$findings_helper/$helper" "${PROVIDER_EVENTS:-/dev/null}" --requested-model "$MODEL" 2>/dev/null | head -c 8192 || true)"
+      observed="$(_dispatch_run_observer codex-observed-model.py)"
     fi
     jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || \
       observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"observed-model capture failed","observed_model_matches_requested":null}'

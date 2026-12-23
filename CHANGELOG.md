@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Record the model that answered on direct Claude dispatches, read from the assistant events in the run's stream. Receipts said `unknown` before, so `skill-eval-paired.py` refused to score Claude seats. A run where any part of the answer came from another model is marked as not matching the requested model. Runs through bb, and runs with `CLAVAIN_REQUIRE_USAGE=1`, still say `unknown` (mk-d1lqw).
+- Record the model that answered on direct Claude dispatches, read from the assistant events in the run's stream. Each run gets its own Claude session id, its stream is read once when the run ends, and every receipt repeats that one reading; a stream that is damaged, incomplete or from another session stays `unknown`. Receipts said `unknown` before, so `skill-eval-paired.py` refused to score Claude seats. A run where any part of the answer came from another model is marked as not matching the requested model. Runs through bb, and runs with `CLAVAIN_REQUIRE_USAGE=1`, still say `unknown` (mk-d1lqw). `skill-eval-paired.py` now refuses an answer that several models wrote, and a judge that is a dated snapshot of the producer's model.
 
 ## 0.6.349
 

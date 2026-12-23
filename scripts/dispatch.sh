@@ -223,6 +223,11 @@ REVIEW_CODEX_TMPDIR=""
 ROLE_RESOLVED=false
 DISPATCH_RESULT_READY=false
 CODEX_CAPTURE_FAILURE=""
+# A direct Claude attempt's own session id, capture fault and one observation
+# (see _dispatch_observe_claude). Never inherited from the environment.
+DISPATCH_CLAUDE_SESSION=""
+DISPATCH_CLAUDE_CAPTURE_FAILURE=""
+DISPATCH_CLAUDE_OBSERVATION=""
 RESOLVED_PROFILE_REF=""
 RESOLVED_ROUTE_JSON=""
 RESOLVED_PROFILE_JSON=""
@@ -7132,9 +7137,9 @@ VERDICT
 # Cleanup: register stderr capture file with existing trap.
 STDERR_FILE="${STATE_FILE}.stderr"
 PROVIDER_EVENTS="${OUTPUT:+${OUTPUT}.}provider-events.$(_dispatch_audit_id).jsonl"
-[[ -n "$OUTPUT" ]] || PROVIDER_EVENTS="${STATE_FILE}.events.jsonl"
-touch "$PROVIDER_EVENTS"
-chmod 600 "$PROVIDER_EVENTS"
+[[ -n "$OUTPUT" ]] || PROVIDER_EVENTS="${STATE_FILE}.$(_dispatch_audit_id).events.jsonl"
+# Always a new file: an existing one could hold another attempt's events.
+( umask 077; set -C; : > "$PROVIDER_EVENTS" ) || { echo "Error: cannot create a new provider events file: $PROVIDER_EVENTS" >&2; exit 1; }
 _dispatch_cleanup_stderr() {
   rm -f "$STDERR_FILE" 2>/dev/null || true
 }
@@ -7577,6 +7582,9 @@ _finalize_dispatch_result() {
   # Only a finished backend has a current extracted result. Pre-execution
   # failures must never pick up an older sidecar at the requested path.
   DISPATCH_RESULT_READY=true
+  # Observe once, in this shell, before anything else can touch the events file.
+  # Every receipt for the attempt then reports the same observation.
+  if declare -F _dispatch_observe_claude >/dev/null 2>&1; then _dispatch_observe_claude; fi
   classifier_cmd=(python3 "$DISPATCH_SCRIPT_DIR/provider-errors.py" "$PROVIDER_EVENTS")
   # Stderr is an error envelope only for a failed provider process. A successful
   # task may quote identical text without turning it into a provider failure.
@@ -7792,6 +7800,12 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   elif [[ "$ENGINE" == "kimi" && -n "$KIMI_SANDBOX_MODE" ]]; then
     echo "dispatch: kimi seat sandbox: $KIMI_SANDBOX_MODE" >&2
   fi
+  if [[ "$ENGINE" == claude && "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]]; then
+    # A session id only this attempt knows ties the captured events to it. It is
+    # added to RUN_CMD because a held run's fingerprint covers CMD.
+    DISPATCH_CLAUDE_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())' 2>/dev/null || true)"
+    [[ -z "$DISPATCH_CLAUDE_SESSION" ]] || RUN_CMD+=(--session-id "$DISPATCH_CLAUDE_SESSION")
+  fi
   # mk-1w54d: start the child without secret-named variables, except the ones
   # the engine authenticates with (the dispatch shell keeps its own).
   _seat_env_collect "$ENGINE"
@@ -7824,7 +7838,11 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
       _hold_launch "${RUN_CMD[@]}" < "${PROMPT_STDIN_FILE:-/dev/null}" 2> "$STDERR_FILE" | _render_backend_response
     fi
   fi
-  KIMI_EXIT="${PIPESTATUS[0]}"
+  RUN_PIPE_STATUS=("${PIPESTATUS[@]}")
+  KIMI_EXIT="${RUN_PIPE_STATUS[0]}"
+  for _pipe_rc in "${RUN_PIPE_STATUS[@]:1}"; do
+    [[ "$_pipe_rc" == 0 ]] || DISPATCH_CLAUDE_CAPTURE_FAILURE="recording the provider events or the answer failed"
+  done
   # mk-ouz83: redact the token from stderr, events and output before any of
   # it is mirrored or turned into a verdict.
   _token_leak_scan_all

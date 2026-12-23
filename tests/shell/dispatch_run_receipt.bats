@@ -352,3 +352,65 @@ FAKE
         done
     done
 }
+
+# A fake claude that streams a whole session under the id dispatch gave it.
+# $1 = the model that answers; $2 = optional session id to claim instead.
+fake_claude_stream() {
+    cat > "$T/bin/claude" <<EOF
+#!/usr/bin/env bash
+cat > /dev/null
+sid=
+while [ \$# -gt 0 ]; do [ "\$1" != --session-id ] || sid="\$2"; shift; done
+echo "\$sid" >> "$T/sessions"
+sid="${2:-\$sid}"
+jq -cn --arg s "\$sid" '{type:"system",subtype:"init",session_id:\$s}'
+jq -cn --arg s "\$sid" --arg m "$1" '{type:"assistant",parent_tool_use_id:null,session_id:\$s,message:{id:"m1",type:"message",role:"assistant",model:\$m,content:[{type:"text",text:"VERDICT: PASS"}]}}'
+jq -cn --arg s "\$sid" '{type:"result",subtype:"success",is_error:false,session_id:\$s,result:"VERDICT: PASS"}'
+EOF
+    chmod +x "$T/bin/claude"
+}
+
+@test "observed model: each run starts its own session and its receipt names the model that answered" {
+    fake_claude_stream claude-opus-5-5
+    # Neither an inherited session nor an inherited observation may be believed.
+    export DISPATCH_CLAUDE_SESSION=01a0f12b-4441-7732-b494-da5347122cea
+    export DISPATCH_CLAUDE_OBSERVATION='{"observed_model":"claude-opus-5-6","observed_model_matches_requested":true}'
+    for _ in 1 2; do
+        run governed --model claude-opus-5-6
+        [ "$status" -eq 0 ]
+    done
+    [ "$(grep -cE '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' "$T/sessions")" -eq 2 ]
+    [ "$(sort -u "$T/sessions" | wc -l)" -eq 2 ]
+    ! grep -q 01a0f12b "$T/sessions"
+    [ "$(jq -r '"\(.observed_model) \(.observed_model_matches_requested)"' "$CLAVAIN_DISPATCH_RECEIPT_FILE" | sort | uniq -c | tr -s ' ')" = " 2 claude-opus-5-5 false" ]
+    [ "$(jq -r .observed_thread_id "$CLAVAIN_DISPATCH_RECEIPT_FILE" | sort)" = "$(sort "$T/sessions")" ]
+}
+
+@test "observed model: a run without --output is observed from an events file of its own" {
+    fake_claude_stream claude-opus-5-6
+    run bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
+        --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
+        --producer-identity prod-model --to claude --model claude-opus-5-6 --reasoning-effort high \
+        -C "$T/repo" --prompt-file "$T/prompt.md"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '"\(.observed_model) \(.observed_model_matches_requested)"' "$CLAVAIN_DISPATCH_RECEIPT_FILE")" = "claude-opus-5-6 true" ]
+}
+
+@test "observed model: a run whose events could not be saved is unknown" {
+    fake_claude_stream claude-opus-5-6
+    real="$(command -v tee)"
+    printf '#!/usr/bin/env bash\n"%s" "$@"\ncase "$*" in *provider-events*) exit 1;; esac\n' "$real" > "$T/bin/tee"
+    chmod +x "$T/bin/tee"
+    run governed --model claude-opus-5-6
+    [ "$(jq -r '"\(.observed_model) \(.observed_model_matches_requested)"' "$CLAVAIN_DISPATCH_RECEIPT_FILE")" = "unknown null" ]
+    [[ "$(jq -r .observed_reason "$CLAVAIN_DISPATCH_RECEIPT_FILE")" == *"recording the provider events"* ]]
+}
+
+@test "observed model: a stream from some other session proves nothing" {
+    fake_claude_stream claude-opus-5-6 01a0f12b-4441-7732-b494-da5347122cea
+    run governed --model claude-opus-5-6
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '"\(.observed_model) \(.observed_model_matches_requested)"' "$CLAVAIN_DISPATCH_RECEIPT_FILE")" = "unknown null" ]
+    [[ "$(jq -r .observed_reason "$CLAVAIN_DISPATCH_RECEIPT_FILE")" == *"not from the session"* ]]
+}

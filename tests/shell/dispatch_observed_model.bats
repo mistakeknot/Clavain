@@ -108,7 +108,9 @@ exec_of() { _role_audit_context "$1" "${2:-0}" "${3:-success}" | jq -c '.executi
 
 @test "a direct claude run records the model that answered, not the one requested" {
     ENGINE=claude MODEL=claude-opus-5-6
-    printf '{"type":"assistant","message":{"model":"claude-opus-5-5"},"session_id":"%s"}\n{"type":"result","session_id":"%s"}\n' "$TID" "$TID" > "$PROVIDER_EVENTS"
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n{"type":"assistant","message":{"id":"m","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"done"}]},"parent_tool_use_id":null,"session_id":"%s"}\n{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s"}\n' "$TID" "$TID" "$TID" > "$PROVIDER_EVENTS"
+    DISPATCH_CLAUDE_SESSION="$TID"
+    _dispatch_observe_claude
     run exec_of completed
     [ "$status" -eq 0 ]
     [ "$(jq -r .observed_model <<< "$output")" = claude-opus-5-5 ]
