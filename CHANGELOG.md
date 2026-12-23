@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.6.350
+
+### Changed
+
+- Use the plugin name `pollard` for the skills, commands and agents that shipped as `interflux`. Saved sprint steps keep the former name and both names are read. The repository, folder, data and `INTERFLUX_*` setting names do not change.
+
 ## 0.6.349
 
 ### Added
