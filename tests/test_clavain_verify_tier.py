@@ -430,36 +430,53 @@ class DiffTests(unittest.TestCase):
                 self.assert_high(self.classify(head, base), name, human=True)
                 base = head
 
-    def test_change_cannot_opt_its_own_repository_into_the_guard_list(self):
-        head = self.commit({"scripts/build.sh": "new",
-                            verify._GUARD_LIST_MARKER: "new"})
-        self.assertTrue(self.classify(head)["human_enforcer_change"])
-        # Only the base commit counts, even when the head deletes the marker.
-        self.git("rm", "-q", verify._GUARD_LIST_MARKER)
-        self.assertTrue(self.classify(self.commit_index())["human_enforcer_change"])
+    def as_clavain(self):
+        """Treat this test's repository as Clavain."""
+        started = patch.object(verify, "_CLAVAIN_ROOT", self.base)
+        started.start()
+        self.addCleanup(started.stop)
 
-    def test_unreadable_marker_keeps_the_wider_rule(self):
-        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
-        head = self.commit({"scripts/build.sh": "new"})
-        self.assert_high(self.classify(head, base), "scripts/build.sh")
-        git = verify._git
-
-        def fail(repo, *args, **kwargs):
-            if verify._GUARD_LIST_MARKER in args:
-                raise ValueError("unreadable")
-            return git(repo, *args, **kwargs)
-        with patch.object(verify, "_git", side_effect=fail):
-            self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
-
-    def test_marker_must_be_a_regular_file(self):
-        (self.repo / "scripts").mkdir()
-        (self.repo / verify._GUARD_LIST_MARKER).symlink_to("../docs/guide.md")
-        base = self.commit({})
+    def test_another_repository_cannot_use_the_guard_list(self):
+        # Same path, same content as Clavain's own classifier.
+        base = self.commit({"scripts/clavain_verify_tier.py": SCRIPT.read_text()})
         head = self.commit({"scripts/build.sh": "new"})
         self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
 
+    def test_history_joined_to_another_project_keeps_the_wider_rule(self):
+        self.as_clavain()
+        self.git("checkout", "-q", "--orphan", "other")
+        other = self.commit({"docs/other.md": "x"})
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("merge", "-q", "--allow-unrelated-histories", "-s", "ours",
+                 "-m", "join", other)
+        base = self.git("rev-parse", "HEAD").strip()
+        head = self.commit({"scripts/build.sh": "new"})
+        self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
+
+    def test_shallow_clone_keeps_the_wider_rule(self):
+        self.as_clavain()
+        base = self.commit({"docs/more.md": "x"})
+        head = self.commit({"scripts/build.sh": "new"})
+        self.assert_high(self.classify(head, base), "scripts/build.sh")
+        (self.repo / ".git/shallow").write_text(base + "\n")
+        self.assert_high(self.classify(head, base), "scripts/build.sh", human=True)
+
+    def test_failed_history_lookup_keeps_the_wider_rule(self):
+        self.as_clavain()
+        head = self.commit({"scripts/build.sh": "new"})
+        self.assert_high(self.classify(head), "scripts/build.sh")
+        git = verify._git
+
+        def fail(repo, *args, **kwargs):
+            if args[0] == "rev-list":
+                raise ValueError("unreadable")
+            return git(repo, *args, **kwargs)
+        with patch.object(verify, "_git", side_effect=fail):
+            self.assert_high(self.classify(head), "scripts/build.sh", human=True)
+
     def test_named_guards_and_import_shadows_need_a_human_merge(self):
-        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        self.as_clavain()
+        base = self.base
         for name in (
             *sorted(verify._GUARDS), "Scripts/Dispatch.sh", "scripts/clavain_review_gate.py",
             "scripts/review-round-limit.py", "AGENTS.md", "config/fleet-policy.yaml",
@@ -467,6 +484,7 @@ class DiffTests(unittest.TestCase):
             "scripts/json/decoder.py", "scripts/re.cpython-312-x86_64-linux-gnu.so",
             "scripts/model_catalog/__init__.py", "scripts/review_policy.abi3.so",
             "scripts/__pycache__/model_catalog.cpython-312.pyc", "hooks/signal.py",
+            "yaml.py", "json.abi3.so", "yaml/__init__.py", "cmd/__init__.py",
         ):
             with self.subTest(name=name):
                 self.git("checkout", "-q", "--detach", base)
@@ -474,18 +492,20 @@ class DiffTests(unittest.TestCase):
                 self.assert_high(self.classify(head, base), name, human=True)
 
     def test_deleting_or_renaming_a_guard_needs_a_human_merge(self):
-        base = self.commit({verify._GUARD_LIST_MARKER: "x", "scripts/dispatch.sh": "run"})
+        self.as_clavain()
+        base = self.commit({"scripts/dispatch.sh": "run"})
         self.git("mv", "scripts/dispatch.sh", "scripts/launch.sh")
         self.assert_high(self.classify(self.commit_index(), base),
                          "scripts/dispatch.sh", "scripts/launch.sh", human=True)
 
     def test_ordinary_scripts_need_review_but_not_a_human_merge(self):
-        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        self.as_clavain()
+        base = self.base
         for name in (
             "scripts/build.sh", "scripts/report.py", "scripts/notes.md", "scripts/data.json",
             "docs/scripts/helper.md", "tests/scripts/test_new.py", "scripts/tests/test_new.py",
             "scripts/elench/types.py", "hooks/session-start.sh", "config/other.yaml",
-            "scripts/dispatch.sh.md",
+            "scripts/dispatch.sh.md", "cmd/tool/main.go", "json/data.txt", "config/not-guards.json",
         ):
             with self.subTest(name=name):
                 self.git("checkout", "-q", "--detach", base)
@@ -497,7 +517,8 @@ class DiffTests(unittest.TestCase):
         (self.repo / "scripts/dispatch.sh").symlink_to("../docs/run.md")
         (self.repo / "scripts/build.sh").symlink_to("../docs/build.md")
         (self.repo / "hooks").symlink_to("docs/hook-files")
-        base = self.commit({verify._GUARD_LIST_MARKER: "x"})
+        self.as_clavain()
+        base = self.commit({})
         for name, human in (("docs/run.md", True), ("docs/build.md", False),
                             ("docs/hook-files/review-launch-gate.md", True)):
             with self.subTest(name=name):

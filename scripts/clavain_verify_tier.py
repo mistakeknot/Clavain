@@ -221,45 +221,115 @@ _INSTRUCTION_NAMES = {"skill.md", "agent.md", "warp.md", "qwen.md", "crush.md",
                       "conventions.md", "copilot-instructions.md"}
 _ENFORCERS = ("verify_tier", "verify-tier", "review_gate", "review-gate",
               "review-round-limit", "review_round_limit", "hethor", "admission", "enforcer")
-# Clavain's own guards: a change to one needs a human merge. Every other file
+# Clavain's own guards: a change to one needs a human merge. Each decides whether
+# a review is required or counts, which model, effort or account may run, or what
+# is approved, or it is a source of policy or agent instructions. Every other file
 # under scripts/ or hooks/ still needs independent review (TIER_1).
-# tests/structural/test_verify_tier_guards.py fails when a guard is missing from this list.
+# config/not-guards.json gives the reason for every other file beside these, and
+# tests/structural/test_verify_tier_guards.py fails when a file is in neither list.
 _GUARDS = frozenset({
+    "cmd/clavain-cli/authz.go",
+    "cmd/clavain-cli/authz_sign.go",
+    "cmd/clavain-cli/authz_token.go",
+    "cmd/clavain-cli/compose.go",
+    "cmd/clavain-cli/policy.go",
+    "cmd/clavain-cli/prepare.go",
+    "cmd/clavain-cli/prepare_worker.go",
+    "cmd/clavain-cli/quality_gates.go",
+    "cmd/clavain-cli/review.go",
+    "cmd/clavain-cli/review_calibration.go",
+    "cmd/clavain-cli/review_process_unix.go",
+    "cmd/clavain-cli/review_process_windows.go",
+    "cmd/clavain-cli/review_usage.go",
+    "cmd/clavain-cli/review_worker.go",
+    "cmd/clavain-cli/routing_calibration.go",
     "config/agent-instructions.md",
+    "config/bb-integration.json",
     "config/codex-instructions.md",
+    "config/default-policy.yaml",
     "config/experiment-profiles.json",
+    "config/fleet-registry.yaml",
+    "config/host-adapters.json",
+    "config/policy.yaml.example",
+    "config/roster-families.yaml",
     "config/routing.yaml",
+    "hooks/gauge-gate-executor-spawn.sh",
     "hooks/hooks.json",
     "hooks/lib-verdict.sh",
+    "hooks/lib.sh",
     "hooks/review-launch-gate.py",
+    "scripts/_verification.py",
+    "scripts/authz-init.sh",
+    "scripts/bb-host.py",
+    "scripts/bb-pool-eligibility.py",
+    "scripts/bb-seat.py",
     "scripts/build-review-packet.py",
     "scripts/capacity-fallback.sh",
+    "scripts/capacity.py",
+    "scripts/claude-response.py",
+    "scripts/claude_usage.py",
     "scripts/clavain_run_review.py",
     "scripts/codex-observed-model.py",
+    "scripts/codex_pool.py",
     "scripts/collect-zaka.sh",
     "scripts/dispatch.sh",
+    "scripts/dispatch_attribution.py",
+    "scripts/flere-worker.py",
+    "scripts/gates/_common.sh",
+    "scripts/gates/bd-push-dolt.sh",
+    "scripts/gates/bead-close.sh",
+    "scripts/gates/git-push-main.sh",
+    "scripts/gates/ic-publish-patch.sh",
+    "scripts/lib-bb.sh",
+    "scripts/lib-dispatch-audit.sh",
+    "scripts/lib-fleet.sh",
     "scripts/lib-review-receipt.sh",
     "scripts/lib-routing.sh",
+    "scripts/lib-ship-class.sh",
+    "scripts/lib-ui-review-standards.sh",
     "scripts/lib-verdict.sh",
     "scripts/model_catalog.py",
     "scripts/move-review-round-authority.py",
+    "scripts/native-readiness.py",
+    "scripts/neon-authoring.py",
+    "scripts/orchestrate.py",
+    "scripts/pattern-f-verdict.sh",
+    "scripts/plan-gauge-lint.py",
+    "scripts/pool-headroom.py",
+    "scripts/pool-headroom.sh",
+    "scripts/pool_receipt.py",
     "scripts/provider-error-vocabulary.txt",
     "scripts/provider-errors.py",
+    "scripts/provider_usage.py",
+    "scripts/quality-gates-gate.sh",
+    "scripts/read-routing-calibration.py",
+    "scripts/readiness.py",
     "scripts/receipt-findings.py",
+    "scripts/receipt_append.py",
     "scripts/review-packet-preamble.md",
     "scripts/review-role-preamble.md",
     "scripts/review-round-decision.py",
+    "scripts/review-round.sh",
     "scripts/review_policy.py",
     "scripts/review_round_decision.py",
+    "scripts/route-only-recovery.py",
     "scripts/route-spawn.sh",
     "scripts/routing-check.py",
+    "scripts/routing-mode.sh",
+    "scripts/sprint-gate.sh",
+    "scripts/sync-agent-instructions.py",
+    "scripts/sync-codex-instructions.py",
+    "scripts/task-delivery.py",
     "scripts/tier-fallback-chain.py",
+    "scripts/verification_runner.py",
 })
-# The list describes Clavain only. A repository whose base commit lacks this
-# file keeps the wider rule: any scripts/ directory needs a human merge.
-_GUARD_LIST_MARKER = "scripts/clavain_verify_tier.py"
+# The list describes Clavain only, known by the first commit in its history. Any
+# other repository keeps the wider rule: any scripts/ directory needs a human merge.
+_CLAVAIN_ROOT = "431cf92c0074ecdff12d530f9ec419cfc533a89e"
 # Names Python would import from a guard's own directory in place of the module
 # the guard meant. A package or extension module wins over a sibling .py file.
+# Python run inline by a shell guard searches the current directory, so the same
+# names count at the repository root.
 _SHADOW_DIRS = ("scripts", "hooks")
 _SHADOW_NAMES = frozenset(
     {name.casefold() for name in sys.stdlib_module_names}
@@ -296,16 +366,24 @@ def _guard(folded):
     if folded in _GUARDS or any(path.startswith(folded + "/") for path in _GUARDS):
         return True
     top, _, rest = folded.partition("/")
-    return top in _SHADOW_DIRS and rest.split("/")[0].split(".")[0] in _SHADOW_NAMES
+    if top in _SHADOW_DIRS:
+        return rest.split("/")[0].split(".")[0] in _SHADOW_NAMES
+    # A plain directory such as cmd/ shadows nothing until it is a package.
+    return top.split(".")[0] in _SHADOW_NAMES and (
+        rest.startswith("__init__.") if rest else top.endswith((".py", ".pyc", ".so")))
 
 
 def _uses_guard_list(repo, base):
-    """Read the base commit, so a change cannot opt its own repository in."""
+    """Recognize Clavain by its history, which a change cannot rewrite.
+
+    A shallow clone, a history joined to another project's, or a failed lookup
+    keeps the wider rule.
+    """
     try:
-        entry = _git(repo, "ls-tree", base.lower(), "--", _GUARD_LIST_MARKER)
+        roots = _git(repo, "rev-list", "--max-parents=0", base.lower())
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return entry.startswith((b"100644 blob ", b"100755 blob "))
+    return roots.decode("ascii").split() == [_CLAVAIN_ROOT]
 
 
 def _boundary(path, named=False):
