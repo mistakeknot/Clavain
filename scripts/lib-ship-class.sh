@@ -4,8 +4,8 @@
 # Ship-class surfaces execute or gate platform code: plugin manifests, MCP
 # configs, hook scripts, interlock/authorization/capability files, signing-key
 # paths, shell-out paths. An unreviewed change to one of them is an RCE /
-# supply-chain risk, so interflux makes fd-safety a MANDATORY reviewer for any
-# diff touching them (interflux SKILL.md Step 1.2a).
+# supply-chain risk, so pollard makes fd-safety a MANDATORY reviewer for any
+# diff touching them (pollard SKILL.md Step 1.2a).
 #
 # WHY THIS FILE EXISTS. The regex lived inline in commands/quality-gates.md
 # Phase 2, where the mandatory-reviewer guard reads it. Phase 1's small-change

@@ -47,7 +47,7 @@ func TestEvidenceManifestRoundtrip(t *testing.T) {
 func TestEvidenceRecordMsgpack(t *testing.T) {
 	rec := EvidenceRecord{
 		BeadID:       "iv-test",
-		SourcePlugin: "interflux",
+		SourcePlugin: "pollard",
 		EvidenceType: "regression",
 		FindingID:    "fd-abc123",
 		SessionID:    "session-1",
@@ -65,7 +65,7 @@ func TestEvidenceRecordMsgpack(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	if decoded.SourcePlugin != "interflux" {
+	if decoded.SourcePlugin != "pollard" {
 		t.Errorf("SourcePlugin: got %q", decoded.SourcePlugin)
 	}
 	if decoded.FindingID != "fd-abc123" {

@@ -41,7 +41,7 @@ If no lanes: suggest `/clavain:lane discover`.
 1. Query beads: `bd list --status=open --json` and `bd list --status=in_progress --json`
 
 2. Analyze grouping signals:
-   - Module tags in titles: `[interflux]`, `interop:`, `kernel:`, etc.
+   - Module tags in titles: `[pollard]`, `interop:`, `kernel:`, etc.
    - Beads with `lane:*` labels (already assigned)
    - Dependency clusters via `bd show <id>` blocks/blockedBy
    - Thematic sections in `docs/roadmap.md` if it exists

@@ -7,7 +7,7 @@
 schema_version: 1
 
 # Required fields
-source_plugin: string    # Plugin that produced this evidence (e.g., "interspect", "interflux")
+source_plugin: string    # Plugin that produced this evidence (e.g., "interspect", "pollard")
 evidence_type: string    # Category (e.g., "profiler_event", "regression", "test_failure", "sprint_failure")
 session_id: string       # Session that produced this evidence
 phase: string            # Sprint phase when evidence was collected

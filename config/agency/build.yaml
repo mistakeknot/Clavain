@@ -9,7 +9,7 @@ meta:
 
 agents:
   - phase: planned
-    command: /interflux:flux-drive
+    command: /pollard:flux-drive
     args: ["${artifact:plan}"]
     mode: interactive
     priority: 0

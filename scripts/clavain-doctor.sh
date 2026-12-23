@@ -416,7 +416,7 @@ check_plugin_caches() {
     return 0
   fi
   local warns=() checked=0 p pd latest n
-  for p in interphase interline interspect interflux interpath interwatch interlock; do
+  for p in interphase interline interspect pollard interpath interwatch interlock; do
     pd="$cache_dir/$p"
     [[ -d "$pd" ]] || continue
     checked=$((checked + 1))

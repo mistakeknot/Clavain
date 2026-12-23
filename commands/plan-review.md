@@ -13,7 +13,7 @@ This command is the **Validate** leg of the OODARC loop — a decision gate that
 plan-review (OODARC: Validate — decision gate):
 - [ ] Gauge lint (BLOCKING): plan-gauge-lint.py <plan> --repo-root <repo>
 - [ ] Route: /flux-drive (DEFAULT) vs /flux-melange (high-stakes only); first draft of a multi-round decision: one /flux-review before cross-lab rounds (mk-eef5l)
-- [ ] Dispatch the selected review pool (or the fallback trio when interflux is unavailable)
+- [ ] Dispatch the selected review pool (or the fallback trio when pollard is unavailable)
 - [ ] Collect every selected verdict
 - [ ] Synthesize into a unified, prioritized review
 ```
@@ -56,15 +56,15 @@ absent.
 the linter still works after any change to it. `--json` for machine consumption.
 
 **Routing (first checkbox — standing rule 2026-09-23):** use
-`/interflux:flux-drive <plan file>` for plan reviews by default. Use
-`/interflux:flux-melange <plan file> --goal="find what makes this plan fail and
+`/pollard:flux-drive <plan file>` for plan reviews by default. Use
+`/pollard:flux-melange <plan file> --goal="find what makes this plan fail and
 what it's missing" --weights=risk-hunt` only for high-stakes work: architecture
 pivots, security or data-loss hunts, pre-mortems, and foundational plans. Run
 the balanced three-round profile; use to-dry only when the user explicitly
-asks. For bounded research, use one careful pass or `/interflux:flux-review`.
-When interflux is unavailable, use the fixed trio below as the fallback.
+asks. For bounded research, use one careful pass or `/pollard:flux-review`.
+When pollard is unavailable, use the fixed trio below as the fallback.
 
-If interflux is unavailable, launch three review agents in parallel using the
+If pollard is unavailable, launch three review agents in parallel using the
 Task tool to review the provided plan:
 
 Resolve the plan-review role using the plan's decision context and actual author
@@ -80,7 +80,7 @@ or especially consequential plans need the other frontier model. Use packaged
 `dispatch.sh --role plan-review --producer-identity "$PLAN_AUTHOR_MODEL"`; pass
 the context through `CLAVAIN_DECISION_CONTEXT`. Task is suitable only when the
 host can apply the resolved model AND effort. Never use `inherit` or silently
-fall back below the required frontier tier. The selected interflux review and
+fall back below the required frontier tier. The selected pollard review and
 gauge gates still apply. The routine trio supplies lens findings; it does not
 replace the required independent verdict:
 

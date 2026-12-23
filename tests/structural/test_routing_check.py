@@ -360,8 +360,8 @@ def test_generic_model_string_leaves(inputs, model, location):
     retired = inputs[0] / "retired.json"
     retired.write_text(json.dumps(["gpt-5.6-sol", "claude-sonnet-5", "sonnet-5", "opus-4", "haiku-3"]))
     if location == "override":
-        inputs[1]["subagents"] = {"overrides": {"interflux:fd-safety": model}}
-        path = "subagents.overrides.interflux:fd-safety"
+        inputs[1]["subagents"] = {"overrides": {"pollard:fd-safety": model}}
+        path = "subagents.overrides.pollard:fd-safety"
     elif location == "arbitrary":
         inputs[1]["extension"] = {"seat": model}
         path = "extension.seat"
@@ -380,10 +380,10 @@ def test_real_policy_direct_override_retired(inputs, model):
                             for t in policy["dispatch"]["tiers"].values()]}
     released["models"] = list({m["id"]: m for m in released["models"]}.values())
     aliases["legacy"] = "gpt-5.6-sol"
-    policy["subagents"]["overrides"]["interflux:fd-safety"] = model
+    policy["subagents"]["overrides"]["pollard:fd-safety"] = model
     data = report(run((inputs[0], policy, released, inputs[3])), 1)
     assert any(f["kind"] == "retired-pin" and
-               f["subject"] == "policy:subagents.overrides.interflux:fd-safety" for f in data["findings"])
+               f["subject"] == "policy:subagents.overrides.pollard:fd-safety" for f in data["findings"])
 
 
 @pytest.mark.parametrize("variable", ["CLAVAIN_CLAUDE_MODEL_FAST", "CLAVAIN_CLAUDE_MODEL_DEEP"])

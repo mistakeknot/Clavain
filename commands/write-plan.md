@@ -65,21 +65,21 @@ The seal (`.seal` sidecar) makes the criteria write-once: an escalation-triggere
 Done when the criteria are extracted, registered and sealed, or the missing-rubric warning is reported.
 
 **Then review the plan before execution handoff (standing rule 2026-09-23):**
-use `/interflux:flux-drive <plan file>` by default. Use
-`/interflux:flux-melange <plan file> --goal="find what makes this plan fail and
+use `/pollard:flux-drive <plan file>` by default. Use
+`/pollard:flux-melange <plan file> --goal="find what makes this plan fail and
 what it's missing" --weights=risk-hunt` only for high-stakes architecture
 pivots, security or data-loss hunts, pre-mortems, and foundational plans. Use
 melange's balanced three-round profile; use to-dry only when the user explicitly
-asks. Bounded research gets one careful pass or `/interflux:flux-review`. Fold
+asks. Bounded research gets one careful pass or `/pollard:flux-review`. Fold
 findings into the plan before dispatching executors; if the Acceptance Criteria
-change, re-seal explicitly with `CLAVAIN_RESEAL=1`. When interflux is unavailable,
+change, re-seal explicitly with `CLAVAIN_RESEAL=1`. When pollard is unavailable,
 use the `/clavain:plan-review` fixed trio.
 
 Done when review findings are folded into the plan and changed acceptance criteria are explicitly re-sealed.
 
 **Breadth before convergence (mk-eef5l):** a plan or decision record that
 will go through repeated cross-lab review rounds gets one breadth review
-(`/interflux:flux-review`, or flux-melange when foundational) at its first
+(`/pollard:flux-review`, or flux-melange when foundational) at its first
 complete draft, before the first cross-lab round; not per revision. Rerun it
 only when a cross-lab round overturns the premise. See the same rule in
 `/clavain:brainstorm`.

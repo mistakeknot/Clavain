@@ -336,7 +336,7 @@ func TestCalibrationNamespacedSafetyFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := matchedAgent{id: "interflux:fd-safety", agent: FleetAgent{Models: AgentModels{Preferred: "sonnet"}}}
+	agent := matchedAgent{id: "pollard:fd-safety", agent: FleetAgent{Models: AgentModels{Preferred: "sonnet"}}}
 	model, _ := resolveModelForStage("ship", agent, AgentRole{}, cal, nil)
 	if model != "sonnet" {
 		t.Fatalf("namespaced safety floor bypassed: %s", model)

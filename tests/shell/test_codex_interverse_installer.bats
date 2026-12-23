@@ -321,3 +321,12 @@ EOF
     [ "$(echo "$output" | jq -r '.interverse_companions.prompts.status')" = "fail" ]
     [ "$(echo "$output" | jq -r '.interverse_companions.prompts.prompt_wrappers[0].converted_ok')" = "false" ]
 }
+
+@test "interverse installer fetches pollard from the repository of its former name" {
+    eval "$(sed -n '/^plugin_repo_url()/,/^}/p' "$SCRIPT_UNDER_TEST")"
+
+    run plugin_repo_url pollard
+    [ "$output" = "https://github.com/mistakeknot/interflux.git" ]
+    run plugin_repo_url interspect
+    [ "$output" = "https://github.com/mistakeknot/interspect.git" ]
+}

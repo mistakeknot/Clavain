@@ -63,7 +63,7 @@ EOF
     review)
       cat <<'EOF'
 intercheck
-interflux
+pollard
 interpeer
 interrank
 intersynth
@@ -131,7 +131,7 @@ EOF
     all|recommended)
       cat <<'EOF'
 interdoc
-interflux
+pollard
 interphase
 interline
 interpath
@@ -316,6 +316,8 @@ is_clavain_root() {
 
 plugin_repo_url() {
   local plugin="$1"
+  # The pollard plugin still lives in the repository of its former name.
+  [[ "$plugin" == pollard ]] && plugin=interflux
   printf 'https://github.com/mistakeknot/%s.git' "$plugin"
 }
 

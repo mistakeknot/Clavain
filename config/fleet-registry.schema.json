@@ -33,7 +33,7 @@
       "properties": {
         "source": {
           "type": "string",
-          "description": "Plugin or origin that owns this agent (e.g., 'interflux', 'clavain', 'local')"
+          "description": "Plugin or origin that owns this agent (e.g., 'pollard', 'clavain', 'local')"
         },
         "category": {
           "type": "string",

@@ -10,13 +10,13 @@ these routes do not restrict automatic selection of any other unique capability.
 |------|---------------------------------------------------|
 | Unfamiliar multi-file code | `tldrs-agent-workflow` |
 | Previous agent decisions | `alwe` |
-| Research across sources & scoped briefs | `interflux:pollard-brief`, `interdeep:deep-research`, or an installed research skill whose depth matches the request |
+| Research across sources & scoped briefs | `pollard:pollard-brief`, `interdeep:deep-research`, or an installed research skill whose depth matches the request |
 | Documentation health & drift | `interwatch:aleph-docs` |
 | Solved-problem documentation | `clavain:engineering-docs` |
 | Roadmap or PRD | `interpath:artifact-gen` |
 | Migration safety | `clavain:data-migration-expert` |
 | Review findings | `clavain:pr-comment-resolver` |
-| Deep review | `interflux:aleph-flux` (`interflux:flux-engine`, `interflux:flux-review-engine`, `interflux:flux-melange-engine` when host requires direct engine routing) |
+| Deep review | `pollard:aleph-flux` (`pollard:flux-engine`, `pollard:flux-review-engine`, `pollard:flux-melange-engine` when host requires direct engine routing) |
 | Profiling & controlled experiments | `interlab:aleph-lab` (`profile` mode + metric-tracked experiment loop) |
 | Opt-in fleet CVE & dependency remediation | `clavain:gardener` (opt-in only on explicit owner/operator request) |
 | Cross-model opinion | `interpeer:interpeer-engine` |
@@ -48,7 +48,7 @@ In **Claude Code**, these installed command entrypoints remain useful:
 | Explicit full lifecycle | `/clavain:sprint` |
 | Execute a plan | `/clavain:work` |
 | Gate a finished diff | `/clavain:quality-gates` |
-| Deep review | `/interflux:flux-drive` |
+| Deep review | `/pollard:flux-drive` |
 | Cross-model review | `/interpeer:interpeer` |
 | Land verified work | `/clavain:land` |
 

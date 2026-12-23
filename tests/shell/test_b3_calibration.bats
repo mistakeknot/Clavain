@@ -284,10 +284,10 @@ _insert_dispatch() {
 }
 
 @test "record_verdict normalizes agent name" {
-    _interspect_record_verdict "session-1" "interflux:review:fd-safety" "CLEAN" 0 "sonnet"
+    _interspect_record_verdict "session-1" "pollard:review:fd-safety" "CLEAN" 0 "sonnet"
     local source
     source=$(sqlite3 "$_INTERSPECT_DB" "SELECT source FROM evidence WHERE event='verdict_outcome' LIMIT 1;")
-    # Should be normalized (no interflux:review: prefix)
+    # Should be normalized (no pollard:review: prefix)
     [[ "$source" == "fd-safety" ]]
 }
 
@@ -520,7 +520,7 @@ JSON
     }
 }
 JSON
-    result=$(_routing_read_calibration "interflux:review:fd-safety")
+    result=$(_routing_read_calibration "pollard:review:fd-safety")
     [[ "$result" == "sonnet" ]]
 }
 

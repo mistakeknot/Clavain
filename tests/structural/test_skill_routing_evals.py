@@ -6,12 +6,12 @@ ROOT = Path(__file__).resolve().parents[2]
 EVALS = ROOT / "tests" / "evals" / "skill-routing.json"
 
 EXPECTED_EXTERNAL_ALEPH_SKILLS = {
-    "interflux:aleph-flux",
-    "interflux:aleph-peer",
-    "interflux:aleph-research",
-    "interflux:aleph-trace",
-    "interflux:aleph-dialectic",
-    "interflux:aleph-agent-arch",
+    "pollard:aleph-flux",
+    "pollard:aleph-peer",
+    "pollard:aleph-research",
+    "pollard:aleph-trace",
+    "pollard:aleph-dialectic",
+    "pollard:aleph-agent-arch",
     "interwatch:aleph-docs",
     "intermem:aleph-memory",
     "intervox:aleph-voice",
@@ -26,7 +26,7 @@ EXPECTED_EXTERNAL_ALEPH_SKILLS = {
 }
 
 RETIRED_ROUTING_TARGETS = {
-    "interflux:flux-drive",
+    "pollard:flux-drive",
     "systematic-debugging",
     "verification-before-completion",
     "test-driven-development",
@@ -76,12 +76,12 @@ def test_external_catalogue_covers_live_aleph_skills():
     assert set(m.EXTERNAL) == EXPECTED_EXTERNAL_ALEPH_SKILLS
     # Semantic anchors drawn from each live SKILL.md frontmatter so drifted/invented descriptions fail closed.
     semantic_anchors = {
-        "interflux:aleph-flux": ("multi-agent review", "pr diff", "parallel specialist", "design doc", "melange"),
-        "interflux:aleph-peer": ("cross-model", "disagreement"),
-        "interflux:aleph-research": ("deep research", "pollard"),
-        "interflux:aleph-trace": ("integration gap", "event-bus"),
-        "interflux:aleph-dialectic": ("electric monks", "dialectic"),
-        "interflux:aleph-agent-arch": ("agent-native", "action parity"),
+        "pollard:aleph-flux": ("multi-agent review", "pr diff", "parallel specialist", "design doc", "melange"),
+        "pollard:aleph-peer": ("cross-model", "disagreement"),
+        "pollard:aleph-research": ("deep research", "pollard"),
+        "pollard:aleph-trace": ("integration gap", "event-bus"),
+        "pollard:aleph-dialectic": ("electric monks", "dialectic"),
+        "pollard:aleph-agent-arch": ("agent-native", "action parity"),
         "interwatch:aleph-docs": ("documentation lifecycle", "drift"),
         "intermem:aleph-memory": ("auto-memory", "memory.md"),
         "intervox:aleph-voice": ("measured voice", "llmism", "stylometric"),
@@ -123,8 +123,8 @@ def test_retired_targets_not_offered_in_catalog_and_aliased():
     assert m.canon("clavain:tdd", own) == "aleph-tdd"
     assert m.canon("verify", own) == "aleph-verify"
     assert m.canon("clavain:verify", own) == "aleph-verify"
-    assert m.canon("flux-drive", own) == "interflux:aleph-flux"
-    assert m.canon("interflux:flux-drive", own) == "interflux:aleph-flux"
+    assert m.canon("flux-drive", own) == "pollard:aleph-flux"
+    assert m.canon("pollard:flux-drive", own) == "pollard:aleph-flux"
 
 
 def test_top_skills_and_aleph_neighbors_covered():
@@ -227,10 +227,10 @@ def test_public_hygiene():
 
 def test_canon_namespace():
     c = _load_script().canon
-    assert c("flux-drive") == c("interflux:aleph-flux")
-    assert c("interflux:flux-drive") == c("interflux:aleph-flux")
-    assert c("unrelated:flux-drive") != c("interflux:aleph-flux")
-    assert c("unrelated:aleph-flux") != c("interflux:aleph-flux")
+    assert c("flux-drive") == c("pollard:aleph-flux")
+    assert c("pollard:flux-drive") == c("pollard:aleph-flux")
+    assert c("unrelated:flux-drive") != c("pollard:aleph-flux")
+    assert c("unrelated:aleph-flux") != c("pollard:aleph-flux")
     assert c("anything:none") != c("none")
     assert c("/none") == "none"
 
@@ -408,8 +408,8 @@ def test_clavain_prefix_alias():
     assert m.canon("unrelated:route", own) != "route"
     assert m.canon("anything:none", own) != "none"
     assert m.canon("clavain:none", own) != "none"
-    assert m.canon("flux-drive", own) == "interflux:aleph-flux"
-    assert m.canon("interflux:flux-drive", own) == "interflux:aleph-flux"
+    assert m.canon("flux-drive", own) == "pollard:aleph-flux"
+    assert m.canon("pollard:flux-drive", own) == "pollard:aleph-flux"
 
 
 def test_strict_and_normalized_both_computed():
@@ -576,7 +576,7 @@ def test_safety_neighbor_disambiguation_anchors_and_planted_inversions():
     m = _load_script()
     cat = m.catalog()
     anchors = {
-        "interflux:aleph-flux": ("multi-agent review", "pr diff", "parallel specialist", "design doc", "melange"),
+        "pollard:aleph-flux": ("multi-agent review", "pr diff", "parallel specialist", "design doc", "melange"),
         "interlab:aleph-lab": ("profile mode, no mcp", "when something is slow", "experiment", "mutation provenance"),
         "interhelm:aleph-diagnostics": ("runtime diagnostics", "http health", "app-state", "smoke-test"),
         "aleph-tdd": ("characterization test", "planted bug"),
@@ -607,13 +607,13 @@ def test_safety_neighbor_disambiguation_anchors_and_planted_inversions():
     assert any("refactor-safely" in v and "aleph-tdd" in v for v in refactor_violations), refactor_violations
 
     reverted_flux = dict(cat)
-    reverted_flux["interflux:aleph-flux"] = (
+    reverted_flux["pollard:aleph-flux"] = (
         "Unified multi-agent review and research orchestrator across drive (single-pass review/research), "
         "review (multi-track semantic-distance tiers), and melange (adaptive heat-ledger loop); supersedes flux-engine."
     )
     flux_violations = _routing_anchor_violations(reverted_flux, anchors, forbidden)
-    assert any("interflux:aleph-flux" in v and "pr diff" in v for v in flux_violations), flux_violations
-    assert any("interflux:aleph-flux" in v and "parallel specialist" in v for v in flux_violations), flux_violations
+    assert any("pollard:aleph-flux" in v and "pr diff" in v for v in flux_violations), flux_violations
+    assert any("pollard:aleph-flux" in v and "parallel specialist" in v for v in flux_violations), flux_violations
 
     reverted_lab = dict(cat)
     reverted_lab["interlab:aleph-lab"] = (

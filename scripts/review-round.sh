@@ -178,8 +178,8 @@ CINOTE="Tests: you are read-only and cannot run them. "
 lens_text() {
   case "$1" in
     general) echo "General cross-lab review.";;
-    safety) echo "Lens: security and safety only (credentials, trust boundaries, fail-open paths, injection, destructive actions, rollback). Apply the interflux fd-safety discipline.";;
-    correctness) echo "Lens: correctness only (data consistency, races, error handling, edge cases, test adequacy). Apply the interflux fd-correctness discipline.";;
+    safety) echo "Lens: security and safety only (credentials, trust boundaries, fail-open paths, injection, destructive actions, rollback). Apply the pollard fd-safety discipline.";;
+    correctness) echo "Lens: correctness only (data consistency, races, error handling, edge cases, test adequacy). Apply the pollard fd-correctness discipline.";;
   esac
 }
 build_prompt() { # lens -> file

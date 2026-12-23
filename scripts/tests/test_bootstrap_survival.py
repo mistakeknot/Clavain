@@ -52,7 +52,7 @@ CLAUSES = {
         "claude_skill": "In Claude Code, invoke the corresponding Skill tool",
         "debug_dependency": "Fixing a bug requires `clavain:aleph-debug` for reproduction and diagnosis, then `clavain:aleph-tdd` for implementation and `clavain:aleph-verify` before any completion claim",
         "plan_dependency": "Executing an existing plan requires `clavain:executing-plans`",
-        "interflux": "Interflux deeper-review engine",
+        "pollard": "Pollard deeper-review engine",
         "authorized_release": "Prepare an authorized release",
         "on_demand": "Read [routing-tables.md](references/routing-tables.md) for specialty and host detail when needed",
         "tracker": "do not create a second task system. Outside a project use lightweight in-session state",

@@ -87,8 +87,8 @@ _source_routing() {
     _ROUTING_B5_HEALTH_TIME=0
     export CLAVAIN_ROUTING_CONFIG="${1:-$TEST_DIR/config/routing.yaml}"
     # Pin roles config to the fixture dir — without this, monorepo layouts
-    # leak the real interflux agent-roles.yaml into these hermetic tests
-    # (finder step 1 prefers the interflux sibling over the fixture dir).
+    # leak the real pollard agent-roles.yaml into these hermetic tests
+    # (finder step 1 prefers the pollard sibling over the fixture dir).
     export CLAVAIN_ROLES_CONFIG="$TEST_DIR/config/agent-roles.yaml"
     source "$SCRIPTS_DIR/lib-routing.sh"
 }
@@ -751,7 +751,7 @@ YAML
     unset CLAVAIN_ROLES_CONFIG
 }
 
-@test "safety floor: namespaced agent ID (interflux:review:fd-safety) is clamped" {
+@test "safety floor: namespaced agent ID (pollard:review:fd-safety) is clamped" {
     cat > "$TEST_DIR/config/agent-roles.yaml" << 'YAML'
 roles:
   reviewer:
@@ -766,7 +766,7 @@ subagents:
 YAML
     _source_routing
     # This is the path routing_resolve_agents uses — namespaced agent ID
-    result="$(routing_resolve_model --agent "interflux:review:fd-safety")"
+    result="$(routing_resolve_model --agent "pollard:review:fd-safety")"
     [[ "$result" == "sonnet" ]]
 }
 
@@ -848,8 +848,8 @@ roles:
   reviewer:
     min_model: sonnet
     agents:
-      - interflux:review:fd-safety
-      - interflux:review:fd-correctness
+      - pollard:review:fd-safety
+      - pollard:review:fd-correctness
 YAML
     cat > "$TEST_DIR/config/routing.yaml" << 'YAML'
 subagents:
@@ -1027,7 +1027,7 @@ EOF
 {"overrides":[{"agent":"fd-game-design","action":"exclude","reason":"not relevant"}]}
 EOF
     # Query with full namespace — should still match "fd-game-design"
-    run routing_resolve_model --agent "interflux:review:fd-game-design" --phase executing --category review
+    run routing_resolve_model --agent "pollard:review:fd-game-design" --phase executing --category review
     [ "$status" -eq 0 ]
     [ "$output" = "_EXCLUDED_" ]
 }

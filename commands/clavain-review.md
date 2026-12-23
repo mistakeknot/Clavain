@@ -54,14 +54,14 @@ Zero findings: empty index + verdict: safe.
 ```
 
 **Core agents:**
-1. `interflux:fd-architecture` — structural review
-2. `interflux:fd-safety` — security scan
-3. `interflux:fd-quality` — naming, conventions, idioms
-4. `interflux:git-history-analyzer` — historical context
+1. `pollard:fd-architecture` — structural review
+2. `pollard:fd-safety` — security scan
+3. `pollard:fd-quality` — naming, conventions, idioms
+4. `pollard:git-history-analyzer` — historical context
 5. `intercraft:review:agent-native-reviewer` — agent-native parity
 
 **Conditional:**
-- Async/concurrent/data changes → `interflux:fd-correctness`
+- Async/concurrent/data changes → `pollard:fd-correctness`
 - DB migrations → `data-migration-expert`
 
 Poll `$OUTPUT_DIR/` every 30s; report `[N/5 agents complete]`; after 5min flag pending agents.

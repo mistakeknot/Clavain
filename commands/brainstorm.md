@@ -75,7 +75,7 @@ If NOT in a sprint: skip classification, run all phases normally.
 #### 1.1 Repository Research
 
 ```
-Task interflux:repo-research-analyst("Understand existing patterns related to: <feature_description>")
+Task pollard:repo-research-analyst("Understand existing patterns related to: <feature_description>")
 ```
 
 Focus: similar features, established patterns, CLAUDE.md guidance.
@@ -154,8 +154,8 @@ For each option, describe the change, when it fits, its main benefit, its bigges
 This comparison draws on the [Move 37 skill](https://github.com/DannyMac180/skills/blob/6e6ffc686d7e9d5a181fba61ef7c13af294627ca/move-37/SKILL.md) (MIT, copyright 2026 Dan McAteer).
 
 **Research and escalation:** for a bounded question, use one careful pass or
-`/interflux:flux-review`; do not turn ordinary discovery-shaped work into an
-adaptive loop. Use `/interflux:flux-melange <research inputs or target dir>
+`/pollard:flux-review`; do not turn ordinary discovery-shaped work into an
+adaptive loop. Use `/pollard:flux-melange <research inputs or target dir>
 --goal="<the question>"` only when the work is high-stakes: an architecture
 pivot, a security or data-loss hunt, a pre-mortem, or a foundational plan.
 Use the balanced three-round profile; use to-dry only when the user explicitly
@@ -192,8 +192,8 @@ reviewers, and future sessions load FIRST — keep it current when rulings
 land, and never let it grow past one page.
 
 **Review the captured design.** After the doc (and one-pager) are written,
-review it with `/interflux:flux-drive <brainstorm doc>` by default. Use
-`/interflux:flux-melange <brainstorm doc> --goal="stress-test this design:
+review it with `/pollard:flux-drive <brainstorm doc>` by default. Use
+`/pollard:flux-melange <brainstorm doc> --goal="stress-test this design:
 what makes it fail, what is it missing"` only for the high-stakes cases above,
 with the balanced three-round profile; use to-dry only when the user asks.
 Fold findings back into Key Decisions / Open Questions before handoff and cite
@@ -203,8 +203,8 @@ the review artifact in the doc.
 through repeated cross-lab review rounds before sign-off (a decision record,
 a foundational design or data-model commitment, anything hard to reverse)
 gets one breadth review when its first complete draft exists, before the
-first cross-lab round: `/interflux:flux-review <doc>`, or
-`/interflux:flux-melange` instead when the decision is foundational or hard to
+first cross-lab round: `/pollard:flux-review <doc>`, or
+`/pollard:flux-melange` instead when the decision is foundational or hard to
 reverse. Fold its findings and cite its synthesis in the doc, then run
 cross-lab rounds to convergence. Do not repeat the breadth review per
 revision; rerun it only when a cross-lab round overturns the decision's

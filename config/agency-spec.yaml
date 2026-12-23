@@ -237,7 +237,7 @@ stages:
 # ─── Companion Capability Declarations ─────────────────────────────
 # C1 scope: abstract 'provides' only. Per-agent detail deferred to C2 self-declaration.
 companions:
-  interflux:
+  pollard:
     source: central
     provides:
       - multi_perspective

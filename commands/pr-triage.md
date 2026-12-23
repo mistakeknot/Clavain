@@ -31,9 +31,9 @@ Group into 3-6 batches by labels, branch prefix (`fix/`, `feat/`, `docs/`, `chor
 ## Step 3: Parallel Agent Review
 
 Spawn all batch agents in one message:
-- **Bug fix batches** → `interflux:fd-correctness`: regression risk, test coverage
-- **Feature batches** → `interflux:fd-architecture`: design alignment, scope creep
-- **All batches** → `interflux:fd-quality`: naming, conventions, test approach
+- **Bug fix batches** → `pollard:fd-correctness`: regression risk, test coverage
+- **Feature batches** → `pollard:fd-architecture`: design alignment, scope creep
+- **All batches** → `pollard:fd-quality`: naming, conventions, test approach
 
 Each agent gets PR list + `gh pr diff <number>` per PR. Output: markdown table with PR#, Summary, Risk, Recommendation (merge/revise/close).
 

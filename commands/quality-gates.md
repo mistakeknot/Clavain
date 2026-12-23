@@ -12,10 +12,10 @@ Target: `<review_target> #$ARGUMENTS </review_target>`. Keep `REVIEW_EXIT_VERDIC
 ## Phase 1: Analyze Changes
 Run `"${CLAUDE_PLUGIN_ROOT}/scripts/quality-gates-gate.sh" analyze` (prints `DIFF_LINES`, `CHANGED_FILES`, `REVIEW_TOKENS`, `REVIEW_DEPTH`, `REVIEW_PATH`, `FD_QUALITY_MODEL`; fails closed to `full`).
 **Risk:** also run `{ git diff --no-renames --name-only HEAD; git diff --no-renames --cached --name-only; git ls-files --others --exclude-standard; } | python3 "${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-}}}/scripts/review_policy.py" decide` (error→`full`).
-**Shortcut:** `DIFF_LINES<20`, `CHANGED_FILES==1`, `REVIEW_PATH=shortcut-eligible` → `interflux:review:fd-quality` (`model: "${FD_QUALITY_MODEL}"`) → Phase 4. **`REVIEW_PATH=full` overrides the size test.** Else `DIFF_PATH="/tmp/qg-diff-$(date +%s).txt"; { git diff HEAD; git diff --cached; } > "$DIFF_PATH"`.
+**Shortcut:** `DIFF_LINES<20`, `CHANGED_FILES==1`, `REVIEW_PATH=shortcut-eligible` → `pollard:fd-quality` (`model: "${FD_QUALITY_MODEL}"`) → Phase 4. **`REVIEW_PATH=full` overrides the size test.** Else `DIFF_PATH="/tmp/qg-diff-$(date +%s).txt"; { git diff HEAD; git diff --cached; } > "$DIFF_PATH"`.
 
 ## Phase 2: Dispatch Review
-Run `/interflux:flux-drive $DIFF_PATH --phase=quality-gates`; set `FLUX_DRIVE_STATUS` (`0` only on success).
+Run `/pollard:flux-drive $DIFF_PATH --phase=quality-gates`; set `FLUX_DRIVE_STATUS` (`0` only on success).
 ```bash
 SHADOW_CHOICE=delegate_flux_drive; SHADOW_OUTCOME=""
 case "${FLUX_DRIVE_STATUS:-}" in 0) SHADOW_OUTCOME=success;; [1-9]*) SHADOW_OUTCOME=failure;; esac

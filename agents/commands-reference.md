@@ -6,7 +6,7 @@
 - YAML frontmatter: `name`, `description`, `argument-hint` (optional)
 - Body contains instructions FOR Claude (not for the user)
 - Commands can reference skills: "Use the `clavain:writing-plans` skill"
-- Commands can dispatch agents: "Launch `Task(interflux:fd-architecture)`"
+- Commands can dispatch agents: "Launch `Task(pollard:fd-architecture)`"
 - Invoked as `/clavain:<name>` by users
 
 ## Adding a Command

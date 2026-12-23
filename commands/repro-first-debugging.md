@@ -27,9 +27,9 @@ Task(subagent_type="general-purpose", model="sonnet"): "Reproduce this bug using
 
 ## Phase 2: Find the Cause
 
-Check for regression — spawn `interflux:git-history-analyzer`:
+Check for regression — spawn `pollard:git-history-analyzer`:
 ```
-Task(interflux:git-history-analyzer, model="haiku"): "This bug: <description>. When did it start? Find the most likely commit that introduced it. Focus on recent changes to: <affected files>"
+Task(pollard:git-history-analyzer, model="haiku"): "This bug: <description>. When did it start? Find the most likely commit that introduced it. Focus on recent changes to: <affected files>"
 ```
 
 - **Regression found**: focus debugging on that commit's changes
@@ -61,8 +61,8 @@ If root cause reveals a systemic issue, suggest `/clavain:compound`.
 | Agent | Phase |
 |-------|-------|
 | `clavain:aleph-debug` (Phase 1) | 1 — reliable reproduction |
-| `interflux:git-history-analyzer` | 2 — find suspect commits |
+| `pollard:git-history-analyzer` | 2 — find suspect commits |
 | `clavain:aleph-debug` skill | 2 — structured evidence collection |
-| `interflux:repo-research-analyst` | 2 — unfamiliar code areas |
+| `pollard:repo-research-analyst` | 2 — unfamiliar code areas |
 
 **Never skip reproduction. Always add a regression test.**

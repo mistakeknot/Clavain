@@ -14,7 +14,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:write-plan` | Create implementation plan with bite-sized tasks | `/write-plan` |
 | `/clavain:tdd` | RED-GREEN-REFACTOR before coding | `/tdd implement auth refresh flow` |
 | `/clavain:work` | Execute plan with quality checkpoints | `/work docs/plans/2026-02-11-auth.md` |
-| `/interflux:flux-drive` | Deep multi-agent review (any input) | `/flux-drive docs/plans/my-plan.md` |
+| `/pollard:flux-drive` | Deep multi-agent review (any input) | `/flux-drive docs/plans/my-plan.md` |
 | `/clavain:quality-gates` | Gate orchestrator — delegates to flux-drive, enforces pass/fail | `/quality-gates` |
 | `/clavain:resolve` | Fix findings from TODOs/PR comments | `/resolve` |
 | `/clavain:remontoire` | Operate the portfolio agency across hosts | `/remontoire status` |
@@ -46,7 +46,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/clavain:fixbuild` | Fix build/test failures |
 
 ### Review
-| `/interflux:flux-drive` | Deep multi-agent review |
+| `/pollard:flux-drive` | Deep multi-agent review |
 |---|---|
 | `/clavain:code-review-discipline` | Disciplined code review + feedback triage (skill) |
 | `/clavain:quality-gates` | Quick review from git diff |
@@ -55,7 +55,7 @@ description: Show Clavain commands organized by daily drivers first, then by wor
 | `/interpeer:interpeer` | Cross-AI peer review |
 | `/clavain:migration-safety` | DB migration safety checks |
 | `/clavain:pr-triage` | Batch PR triage with fd-* agents; `owner/repo#N` for one follow-up pass on your PR |
-| `/interflux:flux-gen` | Generate domain-specific review agents |
+| `/pollard:flux-gen` | Generate domain-specific review agents |
 
 ### Ship
 | `/clavain:changelog` | Changelog from recent commits |

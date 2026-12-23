@@ -781,6 +781,22 @@ MOCKEOF
     assert_output "done"
 }
 
+@test "sprint_next_step reads saved review commands under the current and former plugin name" {
+    _source_sprint_lib
+    export CLAVAIN_BEAD_ID="iv-rename"
+    _sprint_resolve_run_id() { echo "run-1"; }
+    intercore_run_action_list() { printf '[{"command":"%s"}]' "$SAVED_COMMAND"; }
+
+    local plugin
+    for plugin in pollard interflux; do
+        # Phases whose fallback differs, so only the saved command can give the answer.
+        SAVED_COMMAND="/$plugin:flux-drive" run sprint_next_step "executing"
+        assert_output "flux-drive"
+        SAVED_COMMAND="/$plugin:flux-review" run sprint_next_step "executing"
+        assert_output "flux-review"
+    done
+}
+
 # ─── 21. sprint_next_step returns brainstorm for unknown phase ───
 
 @test "sprint_next_step returns brainstorm for unknown phase input" {

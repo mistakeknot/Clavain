@@ -1,37 +1,37 @@
 {
   "T2": {
-    "agents": ["interflux:fd-architecture", "interflux:fd-quality"],
+    "agents": ["pollard:fd-architecture", "pollard:fd-quality"],
     "label": "Core structural pair"
   },
   "T4": {
     "agents": [
-      "interflux:fd-architecture",
-      "interflux:fd-quality",
-      "interflux:fd-safety",
-      "interflux:fd-correctness"
+      "pollard:fd-architecture",
+      "pollard:fd-quality",
+      "pollard:fd-safety",
+      "pollard:fd-correctness"
     ],
     "label": "Trust + data integrity"
   },
   "T6": {
     "agents": [
-      "interflux:fd-architecture",
-      "interflux:fd-quality",
-      "interflux:fd-safety",
-      "interflux:fd-correctness",
-      "interflux:fd-performance",
-      "interflux:fd-user-product"
+      "pollard:fd-architecture",
+      "pollard:fd-quality",
+      "pollard:fd-safety",
+      "pollard:fd-correctness",
+      "pollard:fd-performance",
+      "pollard:fd-user-product"
     ],
     "label": "Full cross-cutting"
   },
   "T8": {
     "agents": [
-      "interflux:fd-architecture",
-      "interflux:fd-quality",
-      "interflux:fd-safety",
-      "interflux:fd-correctness",
-      "interflux:fd-performance",
-      "interflux:fd-user-product",
-      "interflux:fd-game-design",
+      "pollard:fd-architecture",
+      "pollard:fd-quality",
+      "pollard:fd-safety",
+      "pollard:fd-correctness",
+      "pollard:fd-performance",
+      "pollard:fd-user-product",
+      "pollard:fd-game-design",
       "clavain:review:data-migration-expert"
     ],
     "label": "Maximum coverage"

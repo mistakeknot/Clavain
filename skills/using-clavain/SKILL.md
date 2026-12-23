@@ -18,13 +18,13 @@ Routes compose across phases. Fixing a bug requires `clavain:aleph-debug` for re
 | Task | Primary skill | Add when relevant |
 |------|---------------|-------------------|
 | Diagnose bug or failure | `clavain:aleph-debug` | `/clavain:repro-first-debugging` |
-| Plan implementation | `clavain:writing-plans` | `/clavain:plan-review` (`interflux`) |
+| Plan implementation | `clavain:writing-plans` | `/clavain:plan-review` (`pollard`) |
 | Execute existing plan | `clavain:executing-plans` | Domain skill, focused verification |
 | Implement feature or fix | `clavain:aleph-tdd` | `clavain:refactor-safely` for significant refactors |
-| Research | Matching research skill | `interflux:pollard-brief` for scoped research briefs; prior sessions and domain references |
+| Research | Matching research skill | `pollard:pollard-brief` for scoped research briefs; prior sessions and domain references |
 | Document a solution | Matching documentation skill | `clavain:engineering-docs` when useful |
 | Audit or consolidate docs | `interwatch:aleph-docs` | Doc drift, freshness, and consolidation |
-| Review code or plan | `clavain:code-review-discipline` | Interflux deeper-review engine (`interflux:aleph-flux`) |
+| Review code or plan | `clavain:code-review-discipline` | Pollard deeper-review engine (`pollard:aleph-flux`) |
 | Prepare an authorized release | `clavain:aleph-verify` | `clavain:land` (`trunk-land` / `quick-ship` / `pr-full-stop`) and release procedure |
 | Repository upkeep (lint-first cleanup, baselines, docs-pins drift, opt-in fleet CVE remediation) | `clavain:gardener` | Manual `upstreams.json` cherry-pick or opt-in CVE sweep with owner sign-off |
 | Profile or run controlled experiments | `interlab:aleph-lab` | `profile` mode + metric-tracked experiment loop |

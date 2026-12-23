@@ -232,7 +232,7 @@ recommended_plugins() {
 
   cat <<'EOF'
 interdoc
-interflux
+pollard
 interphase
 interline
 interpath

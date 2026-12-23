@@ -126,7 +126,7 @@ func handleSprintAdvance(intent *contract.Intent) *contract.IntentResult {
 		switch {
 		case strings.Contains(errStr, "gate") || strings.Contains(errStr, "blocked"):
 			code = contract.ErrGateBlocked
-			remediation = "Run /interflux:flux-drive on the plan"
+			remediation = "Run /pollard:flux-drive on the plan"
 		case strings.Contains(errStr, "phase"):
 			code = contract.ErrPhaseConflict
 		}
@@ -224,7 +224,7 @@ func handleGateEnforce(intent *contract.Intent) *contract.IntentResult {
 			Error: &contract.IntentError{
 				Code:        contract.ErrGateBlocked,
 				Detail:      err.Error(),
-				Remediation: "Run /interflux:flux-drive on the plan to satisfy the gate precondition",
+				Remediation: "Run /pollard:flux-drive on the plan to satisfy the gate precondition",
 			},
 		}
 	}

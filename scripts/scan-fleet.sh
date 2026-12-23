@@ -300,7 +300,7 @@ main() {
       # Determine source plugin
       local rel_path="${agent_file#"$project_root/"}"
       local plugin_name=""
-      # interverse/interflux/agents/... → interflux
+      # interverse/interflux/agents/... → pollard
       # os/clavain/agents/... → clavain
       if [[ "$rel_path" == interverse/* ]]; then
         plugin_name="$(echo "$rel_path" | cut -d/ -f2)"

@@ -350,8 +350,8 @@ def test_fleet_by_category_and_source_and_role(home):
     facts = GOLDEN["fleet_agents"]
     by_cat = sorted(a for a, v in facts.items() if v[0] == "review" and not v[3])
     assert sorted(fleet(home, "fleet_by_category review").stdout.split()) == by_cat
-    by_src = sorted(a for a, v in facts.items() if v[1] == "interflux" and not v[3])
-    assert sorted(fleet(home, "fleet_by_source interflux").stdout.split()) == by_src
+    by_src = sorted(a for a, v in facts.items() if v[1] == "pollard" and not v[3])
+    assert sorted(fleet(home, "fleet_by_source pollard").stdout.split()) == by_src
     assert fleet(home, "fleet_by_role fd-safety").stdout.split() == ["fd-safety"]
     assert fleet(home, "fleet_by_category no-such-category").stdout == ""
 

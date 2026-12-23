@@ -110,7 +110,7 @@
       "basePath": "",
       "fileMap": {},
       "relocatedTo": {
-        "plugins/compound-engineering/agents/research/*": "interflux (moved in Clavain 5a2e27f)",
+        "plugins/compound-engineering/agents/research/*": "pollard (moved in Clavain 5a2e27f)",
         "plugins/compound-engineering/agents/workflow/bug-reproduction-validator.md": "removed upstream in v3; Clavain keeps its copy",
         "plugins/compound-engineering/commands/*": "removed upstream in v3 (now ce-* skills); Clavain keeps its copies",
         "plugins/compound-engineering/skills/create-agent-skills/*": "retired (extracted in Clavain 91ea85a)",

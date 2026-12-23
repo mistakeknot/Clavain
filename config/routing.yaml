@@ -52,10 +52,10 @@ subagents:
   # These must NEVER run below Sonnet regardless of phase or category routing.
   # Evidence: iv-jocaw routing experiment, iv-dthn Loop 2/4 thresholds.
   overrides:
-    interflux:review:fd-safety: sonnet
-    interflux:review:fd-correctness: sonnet
-    interflux:fd-safety: sonnet
-    interflux:fd-correctness: sonnet
+    pollard:review:fd-safety: sonnet
+    pollard:review:fd-correctness: sonnet
+    pollard:fd-safety: sonnet
+    pollard:fd-correctness: sonnet
 
   phases:
     brainstorm:

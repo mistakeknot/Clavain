@@ -4494,7 +4494,7 @@ as UNKNOWN, which is neither a pass nor a block, so the review has to be
 run again."
       fi
       # Role verdict-block instruction (mk-z770): never for cross-lab-review,
-      # and not when the prompt already carries the interflux findings contract.
+      # and not when the prompt already carries the pollard findings contract.
       PROMPT="$PROMPT$(verdict_role_suffix "$ROLE" "${VALIDATOR_RELATIONSHIP:-}" "$PROMPT")"
       # A capacity substitute: the walk that reached this candidate
       # landed on a model from the producer's own lab, so the review needs
