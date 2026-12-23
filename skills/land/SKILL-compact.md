@@ -45,7 +45,7 @@ After a push to the base branch and the canary succeed (a PR push does not count
 run `bd dolt push`, then `git push` again. If the gate rejects a bead, leave it open and report the failure.
 
 ### Step 5.7: Worktree Cleanup
-After a green local merge, a discard, or a PR merge. Skip when there is no worktree path or HEAD is detached. Remove only worktrees under `.worktrees/` or `worktrees/`, or when the user asks; leave host-managed ones. From the base checkout, never inside the worktree: require `git -C <worktree-path> status --porcelain --ignored` to print nothing, run `git worktree remove <worktree-path>` without `--force`, then delete the branch (`-d`, or `-D` after a typed discard); git refuses to delete a branch a worktree still has checked out. Plain removal silently deletes ignored files; if anything is listed, ask whether to commit, move or delete it.
+After a green local merge, a discard, or a PR merge. Skip when there is no worktree path or HEAD is detached. Remove only worktrees under `.worktrees/` or `worktrees/`, or when the user asks; leave host-managed ones. Defer cleanup until background jobs and waits using this worktree finish. From the base checkout, never inside the worktree, require `git -C <worktree-path> status --porcelain --ignored` to print nothing, run `git worktree remove <worktree-path>` without `--force`, then delete the branch (`-d`, or `-D` after a typed discard); git refuses to delete a branch a worktree still has checked out. Plain removal silently deletes ignored files; if anything is listed, ask whether to commit, move or delete it.
 
 ### Step 6: Capture Learnings (optional)
 If notable learnings: run `/clavain:compound` or update memory files.

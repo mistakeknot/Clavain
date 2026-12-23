@@ -56,7 +56,7 @@ Run Steps 1–3, then Steps 4–6. Shell scripts: [verification-and-worktree.md]
   git push
   ```
   If the gate rejects a bead, leave it open and report the gate.
-- **Step 5.7 (Worktree Cleanup & Release Reporting):** After green local merge, typed `discard`, or PR merge (skip if no worktree or detached `HEAD`), remove only worktrees under `.worktrees/` or `worktrees/` (or if asked) from the base checkout after verifying `git -C <worktree-path> status --porcelain --ignored` is empty, using `git worktree remove <worktree-path>` (never `--force`) before deleting the branch (`-d`, or `-D` after typed `discard`).
+- **Step 5.7 (Worktree Cleanup & Release Reporting):** After a green local merge, typed `discard`, or PR merge, skip cleanup if there’s no worktree or `HEAD` is detached. Defer cleanup until background jobs and waits using this worktree finish. Remove only worktrees under `.worktrees/` or `worktrees/` (or if asked) from the base checkout after verifying `git -C <worktree-path> status --porcelain --ignored` is empty, using `git worktree remove <worktree-path>` (never `--force`) before deleting the branch (`-d`, or `-D` after typed `discard`).
   Report **code-ready**, **deployed**, and **behavior-verified** as **three separate facts**. Deployed requires `scripts/check-version-endpoint.sh` to match the commit; capabilities marked off in `agents/development.md` are unavailable. Say "not deployed" / "not verified" when so.
 - **Step 6 (Learnings, optional):** Run `/clavain:compound` or record project memory.
 
