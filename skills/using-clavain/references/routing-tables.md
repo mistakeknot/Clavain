@@ -19,7 +19,7 @@ these routes do not restrict automatic selection of any other unique capability.
 | Deep review | `pollard:aleph-flux` (`pollard:flux-engine`, `pollard:flux-review-engine`, `pollard:flux-melange-engine` when host requires direct engine routing) |
 | Profiling & controlled experiments | `interlab:aleph-lab` (`profile` mode + metric-tracked experiment loop) |
 | Opt-in fleet CVE & dependency remediation | `clavain:gardener` (opt-in only on explicit owner/operator request) |
-| Cross-model opinion | `interpeer:interpeer-engine` |
+| Cross-model opinion | `pollard:aleph-peer` |
 | UI design or polish | `clavain:ui-polish` |
 | Native runtime verification | `interhelm:runtime-diagnostics`, `interhelm:cuj-verification` |
 | Skill authoring/audit | `skill-creator` for Codex, `interskill:skill` for Claude, `interskill:audit` |
@@ -49,7 +49,7 @@ In **Claude Code**, these installed command entrypoints remain useful:
 | Execute a plan | `/clavain:work` |
 | Gate a finished diff | `/clavain:quality-gates` |
 | Deep review | `/pollard:flux-drive` |
-| Cross-model review | `/interpeer:interpeer` |
+| Cross-model review | `/pollard:interpeer` |
 | Land verified work | `/clavain:land` |
 
 Do not restart routing in an already active workflow. A command marked

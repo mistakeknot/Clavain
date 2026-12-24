@@ -20,7 +20,7 @@ This is a selection of the most useful commands. For every command, see the [ful
 | `/clavain:quality-gates` | Gate orchestrator — delegates to flux-drive, enforces pass/fail | `/quality-gates` |
 | `/clavain:resolve` | Fix findings from TODOs/PR comments | `/resolve` |
 | `/clavain:remontoire` | Operate the portfolio agency across hosts | `/remontoire status` |
-| `/interpeer:interpeer` | Cross-AI peer review (Claude ↔ Codex/Oracle) | `/interpeer` |
+| `/pollard:interpeer` | Cross-AI peer review (Claude ↔ Codex/Oracle) | `/interpeer` |
 
 ## By Stage
 
@@ -52,7 +52,7 @@ This is a selection of the most useful commands. For every command, see the [ful
 | `/clavain:code-review-discipline` | Disciplined code review + feedback triage (skill) |
 | `/clavain:quality-gates` | Quick review from git diff |
 | `/clavain:clavain-review` | PR-focused multi-agent review |
-| `/interpeer:interpeer` | Cross-AI peer review |
+| `/pollard:interpeer` | Cross-AI peer review |
 | `/clavain:migration-safety` | DB migration safety checks |
 | `/clavain:pr-triage` | Batch PR triage with fd-* agents; `owner/repo#N` for one follow-up pass on your PR |
 | `/pollard:flux-gen` | Generate domain-specific review agents |
