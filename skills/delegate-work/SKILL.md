@@ -37,6 +37,8 @@ Select the explicit role: `scout`, `routine-execution`, `deep-execution`, or `va
 
 **The role decides the backend** (`config/routing.yaml`). Never pick a backend/model/tier manually or call `codex` directly; nothing here changes routing, adds a spend path or adds a model choice. Never launch forbidden `gpt-6.2-*` seats (`config/fleet-policy.yaml`) — verify the resolved seat before execution. Enrolled work takes precedence.
 
+In a T3 Code thread (`T3CODE_THREAD_ID` is set) with `delegate_task`, run the resolved role through it, not `dispatch.sh`.
+
 **Role Selection** ([table](references/backends-and-modes.md#role-selection-table)): `exploration`/`doc-update` → `scout` (`read-only`) · `implementation`/`test-generation` → `deep-execution` (`routine-execution` only for bounded routine edits; `workspace-write`) · `review` → `validation` (`read-only`, add `--producer-identity` from the producer's receipt).
 
 **1. Resolve dispatch.sh** (`$CLAUDE_PLUGIN_ROOT` is not exported to Bash):

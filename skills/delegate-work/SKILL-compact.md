@@ -1,6 +1,6 @@
 # Delegate Work (compact)
 
-Harness-neutral governed delegation for single tasks (role-routed) and multi-task/campaign orchestration (`/clavain:interserve`). Never call `codex` directly — always use `dispatch.sh` (or `task-delivery.py` when enrolled).
+Harness-neutral governed delegation for single tasks (role-routed) and multi-task/campaign orchestration (`/clavain:interserve`). Never call `codex` directly — use `dispatch.sh` (or `task-delivery.py` when enrolled), except in T3. In a T3 Code thread (`T3CODE_THREAD_ID` is set) where `delegate_task` is available, resolve the role, then use `delegate_task` instead of `dispatch.sh` everywhere below, under the T3 rule in `docs/canon/reasoning-routing.md`; enrolled work is unchanged.
 
 ## Enrolled measured work
 
@@ -22,7 +22,7 @@ The role decides the backend (`config/routing.yaml`). Never choose a backend/mod
 - Roles: `scout` (read-only exploration/docs), `routine-execution` / `deep-execution` (workspace-write implementation/tests), `validation` (read-only review + `--producer-identity`).
 - Dispatch with `CLAVAIN_DECISION_CONTEXT="$DECISION_FILE" bash "$DISPATCH" --role {scout|routine-execution|deep-execution|validation} --prompt-file "$TASK_FILE" -C "{project_dir}" -o "/tmp/codex-result-$(date +%s).md" -s {read-only|workspace-write}` (`timeout: 600000`, never `--tier`).
 - Check `.verdict` sidecar (retry once max with tighter scope), run the `#delegation-shadow-protocol` / `#executor-role-observation` shadow block, and log `delegation_outcome` to Interspect if present.
-- Rules: (1) never call `codex` directly — always use `dispatch.sh`; (2) one task per dispatch; (3) retry once max and escalate failures to the caller; (4) always record outcomes (calibration data); (5) don't block on tracking failures; (6) report honestly if a task is too complex for delegated execution.
+- Rules: (1) never call `codex` directly — use `dispatch.sh`, or `delegate_task` in T3; (2) one task per dispatch; (3) retry once max and escalate failures to the caller; (4) always record outcomes (calibration data); (5) don't block on tracking failures; (6) report honestly if a task is too complex for delegated execution.
 
 ## Multi-Task & Campaign Orchestration (Interserve Mode)
 
