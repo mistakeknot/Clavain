@@ -257,9 +257,10 @@ dispatch and reports the reason. No other model gets the prompt, on role, tier
 and `--to auto` launches alike. When one of these arrives with an error that
 would normally try the next model, the stop wins, except for these login errors:
 
-- When a provider's own event stream reports a usage limit, that limit wins over
-  a 401 in Codex's error output and over a login error in Claude's event stream,
-  whichever came first.
+- When Codex's event stream reports a usage or rate limit, that limit wins over
+  a 401 in Codex's error output.
+- When Claude's event stream reports both a usage limit and a login error, the
+  limit wins, whichever came first.
 - Claude's error output is checked only on its last nonempty line. A login error
   followed by another error line is not recognized.
 
