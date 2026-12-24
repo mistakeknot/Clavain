@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Replay skill-routes rules over local Claude Code sessions. Prints counts only.
+"""Replay skill-routes rules over local Claude Code sessions.
+
+Prints counts and the names of suggested skills, never session text.
 
 Compares what the rules would have suggested for each typed prompt with the
 skills the agent then loaded in that session. What an agent loaded is not proof
@@ -81,15 +83,13 @@ def _loaded(entry: dict) -> set[str]:
     return names
 
 
-def replay(path: Path, installed: frozenset[str], rules: dict) -> tuple:
+def replay(path: Path, rules: dict) -> tuple:
     prompts = with_suggestion = unreadable = 0
     suggested: set[str] = set()
     loaded: set[str] = set()
     try:
         with path.open("rb") as handle:
             for line in handle:
-                if b'"user"' not in line and b"SKILL.md" not in line and b'"Skill"' not in line:
-                    continue
                 try:
                     entry = json.loads(line)
                 except (ValueError, RecursionError):
@@ -100,7 +100,7 @@ def replay(path: Path, installed: frozenset[str], rules: dict) -> tuple:
                     loaded |= _loaded(entry)
                 elif kind == "user" and (text := _prompt(entry)) is not None:
                     prompts += 1
-                    picks = skill_rules.suggest(text, installed, rules)
+                    picks = skill_rules.suggest(text, rules)
                     with_suggestion += bool(picks)
                     suggested.update(p.skill for p in picks)
     except OSError:
@@ -116,14 +116,12 @@ def main() -> int:
     args = parser.parse_args()
     roots = args.root or [Path.home() / ".claude" / "projects"]
     files = session_files(roots, args.days)
-    work = partial(
-        replay, installed=skill_rules.installed_skills("claude"), rules=skill_rules.load_rules()
-    )
+    work = partial(replay, rules=skill_rules.load_rules())
     total: Counter[str] = Counter()
     by_skill: Counter[str] = Counter()
     with ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
         for prompts, hits, suggested, loaded, unreadable in pool.map(work, files, chunksize=8):
-            total["unreadable records skipped"] += unreadable
+            total["lines that are not valid JSON, skipped"] += unreadable
             if not prompts:
                 continue
             short = {name.split(":")[-1] for name in suggested}

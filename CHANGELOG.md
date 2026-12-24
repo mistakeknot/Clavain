@@ -4,7 +4,7 @@
 
 ### Added
 
-- Add a rules-first skill router in code (`config/skill-routes.json`, `scripts/clavain_selector/skill_rules.py`). It is off by default. With `CLAVAIN_SKILL_ROUTES=observe`, a separate process logs which skills it would have suggested to a private file. Nothing an agent sees changes. `scripts/replay-skill-routes.py` compares it with past sessions and prints counts only. See `docs/reference/skill-routes.md`.
+- Add rules that map a request to a skill in code (`config/skill-routes.json`, `scripts/clavain_selector/skill_rules.py`), and `scripts/replay-skill-routes.py` to measure them on finished sessions. Nothing live uses them yet. See `docs/reference/skill-routes.md`.
 
 ### Removed
 

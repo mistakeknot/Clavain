@@ -1,46 +1,32 @@
 # Skill routes
 
-`config/skill-routes.json` holds the rules that map a request to a skill.
+`config/skill-routes.json` holds rules that map a request to a skill.
 `scripts/clavain_selector/skill_rules.py` applies them. The same prompt always
 gives the same answer: no model, network or clock is involved.
 
-**Status: observe only, and off by default.** Agents still route with the
-`using-clavain` skill.
+**Status: offline measurement only.** Nothing live calls it. Agents still route
+with the `using-clavain` skill.
 
 ## How it decides
 
-1. A skill or command the user names comes first.
-2. Then the rules, in file order. Specific requests are listed before general ones.
-3. At most two suggestions, from the first 600 characters. No match gives none,
-   which is the normal result.
+- It reads the first 600 characters, one sentence at a time. A rule must match
+  within one sentence.
+- A match after a word such as "don't" or "without" in that sentence is ignored.
+- It returns at most two skills, in file order. Specific requests are listed
+  before general ones. No match gives none, which is the normal result.
+- Skills that must be asked for (`grill-me`, `correct`, `comms-polish`) have no
+  rule.
 
-It never suggests a skill whose files are missing. Present files don't prove
-that the harness offers a command, and outside Claude Code only Clavain's own
-files are counted. `explicit_only` skills need a direct request that opens a
-sentence, such as "please grill me on this". A name after "don't" or "instead
-of" is ignored.
-
-A test checks each row of the `using-clavain` table: its main skill must have a
-rule marked with that row's task, or be listed under `model_choice` with a
-reason, and every other skill it names must exist.
-
-## Observe
-
-Set `CLAVAIN_SKILL_ROUTES=observe`. Unset or any other value means off, and the
-prompt hook then does nothing extra. When on, the hook finishes its normal work
-first, then hands the first 2,000 characters to a separate process that ends
-itself after two seconds. The hook doesn't wait for it.
-
-Each prompt adds one line to `~/.clavain/skill-routes/log.jsonl`: time, hashed
-session id, harness, skill names, rule ids and milliseconds, never prompt text
-or paths. Nothing is written if the folder or file is a link, isn't a normal
-file, belongs to someone else or is readable by others, or if the file would
-pass 5 MB. If two prompts write at once, one record may be dropped.
+`quick_router` records the main skill of each row in the `using-clavain` table,
+with the rule that covers it or the reason none does. A test fails if a row, its
+main skill or its entry changes on one side only. It doesn't check the table's
+"Add when relevant" column.
 
 ## Measure
 
-- `python3 scripts/replay-skill-routes.py --days 30` replays past Claude Code
-  sessions and prints counts only.
+- `python3 scripts/replay-skill-routes.py --days 30` runs the rules over
+  finished Claude Code sessions. It prints counts and names of suggested skills,
+  never session text.
 - `tests/evals/skill-routing.json` has labelled prompts. If you tune rules to
   them, they stop being a fair test, so add new cases first.
 
@@ -49,4 +35,4 @@ pass 5 MB. If two prompts write at once, one record may be dropped.
 They see words, not intent. They miss requests phrased in new ways, can't use
 the state of the repository, and can't judge how risky or long a task is.
 `local_skill_router.py` asks two local models instead and is a candidate for the
-requests rules miss. It is also observe-only, and nothing calls it yet.
+requests rules miss. Nothing calls it yet either.
