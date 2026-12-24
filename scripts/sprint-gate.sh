@@ -126,9 +126,10 @@ cmd_step7_gate() {
     fi
     if [[ -n "$bead_id" ]]; then
       _clear_vetting_stamp "sprint step 7 refreshing reviewed vetting stamp" || return 1
+      # tests_passed belongs to step 6. A clean review says nothing about tests,
+      # so step 7 leaves true, skipped, false or a missing value as it found it.
       local stamp_reason="sprint step 7 gates clean (${verdict_summary})"
       if ! bd set-state "$bead_id" vetted_sha="$head_sha" --reason "$stamp_reason" \
-        || ! bd set-state "$bead_id" tests_passed="true" --reason "$stamp_reason" \
         || ! bd set-state "$bead_id" sprint_or_work_flow="true" --reason "$stamp_reason" \
         || ! bd set-state "$bead_id" vetted_at="$(date +%s)" --reason "$stamp_reason"; then
         _clear_vetting_stamp "sprint step 7 partial vetting write failed" || true
