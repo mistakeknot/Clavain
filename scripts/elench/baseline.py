@@ -30,6 +30,7 @@ Pure Python stdlib + jsonschema (Draft202012Validator). Zero network calls.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -222,24 +223,15 @@ def _split_review_records(
     neither count as one nor block readiness. If either half of a review is
     experiment evidence, both halves are dropped. Pre-review runs stay either way:
     they are the trial being measured and are never counted as reviews.
-
-    Two records of the same kind that share a repository and ID but disagree about
-    being an experiment contradict each other. Both stay, so the duplicate check
-    reports them instead of one silently erasing the other.
     """
-    experiment_keys: set[tuple[Any, str]] = set()
-    contradictory_keys: set[tuple[Any, str]] = set()
-    for records in (dispatches, receipts):
-        marked = {_record_key(rec) for rec in records if not _gate_eligible(rec)}
-        ordinary = {_record_key(rec) for rec in records if _gate_eligible(rec)}
-        experiment_keys |= marked
-        contradictory_keys |= marked & ordinary
+    experiment_keys = {
+        _record_key(rec) for rec in (*dispatches, *receipts) if not _gate_eligible(rec)
+    }
 
     def usable(rec: dict[str, Any]) -> bool:
-        key = _record_key(rec)
-        if not key[1]:
+        if not _dispatch_id(rec):
             return _gate_eligible(rec)
-        return key in contradictory_keys or key not in experiment_keys
+        return _record_key(rec) not in experiment_keys
 
     others = [rec for rec in dispatches if _role(rec) in NON_REVIEW_ROLES]
     reviews = [
@@ -433,12 +425,33 @@ def collect_baseline(
             if rec.get("counts_as_tier1_review", False) not in (None, False):
                 raise ValueError("pre_review_claimed_tier1")
 
-    dispatch_list, receipt_list, other_dispatches = _split_review_records(
-        dispatch_list, receipt_list
-    )
-
     integrity_errors = 0
     blocking_reasons: list[str] = []
+
+    # An ID may appear once among this repository's dispatches and once among its
+    # receipts, whatever the role or PR. A repeat is an error, and nothing recorded
+    # under that ID is used: no copy can be trusted over another.
+    repeated_ids: set[str] = set()
+    for records, duplicate_reason in (
+        (dispatch_list, "duplicate_dispatch_id"),
+        (receipt_list, "duplicate_review_receipt_dispatch_id"),
+    ):
+        id_counts = Counter(
+            _dispatch_id(rec) for rec in records if rec.get("repo_id") == repo_id
+        )
+        for did, count in id_counts.items():
+            if did and count > 1:
+                repeated_ids.add(did)
+                integrity_errors += count - 1
+                _add_reason(blocking_reasons, duplicate_reason)
+
+    def _usable_id(rec: dict[str, Any]) -> bool:
+        return rec.get("repo_id") != repo_id or _dispatch_id(rec) not in repeated_ids
+
+    dispatch_list, receipt_list, other_dispatches = _split_review_records(
+        [rec for rec in dispatch_list if _usable_id(rec)],
+        [rec for rec in receipt_list if _usable_id(rec)],
+    )
 
     if cohort_mode != "prospective":
         _add_reason(blocking_reasons, "retrospective_observational_only")
@@ -447,28 +460,25 @@ def collect_baseline(
     cohort_prs: list[_NormalizedPR] = []
     pr_by_number: dict[int, _NormalizedPR] = {}
     cohort_shas: set[str] = set()
-    # Every supplied PR, in the window or not, as commit -> {number: headed here}. A
-    # commit shared with a PR outside the window must not default to the one inside it.
-    prs_by_sha: dict[str, dict[int, bool]] = {}
-    # Merged head or merge commit -> numbers of the cohort PRs it can mean.
-    merged_sha_to_prs: dict[str, set[int]] = {}
+    # Commit -> number of every supplied PR that lists it, in the window or not.
+    prs_by_sha: dict[str, set[int]] = {}
+    supplied_numbers: set[int] = set()
     lead_times: list[float] = []
 
     for raw_pr in merged_prs:
         any_number = _pr_number(raw_pr)
-        any_head, _any_merge, any_commits = _pr_commits(raw_pr)
         if any_number is not None:
-            for sha in any_commits:
-                heads = prs_by_sha.setdefault(sha, {})
-                heads[any_number] = heads.get(any_number, False) or sha == any_head
+            if any_number in supplied_numbers:
+                integrity_errors += 1
+                _add_reason(blocking_reasons, "duplicate_merged_pr_number")
+                continue
+            supplied_numbers.add(any_number)
+            for sha in _pr_commits(raw_pr)[2]:
+                prs_by_sha.setdefault(sha, set()).add(any_number)
         pr = _normalize_pr(raw_pr)
         if pr is None:
             continue
         if not (window_start_dt <= pr.merged_dt < window_end_dt):
-            continue
-        if pr.number in pr_by_number:
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "duplicate_merged_pr_number")
             continue
         lead_seconds = (pr.merged_dt - pr.created_dt).total_seconds()
         if lead_seconds < 0:
@@ -481,25 +491,19 @@ def collect_baseline(
         lead_times.append(lead_seconds)
 
         cohort_shas.update(pr.commit_shas)
-        for merged_sha in {pr.head_sha, pr.merge_commit_sha} - {None}:
-            merged_sha_to_prs.setdefault(merged_sha, set()).add(pr.number)
 
     def _pr_for_commit(sha: str | None) -> tuple[_NormalizedPR | None, bool]:
         """Return (the cohort PR a commit belongs to, whether it is ambiguous).
 
-        Stacked PRs share commits, so the PR headed at the commit wins. A commit
-        that belongs to a supplied PR outside the window is not ambiguous; it is
-        out of scope. If no single PR can be named, the record must name one.
+        Several supplied PRs can list one commit. Then the commit alone never says
+        which PR a record is about, so the record must name its PR.
         """
         if sha is None or sha not in cohort_shas:
             return None, False
-        candidates = prs_by_sha[sha]
-        numbers = list(candidates)
+        numbers = prs_by_sha[sha]
         if len(numbers) > 1:
-            numbers = [number for number, headed in candidates.items() if headed]
-        if len(numbers) != 1:
             return None, True
-        return pr_by_number.get(numbers[0]), False
+        return pr_by_number.get(next(iter(numbers))), False
 
     merged_pr_count = len(cohort_prs)
     if merged_pr_count == 0:
@@ -542,33 +546,39 @@ def collect_baseline(
             else:
                 pr_match_id[pr_num] = match_val
 
-    def _bind_dispatch_ab_metadata(dispatch: dict[str, Any], pr: _NormalizedPR) -> None:
+    def _trial_metadata(dispatch: dict[str, Any]) -> tuple[str | None, str | None]:
         arm_raw = dispatch.get("pre_review_trial_arm")
         arm = arm_raw.strip().lower() if isinstance(arm_raw, str) else None
         match_raw = dispatch.get("prospective_match_id")
         match_id = match_raw.strip() if isinstance(match_raw, str) else None
-        _bind_pr_ab_metadata(pr.number, arm or None, match_id or None)
+        return arm or None, match_id or None
 
     for pr in cohort_prs:
         _bind_pr_ab_metadata(pr.number, pr.pre_review_trial_arm, pr.prospective_match_id)
 
     # Author, shadow and specialist runs may carry a PR's trial arm. A PR number
-    # settles which PR; without one, the commit must name a single PR. Otherwise the
-    # record says nothing.
+    # settles which PR; without one, the commit must belong to a single PR. Losing an
+    # arm that way is reported. A run that carries no arm has nothing to place.
     for dispatch in other_dispatches:
         if dispatch.get("repo_id") != repo_id:
+            continue
+        arm, match_id = _trial_metadata(dispatch)
+        if arm in (None, "off") and match_id is None:
             continue
         named_number = dispatch.get("pr_number")
         other_sha = _norm_sha(dispatch.get("head_sha"))
         if named_number is None:
-            other_pr, _ambiguous = _pr_for_commit(other_sha)
+            other_pr, ambiguous = _pr_for_commit(other_sha)
+            if ambiguous:
+                integrity_errors += 1
+                _add_reason(blocking_reasons, "ambiguous_shared_commit")
         else:
             digits = str(named_number).strip()
             other_pr = pr_by_number.get(int(digits)) if digits.isdecimal() else None
             if other_pr is not None and other_sha not in (None, *other_pr.commit_shas):
                 other_pr = None
         if other_pr is not None:
-            _bind_dispatch_ab_metadata(dispatch, other_pr)
+            _bind_pr_ab_metadata(other_pr.number, arm, match_id)
 
     # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
     # Both halves of a review share any PR number either one names.
@@ -591,10 +601,8 @@ def collect_baseline(
             return None
         if named:
             number = int(next(iter(named)))
-            if number not in pr_by_number:
-                return None  # A PR outside the window that shares this commit.
-            if sha in pr_by_number[number].commit_shas:
-                return pr_by_number[number]
+            if number in prs_by_sha[sha] or number not in supplied_numbers:
+                return pr_by_number.get(number)  # None for a PR outside the window.
             integrity_errors += 1
             _add_reason(blocking_reasons, "conflicting_review_pr_number")
             return None
@@ -604,57 +612,34 @@ def collect_baseline(
             _add_reason(blocking_reasons, "ambiguous_shared_commit")
         return pr
 
-    other_dispatch_ids = {
-        _dispatch_id(rec) for rec in other_dispatches if rec.get("repo_id") == repo_id
-    } - {""}
-
     def _index_by_id(
-        records: list[dict[str, Any]],
-        taken_ids: set[str],
-        duplicate_reason: str,
-        missing_reason: str,
+        records: list[dict[str, Any]], missing_reason: str
     ) -> tuple[
         dict[str, list[dict[str, Any]]], list[tuple[dict[str, Any], _NormalizedPR]]
     ]:
-        """Group records by dispatch ID and return those that belong to the cohort.
-
-        If an ID repeats within the repository, no record can be trusted over the
-        others, so none is used. That keeps the result independent of input order.
-        """
+        """Group records by dispatch ID and return those that belong to the cohort."""
         nonlocal integrity_errors
         by_id: dict[str, list[dict[str, Any]]] = {}
-        in_repo: dict[str, list[tuple[dict[str, Any], _NormalizedPR | None]]] = {}
+        in_cohort: list[tuple[dict[str, Any], _NormalizedPR]] = []
         for rec in records:
             did = _dispatch_id(rec)
             if did:
                 by_id.setdefault(did, []).append(rec)
-            if rec.get("repo_id") == repo_id:
-                in_repo.setdefault(did, []).append((rec, _pr_for_review_record(rec)))
-
-        in_cohort: list[tuple[dict[str, Any], _NormalizedPR]] = []
-        for did, group in in_repo.items():
-            matched = [(rec, rec_pr) for rec, rec_pr in group if rec_pr is not None]
-            if not did:
-                if matched:
-                    integrity_errors += len(matched)
-                    _add_reason(blocking_reasons, missing_reason)
+            pr = _pr_for_review_record(rec)
+            if pr is None:
                 continue
-            extra = len(group) - 1 + (did in taken_ids)
-            if extra and matched:
-                integrity_errors += extra
-                _add_reason(blocking_reasons, duplicate_reason)
-            elif not extra:
-                in_cohort.extend(matched)
+            if did:
+                in_cohort.append((rec, pr))
+            else:
+                integrity_errors += 1
+                _add_reason(blocking_reasons, missing_reason)
         return by_id, in_cohort
 
     all_dispatches_by_id, in_cohort_dispatches = _index_by_id(
-        dispatch_list, other_dispatch_ids, "duplicate_dispatch_id", "missing_dispatch_id"
+        dispatch_list, "missing_dispatch_id"
     )
     all_receipts_by_id, in_cohort_receipts = _index_by_id(
-        receipt_list,
-        set(),
-        "duplicate_review_receipt_dispatch_id",
-        "missing_review_receipt_dispatch_id",
+        receipt_list, "missing_review_receipt_dispatch_id"
     )
 
     matched_dispatch_ids: set[str] = set()
@@ -669,7 +654,7 @@ def collect_baseline(
         d_sha = _norm_sha(dispatch.get("head_sha"))
         assert d_sha is not None
 
-        _bind_dispatch_ab_metadata(dispatch, pr)
+        _bind_pr_ab_metadata(pr.number, *_trial_metadata(dispatch))
 
         if role in PRE_REVIEW_ROLES:
             pr_pre_review_runs[pr.number] += 1
@@ -681,8 +666,8 @@ def collect_baseline(
 
         answers = all_receipts_by_id.get(did, [])
         local = [rec for rec in answers if rec.get("repo_id") == repo_id]
-        if not answers or len(local) > 1:
-            unmatched_dispatches += 1  # Duplicates were reported above.
+        if not answers:
+            unmatched_dispatches += 1
             continue
 
         receipt = (local or answers)[0]
@@ -834,7 +819,7 @@ def collect_baseline(
             _add_reason(blocking_reasons, "invalid_escape_record")
             continue
 
-        if esc_repo_id != repo_id or not esc_sha or esc_sha not in merged_sha_to_prs:
+        if esc_repo_id != repo_id or not esc_sha or esc_sha not in cohort_shas:
             unmatched_or_premerge_escapes += 1
             integrity_errors += 1
             _add_reason(blocking_reasons, "unmatched_or_premerge_escape")
@@ -848,22 +833,24 @@ def collect_baseline(
             _add_reason(blocking_reasons, "invalid_escape_record")
             continue
 
-        candidates = merged_sha_to_prs[esc_sha]
+        owners = prs_by_sha[esc_sha]
         if esc.get("pr_number") is not None:
             named_esc = str(esc["pr_number"]).strip()
-            candidates = {n for n in candidates if str(n) == named_esc}
-        if len(candidates) != 1:
+            owners = {n for n in owners if str(n) == named_esc}
+        if len(owners) > 1:
             unmatched_or_premerge_escapes += 1
             integrity_errors += 1
-            _add_reason(
-                blocking_reasons,
-                "ambiguous_shared_commit"
-                if candidates
-                else "unmatched_or_premerge_escape",
-            )
+            _add_reason(blocking_reasons, "ambiguous_shared_commit")
             continue
 
-        pr = pr_by_number[next(iter(candidates))]
+        # The commit must be the one that PR merged, not an earlier one it contains.
+        pr = pr_by_number.get(next(iter(owners))) if owners else None
+        if pr is None or esc_sha not in (pr.head_sha, pr.merge_commit_sha):
+            unmatched_or_premerge_escapes += 1
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "unmatched_or_premerge_escape")
+            continue
+
         if discovered_dt < pr.merged_dt:
             unmatched_or_premerge_escapes += 1
             integrity_errors += 1

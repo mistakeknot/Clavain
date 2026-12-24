@@ -350,7 +350,7 @@ def test_receipt_that_is_not_a_finished_tier1_review_is_not_evidence(
     assert report["review_metrics"]["unmatched_dispatches"] == 1
 
 
-def test_shared_commits_go_to_the_named_pr_then_the_pr_headed_there() -> None:
+def test_a_review_of_a_shared_commit_must_name_its_pr() -> None:
     a, b, shared = _sha("a"), _sha("b"), _sha("c")
     times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
     prs = [
@@ -380,20 +380,20 @@ def test_shared_commits_go_to_the_named_pr_then_the_pr_headed_there() -> None:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         return {**pair[0], "pr_number": d_pr}, {**pair[1], "pr_number": r_pr}
 
-    # The PR headed at the commit owns it.
-    report = collect(_make_review("d-a", a), _make_review("d-b", b))
+    # A PR number on either half of the review decides.
+    report = collect(named(_make_review("d-a", a), 401), _make_review("d-b", b))
     assert report["baseline_ready_for_trial"] is True
     assert report["review_metrics"]["reviewed_pr_count"] == 2
-
-    # A PR number on either half of the review decides, even against the head rule.
     for numbers in ((402, 402), (402, None), (None, 402)):
         report = collect(named(_make_review("d-a", a), *numbers), _make_review("d-b", b))
         assert report["baseline_ready_for_trial"] is True
         assert report["review_metrics"]["reviewed_pr_count"] == 1
 
     # Nothing says which PR was reviewed, or the records contradict each other.
+    # Being headed at the commit settles nothing: PR 402 contains PR 401's head.
     for pair, reason in (
         (_make_review("d-s", shared), "ambiguous_shared_commit"),
+        (_make_review("d-a", a), "ambiguous_shared_commit"),
         (named(_make_review("d-a", a), 401, 402), "conflicting_review_pr_number"),
         (named(_make_review("d-b", b), 401, 401), "conflicting_review_pr_number"),
         (named(_make_review("d-b", b), "unclear"), "conflicting_review_pr_number"),
@@ -623,6 +623,20 @@ def test_trial_arm_goes_to_the_pr_the_run_names() -> None:
     for number, sha in ((999, "a"), ("unclear", "a"), (402, "a")):
         assert arms(head_sha=_sha(sha), pr_number=number) == (0, 0, 0)
 
+    # An arm on a shared commit without a number is unclear, and says so.
+    for extra, reasons in (
+        ({"pre_review_trial_arm": "treatment"}, ["ambiguous_shared_commit"]),
+        ({"prospective_match_id": "m-1"}, ["ambiguous_shared_commit"]),
+        ({"pre_review_trial_arm": "off"}, []),
+        ({}, []),
+    ):
+        report = _collect(
+            _two_prs_sharing_a_commit(),
+            dispatch_receipts=[author | {"head_sha": _sha("c")} | extra, dispatch],
+            review_receipts=[receipt],
+        )
+        assert report["blocking_reasons"] == reasons
+
 
 def test_experiment_records_only_hide_their_own_review() -> None:
     prs, dispatch, receipt = _reviewed_pr()
@@ -669,31 +683,131 @@ def test_review_of_a_pr_outside_the_window_is_not_moved_into_it(merged_at: str |
     real = _make_review("d-real", b)
 
     for prs in ([inside, outside], [outside, inside]):
-        # The other PR is headed at this commit, so its review and tokens are its own.
-        other = _make_review("d-other", a)
-        report = _collect(
-            prs,
-            dispatch_receipts=[real[0], other[0]],
-            review_receipts=[real[1], other[1]],
-            token_records=[{"repo_id": REPO_ID, "head_sha": a, "weighted_tokens": 5}],
-        )
-        assert report["baseline_ready_for_trial"] is True
-        assert report["review_metrics"]["total_review_attempts"] == 1
-        assert report["token_metrics"]["attributed_pr_count"] == 0
+        # Unnamed records on a commit both PRs list are unclear, whoever is headed there.
+        for sha in (a, shared):
+            other = _make_review("d-other", sha)
+            report = _collect(
+                prs, dispatch_receipts=[real[0], other[0]], review_receipts=[real[1], other[1]]
+            )
+            assert report["blocking_reasons"] == ["ambiguous_shared_commit"]
+            assert report["review_metrics"]["total_review_attempts"] == 1
+            tokens = {"repo_id": REPO_ID, "head_sha": sha, "weighted_tokens": 5}
+            report = _collect(prs, token_records=[tokens])
+            assert "ambiguous_shared_commit" in report["blocking_reasons"]
+            assert report["token_metrics"]["attributed_pr_count"] == 0
 
-        # A PR number still decides.
-        report = _collect(
-            prs,
-            dispatch_receipts=[other[0] | {"pr_number": 401}],
-            review_receipts=[other[1]],
-        )
-        assert report["baseline_ready_for_trial"] is True
+            # A PR number settles it, and a review of the other PR stays out.
+            for number, attempts in ((401, 2), (300, 1)):
+                report = _collect(
+                    prs,
+                    dispatch_receipts=[real[0], other[0] | {"pr_number": number}],
+                    review_receipts=[real[1], other[1]],
+                )
+                assert report["blocking_reasons"] == []
+                assert report["review_metrics"]["total_review_attempts"] == attempts
 
-        # Neither PR is headed at this one, so nothing says whose review it was.
-        unclear = _make_review("d-shared", shared)
-        report = _collect(prs, dispatch_receipts=[unclear[0]], review_receipts=[unclear[1]])
+
+def test_a_shared_commit_is_unclear_whichever_pr_is_headed_there() -> None:
+    a, b = _sha("a"), _sha("b")
+    dispatch, receipt = _make_review("d-a", a)
+    early = ("2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z")
+    inside = ("2026-12-19T00:00:00Z", "2026-12-20T00:00:00Z")
+    late = ("2026-12-26T00:00:00Z", "2026-12-27T00:00:00Z")
+    for prs in (
+        # An earlier PR's review must not become coverage of the one headed at A.
+        [_make_pr(300, *early, b, commit_shas=[a, b]), _make_pr(401, *inside, a)],
+        # Nor may a later PR headed at A take away the review of the earlier one.
+        [_make_pr(401, *inside, b, commit_shas=[a, b]), _make_pr(500, *late, a)],
+    ):
+        report = _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
+        assert report["baseline_ready_for_trial"] is False
         assert "ambiguous_shared_commit" in report["blocking_reasons"]
+        assert report["review_metrics"]["reviewed_pr_count"] == 0
+
+
+def test_a_repeated_id_blocks_wherever_its_copies_point() -> None:
+    a, b, outside = _sha("a"), _sha("b"), _sha("e")
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    prs = [
+        _make_pr(401, *times, a),
+        _make_pr(402, *times, b),
+        _make_pr(300, "2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", outside),
+    ]
+    good, bad = _make_review("d-good", b), _make_review("d-bad", a)
+    away = _make_review("d-bad", outside)
+    author = {"repo_id": REPO_ID, "dispatch_id": "o-1", "role": "author"}
+    blocked = away[1] | {"verdict": "changes_requested"}
+    for dispatches, receipts, reason in (
+        # Both receipts sit on a commit that no PR in the window lists.
+        ([bad[0]], [away[1], blocked], "duplicate_review_receipt_dispatch_id"),
+        # The copy names a PR outside the window; it must not redirect the real pair.
+        ([bad[0], bad[0] | {"pr_number": 300}], [bad[1]], "duplicate_dispatch_id"),
+        # No copy belongs to the window, or is a review at all.
+        ([away[0], away[0]], [], "duplicate_dispatch_id"),
+        ([author, author], [], "duplicate_dispatch_id"),
+        ([author, author | {"experimental": True}], [], "duplicate_dispatch_id"),
+    ):
+        for step in (1, -1):
+            report = _collect(
+                prs,
+                dispatch_receipts=[good[0], *dispatches][::step],
+                review_receipts=[good[1], *receipts][::step],
+            )
+            assert report["blocking_reasons"] == [reason]
+            assert report["integrity_errors"] == 1
+            assert report["baseline_ready_for_trial"] is False
+            # The unaffected review is still counted; nothing under the repeated ID is.
+            assert report["review_metrics"]["total_review_attempts"] == 1
+            assert report["review_metrics"]["unmatched_dispatches"] == 0
+
+    # The same ID in another repository is another record.
+    report = _collect(
+        prs, dispatch_receipts=[good[0], good[0] | {"repo_id": 7}], review_receipts=[good[1]]
+    )
+    assert report["blocking_reasons"] == []
+
+
+def test_a_review_cannot_name_a_known_pr_that_lacks_its_commit() -> None:
+    dispatch, receipt = _make_review("d-1", _sha("a"))
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    early = ("2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z")
+    prs = [_make_pr(401, *times, _sha("a")), _make_pr(300, *early, _sha("e"))]
+    # 300 is outside the window and does not list the commit; 999 is not known at all.
+    for number, reasons in (
+        (300, ["conflicting_review_pr_number", "no_matched_review_attempts"]),
+        (999, ["no_matched_review_attempts"]),
+    ):
+        report = _collect(
+            prs, dispatch_receipts=[dispatch | {"pr_number": number}], review_receipts=[receipt]
+        )
+        assert set(report["blocking_reasons"]) == set(reasons)
         assert report["review_metrics"]["total_review_attempts"] == 0
+
+    # A PR supplied twice is an error even when only one copy is in the window.
+    for order in (1, -1):
+        report = _collect(
+            [prs[0], prs[0] | {"mergedAt": early[1], "createdAt": early[0]}][::order],
+            dispatch_receipts=[dispatch],
+            review_receipts=[receipt],
+        )
+        assert "duplicate_merged_pr_number" in report["blocking_reasons"]
+        assert report["baseline_ready_for_trial"] is False
+
+
+def test_round_numbers_order_reviews_that_have_no_times() -> None:
+    a, b = _sha("a"), _sha("b")
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    first, second = _make_review("d-1", b), _make_review("d-2", a)
+    report = _collect(
+        [_make_pr(401, *times, b, commit_shas=[a, b])],
+        dispatch_receipts=[second[0], first[0]],
+        review_receipts=[
+            second[1] | {"round_index": 2},
+            first[1] | {"round_index": 1, "verdict": "changes_requested"},
+        ],
+    )
+    # Commit order alone would put the pass on A before the block on B.
+    assert report["review_metrics"]["post_block_reviewed_commits"] == 1
 
 
 def test_no_copy_of_a_repeated_record_is_used() -> None:
@@ -747,6 +861,33 @@ def test_escape_on_a_commit_two_prs_share_must_name_one() -> None:
         arm = reports[0]["pre_review_ab_summary"]["treatment_arm"]
         assert arm["p0_p1_escapes"] == in_arm
 
+    # An earlier commit of a PR is not what it merged, even when no other PR has it.
+    times = (prs[0]["createdAt"], prs[0]["mergedAt"])
+    stacked = _make_pr(401, *times, _sha("a"), commit_shas=[_sha("d"), _sha("a")])
+    report = _collect(
+        [stacked], escapes=[escape | {"merged_head_sha": _sha("d"), "pr_number": 401}]
+    )
+    assert "unmatched_or_premerge_escape" in report["blocking_reasons"]
+    assert report["escape_metrics"]["p0_p1_count"] == 0
+
+    # A PR outside the window that lists the commit makes it just as unclear.
+    earlier = _make_pr(
+        300, "2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", _sha("e"), commit_shas=[_sha("a")]
+    )
+    for number, reason, count in (
+        (None, "ambiguous_shared_commit", 0),
+        (300, "unmatched_or_premerge_escape", 0),
+        (401, None, 1),
+    ):
+        report = _collect(
+            [earlier, *prs],
+            dispatch_receipts=[dispatch | {"pr_number": 401}],
+            review_receipts=[receipt],
+            escapes=[escape | {"merged_head_sha": _sha("a"), "pr_number": number}],
+        )
+        assert report["blocking_reasons"] == ([reason] if reason else [])
+        assert report["escape_metrics"]["p0_p1_count"] == count
+
 
 def test_a_clean_report_is_the_same_for_any_input_order() -> None:
     times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
@@ -763,8 +904,8 @@ def test_a_clean_report_is_the_same_for_any_input_order() -> None:
         ("d-1", b, 401, "pass"),
         ("d-3", a, 402, "fail"),
         ("d-4", b, 402, "block"),
-        ("d-5", c, None, "pass"),
-        ("d-6", c, None, "changes_requested"),
+        ("d-5", c, 402, "pass"),
+        ("d-6", c, 402, "changes_requested"),
     ):
         dispatch, receipt = _make_review(name, sha)
         dispatches.append(dispatch | {"pr_number": number})
@@ -781,11 +922,12 @@ def test_a_clean_report_is_the_same_for_any_input_order() -> None:
             {
                 "repo_id": REPO_ID,
                 "merged_head_sha": sha,
+                "pr_number": number,
                 "severity": "P1",
                 "escape_kind": "hotfix",
                 "discovered_utc": "2026-12-20T00:00:00Z",
             }
-            for sha in (b, c)
+            for sha, number in ((b, 401), (c, 402))
         ],
         "token_records": [
             {"repo_id": REPO_ID, "pr_number": 401, "weighted_tokens": tokens}
