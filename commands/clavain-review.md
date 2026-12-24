@@ -79,7 +79,18 @@ DISPLAY=:99 CHROME_PATH=/usr/local/bin/google-chrome-wrapper \
 
 ## Phase 4: Synthesis
 
-Do NOT read agent output files yourself, except in the fallback below. Delegate to subagent:
+**Check first.** List the agent files that hold a valid result (a Findings Index and a `safe`, `needs-changes` or `risky` verdict):
+
+```bash
+find "{OUTPUT_DIR}" -maxdepth 1 -name '*.md' ! -name summary.md \
+  -exec grep -qE '^#+ *Findings Index' {} \; \
+  -exec grep -qiE '^[-*_ ]*Verdict:[*_` ]*(safe|needs-changes|risky)([^|[:alnum:]-]|$)' {} \; \
+  ! -exec grep -qiE '^[-*_ ]*Verdict:[*_` ]*(error|failed)' {} \; -print
+```
+
+If it lists no files, the review failed. Do not run synthesis and do not give a verdict. Tell the user `Review failed: no reviewer returned a valid result`, name each agent with what happened to it and the path of any file it left, and stop. A failed review blocks merge. An empty index with a `safe` verdict is a valid result with zero findings.
+
+Otherwise do NOT read agent output files yourself, except in the fallback below. Delegate to subagent:
 
 Every spawn names a model — execution `model: sonnet`, validation `model: opus`, frontier-in-the-loop `model: inherit` (routing doctrine, commands/model-routing.md). Unpinned spawns inherit the session model.
 
@@ -93,11 +104,16 @@ Task(pollard:synthesize-review, model="haiku"):
   PROTECTED_PATHS=docs/plans/*.md, docs/solutions/*.md
 ```
 
-After synthesis: check that `{OUTPUT_DIR}/summary.md` and `{OUTPUT_DIR}/findings.json` both exist and that the reply starts with `Protocol: 1.` (any 1.x is compatible). Then read `summary.md` and present to user (~30-50 lines).
+**After synthesis**, use the report only if all of these hold:
+- `{OUTPUT_DIR}/summary.md` and `{OUTPUT_DIR}/findings.json` both exist.
+- The reply starts with `Protocol: 1.` (any 1.x is compatible).
+- The reply has a `Validation: N/M` line and N is at least 1.
 
-**Fallback:** if the agent is missing, errors or times out, either file is missing, or the protocol line is absent or has another major version, synthesize it yourself:
-1. Read only the Findings Index of each valid agent file (≤30 lines each). Deduplicate by section + title.
-2. Verdict: any P0 → `risky`; any P1 → `needs-changes`; otherwise `safe`. With no valid agent file, report the review as failed, never `safe`.
-3. Write `summary.md`, and `findings.json` with `"synthesis_protocol_version": "1.0"`. Start both `summary.md` and your message to the user with `degraded synthesis — intersynth unavailable`.
+Then read `{OUTPUT_DIR}/summary.md` and present to user (~30-50 lines). Next to the verdict, say how many reviewers returned a valid result and name any that did not.
+
+**Fallback:** if the agent is missing, errors or times out, or any of those checks fails, synthesize it yourself:
+1. Read only the Findings Index of each file the first check listed (≤30 lines each). Deduplicate by section + title, and keep the count of agents that reported each finding (N/M agents).
+2. Verdict: any P0 → `risky`; any P1 → `needs-changes`; otherwise `safe`.
+3. Write `{OUTPUT_DIR}/summary.md` and `{OUTPUT_DIR}/findings.json` with those counts, and put `"synthesis_protocol_version": "1.0"` in `findings.json`. Start both `summary.md` and your message to the user with `degraded synthesis — intersynth unavailable`, and say how many reviewers returned a valid result.
 
 P0 and P1 findings block merge. If `.beads/` exists and findings > 3, ask user about filing beads issues.
