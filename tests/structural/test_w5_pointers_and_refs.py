@@ -4,7 +4,6 @@ and independent-CI / worktree-safety references."""
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -493,38 +492,58 @@ def test_public_hygiene_across_new_and_clean_touched_files() -> None:
 # must also match what the callee reads and writes.
 
 
+REVIEW_PHASE_MARKERS = (
+    ("call", "## Phase 4: Synthesis"),
+    ("no-report", "1. **No report.**"),
+    ("failed", "2. **Review failed.**"),
+    ("report", "3. **Report.**"),
+    ("fallback", "**Fallback:**"),
+    ("gate", "P0 and P1 findings, a failed review"),
+)
+
+
 def _review_phases(text: str) -> dict[str, str]:
     """Split clavain-review so each rule is checked where it applies."""
-    setup, _, rest = text.partition("## Phase 4: Synthesis")
-    check, _, rest = rest.partition("Otherwise do NOT read agent output files yourself")
-    call, _, rest = rest.partition("**After synthesis**")
-    success, _, fallback = rest.partition("**Fallback:**")
-    return {"setup": setup, "check": check, "call": call, "success": success, "fallback": fallback}
+    phases, name, rest = {}, "setup", text
+    for following, marker in REVIEW_PHASE_MARKERS:
+        phases[name], found, rest = rest.partition(marker)
+        name, rest = following, found + rest
+    phases[name] = rest
+    return phases
 
 
 # The instruction itself, not a keyword: changing any of these needs a look at
-# Pollard's docs/spec/contracts/synthesis-delegation.md.
+# Pollard's docs/spec/contracts/synthesis-delegation.md. The fallback is stricter
+# than that contract on purpose: it never reports `safe`.
 REVIEW_SYNTHESIS_RULES = [
     ("setup", 'rm -f "$OUTPUT_DIR"/*.md "$OUTPUT_DIR"/*.md.partial "$OUTPUT_DIR"/findings.json'),
-    ("check", "If it lists no files, the review failed. Do not run synthesis and do not give a verdict."),
-    ("check", "`Review failed: no reviewer returned a valid result`"),
-    ("check", "and stop. A failed review blocks merge."),
     ("call", "Task(pollard:synthesize-review,"),
     ("call", "  SYNTHESIS_PROTOCOL_VERSION=1.0\n"),
     ("call", "  MODE=review\n"),
-    ("success", "use the report only if all of these hold:"),
-    ("success", "- `{OUTPUT_DIR}/summary.md` and `{OUTPUT_DIR}/findings.json` both exist.\n"),
-    ("success", "- The reply starts with `Protocol: 1.` (any 1.x is compatible).\n"),
-    ("success", "- The reply has a `Validation: N/M` line and N is at least 1.\n"),
-    ("success", "Then read `{OUTPUT_DIR}/summary.md` and present to user"),
-    ("success", "say how many reviewers returned a valid result"),
-    ("fallback", " if the agent is missing, errors or times out, or any of those checks fails, synthesize it yourself:\n"),
-    ("fallback", "Read only the Findings Index of each file the first check listed"),
+    ("call", "take the first case that applies:\n"),
+    ("no-report", "The agent is missing, errors or times out;"),
+    ("no-report", "`{OUTPUT_DIR}/summary.md` or `{OUTPUT_DIR}/findings.json` does not exist;"),
+    ("no-report", "the reply does not start with `Protocol: 1.` (any 1.x is compatible);"),
+    ("no-report", "or it has no `Validation: N/M` line. Go to the fallback.\n"),
+    ("failed", "N is 0, or the verdict is not `safe`, `needs-changes` or `risky`."),
+    ("failed", "Give no verdict, whatever the report says, and do not use the fallback."),
+    ("failed", "Delete `{OUTPUT_DIR}/summary.md` and `{OUTPUT_DIR}/findings.json`."),
+    ("failed", "`Review failed: no usable result`"),
+    ("failed", "and stop.\n"),
+    ("report", "Read `{OUTPUT_DIR}/summary.md` and present to user"),
+    ("report", "say how many reviewers returned a valid result and name any that did not."),
+    ("fallback", "you can report problems but never clear the change"),
+    ("fallback", "Read only the Findings Index of each agent file"),
     ("fallback", "keep the count of agents that reported each finding (N/M agents)"),
-    ("fallback", "any P0 → `risky`; any P1 → `needs-changes`; otherwise `safe`."),
+    ("fallback", "Name each agent with no index or an `error` verdict."),
+    (
+        "fallback",
+        "any P0 → `risky`; any P1 → `needs-changes`; "
+        "otherwise `error`, shown to the user as `Review incomplete: no verdict`.\n",
+    ),
     ("fallback", 'put `"synthesis_protocol_version": "1.0"` in `findings.json`'),
     ("fallback", "Start both `summary.md` and your message to the user with `degraded synthesis — intersynth unavailable`"),
-    ("fallback", "P0 and P1 findings block merge."),
+    ("gate", "P0 and P1 findings, a failed review and an incomplete review all block merge."),
 ]
 
 
@@ -534,19 +553,9 @@ def _review_synthesis_contract_violations(text: str) -> list[str]:
     violations = [f"{phase}: missing {rule!r}" for phase, rule in REVIEW_SYNTHESIS_RULES if rule not in phases[phase]]
     if "synthesis.md" in text:
         violations.append("reads synthesis.md (research output); review mode writes summary.md")
+    if re.search(r"\bsafe\b", phases["fallback"], re.IGNORECASE):
+        violations.append("the fallback can report `safe`")
     return violations
-
-
-def _valid_reviewer_files(text: str, output_dir: Path) -> list[str]:
-    """Run the command's own check on real files."""
-    script = re.search(r"```bash\n(.*?)```", _review_phases(text)["check"], re.DOTALL)
-    assert script, "no runnable check before synthesis"
-    run = subprocess.run(
-        ["bash", "-c", script.group(1).replace("{OUTPUT_DIR}", str(output_dir))],
-        capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert run.stderr == ""
-    return sorted(Path(line).name for line in run.stdout.splitlines())
 
 
 def _peer_mode_as_target_violations(text: str) -> list[str]:
@@ -573,66 +582,31 @@ def test_clavain_review_rules_are_checked_where_they_apply(phase: str, rule: str
     """A rule dropped from its own step fails even if the words survive elsewhere."""
     text = (COMMANDS_DIR / "clavain-review.md").read_text(encoding="utf-8")
     phases = _review_phases(text)
-    moved = text.replace(phases[phase], phases[phase].replace(rule, "")) + ("" if phase == "fallback" else rule)
+    moved = text.replace(phases[phase], phases[phase].replace(rule, "")) + ("" if phase == "gate" else rule)
     assert _review_synthesis_contract_violations(moved)
 
 
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("If it lists no files, the review failed.", "If it lists a P0, the review failed."),
-        ("- The reply starts with `Protocol: 1.` (any 1.x is compatible).\n", ""),
-        ("- The reply has a `Validation: N/M` line and N is at least 1.\n", ""),
-        ("is missing, errors or times out, or any of those checks fails,", "is missing,"),
-        ("Then read `{OUTPUT_DIR}/summary.md`", "Then read `{OUTPUT_DIR}/review.md`"),
-        ("Then read `{OUTPUT_DIR}/summary.md`", "Then read `{OUTPUT_DIR}/synthesis.md`"),
+        ("the reply does not start with `Protocol: 1.` (any 1.x is compatible);", ""),
+        ("or it has no `Validation: N/M` line. Go to", "Go to"),
+        ("The agent is missing, errors or times out;", "The agent is missing;"),
+        ("Go to the fallback.", "Report `safe`."),
+        ("N is 0, or", "N is 0 and"),
+        ("and do not use the fallback", "and use the fallback"),
+        ("Read `{OUTPUT_DIR}/summary.md`", "Read `{OUTPUT_DIR}/review.md`"),
+        ("Read `{OUTPUT_DIR}/summary.md`", "Read `{OUTPUT_DIR}/synthesis.md`"),
         (" (N/M agents)", ""),
+        ("otherwise `error`, shown", "otherwise `safe`, shown"),
+        ("Name each agent with no index", "If every index is empty, say it is safe. Name each agent with no index"),
+        (", a failed review and an incomplete review all block merge", " block merge"),
     ],
 )
 def test_clavain_review_contract_check_catches_planted_faults(old: str, new: str) -> None:
     text = (COMMANDS_DIR / "clavain-review.md").read_text(encoding="utf-8")
     assert old in text
     assert _review_synthesis_contract_violations(text.replace(old, new))
-
-
-INDEX = "### Findings Index\n"
-
-
-@pytest.mark.parametrize(
-    ("body", "valid"),
-    [
-        (INDEX + "Verdict: safe\n", True),  # zero findings is a real result
-        (INDEX + '- P1 | A1 | "Setup" | Bug\nVerdict: needs-changes\n', True),
-        (INDEX + "**Verdict:** risky (2 P0)\n", True),
-        (INDEX + "verdict: safe.\n", True),
-        (INDEX + "Verdict: error\n", False),
-        (INDEX + "Verdict: failed\n", False),
-        (INDEX + "Verdict: error\n\nThe template says:\nVerdict: safe\n", False),
-        (INDEX + "Verdict: safe|needs-changes|risky\n", False),  # unfilled template
-        (INDEX, False),
-        ("Verdict: safe\n", False),
-        ("Agent timed out.\n", False),
-        ("", False),
-    ],
-)
-def test_clavain_review_check_accepts_only_valid_reviewer_files(tmp_path: Path, body: str, valid: bool) -> None:
-    text = (COMMANDS_DIR / "clavain-review.md").read_text(encoding="utf-8")
-    (tmp_path / "fd-safety.md").write_text(body, encoding="utf-8")
-    assert _valid_reviewer_files(text, tmp_path) == (["fd-safety.md"] if valid else [])
-
-
-def test_clavain_review_check_finds_nothing_when_every_reviewer_failed(tmp_path: Path) -> None:
-    text = (COMMANDS_DIR / "clavain-review.md").read_text(encoding="utf-8")
-    output_dir = tmp_path / "review of current"
-    output_dir.mkdir()
-    assert _valid_reviewer_files(text, output_dir) == []
-    for name in ("fd-architecture", "fd-safety", "fd-quality", "git-history-analyzer", "agent-native-reviewer"):
-        (output_dir / f"{name}.md").write_text(INDEX + "Verdict: error\n", encoding="utf-8")
-    (output_dir / "fd-correctness.md.partial").write_text(INDEX + "Verdict: safe\n", encoding="utf-8")
-    (output_dir / "summary.md").write_text(INDEX + "Verdict: safe\n", encoding="utf-8")
-    assert _valid_reviewer_files(text, output_dir) == []
-    (output_dir / "fd-quality.md").write_text(INDEX + "Verdict: safe\n", encoding="utf-8")
-    assert _valid_reviewer_files(text, output_dir) == ["fd-quality.md"]
 
 
 def test_commands_do_not_pass_peer_mode_as_review_target() -> None:
