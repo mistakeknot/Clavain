@@ -402,9 +402,9 @@ if [[ "$head_rc" -eq 0 && -n "$head_sha" && "$gate_rc" -eq 0 && "$verdict_rc" -e
     if ! clear_vetting_stamp "sprint step 7 refreshing reviewed vetting stamp"; then
       exit 1
     fi
+    # tests_passed belongs to Step 6: a clean review says nothing about tests.
     stamp_reason="sprint step 7 gates clean (${verdict_summary})"
     if ! bd set-state "$CLAVAIN_BEAD_ID" vetted_sha="$head_sha"     --reason "$stamp_reason" \
-      || ! bd set-state "$CLAVAIN_BEAD_ID" tests_passed="true"      --reason "$stamp_reason" \
       || ! bd set-state "$CLAVAIN_BEAD_ID" sprint_or_work_flow="true" --reason "$stamp_reason" \
       || ! bd set-state "$CLAVAIN_BEAD_ID" vetted_at="$(date +%s)"  --reason "$stamp_reason"; then
       echo "ERROR: failed to record reviewed vetting stamp on ${CLAVAIN_BEAD_ID}; clearing partial state" >&2
