@@ -366,6 +366,20 @@
           "then": {
             "properties": { "baseline_ready_for_trial": { "const": false } }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "review_metrics": {
+                "properties": { "reviewed_pr_count": { "const": 0 } },
+                "required": ["reviewed_pr_count"]
+              }
+            },
+            "required": ["review_metrics"]
+          },
+          "then": {
+            "properties": { "baseline_ready_for_trial": { "const": false } }
+          }
         }
       ]
     }

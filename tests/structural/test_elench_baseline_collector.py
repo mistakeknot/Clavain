@@ -273,10 +273,10 @@ def test_merged_prs_without_matched_reviews_are_never_ready() -> None:
         {"review_receipts": [receipt]},
     ):
         report = collect(**kwargs)
-        assert report["integrity_errors"] == 0
-        assert report["review_metrics"]["reviewed_pr_count"] == 0
         assert report["baseline_ready_for_trial"] is False
         assert report["blocking_reasons"] == ["no_matched_review_attempts"]
+        assert report["integrity_errors"] == 0
+        assert report["review_metrics"]["reviewed_pr_count"] == 0
         assert "NOT READY (BLOCKED)" in format_markdown_report(report)
 
         # The schema refuses a hand-edited READY as well.
@@ -291,6 +291,98 @@ def test_merged_prs_without_matched_reviews_are_never_ready() -> None:
     assert partial["blocking_reasons"] == []
     assert partial["review_metrics"]["reviewed_pr_count"] == 1
     assert "`1 of 2`" in format_markdown_report(partial)
+
+    # A READY report cannot claim zero reviewed PRs; older reports lack the field.
+    older = copy.deepcopy(partial)
+    del older["review_metrics"]["reviewed_pr_count"]
+    validate_baseline_artifact(older)
+    partial["review_metrics"]["reviewed_pr_count"] = 0
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(partial)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"role": "pre_review", "counts_as_tier1_review": False}, "ineligible_tier1_review_receipt"),
+        ({"role": "specialist"}, "ineligible_tier1_review_receipt"),
+        ({"counts_as_tier1_review": False}, "ineligible_tier1_review_receipt"),
+        ({"verdict": None}, "missing_review_verdict"),
+        ({"verdict": "  "}, "missing_review_verdict"),
+    ],
+)
+def test_receipt_that_is_not_a_finished_tier1_review_is_not_evidence(
+    change: dict[str, Any], reason: str
+) -> None:
+    head = _sha("a")
+    dispatch, receipt = _make_review("d-401", head)
+    report = collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=[_make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", head)],
+        dispatch_receipts=[dispatch],
+        review_receipts=[{**receipt, **change}],
+    )
+    assert report["baseline_ready_for_trial"] is False
+    assert reason in report["blocking_reasons"]
+    assert report["review_metrics"]["total_review_attempts"] == 0
+    assert report["review_metrics"]["unmatched_dispatches"] == 1
+
+
+def test_shared_commits_resolve_the_same_way_in_any_pr_order() -> None:
+    a, b, shared = _sha("a"), _sha("b"), _sha("c")
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    prs = [
+        _make_pr(401, *times, a, commit_shas=[shared, a]),
+        _make_pr(402, *times, b, commit_shas=[shared, a, b]),
+    ]
+
+    def collect(*reviews: tuple[dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
+        reports = [
+            collect_baseline(
+                repo_full_name=REPO_NAME,
+                repo_id=REPO_ID,
+                window_start_utc=WIN_START,
+                window_end_utc=WIN_END,
+                merged_prs=order,
+                dispatch_receipts=[d for d, _ in reviews],
+                review_receipts=[r for _, r in reviews],
+            )
+            for order in (prs, prs[::-1])
+        ]
+        assert reports[0]["review_metrics"] == reports[1]["review_metrics"]
+        assert reports[0]["blocking_reasons"] == reports[1]["blocking_reasons"]
+        return reports[0]
+
+    def named(
+        pair: tuple[dict[str, Any], dict[str, Any]], d_pr: Any = None, r_pr: Any = None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return {**pair[0], "pr_number": d_pr}, {**pair[1], "pr_number": r_pr}
+
+    # The PR headed at the commit owns it.
+    report = collect(_make_review("d-a", a), _make_review("d-b", b))
+    assert report["baseline_ready_for_trial"] is True
+    assert report["review_metrics"]["reviewed_pr_count"] == 2
+
+    # A PR number on either half of the review decides, even against the head rule.
+    for numbers in ((402, 402), (402, None), (None, 402)):
+        report = collect(named(_make_review("d-a", a), *numbers), _make_review("d-b", b))
+        assert report["baseline_ready_for_trial"] is True
+        assert report["review_metrics"]["reviewed_pr_count"] == 1
+
+    # Nothing says which PR was reviewed, or the records contradict each other.
+    for pair, reason in (
+        (_make_review("d-s", shared), "ambiguous_shared_commit"),
+        (named(_make_review("d-a", a), 401, 402), "conflicting_review_pr_number"),
+        (named(_make_review("d-b", b), 401, 401), "conflicting_review_pr_number"),
+        (named(_make_review("d-b", b), "unclear"), "conflicting_review_pr_number"),
+    ):
+        report = collect(pair)
+        assert report["baseline_ready_for_trial"] is False
+        assert reason in report["blocking_reasons"]
+        assert report["review_metrics"]["total_review_attempts"] == 0
 
 
 def test_retrospective_mode_guard_blocks_trial_readiness() -> None:

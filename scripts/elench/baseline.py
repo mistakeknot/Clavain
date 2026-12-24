@@ -327,7 +327,7 @@ def collect_baseline(
     # 1. Filter merged PRs strictly to [window_start_utc, window_end_utc).
     cohort_prs: list[_NormalizedPR] = []
     pr_by_number: dict[int, _NormalizedPR] = {}
-    cohort_sha_to_pr: dict[str, _NormalizedPR] = {}
+    cohort_sha_to_prs: dict[str, list[_NormalizedPR]] = {}
     merged_sha_to_pr: dict[str, _NormalizedPR] = {}
     lead_times: list[float] = []
 
@@ -351,11 +351,22 @@ def collect_baseline(
         pr_by_number[pr.number] = pr
         lead_times.append(lead_seconds)
 
-        for sha in pr.commit_shas:
-            cohort_sha_to_pr[sha] = pr
+        for sha in dict.fromkeys(pr.commit_shas):
+            cohort_sha_to_prs.setdefault(sha, []).append(pr)
         merged_sha_to_pr[pr.head_sha] = pr
         if pr.merge_commit_sha:
             merged_sha_to_pr[pr.merge_commit_sha] = pr
+
+    def _pr_for_commit(sha: str | None) -> _NormalizedPR | None:
+        """Return the one PR a commit belongs to, whatever order PRs arrived in.
+
+        Stacked PRs share commits, so the PR headed at the commit wins. None means
+        no PR, or no single PR, can be named.
+        """
+        candidates = cohort_sha_to_prs.get(sha or "", [])
+        if len(candidates) > 1:
+            candidates = [pr for pr in candidates if pr.head_sha == sha]
+        return candidates[0] if len(candidates) == 1 else None
 
     merged_pr_count = len(cohort_prs)
     if merged_pr_count == 0:
@@ -402,13 +413,45 @@ def collect_baseline(
         _bind_pr_ab_metadata(pr.number, pr.pre_review_trial_arm, pr.prospective_match_id)
 
     # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
+    # Both halves of a review share any PR number either one names.
+    named_prs_by_id: dict[str, set[Any]] = {}
+    for rec in (*dispatch_list, *receipt_list):
+        if rec.get("repo_id") == repo_id and rec.get("pr_number") is not None:
+            did = str(rec.get("dispatch_id") or "").strip()
+            named_prs_by_id.setdefault(did, set()).add(str(rec["pr_number"]).strip())
+
+    def _pr_for_review_record(rec: dict[str, Any]) -> _NormalizedPR | None:
+        """Resolve a dispatch or receipt to its cohort PR; None if out of scope."""
+        nonlocal integrity_errors
+        sha = _norm_sha(rec.get("head_sha"))
+        if rec.get("repo_id") != repo_id or sha not in cohort_sha_to_prs:
+            return None
+        named = named_prs_by_id.get(str(rec.get("dispatch_id") or "").strip(), set())
+        if len(named) > 1 or not all(n.isdecimal() for n in named):
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "conflicting_review_pr_number")
+            return None
+        if named:
+            number = int(next(iter(named)))
+            if number not in pr_by_number:
+                return None  # A PR outside the window that shares this commit.
+            if pr_by_number[number] in cohort_sha_to_prs[sha]:
+                return pr_by_number[number]
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "conflicting_review_pr_number")
+            return None
+        pr = _pr_for_commit(sha)
+        if pr is None:
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "ambiguous_shared_commit")
+        return pr
+
     all_dispatches_by_id: dict[str, dict[str, Any]] = {}
     in_cohort_dispatches: list[tuple[int, dict[str, Any], _NormalizedPR]] = []
     for idx, rec in enumerate(dispatch_list):
         did = str(rec.get("dispatch_id") or "").strip()
-        rec_repo_id = rec.get("repo_id")
-        rec_sha = _norm_sha(rec.get("head_sha"))
-        in_cohort = rec_repo_id == repo_id and rec_sha in cohort_sha_to_pr
+        rec_pr = _pr_for_review_record(rec)
+        in_cohort = rec_pr is not None
 
         if did in all_dispatches_by_id:
             if in_cohort:
@@ -422,16 +465,15 @@ def collect_baseline(
             _add_reason(blocking_reasons, "missing_dispatch_id")
             continue
 
-        if in_cohort and rec_sha is not None:
-            in_cohort_dispatches.append((idx, rec, cohort_sha_to_pr[rec_sha]))
+        if rec_pr is not None:
+            in_cohort_dispatches.append((idx, rec, rec_pr))
 
     all_receipts_by_id: dict[str, tuple[int, dict[str, Any]]] = {}
     in_cohort_receipts: list[tuple[int, dict[str, Any], _NormalizedPR]] = []
     for idx, rec in enumerate(receipt_list):
         did = str(rec.get("dispatch_id") or "").strip()
-        rec_repo_id = rec.get("repo_id")
-        rec_sha = _norm_sha(rec.get("head_sha"))
-        in_cohort = rec_repo_id == repo_id and rec_sha in cohort_sha_to_pr
+        rec_pr = _pr_for_review_record(rec)
+        in_cohort = rec_pr is not None
 
         if did in all_receipts_by_id:
             if in_cohort:
@@ -445,8 +487,8 @@ def collect_baseline(
             _add_reason(blocking_reasons, "missing_review_receipt_dispatch_id")
             continue
 
-        if in_cohort and rec_sha is not None:
-            in_cohort_receipts.append((idx, rec, cohort_sha_to_pr[rec_sha]))
+        if rec_pr is not None:
+            in_cohort_receipts.append((idx, rec, rec_pr))
 
     matched_dispatch_ids: set[str] = set()
     mismatch_recorded_dispatch_ids: set[str] = set()
@@ -495,6 +537,23 @@ def collect_baseline(
             unmatched_dispatches += 1
             continue
 
+        # Only a counted Tier 1 receipt with a verdict is evidence of a review.
+        r_role = str(receipt.get("role") or "").strip().lower()
+        if (r_role and r_role not in TIER1_REVIEW_ROLES) or any(
+            rec.get("counts_as_tier1_review") not in (None, True)
+            for rec in (dispatch, receipt)
+        ):
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "ineligible_tier1_review_receipt")
+            unmatched_dispatches += 1
+            continue
+        verdict = str(receipt.get("verdict") or "").strip().lower()
+        if not verdict:
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "missing_review_verdict")
+            unmatched_dispatches += 1
+            continue
+
         # Cross-lab independence provenance check (Policy v1.5 Hard Invariant #2).
         producer_lab = str(receipt.get("producer_lab") or "").strip().lower()
         reviewer_lab = str(receipt.get("reviewer_lab") or "").strip().lower()
@@ -506,7 +565,6 @@ def collect_baseline(
             _add_reason(blocking_reasons, "same_lab_tier1_review_receipt")
 
         matched_dispatch_ids.add(did)
-        verdict = str(receipt.get("verdict") or "").strip().lower()
         round_raw = receipt.get("round_index")
         if round_raw is None:
             round_raw = dispatch.get("round_index")
@@ -673,8 +731,10 @@ def collect_baseline(
                 or rec.get("headRefOid")
                 or rec.get("merge_commit_sha")
             )
-            if rec_sha:
-                target_pr = cohort_sha_to_pr.get(rec_sha)
+            target_pr = _pr_for_commit(rec_sha)
+            if target_pr is None and rec_sha in cohort_sha_to_prs:
+                integrity_errors += 1
+                _add_reason(blocking_reasons, "ambiguous_shared_commit")
 
         if target_pr is None:
             continue
