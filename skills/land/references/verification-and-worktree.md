@@ -84,7 +84,7 @@ If the canary fails: warn the user, emit a `quality_failure` event to Interspect
 
 Runs after a local merge is green, after a discard, or after a PR merges. Skip when Step 4 printed no worktree path or `HEAD` is detached. Remove the worktree only when it sits under the project's `.worktrees/` or `worktrees/` directory or the user asks; any other worktree belongs to the host or harness, so leave it and use the host's own exit tool if it has one. Keep it for "Push and open PR" until merge and for "Keep the branch".
 
-Run from the checkout found in the merge step, never from inside the worktree:
+Defer cleanup until background jobs and waits using this worktree finish. Removing their working directory can make `getcwd` fail even when the job passed. Run these commands from the base checkout, never inside the worktree.
 
 ```bash
 git -C <worktree-path> status --porcelain --ignored   # must print nothing
