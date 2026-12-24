@@ -128,6 +128,46 @@ EOF
   [[ "$output" == *"failed to clear vetting stamp"* ]]
 }
 
+@test "sprint-gate step7-gate keeps the test outcome step 6 recorded" {
+  mkdir -p "$FAKE_PLUGIN/hooks"
+  cp "$ROOT/hooks/lib-verdict.sh" "$FAKE_PLUGIN/hooks/lib-verdict.sh"
+
+  cat > "$FAKE_BIN/bd" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "set-state" ]]; then
+  kv="$3"
+  printf '%s' "${kv#*=}" > "$FAKE_STATE_DIR/${kv%%=*}"
+fi
+exit 0
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKE_BIN/clavain-cli"
+  chmod +x "$FAKE_BIN/bd" "$FAKE_BIN/clavain-cli"
+
+  local pair outcome expected state_dir
+  for pair in 1:true skip:skipped 0:false none:absent; do
+    outcome="${pair%%:*}" expected="${pair#*:}"
+    state_dir="$SANDBOX/state-$outcome"
+    mkdir -p "$state_dir"
+    if [[ "$outcome" != "none" ]]; then
+      env PATH="$FAKE_BIN:$PATH" FAKE_STATE_DIR="$state_dir" \
+        bash -c 'cd "$1" && bash "$2" step6-vetting --bead-id mk-7o --tests-passed "$3"' \
+        _ "$REPO" "$SPRINT_GATE" "$outcome"
+    fi
+
+    # A clean review verdict, so step 7 passes for a reason unrelated to tests.
+    env PATH="$FAKE_BIN:$PATH" CLAUDE_PLUGIN_ROOT="$FAKE_PLUGIN" \
+      bash -c 'cd "$1" && source "${CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh" && verdict_begin_invocation "$2" >/dev/null && printf "{\"type\":\"verdict\",\"status\":\"CLEAN\",\"model\":\"opus\",\"tokens_spent\":10,\"files_changed\":[],\"findings_count\":0,\"summary\":\"ok\",\"detail_path\":\".clavain/verdicts/a.md\",\"timestamp\":\"2026-12-18T00:00:00Z\",\"session_id\":\"s1\"}\n" > .clavain/verdicts/a.json && verdict_finalize_invocation "$2" >/dev/null' _ "$REPO" "$HEAD_SHA"
+
+    run env PATH="$FAKE_BIN:$PATH" CLAUDE_PLUGIN_ROOT="$FAKE_PLUGIN" FAKE_STATE_DIR="$state_dir" \
+      bash -c 'cd "$1" && bash "$2" step7-gate --bead-id mk-7o' _ "$REPO" "$SPRINT_GATE"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"GATE_PASSED=1"* ]]
+    [ "$(cat "$state_dir/vetted_sha")" = "$HEAD_SHA" ]
+    echo "step 6 recorded '$outcome'; expected '$expected' after step 7"
+    [ "$(cat "$state_dir/tests_passed" 2>/dev/null || echo absent)" = "$expected" ]
+  done
+}
+
 @test "sprint-gate step10-ship-close enforces every refusal path, exact ordering, and trusted close gate (I5, Minor 1 & 5)" {
   local log="$SANDBOX/ship.log"
   cat > "$FAKE_PLUGIN/scripts/gates/bead-close.sh" <<EOF
