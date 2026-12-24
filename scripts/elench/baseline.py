@@ -33,6 +33,7 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import chain
 import json
 import math
 from pathlib import Path
@@ -306,6 +307,19 @@ def _pr_number(raw: dict[str, Any]) -> int | None:
     return None if number is None else int(number)
 
 
+def _pr_is_local(raw: dict[str, Any], repo_id: int) -> bool:
+    """False for a PR that says it is from another repository.
+
+    PR lists are usually fetched for one repository and then carry no repo_id.
+    """
+    pr_repo_id = raw.get("repo_id")
+    if pr_repo_id is None:
+        return True
+    if type(pr_repo_id) is not int:
+        raise ValueError(f"PR #{_pr_number(raw)} has an invalid repo_id: {pr_repo_id!r}")
+    return pr_repo_id == repo_id
+
+
 def _pr_commits(raw: dict[str, Any]) -> tuple[str | None, str | None, tuple[str, ...]]:
     """Return (head, merge commit, every commit) that a PR record lists."""
     head_sha = _norm_sha(raw.get("headRefOid") or raw.get("head_sha"))
@@ -319,15 +333,21 @@ def _pr_commits(raw: dict[str, Any]) -> tuple[str | None, str | None, tuple[str,
             or raw.get("merged_head_sha")
         )
 
-    raw_commits = raw.get("commit_shas")
-    if raw_commits is None:
-        raw_commits = raw.get("commits")
+    # Either field may be empty or partial, so both count. The longer list goes first
+    # because commit order can decide which review came first.
+    commit_lists = [
+        value
+        for value in (raw.get("commit_shas"), raw.get("commits"))
+        if isinstance(value, list)
+    ]
     commits: list[str | None] = []
-    if isinstance(raw_commits, list):
-        for entry in raw_commits:
-            if isinstance(entry, dict):
-                entry = entry.get("oid") or entry.get("sha")
-            commits.append(_norm_sha(entry))
+    for entry in chain.from_iterable(sorted(commit_lists, key=len, reverse=True)):
+        if isinstance(entry, dict):
+            entry = entry.get("oid") or entry.get("sha")
+        sha = _norm_sha(entry)
+        if sha is None:
+            raise ValueError(f"PR #{_pr_number(raw)} lists a commit without an ID")
+        commits.append(sha)
     commits += [head_sha, merge_commit_sha]
     return head_sha, merge_commit_sha, tuple(dict.fromkeys(c for c in commits if c))
 
@@ -407,7 +427,6 @@ def collect_baseline(
     token_list = list(token_records)
 
     # Hard fail-closed pre-review Tier 1 non-substitution check (mk-dtb2x.4).
-    pre_review_dispatch_ids: set[str] = set()
     pre_review_keys: set[tuple[Any, str]] = set()
     for rec in dispatch_list:
         role = str(rec.get("role") or "").strip().lower()
@@ -416,12 +435,17 @@ def collect_baseline(
                 raise ValueError("pre_review_claimed_tier1")
             did = str(rec.get("dispatch_id") or "").strip()
             if did:
-                pre_review_dispatch_ids.add(did)
                 pre_review_keys.add(_record_key(rec))
     for rec in receipt_list:
         role = str(rec.get("role") or "").strip().lower()
-        did = str(rec.get("dispatch_id") or "").strip()
-        if role in PRE_REVIEW_ROLES or did in pre_review_dispatch_ids:
+        receipt_repo, did = _record_key(rec)
+        # Another repository may reuse the ID. A half that names no repository may
+        # be from this one, so it still counts as the same run.
+        answers_pre_review = any(
+            did == pre_did and (receipt_repo is None or pre_repo in (None, receipt_repo))
+            for pre_repo, pre_did in pre_review_keys
+        )
+        if role in PRE_REVIEW_ROLES or answers_pre_review:
             if rec.get("counts_as_tier1_review", False) not in (None, False):
                 raise ValueError("pre_review_claimed_tier1")
 
@@ -466,6 +490,8 @@ def collect_baseline(
     lead_times: list[float] = []
 
     for raw_pr in merged_prs:
+        if not _pr_is_local(raw_pr, repo_id):
+            continue
         any_number = _pr_number(raw_pr)
         if any_number is not None:
             if any_number in supplied_numbers:
@@ -581,12 +607,13 @@ def collect_baseline(
             _bind_pr_ab_metadata(other_pr.number, arm, match_id)
 
     # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
-    # Both halves of a review share any PR number either one names.
-    named_prs_by_id: dict[str, set[Any]] = {}
+    # Both halves of a review share any PR number either one names. A record without
+    # an ID has no other half, so its number is its own.
+    named_prs_by_id: dict[str, set[str]] = {}
     for rec in (*dispatch_list, *receipt_list):
         if rec.get("repo_id") == repo_id and rec.get("pr_number") is not None:
-            did = str(rec.get("dispatch_id") or "").strip()
-            named_prs_by_id.setdefault(did, set()).add(str(rec["pr_number"]).strip())
+            named = named_prs_by_id.setdefault(_dispatch_id(rec), set())
+            named.add(str(rec["pr_number"]).strip())
 
     def _pr_for_review_record(rec: dict[str, Any]) -> _NormalizedPR | None:
         """Resolve a dispatch or receipt to its cohort PR; None if out of scope."""
@@ -594,7 +621,12 @@ def collect_baseline(
         sha = _norm_sha(rec.get("head_sha"))
         if rec.get("repo_id") != repo_id or sha is None or sha not in cohort_shas:
             return None
-        named = named_prs_by_id.get(str(rec.get("dispatch_id") or "").strip(), set())
+        did = _dispatch_id(rec)
+        if did:
+            named = named_prs_by_id.get(did, set())
+        else:
+            own = rec.get("pr_number")
+            named = set() if own is None else {str(own).strip()}
         if len(named) > 1 or not all(n.isdecimal() for n in named):
             integrity_errors += 1
             _add_reason(blocking_reasons, "conflicting_review_pr_number")

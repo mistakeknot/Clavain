@@ -300,6 +300,10 @@ def test_merged_prs_without_matched_reviews_are_never_ready() -> None:
     older = copy.deepcopy(partial)
     del older["review_metrics"]["reviewed_pr_count"]
     validate_baseline_artifact(older)
+    # Without that field, zero review attempts must still refuse READY by itself.
+    older["review_metrics"]["total_review_attempts"] = 0
+    with pytest.raises(jsonschema.ValidationError):
+        validate_baseline_artifact(older)
     partial["review_metrics"]["reviewed_pr_count"] = 0
     with pytest.raises(jsonschema.ValidationError):
         validate_baseline_artifact(partial)
@@ -825,6 +829,107 @@ def test_no_copy_of_a_repeated_record_is_used() -> None:
         assert reports[0] == reports[1]
         assert reason in reports[0]["blocking_reasons"]
         assert reports[0]["review_metrics"]["total_review_attempts"] == 0
+
+
+@pytest.mark.parametrize("listed", [None, [], [_sha("b")]])
+def test_both_commit_lists_of_a_pr_are_used(listed: list[str] | None) -> None:
+    prs = _two_prs_sharing_a_commit()
+    for pr in prs:
+        pr["commits"] = [{"oid": sha} for sha in pr["commit_shas"]]
+    prs[1]["commit_shas"] = listed
+    dispatch, receipt = _make_review("d-s", _sha("c"))
+
+    # The commit is shared, so a review that names no PR belongs to neither.
+    report = _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
+    assert report["baseline_ready_for_trial"] is False
+    assert "ambiguous_shared_commit" in report["blocking_reasons"]
+
+    # A blocking review of an earlier commit is not lost beside a passing one.
+    earlier = {**receipt, "verdict": "fail"}
+    d_head, r_head = _make_review("d-b", _sha("b"))
+    report = _collect(
+        prs[1:], dispatch_receipts=[dispatch, d_head], review_receipts=[earlier, r_head]
+    )
+    assert report["review_metrics"]["total_review_attempts"] == 2
+    assert report["review_metrics"]["post_block_reviewed_commits"] == 1
+
+
+@pytest.mark.parametrize("entry", [None, "", 7, {"commit": {"oid": _sha("c")}}])
+def test_a_listed_commit_without_a_readable_id_is_refused(entry: Any) -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    prs[0]["commits"] = [entry]
+    with pytest.raises(ValueError, match="PR #401 lists a commit without an ID"):
+        _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
+
+
+@pytest.mark.parametrize("half", [0, 1])
+@pytest.mark.parametrize("missing", [None, "", " "])
+def test_records_without_an_id_do_not_lend_each_other_a_pr(half: int, missing: Any) -> None:
+    prs = _two_prs_sharing_a_commit()
+    unnamed = {**_make_review("x", _sha("c"))[half], "dispatch_id": missing}
+    # Its number is for a PR outside this report, so alone it changes nothing.
+    unrelated = {**_make_review("x", _sha("f"))[half], "dispatch_id": missing, "pr_number": 999}
+    good_dispatch, good_receipt = _make_review("d-a", _sha("a"))
+
+    def collect(*extra: dict[str, Any]) -> dict[str, Any]:
+        halves: tuple[list[Any], list[Any]] = ([good_dispatch], [good_receipt])
+        halves[half].extend(extra)
+        return _collect(prs, dispatch_receipts=halves[0], review_receipts=halves[1])
+
+    assert collect(unrelated)["baseline_ready_for_trial"] is True
+    for extra in ([unnamed], [unnamed, unrelated], [unrelated, unnamed]):
+        report = collect(*extra)
+        assert report["baseline_ready_for_trial"] is False
+        assert report["blocking_reasons"] == ["ambiguous_shared_commit"]
+
+    # Its own PR number still places it, and the missing ID is then the error.
+    report = collect({**unnamed, "pr_number": 401}, unrelated)
+    assert report["blocking_reasons"] == [
+        "missing_review_receipt_dispatch_id" if half else "missing_dispatch_id"
+    ]
+
+
+def test_a_pr_from_another_repository_is_left_out() -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    records = {"dispatch_receipts": [dispatch], "review_receipts": [receipt]}
+    expected = _collect(prs, **records)
+    assert expected["baseline_ready_for_trial"] is True
+    assert _collect([{**prs[0], "repo_id": REPO_ID}], **records) == expected
+
+    # Same number and commit, but another repository: no duplicate, no shared commit.
+    foreign = {**prs[0], "repo_id": REPO_ID + 1}
+    other_number = {**foreign, "number": 402}
+    for order in ([foreign, other_number, *prs], [*prs, other_number, foreign]):
+        assert _collect(order, **records) == expected
+
+    # On its own it leaves nothing to report on, and it cannot make a review count.
+    report = _collect([foreign], **records)
+    assert report["merged_pr_count"] == 0
+    assert report["baseline_ready_for_trial"] is False
+
+
+@pytest.mark.parametrize("bad", [str(REPO_ID), True, 1.5, ""])
+def test_a_pr_with_an_unreadable_repo_id_is_refused(bad: Any) -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    prs[0]["repo_id"] = bad
+    with pytest.raises(ValueError, match="PR #401 has an invalid repo_id"):
+        _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
+
+
+def test_pre_review_in_another_repository_does_not_taint_a_review_here() -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    receipt["counts_as_tier1_review"] = True
+    pre_review = {**dispatch, "role": "pre_review"}
+    foreign = {**pre_review, "repo_id": REPO_ID + 1}
+    report = _collect(prs, dispatch_receipts=[dispatch, foreign], review_receipts=[receipt])
+    assert report["baseline_ready_for_trial"] is True
+
+    # The claim still fails here, and when either half does not say where it ran.
+    nowhere = {k: v for k, v in receipt.items() if k != "repo_id"}
+    unplaced = {k: v for k, v in pre_review.items() if k != "repo_id"}
+    for run, claim in ((pre_review, receipt), (pre_review, nowhere), (unplaced, receipt)):
+        with pytest.raises(ValueError, match="pre_review_claimed_tier1"):
+            _collect(prs, dispatch_receipts=[run], review_receipts=[claim])
 
 
 def test_escape_on_a_commit_two_prs_share_must_name_one() -> None:
