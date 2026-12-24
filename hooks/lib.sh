@@ -65,7 +65,7 @@ _discover_all_companions() {
                 local _r; _r="$(dirname "$(dirname "$_line")")"
                 [[ -z "$_CACHED_INTERPHASE_ROOT" || "$_r" > "$_CACHED_INTERPHASE_ROOT" ]] && _CACHED_INTERPHASE_ROOT="$_r"
                 ;;
-            */interflux/*/.claude-plugin/plugin.json)
+            */pollard/*/.claude-plugin/plugin.json)
                 local _r; _r="$(dirname "$(dirname "$_line")")"
                 [[ -z "$_CACHED_INTERFLUX_ROOT" || "$_r" > "$_CACHED_INTERFLUX_ROOT" ]] && _CACHED_INTERFLUX_ROOT="$_r"
                 ;;
@@ -88,7 +88,7 @@ _discover_all_companions() {
         esac
     done < <(find "${HOME}/.claude/plugins/cache" -maxdepth 5 \( \
         -path '*/interphase/*/hooks/lib-gates.sh' -o \
-        -path '*/interflux/*/.claude-plugin/plugin.json' -o \
+        -path '*/pollard/*/.claude-plugin/plugin.json' -o \
         -path '*/interpath/*/scripts/interpath.sh' -o \
         -path '*/interwatch/*/scripts/interwatch.sh' -o \
         -path '*/interlock/*/scripts/interlock-register.sh' -o \
@@ -131,7 +131,7 @@ _discover_beads_plugin() {
     echo "$_CACHED_INTERPHASE_ROOT"
 }
 
-_discover_interflux_plugin() {
+_discover_pollard_plugin() {
     if [[ -n "${_CACHED_INTERFLUX_ROOT+set}" ]]; then
         echo "$_CACHED_INTERFLUX_ROOT"; return 0
     fi

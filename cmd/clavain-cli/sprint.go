@@ -69,6 +69,8 @@ var defaultPhases = []string{
 }
 
 // defaultActions is the default phase→action mapping for kernel-driven routing.
+// These are saved with each sprint, so "planned" keeps the old plugin name: an older
+// program can still read it after an undo. commandToStep knows both names.
 var defaultActions = map[string]any{
 	"brainstorm":    map[string]string{"command": "/clavain:strategy", "mode": "interactive"},
 	"strategized":   map[string]string{"command": "/clavain:write-plan", "mode": "interactive"},

@@ -1,6 +1,6 @@
-"""Unit tests for scripts/_verification.py (vendored from interflux).
+"""Unit tests for scripts/_verification.py (vendored from pollard).
 
-Mirrors interflux/scripts/tests/test_verification.py — keep in sync when the
+Mirrors pollard/scripts/tests/test_verification.py — keep in sync when the
 upstream primitive changes. Adds an extra test for the Bash-callable `emit`
 subcommand that lib-routing.sh depends on.
 

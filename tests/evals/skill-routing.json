@@ -1,8 +1,8 @@
 [
   {
     "prompt": "Review this PR diff for correctness bugs and security issues using multiple specialist reviewers",
-    "expected": "interflux:aleph-flux",
-    "why": "multi-agent review of a diff is interflux:aleph-flux's job"
+    "expected": "pollard:aleph-flux",
+    "why": "multi-agent review of a diff is pollard:aleph-flux's job"
   },
   {
     "prompt": "Run the quality gates on my staged changes before I merge",
@@ -331,23 +331,23 @@
   },
   {
     "prompt": "Dispatch specialist security, correctness, and architecture reviewers in parallel to audit this design doc and diff",
-    "expected": "interflux:aleph-flux",
-    "why": "parallel multi-specialist diff and design review belongs to interflux:aleph-flux"
+    "expected": "pollard:aleph-flux",
+    "why": "parallel multi-specialist diff and design review belongs to pollard:aleph-flux"
   },
   {
     "prompt": "Get an independent cross-model second opinion from another AI lab on this concurrency design",
-    "expected": "interflux:aleph-peer",
-    "why": "cross-model peer critique belongs to interflux:aleph-peer"
+    "expected": "pollard:aleph-peer",
+    "why": "cross-model peer critique belongs to pollard:aleph-peer"
   },
   {
     "prompt": "Do deep multi-source research comparing SQLite WAL and embedded Dolt concurrency tradeoffs with citations",
-    "expected": "interflux:aleph-research",
-    "why": "multi-source cited research synthesis belongs to interflux:aleph-research"
+    "expected": "pollard:aleph-research",
+    "why": "multi-source cited research synthesis belongs to pollard:aleph-research"
   },
   {
     "prompt": "Research external academic papers and upstream RFCs on agent sandboxing approaches",
-    "expected": "interflux:aleph-research",
-    "why": "external multi-source research belongs to interflux:aleph-research rather than internal recall"
+    "expected": "pollard:aleph-research",
+    "why": "external multi-source research belongs to pollard:aleph-research rather than internal recall"
   },
   {
     "prompt": "Check whether our README and architecture docs have drifted out of date after this month's code changes",
@@ -436,18 +436,18 @@
   },
   {
     "prompt": "Given this git range, trace event-bus, contract, and companion-graph edges across modules to surface unverified consumers",
-    "expected": "interflux:aleph-trace",
-    "why": "cross-module integration gap tracing across event-bus and contract edges belongs to interflux:aleph-trace"
+    "expected": "pollard:aleph-trace",
+    "why": "cross-module integration gap tracing across event-bus and contract edges belongs to pollard:aleph-trace"
   },
   {
     "prompt": "Run an Electric Monks dialectic where two subagents argue opposing architecture positions to synthesize a resolution",
-    "expected": "interflux:aleph-dialectic",
-    "why": "adversarial opposing-position dialectic and Aufhebung synthesis belongs to interflux:aleph-dialectic"
+    "expected": "pollard:aleph-dialectic",
+    "why": "adversarial opposing-position dialectic and Aufhebung synthesis belongs to pollard:aleph-dialectic"
   },
   {
     "prompt": "Review our agent-native architecture for atomic tools, action parity, shared workspaces, and prompt-defined features",
-    "expected": "interflux:aleph-agent-arch",
-    "why": "agent-native architecture design and action-parity review belongs to interflux:aleph-agent-arch"
+    "expected": "pollard:aleph-agent-arch",
+    "why": "agent-native architecture design and action-parity review belongs to pollard:aleph-agent-arch"
   },
   {
     "prompt": "Rewrite this draft in my measured writing voice, lint LLMisms, and run the stylometric housecheck gate",

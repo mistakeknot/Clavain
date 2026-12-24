@@ -237,6 +237,21 @@ YAML
     [[ "$output" == *"DRY RUN"* ]]
 }
 
+@test "scan-fleet.sh names agents after the plugin manifest, not its folder" {
+    local root="$TEST_DIR/project"
+    mkdir -p "$root/os/clavain/scripts" "$root/interverse/interflux/agents/review" "$root/interverse/interflux/.claude-plugin"
+    cp "$SCRIPTS_DIR/scan-fleet.sh" "$SCRIPTS_DIR/lib-fleet.sh" "$root/os/clavain/scripts/"
+    echo '{"name":"pollard"}' > "$root/interverse/interflux/.claude-plugin/plugin.json"
+    printf -- '---\nname: fd-safety\ndescription: d\n---\n' > "$root/interverse/interflux/agents/review/fd-safety.md"
+    printf 'version: "1.0"\ncapability_vocabulary: []\nagents: {}\n' > "$TEST_DIR/r.yaml"
+    run "$root/os/clavain/scripts/scan-fleet.sh" --in-place --registry "$TEST_DIR/r.yaml"
+    [[ "$status" -eq 0 ]]
+    [[ "$(yq -r '.agents["fd-safety"].runtime.subagent_type' "$TEST_DIR/r.yaml")" == "pollard:fd-safety" ]]
+    # and the same when the agent is already registered
+    run "$root/os/clavain/scripts/scan-fleet.sh" --in-place --registry "$TEST_DIR/r.yaml"
+    [[ "$(yq -r '.agents["fd-safety"].runtime.subagent_type' "$TEST_DIR/r.yaml")" == "pollard:fd-safety" ]]
+}
+
 @test "scan-fleet.sh handles missing frontmatter gracefully" {
     # The no-frontmatter.md file in fixtures has no --- delimiters
     # The scanner should fall back to the filename
@@ -647,4 +662,12 @@ YAML
     [[ "$status" -eq 1 ]]
     [[ "$output" == *"advisory"* ]]
     [[ "$output" == *"L2"* ]]
+}
+
+@test "config/fleet-registry.yaml has no invalid pollard:(review|research): subagent_type values" {
+    local real_registry="$BATS_TEST_DIRNAME/../../config/fleet-registry.yaml"
+    run grep -nE 'pollard:(review|research):' "$real_registry"
+    [[ "$status" -eq 1 ]]
+    [[ "$(yq -r '.agents["fd-safety"].runtime.subagent_type' "$real_registry")" == "pollard:fd-safety" ]]
+    [[ "$(yq -r '.agents["repo-research-analyst"].runtime.subagent_type' "$real_registry")" == "pollard:repo-research-analyst" ]]
 }

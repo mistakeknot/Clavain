@@ -472,7 +472,7 @@ def test_call_site_invokes_helper_with_actual_native_choice(site, env):
 
 def test_quality_gates_call_site_follows_the_fixed_delegation():
     text = SITES['quality-gates'].read_text()
-    assert text.index('/interflux:flux-drive $DIFF_PATH --phase=quality-gates') < text.index('delegation_shadow.py')
+    assert text.index('/pollard:flux-drive $DIFF_PATH --phase=quality-gates') < text.index('delegation_shadow.py')
     assert text.index('delegation_shadow.py') < text.index('## Phase 2b')
     assert 'FLUX_DRIVE_STATUS' in text[text.index('delegation_shadow.py') - 400:text.index('delegation_shadow.py')]
 

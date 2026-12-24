@@ -182,7 +182,7 @@ verdict_strict_class() {
 # none applies:
 #   - cross-lab-review has its own final-line VERDICT contract; a trailing block
 #     would break it, so it gets nothing.
-#   - a prompt that already carries the interflux findings contract (a Findings
+#   - a prompt that already carries the pollard findings contract (a Findings
 #     Index or its Verdict line) wins: a second declared value would make a
 #     compliant file contradict itself.
 #   - review roles (plan-review, validation, or any dispatch with a validator

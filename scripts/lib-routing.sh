@@ -108,7 +108,7 @@ _routing_retire_fable() {
 # --- Apply safety floor clamping ---
 # Usage: _routing_apply_safety_floor <agent> <model_var_name> <caller_label>
 # Looks up agent's min_model, clamps model if below floor. Handles namespaced
-# agent IDs (e.g. "interflux:review:fd-safety") by stripping to short name.
+# agent IDs (e.g. "pollard:review:fd-safety") by stripping to short name.
 # Prints the (possibly clamped) model to stdout. Returns 0 always.
 _routing_apply_safety_floor() {
   local agent="$1" model="$2" caller="$3"
@@ -277,13 +277,13 @@ _routing_find_roles_config() {
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-  # 1. Interflux plugin config (canonical location)
+  # 1. Pollard plugin config (canonical location)
   local d
   for d in \
     "${INTERFLUX_ROOT:-}/config/flux-drive" \
     "$script_dir/../../../interverse/interflux/config/flux-drive" \
     "$script_dir/../../interverse/interflux/config/flux-drive" \
-    "${CLAUDE_PLUGIN_ROOT:-}/../interflux/config/flux-drive" \
+    "${CLAUDE_PLUGIN_ROOT:-}/../pollard/config/flux-drive" \
   ; do
     if [[ -f "$d/agent-roles.yaml" ]]; then
       echo "$d/agent-roles.yaml"
@@ -1741,10 +1741,10 @@ routing_list_mappings() {
 # so callers only measure and pass raw numbers.
 #
 # Agent ID mapping:
-#   fd-* review agents     → interflux:review:fd-<name>, category=review
-#   fd-* cognitive agents  → interflux:review:fd-<name>, category=review
-#   *-researcher agents    → interflux:research:<name>, category=research
-#   repo-research-analyst  → interflux:research:<name>, category=research
+#   fd-* review agents     → pollard:review:fd-<name>, category=review
+#   fd-* cognitive agents  → pollard:review:fd-<name>, category=review
+#   *-researcher agents    → pollard:research:<name>, category=research
+#   repo-research-analyst  → pollard:research:<name>, category=research
 #   Other agents           → passed as-is, uses provided --category or none
 #
 # When complexity mode is shadow/enforce, uses routing_resolve_model_complex.
@@ -1840,10 +1840,10 @@ routing_resolve_agents() {
     local category="${category_override}"
 
     if [[ -n "${_research_agents[$agent_short]:-}" ]]; then
-      agent_id="interflux:research:${agent_short}"
+      agent_id="pollard:research:${agent_short}"
       [[ -z "$category" ]] && category="research"
     elif [[ "$agent_short" == fd-* ]]; then
-      agent_id="interflux:review:${agent_short}"
+      agent_id="pollard:review:${agent_short}"
       [[ -z "$category" ]] && category="review"
     fi
 

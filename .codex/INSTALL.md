@@ -56,17 +56,17 @@ Default linked skills include:
 - `tldrs-agent-workflow`
 
 Optional `review` profile skills include:
-- `flux-engine` (interflux engine used by `/flux-drive` and `/flux-research`)
-- `flux-review-engine` (interflux engine used by `/flux-review`)
+- `flux-engine` (pollard engine used by `/flux-drive` and `/flux-research`)
+- `flux-review-engine` (pollard engine used by `/flux-review`)
 
 It also generates Interverse command wrappers for the selected profile in `~/.codex/prompts`, such as:
-- `/prompts:interflux-flux-drive`
-- `/prompts:interflux-flux-research`
-- `/prompts:interflux-flux-review`
+- `/prompts:pollard-flux-drive`
+- `/prompts:pollard-flux-research`
+- `/prompts:pollard-flux-review`
 - `/prompts:interpath-roadmap`
 - `/prompts:interlock-interlock-status`
 
-During ecosystem install, Clavain wrappers are adapter-rewritten so references like `/interflux:flux-drive` become Codex-safe `/prompts:interflux-flux-drive`.
+During ecosystem install, Clavain wrappers are adapter-rewritten so references like `/pollard:flux-drive` become Codex-safe `/prompts:pollard-flux-drive`.
 Companion prompts get the same elicitation adapter normalization.
 
 3. Restart Codex (quit and relaunch the CLI).

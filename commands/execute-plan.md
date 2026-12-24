@@ -29,7 +29,7 @@ execute-plan (OODARC: Act — continuous):
 ```bash
 BEAD_ID=$(clavain-cli infer-bead "<plan_file_path>")
 if ! clavain-cli enforce-gate "$BEAD_ID" "executing" "<plan_file_path>"; then
-    echo "Gate blocked: run /interflux:flux-drive on the plan first, or set CLAVAIN_SKIP_GATE='reason' to override." >&2
+    echo "Gate blocked: run /pollard:flux-drive on the plan first, or set CLAVAIN_SKIP_GATE='reason' to override." >&2
     # Stop — do NOT proceed
 fi
 clavain-cli advance-phase "$BEAD_ID" "executing" "Executing: <plan_file_path>" "<plan_file_path>"

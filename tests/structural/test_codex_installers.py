@@ -115,8 +115,8 @@ def test_interverse_doctor_skips_expected_override_collision(project_root, tmp_p
     assert "skipping skill link name collision" not in result.stderr
 
 
-def test_interflux_codex_skill_links_use_engine_frontmatter_names(project_root, tmp_path):
-    """Interflux Codex links should follow current SKILL.md names, not stale paths."""
+def test_pollard_codex_skill_links_use_engine_frontmatter_names(project_root, tmp_path):
+    """Pollard Codex links should follow current SKILL.md names, not stale paths."""
     script = project_root / "scripts" / "install-codex-interverse.sh"
     source_dir = tmp_path / "clavain"
     clone_root = tmp_path / "clones"
@@ -128,7 +128,7 @@ def test_interflux_codex_skill_links_use_engine_frontmatter_names(project_root, 
             {
                 "plugins": {
                     "recommended": [
-                        {"source": "interflux@interagency-marketplace"},
+                        {"source": "pollard@interagency-marketplace"},
                     ]
                 }
             }
@@ -136,7 +136,7 @@ def test_interflux_codex_skill_links_use_engine_frontmatter_names(project_root, 
         encoding="utf-8",
     )
 
-    repo_dir = clone_root / "interflux"
+    repo_dir = clone_root / "pollard"
     (repo_dir / ".git").mkdir(parents=True, exist_ok=True)
     _write_skill(repo_dir / "skills" / "flux-drive", "flux-engine")
     _write_skill(repo_dir / "skills" / "flux-review", "flux-review-engine")
@@ -175,12 +175,12 @@ def test_interflux_codex_skill_links_use_engine_frontmatter_names(project_root, 
     assert data["status"] == "ok"
 
     companions = data["interverse_companions"]["companions"]
-    interflux_links = {
+    pollard_links = {
         companion["link_name"]: companion["skill_path"]
         for companion in companions
-        if companion["plugin"] == "interflux"
+        if companion["plugin"] == "pollard"
     }
-    assert interflux_links == {
+    assert pollard_links == {
         "flux-engine": str(repo_dir / "skills" / "flux-drive"),
         "flux-review-engine": str(repo_dir / "skills" / "flux-review"),
     }
@@ -200,11 +200,11 @@ def test_interverse_codex_doctor_filters_companions_by_profile(project_root, tmp
                 "plugins": {
                     "recommended": [
                         {"source": "interphase@interagency-marketplace"},
-                        {"source": "interflux@interagency-marketplace"},
+                        {"source": "pollard@interagency-marketplace"},
                     ],
                     "profiles": {
                         "default": ["interphase@interagency-marketplace"],
-                        "review": ["interflux@interagency-marketplace"],
+                        "review": ["pollard@interagency-marketplace"],
                     },
                 }
             }
@@ -216,13 +216,13 @@ def test_interverse_codex_doctor_filters_companions_by_profile(project_root, tmp
     (interphase / ".git").mkdir(parents=True, exist_ok=True)
     _write_skill(interphase / "skills" / "beads-workflow", "beads-workflow")
 
-    interflux = clone_root / "interflux"
-    (interflux / ".git").mkdir(parents=True, exist_ok=True)
-    _write_skill(interflux / "skills" / "flux-drive", "flux-engine")
+    pollard = clone_root / "pollard"
+    (pollard / ".git").mkdir(parents=True, exist_ok=True)
+    _write_skill(pollard / "skills" / "flux-drive", "flux-engine")
 
     skills_dir.mkdir(parents=True, exist_ok=True)
     (skills_dir / "beads-workflow").symlink_to(interphase / "skills" / "beads-workflow")
-    (skills_dir / "flux-engine").symlink_to(interflux / "skills" / "flux-drive")
+    (skills_dir / "flux-engine").symlink_to(pollard / "skills" / "flux-drive")
 
     env = {
         **os.environ,
@@ -284,7 +284,7 @@ def test_interverse_codex_doctor_filters_companions_by_profile(project_root, tmp
     assert review_result.returncode == 0, review_result.stderr
     review_data = json.loads(review_result.stdout)
     assert review_data["interverse_companions"]["profile"] == "review"
-    assert [plugin["name"] for plugin in review_data["interverse_companions"]["selected_plugins"]] == ["interflux"]
+    assert [plugin["name"] for plugin in review_data["interverse_companions"]["selected_plugins"]] == ["pollard"]
 
 
 def test_claude_modpack_uses_default_profile_with_optional_packs(project_root, tmp_path):
@@ -304,7 +304,7 @@ def test_claude_modpack_uses_default_profile_with_optional_packs(project_root, t
     assert default_result.returncode == 0, default_result.stderr
     default_data = json.loads(default_result.stdout)
     assert "interphase@interagency-marketplace" in default_data["would_install"]
-    assert "interflux@interagency-marketplace" not in default_data["would_install"]
+    assert "pollard@interagency-marketplace" not in default_data["would_install"]
 
     review_result = subprocess.run(
         ["bash", str(script), "--dry-run", "--quiet", "--profile=review"],
@@ -317,7 +317,7 @@ def test_claude_modpack_uses_default_profile_with_optional_packs(project_root, t
 
     assert review_result.returncode == 0, review_result.stderr
     review_data = json.loads(review_result.stdout)
-    assert "interflux@interagency-marketplace" in review_data["would_install"]
+    assert "pollard@interagency-marketplace" in review_data["would_install"]
 
 
 def test_codex_update_checker_fallback_excludes_archived_intersense(project_root):

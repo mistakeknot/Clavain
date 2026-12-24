@@ -62,7 +62,10 @@ func TestCommandToStep(t *testing.T) {
 		{"/clavain:brainstorm", "brainstorm"},
 		{"/clavain:strategy", "strategy"},
 		{"/clavain:write-plan", "write-plan"},
+		{"/pollard:flux-drive", "flux-drive"},
 		{"/interflux:flux-drive", "flux-drive"},
+		{"/pollard:flux-review", "flux-review"},
+		{"/interflux:flux-review", "flux-review"},
 		{"/clavain:work", "work"},
 		{"/clavain:quality-gates", "quality-gates"},
 		{"/clavain:resolve", "resolve"},
@@ -341,5 +344,18 @@ func TestNextStep_AllPhasesUnique(t *testing.T) {
 			}
 			t.Errorf("canonical phase %q unexpectedly maps to default 'brainstorm'", p)
 		}
+	}
+}
+
+// A sprint's steps are saved when it is created. A program from before the
+// pollard rename reads "/interflux:flux-drive" but not the new name, so the
+// saved name stays old: undoing the rename must not strand open sprints.
+func TestSavedPlanReviewStepReadsBeforeAndAfterRename(t *testing.T) {
+	saved := defaultActions["planned"].(map[string]string)["command"]
+	if saved != "/interflux:flux-drive" {
+		t.Errorf("saved plan review command = %q, want /interflux:flux-drive", saved)
+	}
+	if got := commandToStep(saved); got != "flux-drive" {
+		t.Errorf("commandToStep(%q) = %q, want flux-drive", saved, got)
 	}
 }

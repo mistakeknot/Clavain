@@ -9,6 +9,7 @@ meta:
 
 agents:
   - phase: planned
+    # Saved into the sprint, so it keeps the former name; see defaultActions in sprint.go.
     command: /interflux:flux-drive
     args: ["${artifact:plan}"]
     mode: interactive

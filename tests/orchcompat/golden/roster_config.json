@@ -127,7 +127,7 @@
   ],
   "best-practices-researcher": [
    "research",
-   "interflux",
+   "pollard",
    [
     "research-agent"
    ],
@@ -151,7 +151,7 @@
   ],
   "fd-architecture": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-architecture"
    ],
@@ -159,7 +159,7 @@
   ],
   "fd-correctness": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-correctness"
    ],
@@ -167,7 +167,7 @@
   ],
   "fd-decisions": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-decisions"
    ],
@@ -175,7 +175,7 @@
   ],
   "fd-game-design": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-game-design"
    ],
@@ -183,7 +183,7 @@
   ],
   "fd-people": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-people"
    ],
@@ -191,7 +191,7 @@
   ],
   "fd-perception": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-perception"
    ],
@@ -199,7 +199,7 @@
   ],
   "fd-performance": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-performance"
    ],
@@ -207,7 +207,7 @@
   ],
   "fd-quality": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-quality"
    ],
@@ -215,7 +215,7 @@
   ],
   "fd-resilience": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-resilience"
    ],
@@ -223,7 +223,7 @@
   ],
   "fd-safety": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-safety"
    ],
@@ -231,7 +231,7 @@
   ],
   "fd-systems": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-systems"
    ],
@@ -239,7 +239,7 @@
   ],
   "fd-user-product": [
    "review",
-   "interflux",
+   "pollard",
    [
     "fd-user-product"
    ],
@@ -247,7 +247,7 @@
   ],
   "framework-docs-researcher": [
    "research",
-   "interflux",
+   "pollard",
    [
     "research-agent"
    ],
@@ -255,7 +255,7 @@
   ],
   "git-history-analyzer": [
    "research",
-   "interflux",
+   "pollard",
    [
     "research-agent"
    ],
@@ -263,7 +263,7 @@
   ],
   "learnings-researcher": [
    "research",
-   "interflux",
+   "pollard",
    [
     "research-agent"
    ],
@@ -295,7 +295,7 @@
   ],
   "repo-research-analyst": [
    "research",
-   "interflux",
+   "pollard",
    [
     "research-agent"
    ],

@@ -38,10 +38,10 @@ capability_vocabulary:
 
 agents:
 
-  # ─── Interflux Review Agents (12) ──────────────────────────────────
+  # ─── Pollard Review Agents (12) ──────────────────────────────────
 
   fd-architecture:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Architecture & design reviewer — module boundaries, coupling, design patterns, anti-patterns, code duplication"
@@ -52,7 +52,7 @@ agents:
       - fd-architecture
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-architecture"
+      subagent_type: "pollard:fd-architecture"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -61,7 +61,7 @@ agents:
     tags: [technical]
 
   fd-correctness:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Correctness reviewer — data consistency, transaction safety, race conditions, async bugs, concurrency"
@@ -71,7 +71,7 @@ agents:
       - fd-correctness
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-correctness"
+      subagent_type: "pollard:fd-correctness"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -80,7 +80,7 @@ agents:
     tags: [technical]
 
   fd-quality:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Quality & style reviewer — naming, conventions, test approach, error handling, language-specific idioms"
@@ -90,7 +90,7 @@ agents:
       - fd-quality
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-quality"
+      subagent_type: "pollard:fd-quality"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -99,7 +99,7 @@ agents:
     tags: [technical]
 
   fd-safety:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Safety reviewer — security threats, credential handling, trust boundaries, deployment risk, migration safety"
@@ -109,7 +109,7 @@ agents:
       - fd-safety
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-safety"
+      subagent_type: "pollard:fd-safety"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -118,7 +118,7 @@ agents:
     tags: [technical]
 
   fd-performance:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Performance reviewer — rendering bottlenecks, data access patterns, algorithmic complexity, memory, resource consumption"
@@ -128,7 +128,7 @@ agents:
       - fd-performance
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-performance"
+      subagent_type: "pollard:fd-performance"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -137,7 +137,7 @@ agents:
     tags: [technical]
 
   fd-user-product:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "User & product reviewer — user flows, UX friction, value proposition, problem validation, scope creep, edge cases"
@@ -148,7 +148,7 @@ agents:
       - fd-user-product
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-user-product"
+      subagent_type: "pollard:fd-user-product"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -157,7 +157,7 @@ agents:
     tags: [technical]
 
   fd-game-design:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Game design reviewer — balance, pacing, player psychology, feedback loops, emergent behavior, procedural content"
@@ -167,7 +167,7 @@ agents:
       - fd-game-design
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-game-design"
+      subagent_type: "pollard:fd-game-design"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -176,7 +176,7 @@ agents:
     tags: [technical]
 
   fd-decisions:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Decision quality reviewer — decision traps, cognitive biases, uncertainty handling, strategic paradoxes, option framing"
@@ -187,7 +187,7 @@ agents:
       - fd-decisions
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-decisions"
+      subagent_type: "pollard:fd-decisions"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -196,7 +196,7 @@ agents:
     tags: [cognitive]
 
   fd-people:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Human systems reviewer — trust dynamics, power structures, communication patterns, team culture, leadership gaps"
@@ -207,7 +207,7 @@ agents:
       - fd-people
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-people"
+      subagent_type: "pollard:fd-people"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -216,7 +216,7 @@ agents:
     tags: [cognitive]
 
   fd-perception:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Sensemaking reviewer — mental models, information quality, temporal reasoning, perceptual blind spots"
@@ -227,7 +227,7 @@ agents:
       - fd-perception
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-perception"
+      subagent_type: "pollard:fd-perception"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -236,7 +236,7 @@ agents:
     tags: [cognitive]
 
   fd-resilience:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Adaptive capacity reviewer — antifragility, creative constraints, resource allocation, innovation dynamics, failure recovery"
@@ -247,7 +247,7 @@ agents:
       - fd-resilience
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-resilience"
+      subagent_type: "pollard:fd-resilience"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -256,7 +256,7 @@ agents:
     tags: [cognitive]
 
   fd-systems:
-    source: interflux
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Systems thinking reviewer — feedback loops, emergence, causal reasoning, unintended consequences, systems dynamics"
@@ -267,7 +267,7 @@ agents:
       - fd-systems
     runtime:
       mode: subagent
-      subagent_type: "interflux:review:fd-systems"
+      subagent_type: "pollard:fd-systems"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -275,10 +275,10 @@ agents:
     cold_start_tokens: 800
     tags: [cognitive]
 
-  # ─── Interflux Research Agents (5) ─────────────────────────────────
+  # ─── Pollard Research Agents (5) ─────────────────────────────────
 
   best-practices-researcher:
-    source: interflux
+    source: pollard
     category: research
     capability_level: 1  # L1: analysis only, no mutations
     description: "Researches and synthesizes external best practices, documentation, and examples for any technology or framework"
@@ -288,7 +288,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:best-practices-researcher"
+      subagent_type: "pollard:best-practices-researcher"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -297,7 +297,7 @@ agents:
     tags: []
 
   framework-docs-researcher:
-    source: interflux
+    source: pollard
     category: research
     capability_level: 1  # L1: analysis only, no mutations
     description: "Gathers comprehensive documentation and best practices for frameworks, libraries, or dependencies"
@@ -307,7 +307,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:framework-docs-researcher"
+      subagent_type: "pollard:framework-docs-researcher"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -316,7 +316,7 @@ agents:
     tags: []
 
   git-history-analyzer:
-    source: interflux
+    source: pollard
     category: research
     capability_level: 1  # L1: analysis only, no mutations
     description: "Archaeological analysis of git history — trace code evolution, identify contributors, understand why code patterns exist"
@@ -325,7 +325,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:git-history-analyzer"
+      subagent_type: "pollard:git-history-analyzer"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -334,7 +334,7 @@ agents:
     tags: []
 
   learnings-researcher:
-    source: interflux
+    source: pollard
     category: research
     capability_level: 1  # L1: analysis only, no mutations
     description: "Searches docs/solutions/ for relevant past solutions by frontmatter metadata to surface institutional knowledge"
@@ -343,7 +343,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:learnings-researcher"
+      subagent_type: "pollard:learnings-researcher"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -352,7 +352,7 @@ agents:
     tags: []
 
   repo-research-analyst:
-    source: interflux
+    source: pollard
     category: research
     capability_level: 1  # L1: analysis only, no mutations
     description: "Thorough research on repository structure, documentation, conventions, and implementation patterns"
@@ -362,7 +362,7 @@ agents:
       - research-agent
     runtime:
       mode: subagent
-      subagent_type: "interflux:research:repo-research-analyst"
+      subagent_type: "pollard:repo-research-analyst"
     models:
       preferred: haiku
       supported: [haiku, sonnet]

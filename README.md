@@ -37,7 +37,7 @@ Have these ready **before** running the installer:
   in its module. Use the module requirement when choosing a Go toolchain.
 - Git and a project you can work in.
 
-**Required companions:** `context7` (library documentation) and `explanatory-output-style` (explanations in agent output). **Recommended companions:** `interphase` (phase tracking), `interflux` (review),
+**Required companions:** `context7` (library documentation) and `explanatory-output-style` (explanations in agent output). **Recommended companions:** `interphase` (phase tracking), `pollard` (review),
 `intertest` (testing discipline), and `interpeer` (second opinions). The full installer handles companions; plugin-only installation requires setup. See the [companion reference](docs/component-reference.md#the-agent-rig) for the
 larger ecosystem and conflicts.
 
@@ -103,7 +103,7 @@ sets up tracking and documentation before your first sprint.
 | Test a design question with disposable code | `/clavain:prototype` (`/prototype`) |
 | Explore an idea before committing to it | `/clavain:brainstorm` |
 | Write an implementation plan | `/clavain:write-plan` |
-| Review a document or repository | `/interflux:flux-drive` |
+| Review a document or repository | `/pollard:flux-drive` |
 | Check your setup | `/clavain:clavain-doctor` |
 
 The [workflow guide](docs/workflow-guide.md) explains the lifecycle, review,

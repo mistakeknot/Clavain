@@ -1,6 +1,6 @@
 """VerificationStep primitive — explicit checkpoint contract for state transitions.
 
-Vendored from interflux/scripts/_verification.py (BP-C2.A) — companion plugins
+Vendored from pollard/scripts/_verification.py (BP-C2.A) — companion plugins
 install independently in user environments, so cross-plugin imports are unsafe.
 The schema (field set, enum values, JSONL format) MUST stay identical to the
 upstream copy; if upstream changes, re-sync this file and the matching tests.

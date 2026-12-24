@@ -19,6 +19,6 @@ setup() {
 }
 
 @test "quality-gates full flux-drive handoff carries quality-gates phase" {
-  run grep -q '/interflux:flux-drive $DIFF_PATH --phase=quality-gates' "$QUALITY_GATES"
+  run grep -q '/pollard:flux-drive $DIFF_PATH --phase=quality-gates' "$QUALITY_GATES"
   [ "$status" -eq 0 ]
 }

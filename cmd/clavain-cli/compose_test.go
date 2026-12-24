@@ -74,8 +74,8 @@ func TestLoadFleetRegistry(t *testing.T) {
 	if !ok {
 		t.Fatal("fd-safety not found in fleet")
 	}
-	if safety.Runtime.SubagentType != "interflux:fd-safety" {
-		t.Errorf("fd-safety subagent_type = %q, want %q", safety.Runtime.SubagentType, "interflux:fd-safety")
+	if safety.Runtime.SubagentType != "pollard:fd-safety" {
+		t.Errorf("fd-safety subagent_type = %q, want %q", safety.Runtime.SubagentType, "pollard:fd-safety")
 	}
 }
 

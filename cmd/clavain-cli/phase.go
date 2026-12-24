@@ -54,8 +54,10 @@ func commandToStep(cmd string) string {
 		return "strategy"
 	case "/clavain:write-plan":
 		return "write-plan"
-	case "/interflux:flux-drive":
+	case "/pollard:flux-drive", "/interflux:flux-drive": // older saved sprints use the former name
 		return "flux-drive"
+	case "/pollard:flux-review", "/interflux:flux-review":
+		return "flux-review"
 	case "/clavain:work":
 		return "work"
 	case "/clavain:quality-gates":

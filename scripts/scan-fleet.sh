@@ -300,7 +300,7 @@ main() {
       # Determine source plugin
       local rel_path="${agent_file#"$project_root/"}"
       local plugin_name=""
-      # interverse/interflux/agents/... → interflux
+      # interverse/interflux/agents/... → interflux (the manifest name replaces it below)
       # os/clavain/agents/... → clavain
       if [[ "$rel_path" == interverse/* ]]; then
         plugin_name="$(echo "$rel_path" | cut -d/ -f2)"
@@ -311,8 +311,11 @@ main() {
       local category
       category="$(_derive_category "$agent_file")"
 
-      # Determine subagent_type
-      local subagent_type="${plugin_name}:${category}:${agent_name}"
+      # Agents are dispatched by the name in the plugin's manifest, which can differ from its folder
+      # (interverse/interflux is the plugin pollard), and without the category folder.
+      local manifest="$project_root/$(echo "$rel_path" | cut -d/ -f1,2)/.claude-plugin/plugin.json"
+      [[ -f "$manifest" ]] && plugin_name="$(jq -r --arg d "$plugin_name" '.name // $d' "$manifest" 2>/dev/null || echo "$plugin_name")"
+      local subagent_type="${plugin_name}:${agent_name}"
 
       # Check if agent already exists in registry
       local exists

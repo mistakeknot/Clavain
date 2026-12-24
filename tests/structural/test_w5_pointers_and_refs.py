@@ -269,8 +269,8 @@ def test_using_clavain_router_and_tables_cover_updated_routes_and_opt_in_guard()
             "interlab:aleph-lab",
             "`profile` mode",
             "experiment loop",
-            "interflux:pollard-brief",
-            "interflux:aleph-flux",
+            "pollard:pollard-brief",
+            "pollard:aleph-flux",
         ):
             assert required in lower, f"{label} missing expected routing token {required!r}"
 

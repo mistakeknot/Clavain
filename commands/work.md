@@ -60,7 +60,7 @@ Extract 2-4 keywords from the plan title/goal, then run in parallel:
 
 If matches found: read frontmatter (limit 30 lines) of matching files, present key insights. If no matches: proceed silently. This step is advisory — never blocks execution.
 
-Fallback if both unavailable: `Task(subagent_type="interflux:learnings-researcher")`
+Fallback if both unavailable: `Task(subagent_type="pollard:learnings-researcher")`
 
 **2. Setup Environment**
 - `git pull` (trunk-based, commit directly to main)
@@ -74,7 +74,7 @@ Fallback if both unavailable: `Task(subagent_type="interflux:learnings-researche
 ```bash
 BEAD_ID=$(clavain-cli infer-bead "<input_document_path>")
 if ! clavain-cli enforce-gate "$BEAD_ID" "executing" "<input_document_path>"; then
-    echo "Gate blocked: run /interflux:flux-drive on the plan first, or set CLAVAIN_SKIP_GATE='reason' to override." >&2
+    echo "Gate blocked: run /pollard:flux-drive on the plan first, or set CLAVAIN_SKIP_GATE='reason' to override." >&2
     # Stop — do NOT proceed
 fi
 clavain-cli advance-phase "$BEAD_ID" "executing" "Executing: <input_document_path>" "<input_document_path>"

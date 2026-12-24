@@ -4,7 +4,7 @@
 
 ## Overview
 
-Autonomous software agency — orchestrates the full development lifecycle from problem discovery through shipped code. Layer 2 (OS) in the Sylveste stack: sits between Intercore (L1 kernel) and Autarch (L3 apps). 22 skills, 4 agents, 54 commands, 23 hooks, 0 MCP servers. Key companions: `interflux` (multi-agent review + research), `interphase` (phase tracking, gates, discovery), `interspect` (profiler, evidence, routing), `interline` (statusline renderer).
+Autonomous software agency — orchestrates the full development lifecycle from problem discovery through shipped code. Layer 2 (OS) in the Sylveste stack: sits between Intercore (L1 kernel) and Autarch (L3 apps). 22 skills, 4 agents, 54 commands, 23 hooks, 0 MCP servers. Key companions: `pollard` (multi-agent review + research), `interphase` (phase tracking, gates, discovery), `interspect` (profiler, evidence, routing), `interline` (statusline renderer).
 
 ## Quick Commands
 
@@ -33,7 +33,7 @@ All work tracking goes through the project's single tracker: beads (`bd create`)
 
 - Namespace: `clavain:` (not superpowers, not compound-engineering)
 - General-purpose only — no Rails, Ruby gems, Every.to, Figma, Xcode, browser-automation
-- 7 core review agents live in interflux companion (fd-architecture, fd-safety, fd-correctness, fd-quality, fd-user-product, fd-performance, fd-game-design)
+- 7 core review agents live in pollard companion (fd-architecture, fd-safety, fd-correctness, fd-quality, fd-user-product, fd-performance, fd-game-design)
 - SessionStart renders bounded read-only context via `scripts/startup.py`; workflow bodies load on demand
 - 3-layer routing: Stage → Domain → Concern
 - Trunk-based development — no branches/worktrees skills

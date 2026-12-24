@@ -177,6 +177,8 @@ sprint_create() {
     # Default phase actions for kernel-driven routing (matches sprint_next_step fallback table)
     # Keys = phase where you ARE, values = command to run at that phase
     # Args is a string containing a JSON array (ic CLI expects *string, not raw array)
+    # Saved names keep the former plugin name /interflux: on purpose, as in sprint.go and
+    # config/agency/: sprint_next_step reads both, versions from before the rename only this one.
     local default_actions='{"brainstorm":{"command":"/interflux:flux-review","args":"[\"${artifact:brainstorm}\",\"--quality=balanced\"]","mode":"interactive"},"brainstorm-reviewed":{"command":"/clavain:strategy","mode":"interactive"},"strategized":{"command":"/interflux:flux-drive","args":"[\"${artifact:prd}\"]","mode":"interactive"},"strategy-reviewed":{"command":"/clavain:write-plan","mode":"interactive"},"planned":{"command":"/interflux:flux-drive","args":"[\"${artifact:plan}\"]","mode":"interactive"},"plan-reviewed":{"command":"/clavain:work","args":"[\"${artifact:plan}\"]","mode":"both"},"executing":{"command":"/clavain:quality-gates","mode":"interactive"},"shipping":{"command":"/clavain:reflect","mode":"interactive"}}'
 
     local run_id
@@ -1212,8 +1214,9 @@ sprint_next_step() {
                         /clavain:brainstorm)       echo "brainstorm" ;;
                         /clavain:strategy)         echo "strategy" ;;
                         /clavain:write-plan)       echo "write-plan" ;;
-                        /interflux:flux-drive)     echo "flux-drive" ;;
-                        /interflux:flux-review)    echo "flux-review" ;;
+                        # /interflux: is the former name, still held by older saved sprints.
+                        /pollard:flux-drive|/interflux:flux-drive)   echo "flux-drive" ;;
+                        /pollard:flux-review|/interflux:flux-review) echo "flux-review" ;;
                         /clavain:work)             echo "work" ;;
                         /clavain:quality-gates)    echo "quality-gates" ;;
                         /clavain:resolve)          echo "resolve" ;;

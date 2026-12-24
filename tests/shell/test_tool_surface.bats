@@ -38,8 +38,8 @@ setup() {
     [ "$status" -eq 0 ]
     # coordination domain should contain interlock
     echo "$output" | jq -e '.domains.coordination.plugins | index("interlock")'
-    # quality domain should contain interflux
-    echo "$output" | jq -e '.domains.quality.plugins | index("interflux")'
+    # quality domain should contain pollard
+    echo "$output" | jq -e '.domains.quality.plugins | index("pollard")'
 }
 
 @test "tool-surface --json curation groups have context strings" {

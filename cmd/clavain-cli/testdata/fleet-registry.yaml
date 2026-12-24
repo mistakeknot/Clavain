@@ -5,52 +5,52 @@ capability_vocabulary:
   - verdict_aggregation
 agents:
   fd-safety:
-    source: interflux
+    source: pollard
     category: review
     capabilities: [domain_review]
     roles: [fd-safety]
     runtime:
       mode: subagent
-      subagent_type: "interflux:fd-safety"
+      subagent_type: "pollard:fd-safety"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
     cold_start_tokens: 800
     tags: [technical]
   fd-architecture:
-    source: interflux
+    source: pollard
     category: review
     capabilities: [domain_review, multi_perspective]
     roles: [fd-architecture]
     runtime:
       mode: subagent
-      subagent_type: "interflux:fd-architecture"
+      subagent_type: "pollard:fd-architecture"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
     cold_start_tokens: 800
     tags: [technical]
   fd-correctness:
-    source: interflux
+    source: pollard
     category: review
     capabilities: [domain_review]
     roles: [fd-correctness]
     runtime:
       mode: subagent
-      subagent_type: "interflux:fd-correctness"
+      subagent_type: "pollard:fd-correctness"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
     cold_start_tokens: 800
     tags: [technical]
   fd-quality:
-    source: interflux
+    source: pollard
     category: review
     capabilities: [domain_review]
     roles: [fd-quality]
     runtime:
       mode: subagent
-      subagent_type: "interflux:fd-quality"
+      subagent_type: "pollard:fd-quality"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]

@@ -177,7 +177,7 @@
         "tool-time@interagency-marketplace"
       ],
       "review": [
-        "interflux@interagency-marketplace",
+        "pollard@interagency-marketplace",
         "intercheck@interagency-marketplace",
         "interpeer@interagency-marketplace",
         "intersynth@interagency-marketplace",
@@ -235,7 +235,7 @@
         "description": "AGENTS.md generation"
       },
       {
-        "source": "interflux@interagency-marketplace",
+        "source": "pollard@interagency-marketplace",
         "description": "Multi-agent review engine (flux-drive)"
       },
       {
@@ -460,5 +460,5 @@
       "description": "Semantic search across documentation"
     }
   ],
-  "version": "0.6.349"
+  "version": "0.6.350"
 }

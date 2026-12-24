@@ -295,7 +295,7 @@ EOF
   cat > "$FAKE_PLUGIN/scripts/modpack-associate.sh" <<EOF
 #!/usr/bin/env bash
 if [[ "\$*" == *"--dry-run"* ]]; then
-  echo '{"would_associate":["interflux"]}'
+  echo '{"would_associate":["pollard"]}'
 else
   echo "MUTATED" >> "$assoc_log"
 fi

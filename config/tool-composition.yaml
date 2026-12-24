@@ -24,7 +24,7 @@ domains:
     plugins: [interstat, tool-time, interbench]
   quality:
     description: "Code review, quality gates, verification"
-    plugins: [interflux, intercheck]
+    plugins: [pollard, intercheck]
   docs:
     description: "Documentation lifecycle, drift detection, artifact generation"
     plugins: [interwatch, interdoc, interpath]
@@ -43,8 +43,8 @@ domains:
 
 curation_groups:
   sprint-core:
-    plugins: [clavain, interphase, interflux, interstat]
-    context: "Sprint lifecycle — clavain orchestrates, interphase gates, interflux reviews, interstat measures"
+    plugins: [clavain, interphase, pollard, interstat]
+    context: "Sprint lifecycle — clavain orchestrates, interphase gates, pollard reviews, interstat measures"
   coordination-stack:
     plugins: [interlock, intermux, interpath]
     context: "Multi-agent file coordination — resolve paths, reserve files, monitor agents"
@@ -59,13 +59,13 @@ sequencing_hints:
   - first: interpath
     then: interlock
     hint: "Resolve file paths before reserving them for editing"
-  - first: interflux
+  - first: pollard
     then: clavain
     hint: "flux-drive review runs on plan files before sprint execution"
   - first: interstat
     then: clavain
     hint: "set-bead-context registers token attribution before sprint work"
-  - first: interflux
+  - first: pollard
     then: intersynth
     hint: "review agents must complete before synthesis agent runs"
   - first: intersynth
@@ -91,6 +91,6 @@ disambiguation_hints:
   - plugins: [interlock, intermux]
     domain: coordination
     hint: "interlock reserves files for editing; intermux monitors active agent sessions"
-  - plugins: [interflux, interpeer]
+  - plugins: [pollard, interpeer]
     domain: quality
-    hint: "interflux uses Claude-native fd-* agents; interpeer uses cross-AI review"
+    hint: "pollard uses Claude-native fd-* agents; interpeer uses cross-AI review"

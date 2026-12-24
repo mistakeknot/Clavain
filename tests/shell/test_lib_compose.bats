@@ -43,7 +43,7 @@ setup() {
     assert_success
     local agent_type
     agent_type=$(echo "$output" | jq -r '.[0].subagent_type')
-    [ "$agent_type" = "interflux:fd-correctness" ]
+    [ "$agent_type" = "pollard:fd-correctness" ]
 }
 
 @test "compose_warn_if_expected: silent when no agency-spec" {

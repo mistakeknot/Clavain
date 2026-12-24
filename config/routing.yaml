@@ -52,6 +52,12 @@ subagents:
   # These must NEVER run below Sonnet regardless of phase or category routing.
   # Evidence: iv-jocaw routing experiment, iv-dthn Loop 2/4 thresholds.
   overrides:
+    pollard:review:fd-safety: sonnet
+    pollard:review:fd-correctness: sonnet
+    pollard:fd-safety: sonnet
+    pollard:fd-correctness: sonnet
+    # The former plugin name keeps the same floors. `ic route batch` still builds it
+    # (inferAgentID in intercore), and a caller that still sends it must not reach Haiku.
     interflux:review:fd-safety: sonnet
     interflux:review:fd-correctness: sonnet
     interflux:fd-safety: sonnet

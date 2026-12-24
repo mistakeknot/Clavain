@@ -173,7 +173,7 @@ Clavain replaces these plugins with its own opinionated equivalents. Keeping bot
 | compound-engineering | Clavain is the successor — all workflows superseded |
 | code-review | `/clavain:clavain-review` + `/flux-drive` + 2 review agents |
 | pr-review-toolkit | Same agent types exist in Clavain's review roster |
-| code-simplifier | `interflux:review:fd-quality` agent |
+| code-simplifier | `interflux:fd-quality` agent |
 | commit-commands | `land` skill |
 | feature-dev | `/work` + `/sprint` + `/brainstorm` |
 | claude-md-management | `engineering-docs` skill |
