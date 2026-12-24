@@ -39,9 +39,8 @@ CODEX_ACCOUNT_UNSUPPORTED = re.compile(
     r"\bmodel is not supported when using Codex with a ChatGPT account\b", re.IGNORECASE)
 # A provider-side content filter refused this prompt on this seat (seen from
 # gpt-6.2-sol: "flagged for potentially high-risk cyber activity ... apply for
-# trusted access"). The refusal depends on the seat, so the declared fallback
-# walk tries the next seat with the prompt unchanged. It is its own class so a
-# receipt states the true cause, not account_access_absent.
+# trusted access"). A refusal stops the work: no other model gets the prompt. It
+# is its own class so a receipt states the true cause.
 CONTENT_FILTER_REFUSED = re.compile(
     r"\bflagged for potentially high[- ]risk cyber activity\b", re.IGNORECASE)
 STDERR_USAGE_LIMIT = re.compile(
@@ -158,6 +157,7 @@ def _claude_error_text(event, kind):
 def classify(events, stderr=""):
     failures = set()
     transient_errors = set()
+    refused = False
     claude_auth_text = None  # text of an authentication failure awaiting its closing result
     for event in events:
         event, kind, error = _envelope(event)
@@ -187,6 +187,11 @@ def classify(events, stderr=""):
         codes = {error} if isinstance(error, str) else set()
         if isinstance(error, dict):
             codes = {str(error.get(k, "")) for k in ("codex_error_info", "code", "type", "status")}
+        # Noted apart from the chain below, so no other wording in the same
+        # event can hide a safety refusal.
+        texts = [error.get("message") if isinstance(error, dict) else error, event.get("message")]
+        if any(isinstance(text, str) and CONTENT_FILTER_REFUSED.search(text) for text in texts):
+            refused = True
         if codes & DENIAL:
             failures.add("terminal_policy")
         elif codes & CONFIG:
@@ -201,17 +206,17 @@ def classify(events, stderr=""):
         elif isinstance(error, dict) and CODEX_AT_CAPACITY.search(str(error.get("message", ""))):
             target.add("rate_limited")
         elif isinstance(error, dict) and CODEX_ACCOUNT_UNSUPPORTED.search(str(error.get("message", ""))):
-            target.add("account_access_absent")
-        elif isinstance(error, dict) and CONTENT_FILTER_REFUSED.search(str(error.get("message", ""))):
-            target.add("content_filter_refused")
+            target.add("model_unavailable")
         else:
             target.add("terminal_error")
     failures.update(transient_errors)
     if any(STDERR_USAGE_LIMIT.match(line.strip()) for line in stderr.splitlines()):
         failures.add("quota_exhausted")
+    if refused and failures:
+        return "content_filter_refused"
     for failure in ("terminal_policy", "terminal_configuration", "terminal_error",
                     "quota_exhausted", "rate_limited", "account_access_absent",
-                    "content_filter_refused"):
+                    "model_unavailable"):
         if failure in failures:
             return failure
     return ""

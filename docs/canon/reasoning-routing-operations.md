@@ -250,14 +250,23 @@ review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
 policy order.
 
+### Refusals, failed logins and denied accounts stop the work
+
+A provider safety refusal, an expired login or denied account access stops the
+dispatch and reports the reason. No other model gets the prompt, on role, tier
+and `--to auto` launches alike. When one of these arrives with an error that
+would normally try the next model, the stop wins. One case differs: when a
+provider's own event stream reports a usage limit, a 401 elsewhere in a Codex
+error output, or an earlier login error in the Claude event stream, does not
+override that limit.
+
 ### Capacity-substitute reviews are provisional, never blocking
 
 A `plan-review`, `validation` or
 `cross-lab-review` candidate counts as a capacity substitute when an *earlier*
 candidate in the same walk was skipped or failed for an OPERATIONAL reason —
 either actually attempted and failed with a real capacity class
-(`quota_exhausted`, `rate_limited`, `model_unavailable`,
-`account_access_absent`), or skipped pre-run/post-run for
+(`quota_exhausted`, `rate_limited`, `model_unavailable`), or skipped pre-run/post-run for
 `insufficient_codex_version`, `unsupported_adapter` or
 `usage_reporting_unavailable` — and this candidate's lab matches the
 producer's; all of these set `capacity_failure_class` in

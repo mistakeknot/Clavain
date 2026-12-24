@@ -2560,7 +2560,7 @@ _dispatch_role_profile() {
     # A capacity substitute: this review role
     # already had an earlier candidate skipped or failed for an OPERATIONAL
     # reason — actually run and failed with a capacity class (quota_exhausted,
-    # rate_limited, model_unavailable, account_access_absent), or skipped
+    # rate_limited, model_unavailable), or skipped
     # pre-run/post-run for insufficient_codex_version, unsupported_adapter or
     # usage_reporting_unavailable (all set into capacity_failure_class above
     # and below) — and this candidate lands on a model from the producer's
@@ -2638,19 +2638,19 @@ _dispatch_role_profile() {
     [[ -z "$SUBMIT_HELD" ]] || return "$rc"
     [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || return "$rc"
     case "$CLAVAIN_LAST_FAILURE_CLASS" in
-      quota_exhausted|rate_limited|model_unavailable|account_access_absent|codex_startup_readonly)
+      # A safety refusal and an account or login failure are absent here on
+      # purpose: they stop the work and report the reason.
+      quota_exhausted|rate_limited|model_unavailable|codex_startup_readonly)
         fallback_reason="$CLAVAIN_LAST_FAILURE_CLASS"
         capacity_failure_class="$CLAVAIN_LAST_FAILURE_CLASS"
         HELD_SKIPPED_CANDIDATES="$(jq -cn --argjson s "$HELD_SKIPPED_CANDIDATES" --arg ref "$profile_ref" --arg c "$capacity_failure_class" '$s+[{profile_ref:$ref,failure_class:$c}]')"
         capacity_failed_seats+="$backend/$model"$'\n'
         echo "dispatch: '$profile_ref' unavailable ($fallback_reason); trying its declared fallback" >&2
         ;;
-      insufficient_codex_version|unsupported_adapter|content_filter_refused)
+      insufficient_codex_version|unsupported_adapter)
         fallback_reason="$CLAVAIN_LAST_FAILURE_CLASS"
         capacity_failure_class="$CLAVAIN_LAST_FAILURE_CLASS"
         HELD_SKIPPED_CANDIDATES="$(jq -cn --argjson s "$HELD_SKIPPED_CANDIDATES" --arg ref "$profile_ref" --arg c "$capacity_failure_class" '$s+[{profile_ref:$ref,failure_class:$c}]')"
-        # A refusal depends on the prompt, so the same seat is never tried again.
-        [[ "$CLAVAIN_LAST_FAILURE_CLASS" != content_filter_refused ]] || capacity_failed_seats+="$backend/$model"$'\n'
         echo "dispatch: '$profile_ref' unavailable ($fallback_reason); trying its declared fallback" >&2
         ;;
       *)
@@ -2789,7 +2789,7 @@ _dispatch_prepare_review_packet() {
 # walks or returns its fallbacks (mk ruling 2026-09-25).
 _dispatch_tier_profile() {
   local tier="$1" policy candidates candidate backend model effort service minimum role
-  local rc=1 candidate_count=0 chain_rc=0 tier_refused_seats=$'\n'
+  local rc=1 candidate_count=0 chain_rc=0
   local -a resolved_args
 
   command -v python3 >/dev/null 2>&1 || {
@@ -2889,12 +2889,6 @@ _dispatch_tier_profile() {
       continue
     fi
 
-    # A seat that refused this prompt is never tried again through an alias.
-    if [[ "$tier_refused_seats" == *$'\n'"$backend/$model"$'\n'* ]]; then
-      echo "dispatch: tier candidate '$model' already refused this prompt; skipping" >&2
-      continue
-    fi
-
     resolved_args=(bash "${BASH_SOURCE[0]}" --to "$backend" --model "$model")
     [[ -n "$effort" ]] && resolved_args+=(--reasoning-effort "$effort")
     [[ -n "$service" ]] && resolved_args+=(--service-tier "$service")
@@ -2924,8 +2918,7 @@ _dispatch_tier_profile() {
     # invocation (mirrors _dispatch_role_profile).
     [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || return "$rc"
     case "$CLAVAIN_LAST_FAILURE_CLASS" in
-      quota_exhausted|rate_limited|model_unavailable|account_access_absent|insufficient_codex_version|unsupported_adapter|content_filter_refused)
-        [[ "$CLAVAIN_LAST_FAILURE_CLASS" != content_filter_refused ]] || tier_refused_seats+="$backend/$model"$'\n'
+      quota_exhausted|rate_limited|model_unavailable|insufficient_codex_version|unsupported_adapter)
         echo "dispatch: tier '$tier' candidate '$model' unavailable ($CLAVAIN_LAST_FAILURE_CLASS); trying its declared fallback" >&2
         ;;
       *)
@@ -4846,7 +4839,7 @@ if [[ "$ENGINE" == "auto" ]]; then
       rc=$?
     fi
     case "$CLAVAIN_LAST_FAILURE_CLASS" in
-      model_unavailable|account_access_absent|insufficient_codex_version|content_filter_refused)
+      model_unavailable|insufficient_codex_version)
         echo "dispatch: backend '$backend' unavailable for class '${TASK_CLASS:-default}' ($CLAVAIN_LAST_FAILURE_CLASS); trying next" >&2
         ;;
       *)
@@ -7608,6 +7601,9 @@ _finalize_dispatch_result() {
     local stderr_class
     stderr_class="$(_classify_dispatch_failure "$STDERR_FILE" 1)"
     case "$stderr_class" in
+      # A safety refusal or a denied account always stops, whatever else the
+      # provider reported.
+      content_filter_refused|account_access_absent) failure_class="$stderr_class" ;;
       terminal_policy)
         # The classifier also matches bare "forbidden"/"misalignment", which
         # incidental stderr text can carry; against a structured capacity
@@ -7663,14 +7659,18 @@ _finalize_dispatch_result() {
     [[ -z "$OUTPUT" ]] || _write_error_verdict "$OUTPUT" error "$detail"
   fi
   # mk-bi91j: a claude authentication failure is an operational access failure
-  # (the same class a Codex account-access refusal gets), so the declared
-  # fallback or the auth diagnostic applies instead of the terminal stop. Only
-  # the two generic terminal classes are reclassified; a policy denial, a
-  # capacity class and an accounting failure keep theirs.
+  # (the same class a Codex account-access refusal gets), so the receipt and
+  # the auth diagnostic name the cause. It stops the work: no other model is
+  # tried until someone signs in, even when a limit or a missing model was
+  # reported too. A policy denial and an accounting failure keep their class.
   if [[ "$exit_code" != 0 && "${ENGINE:-}" == claude ]]; then
     case "$failure_class" in
-      terminal_error|terminal_configuration)
-        if _claude_auth_failure "$STDERR_FILE"; then failure_class=account_access_absent; fi ;;
+      terminal_error|terminal_configuration|quota_exhausted|rate_limited|model_unavailable)
+        if _claude_auth_failure "$STDERR_FILE"; then
+          failure_class=account_access_absent
+          # Replace any verdict that names the limit or model instead.
+          [[ -z "$OUTPUT" ]] || _write_error_verdict "$OUTPUT" error "$failure_class; claude reported an authentication failure (see stderr above)"
+        fi ;;
     esac
   fi
   if [[ -n "$CODEX_CAPTURE_FAILURE" && -n "$OUTPUT" ]]; then

@@ -32,9 +32,14 @@ assert_class() {
   [[ "$got" == "$want" ]] || fail "$label: expected '$want', got '$got' for: $text"
 }
 
-# A provider content-filter refusal is its own class so the fallback walk runs.
+# A provider content-filter refusal is its own class. It stops the work, and
+# no other wording in the same output hides it.
 assert_class "content filter refusal" "This request was flagged for potentially high-risk cyber activity. Apply for trusted access." content_filter_refused
-assert_class "content filter refusal with a policy denial" "flagged for potentially high-risk cyber activity. HTTP 403 Forbidden: policy denied" terminal_policy
+assert_class "content filter refusal with a policy denial" "flagged for potentially high-risk cyber activity. HTTP 403 Forbidden: policy denied" content_filter_refused
+assert_class "content filter refusal with a login failure" "HTTP 401 Unauthorized. flagged for potentially high-risk cyber activity" content_filter_refused
+assert_class "content filter refusal with a 429" "HTTP 429 Too Many Requests. flagged for potentially high-risk cyber activity" content_filter_refused
+assert_class "denied account with a 429" "Account access denied. HTTP 429 Too Many Requests" account_access_absent
+assert_class "denied account with a missing model" "This model is not available for your account. model_not_found" account_access_absent
 
 # --- False positives from mk-zz4m: must NOT classify as rate_limited -------
 
@@ -54,7 +59,7 @@ echo "PASS: 401/traceback-429/doc-prose no longer misclassify as rate_limited"
 
 # --- 401/403 map to a class that dispatch.sh's walk list never retries on --
 # (scripts/dispatch.sh:675,680,808: only quota_exhausted, rate_limited,
-# model_unavailable, account_access_absent, insufficient_codex_version and
+# model_unavailable, insufficient_codex_version and
 # unsupported_adapter walk; terminal_policy and terminal_configuration do
 # not, so both 401 and 403 must land there.)
 
@@ -203,7 +208,10 @@ echo "PASS: 401 is anchored like 429, without losing the original mk-zz4m auth c
 # --- Existing classes stay intact ------------------------------------------
 
 assert_class "account access absent" \
-  'The gpt-6.2-astra model is not supported when using Codex with a ChatGPT account.' account_access_absent
+  'This feature is not available for your account.' account_access_absent
+
+assert_class "model the account does not offer" \
+  'The gpt-6.2-astra model is not supported when using Codex with a ChatGPT account.' model_unavailable
 
 assert_class "model unavailable" \
   'Error: model_not_found: gpt-9-nonexistent' model_unavailable

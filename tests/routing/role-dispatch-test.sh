@@ -119,6 +119,11 @@ case "${FAKE_CODEX_MODE:-success}" in
       exit 1
     fi
     ;;
+  mixed)
+    [[ -z "$FAKE_EVENTS" ]] || printf '%s\n' "$FAKE_EVENTS"
+    [[ -z "$FAKE_STDERR" ]] || printf '%s\n' "$FAKE_STDERR" >&2
+    exit 1
+    ;;
   contentfilter)
     if [[ "$model" == "gpt-6.2-astra" ]]; then
       echo '{"type":"error","error":{"message":"This request was flagged for potentially high-risk cyber activity. Apply for trusted access."}}' >&2
@@ -247,26 +252,35 @@ contains "$dry_zaka" "--agent-arg=service_tier=default"
 
 : > "$FAKE_CODEX_LOG"
 unsupported_out="$(FAKE_CODEX_MODE=unsupported bash "$ROOT/scripts/dispatch.sh" --role deep-execution -C "$TMP_ROOT/work" "hi" 2>&1)" \
-  || { echo "$unsupported_out" >&2; fail "account-access fallback failed"; }
+  || { echo "$unsupported_out" >&2; fail "unsupported-model fallback failed"; }
 attempts=()
 while IFS= read -r attempt; do
   attempts+=("$attempt")
 done < "$FAKE_CODEX_LOG"
-[[ "${#attempts[@]}" == "2" ]] || fail "account-access fallback attempts=${#attempts[@]}, want 2"
+[[ "${#attempts[@]}" == "2" ]] || fail "unsupported-model fallback attempts=${#attempts[@]}, want 2"
 [[ "${attempts[0]}" == "gpt-6.2-astra" && "${attempts[1]}" == "gpt-6-sol" ]] \
-  || fail "account-access fallback order was: ${attempts[*]}"
+  || fail "unsupported-model fallback order was: ${attempts[*]}"
 
 : > "$FAKE_CODEX_LOG"
 filter_out="$(FAKE_CODEX_MODE=contentfilter bash "$ROOT/scripts/dispatch.sh" --role deep-execution -C "$TMP_ROOT/work" "hi" 2>&1)" \
-  || { echo "$filter_out" >&2; fail "content-filter refusal did not walk the declared fallback"; }
-attempts=()
-while IFS= read -r attempt; do
-  attempts+=("$attempt")
-done < "$FAKE_CODEX_LOG"
-[[ "${#attempts[@]}" == "2" && "${attempts[0]}" == "gpt-6.2-astra" && "${attempts[1]}" == "gpt-6-sol" ]] \
-  || fail "content-filter fallback order was: ${attempts[*]}"
+  && fail "content-filter refusal: the run succeeded"
+[[ "$(cat "$FAKE_CODEX_LOG")" == gpt-6.2-astra ]] \
+  || fail "content-filter refusal launched another model: $(cat "$FAKE_CODEX_LOG")"
 contains "$filter_out" 'content_filter_refused'
-contains "$(cat "$FAKE_IC_LOG")" '--fallback-reason=content_filter_refused'
+
+# Every stop signal below arrives with an error that would move on by itself:
+# one launch, a failing exit and the reason.
+# shellcheck source=tests/routing/mixed-stop-cases.sh
+source "$ROOT/tests/routing/mixed-stop-cases.sh"
+for mixed_case in "${MIXED_STOP_CASES[@]}"; do
+  load_mixed_stop_case "$mixed_case"
+  : > "$FAKE_CODEX_LOG"
+  mixed_out="$(FAKE_CODEX_MODE=mixed bash "$ROOT/scripts/dispatch.sh" --role deep-execution -C "$TMP_ROOT/work" "hi" 2>&1)" \
+    && fail "role/$mixed_name: the run succeeded"
+  [[ "$(cat "$FAKE_CODEX_LOG")" == gpt-6.2-astra ]] \
+    || fail "role/$mixed_name: launched another model: $(cat "$FAKE_CODEX_LOG")"
+  contains "$mixed_out" "$mixed_class"
+done
 
 : > "$FAKE_CODEX_LOG"
 set +e

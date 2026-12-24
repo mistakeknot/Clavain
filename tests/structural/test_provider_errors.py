@@ -172,7 +172,7 @@ def test_codex_exhausted_429_retries_is_rate_limited():
 @pytest.mark.parametrize("message,expected", [
     ("Selected model is at capacity. Please try a different model.", "rate_limited"),
     ('{"detail":"The \'gpt-6.2-sol\' model is not supported when using Codex with a ChatGPT account."}',
-     "account_access_absent"),
+     "model_unavailable"),
     ("model server exploded", "terminal_error"),
 ])
 def test_codex_seat_availability_errors_walk_the_chain(message, expected):
@@ -784,9 +784,13 @@ def test_missing_vocabulary_cannot_break_provider_classification(tmp_path):
     assert not artifact.exists()
 
 
+REFUSED = "This request was flagged for potentially high-risk cyber activity."
+UNSUPPORTED = "The model is not supported when using Codex with a ChatGPT account."
+
+
 def test_content_filter_refusal_is_its_own_class():
-    # gpt-6.2-sol refusal of a guard-hook review prompt; the declared fallback
-    # chain must be walked, and the receipt must not call it an account gap.
+    # gpt-6.2-sol refusal of a guard-hook review prompt. It stops the work, and
+    # the receipt must not call it an account gap.
     message = ("This request was flagged for potentially high-risk cyber activity. "
                "Apply for trusted access.")
     events = [
@@ -795,6 +799,23 @@ def test_content_filter_refusal_is_its_own_class():
         {"type": "turn.failed", "error": {"message": message}},
     ]
     assert provider_errors.classify(events) == "content_filter_refused"
+
+
+@pytest.mark.parametrize("events", [
+    [{"type": "turn.failed", "error": {"code": "usage_limit_exceeded", "message": REFUSED}}],
+    [{"type": "turn.failed", "error": {"code": "invalid_api_key", "message": REFUSED}}],
+    [{"type": "turn.failed", "error": {"message": f"{REFUSED} {UNSUPPORTED}"}}],
+    [{"type": "error", "message": REFUSED, "error": {"message": UNSUPPORTED}}],
+    [{"type": "error", "message": REFUSED}, {"type": "turn.completed"},
+     {"type": "turn.failed", "error": {"message": UNSUPPORTED}}],
+])
+def test_a_refusal_is_never_hidden_by_another_failure(events):
+    assert provider_errors.classify(events) == "content_filter_refused"
+
+
+def test_a_recovered_refusal_is_not_a_failure():
+    assert provider_errors.classify(
+        [{"type": "error", "message": REFUSED}, {"type": "turn.completed"}]) == ""
 
 
 def test_other_unmatched_errors_stay_terminal():

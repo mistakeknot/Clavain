@@ -52,8 +52,9 @@ if [[ "${FAKE_CODEX_MODE:-success}" == rate429_all ]]; then
   echo '{"type":"turn.failed","error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}}'
   exit 1
 fi
-if [[ "${FAKE_CODEX_MODE:-success}" == refuse_all ]]; then
-  echo "This request was flagged for potentially high-risk cyber activity." >&2
+if [[ "${FAKE_CODEX_MODE:-success}" == mixed ]]; then
+  [[ -z "$FAKE_EVENTS" ]] || printf '%s\n' "$FAKE_EVENTS"
+  [[ -z "$FAKE_STDERR" ]] || printf '%s\n' "$FAKE_STDERR" >&2
   exit 1
 fi
 echo '{"type":"task_complete","last_agent_message":"ok"}'
@@ -69,6 +70,10 @@ printf '%s\n' "$@" >> "$FAKE_CLAUDE_LOG"
 cat > /dev/null
 if [[ "${FAKE_CLAUDE_WRITE:-0}" == 1 ]]; then
   echo "written by fake claude" > bihl-write-marker.txt
+fi
+if [[ -n "${FAKE_CLAUDE_ERR:-}" ]]; then
+  printf '%s\n' "$FAKE_CLAUDE_ERR" >&2
+  exit 1
 fi
 echo 'VERDICT: CLEAN'
 FAKE_CLAUDE
@@ -140,15 +145,55 @@ run_tier_rate429 fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast/429: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
 grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast/429: rate_limited did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
 
-# A content-filter refusal walks the tier chain to the next seat and never
-# retries the refused one. (No shipped tier repeats a seat today; the walk's
-# refused-seat guard is defensive against a future alias.)
-: > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
-FAKE_CODEX_MODE=refuse_all bash "$ROOT/scripts/dispatch.sh" --tier deep \
-  -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer-refuse.md" "hi" >/dev/null 2>&1 || true
-[[ -s "$FAKE_CODEX_LOG" ]] || fail "refusal: codex was never tried"
-[[ -z "$(sort "$FAKE_CODEX_LOG" | uniq -d)" ]] || fail "refusal: a refused seat was retried: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "refusal: did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+# A safety refusal stops the tier walk, and so does every stop signal that
+# arrives with an error that would move on: one launch, a failing exit, the
+# reason, and no Claude launch.
+# shellcheck source=tests/routing/mixed-stop-cases.sh
+source "$ROOT/tests/routing/mixed-stop-cases.sh"
+cat > "$TMP_ROOT/auto-routing.yaml" <<'YAML'
+executor_routing:
+  mode: enforce
+  classes:
+    claude-first: [claude, codex]
+  default: [codex, claude]
+YAML
+export CLAVAIN_ROUTING_CONFIG="$TMP_ROOT/auto-routing.yaml" CLAVAIN_EXECUTOR_SHADOW_LOG="$TMP_ROOT/shadow.jsonl"
+for route in "--tier deep" "--to auto"; do
+  for mixed_case in "${MIXED_STOP_CASES[@]}"; do
+    load_mixed_stop_case "$mixed_case"
+    : > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
+    # shellcheck disable=SC2086
+    if mixed_out="$(FAKE_CODEX_MODE=mixed bash "$ROOT/scripts/dispatch.sh" $route \
+      -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer-mixed.md" "hi" 2>&1)"; then
+      fail "$route/$mixed_name: the run succeeded"
+    fi
+    [[ "$(wc -l < "$FAKE_CODEX_LOG" | tr -d ' ')" == 1 && ! -s "$FAKE_CLAUDE_LOG" ]] \
+      || fail "$route/$mixed_name: launched another model: $(cat "$FAKE_CODEX_LOG" "$FAKE_CLAUDE_LOG")"
+    [[ "$mixed_out" == *"$mixed_class"* ]] || fail "$route/$mixed_name: no reason given: $mixed_out"
+  done
+done
+
+# An expired Claude login stops the walk too, alone or after another error.
+for login_err in 'Invalid API key · Please run /login' $'unknown model\nInvalid API key · Please run /login'; do
+  : > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
+  if login_out="$(FAKE_CLAUDE_ERR="$login_err" bash "$ROOT/scripts/dispatch.sh" --to auto --class claude-first \
+    -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer-login.md" "hi" 2>&1)"; then
+    fail "expired login: the run succeeded"
+  fi
+  [[ -s "$FAKE_CLAUDE_LOG" && ! -s "$FAKE_CODEX_LOG" ]] || fail "expired login: Codex was launched: $login_out"
+  [[ "$login_out" == *account_access_absent* ]] || fail "expired login: no reason given: $login_out"
+done
+
+# A model that is simply missing still moves on, so the checks above are real.
+load_mixed_stop_case "missing_model~model_unavailable~$_missing~"
+for route in "--tier deep" "--to auto"; do
+  : > "$FAKE_CODEX_LOG"; : > "$FAKE_CLAUDE_LOG"
+  # shellcheck disable=SC2086
+  FAKE_CODEX_MODE=mixed bash "$ROOT/scripts/dispatch.sh" $route -C "$TMP_ROOT/work" \
+    -o "$TMP_ROOT/answer-missing.md" "hi" >/dev/null 2>&1 || fail "$route: a missing model did not move on"
+  [[ -s "$FAKE_CLAUDE_LOG" ]] || fail "$route: a missing model did not reach Claude"
+done
+unset CLAVAIN_ROUTING_CONFIG CLAVAIN_EXECUTOR_SHADOW_LOG
 
 echo "PASS: bare --tier dispatch reaches its declared Claude fallback on quota_exhausted"
 
