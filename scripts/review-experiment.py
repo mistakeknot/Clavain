@@ -19,7 +19,8 @@ files: every process of one account can do that.
 The hook then admits those launches and no others, once each. Each is recorded
 under launches/, outside the review receipts, and never counts as a review of
 any bead. A registration cannot be changed. If a launch did not start, check
-that first, then register a replacement under another name.
+that first, then register a replacement with a new request ID and another
+experiment name.
 """
 import argparse
 import fcntl
@@ -83,14 +84,17 @@ def read_file(path):
 
 def real_folder(path):
     """True for a real folder, False when nothing is there; anything else is refused."""
-    if path.is_dir() and not path.is_symlink():
-        return True
-    if os.path.lexists(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(mode):
         raise ExperimentRefused(f"{path} is not a real folder; repair or remove it.")
-    return False
+    return True
 
 
 def make_folder(path):
+    """Create a folder unless it is there; another launch may create it at the same moment."""
     if not real_folder(path):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         real_folder(path)
@@ -112,12 +116,16 @@ def registrations(folder):
     return rows
 
 
-def write_new(path, row):
+def encode(row):
+    return json.dumps(row).encode("utf-8")
+
+
+def write_new(path, data):
     """Write a complete file; FileExistsError if anything at all is at that path."""
     handle, partial = tempfile.mkstemp(dir=path.parent, prefix=".partial-")
     try:
-        with open(handle, "w", encoding="utf-8") as stream:
-            json.dump(row, stream)
+        with open(handle, "wb") as stream:
+            stream.write(data)
         os.link(partial, path)
     finally:
         os.unlink(partial)
@@ -162,6 +170,9 @@ def approve(row):
 
 def register(manifest, folder):
     row = read_manifest(manifest)
+    data = encode(row)
+    if len(data) > MAX_BYTES:  # read_file would refuse it, and with it every experiment
+        raise ExperimentRefused("the registration would be too large; split the experiment.")
     approve(row)
     make_folder(folder)
     with open(os.open(folder / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a") as lock:
@@ -170,7 +181,7 @@ def register(manifest, folder):
         if taken:
             raise ExperimentRefused(f"already registered: {', '.join(sorted(taken))}.")
         try:
-            write_new(folder / f"{row['experiment']}.json", row)
+            write_new(folder / f"{row['experiment']}.json", data)
         except FileExistsError:
             raise ExperimentRefused("an experiment with this name is already registered; use another name.") from None
     return row
@@ -193,9 +204,9 @@ def admit(task, request, folder):
     make_folder(records)
     try:
         write_new(records / f"{hashlib.sha256(request.encode('utf-8')).hexdigest()}.json",
-                  dict(kind="experiment-launch", experiment=row["experiment"], bead=row["bead"],
-                       client_request_id=request, task_sha256=row["launches"][request],
-                       experimental=True, gate_review_eligible=False, admitted_at=int(time.time())))
+                  encode(dict(kind="experiment-launch", experiment=row["experiment"], bead=row["bead"],
+                              client_request_id=request, task_sha256=row["launches"][request],
+                              experimental=True, gate_review_eligible=False, admitted_at=int(time.time()))))
     except FileExistsError:
         raise ExperimentRefused(f"experiment {row['experiment']} already used {request}. Check whether that launch "
                                 "started before asking for a replacement.") from None

@@ -20,17 +20,21 @@ failed rounds still stop every class.
 An experiment that asks reviewers to review practice changes has its launches
 registered first, by request ID and exact task text. A person runs
 `scripts/review-experiment.py register MANIFEST.json` in their own terminal and
-types the number of launches to approve them. The command refuses to run inside an
-agent session or without a terminal. That stops an agent using the command to get
-extra reviews; it cannot stop a process that fakes a terminal or edits the state
-files.
+types the number of launches to approve them. The command refuses to run without a
+terminal, or when an environment variable shows that it is inside a T3, BB, Claude,
+Codex or Antigravity session. That stops an agent using the ordinary command to get
+extra reviews. It does not prove that a person typed the answer, and it cannot stop
+a process that fakes a terminal or edits the state files.
 
 The hook admits each registered launch once, without the `Review:` line, and
 records it under `~/.local/state/clavain/review-experiments/launches/`, apart from
 the review receipts. A repeat of the same request ID is refused, even after a
 launch that failed to start: check what happened, then have a replacement
-registered under another name. Whitespace around the whole task text is ignored;
-any other difference from the registered text is refused.
+registered with a new request ID and another experiment name. Whitespace around the
+whole task text is ignored; any other difference from the registered text is
+refused. The manifest, each task file and the resulting registration may each be at
+most 1 MiB.
 
-A task whose first nonblank line starts with `Review:` is never an experiment. In
-the exact form above it counts as a review round; in any other form it is refused.
+A task whose first nonblank line starts with `Review:` is never an experiment. A
+line with at least the fields above, and optionally `stage=`, `replaces=` and
+`approved=`, counts as a review round; a malformed line is refused.

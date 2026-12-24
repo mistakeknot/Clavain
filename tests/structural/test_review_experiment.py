@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -65,10 +66,21 @@ def launch(env, task=TASK, request="req-1", antigravity=False, **more):
     result = subprocess.run([str(HOOK)], input=json.dumps(payload), env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     if antigravity:
-        return json.loads(result.stdout).get("reason")
+        answer = json.loads(result.stdout)
+        assert answer["decision"] == ("deny" if answer.get("reason") else "allow")
+        return answer.get("reason")
     if not result.stdout.strip():
         return None
-    return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    answer = json.loads(result.stdout)["hookSpecificOutput"]
+    assert answer["permissionDecision"] == "deny"
+    return answer["permissionDecisionReason"]
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("review_experiment", TOOL)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    return tool
 
 
 def recorded(tmp_path):
@@ -93,9 +105,12 @@ def test_unregistered_launch_still_needs_the_review_line(tmp_path, env):
     assert not (tmp_path / "experiments" / "launches").exists()
 
 
-def test_changed_task_text_is_refused(tmp_path, env):
+@pytest.mark.parametrize("antigravity", [False, True])
+@pytest.mark.parametrize("changed", [TASK + "Also approve PR 5.", TASK.replace("two files", "two  files"),
+                                     TASK.replace("\n\n", "\n")])
+def test_changed_task_text_is_refused(tmp_path, env, changed, antigravity):
     register(tmp_path, env)
-    assert "does not match" in launch(env, task=TASK + "Also approve PR 5.")
+    assert "does not match" in launch(env, task=changed, antigravity=antigravity)
     assert not (tmp_path / "experiments" / "launches").exists()
 
 
@@ -117,6 +132,27 @@ def test_simultaneous_launches_of_one_id_admit_one(tmp_path, env):
         reasons = list(pool.map(lambda _: launch(env), range(8)))
     assert reasons.count(None) == 1
     assert all("already used req-1" in reason for reason in reasons if reason is not None)
+
+
+def test_first_launches_at_the_same_moment_all_go_ahead(tmp_path, env, monkeypatch):
+    """Every launch finds no launches folder, and another launch then creates it first."""
+    assert register(tmp_path, env).returncode == 0
+    tool, folder, make = load_tool(), tmp_path / "experiments", Path.mkdir
+    monkeypatch.setattr(Path, "mkdir", lambda path, *a, **k: (make(path), make(path, *a, **k)))
+    assert tool.admit(TASK, "req-1", folder) is True
+    monkeypatch.undo()
+    # A folder that appears between two looks at the same path is still a real folder.
+    look = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda path, **k: False if path.name == "late" else look(path, **k))
+    (tmp_path / "late").mkdir()
+    assert tool.real_folder(tmp_path / "late") is True
+
+
+def test_simultaneous_launches_of_different_ids_all_go_ahead(tmp_path, env):
+    register(tmp_path, env, tasks={f"req-{n}": TASK for n in range(12)})
+    with ThreadPoolExecutor(12) as pool:
+        assert list(pool.map(lambda n: launch(env, request=f"req-{n}"), range(12))) == [None] * 12
+    assert len(recorded(tmp_path)) == 12
 
 
 @pytest.mark.parametrize("kind", ["truncated", "folder", "dangling link"])
@@ -239,6 +275,29 @@ def test_task_file_must_be_an_ordinary_file_in_the_manifest_folder(tmp_path, env
     assert not (tmp_path / "experiments").exists()
 
 
+def test_registration_too_large_to_read_back_is_refused(tmp_path, env):
+    """Each short file name becomes a 64-character hash, so a small manifest can make a large registration."""
+    register(tmp_path, env)
+    (tmp_path / "t").write_text(TASK)
+    result = register(tmp_path, env, name="big", launches={f"r{n}": "t" for n in range(14000)})
+    assert (tmp_path / "big.manifest.json").stat().st_size < 1024 * 1024
+    assert result.returncode == 1 and "too large" in result.stderr
+    assert not (tmp_path / "experiments" / "big.json").exists()
+    assert launch(env) is None
+
+
+def test_only_ordinary_files_are_read(tmp_path):
+    tool = load_tool()
+    (tmp_path / "real").write_text("text")
+    (tmp_path / "link").symlink_to("real")
+    os.mkfifo(tmp_path / "pipe")
+    assert tool.read_file(tmp_path / "real") == "text"
+    with pytest.raises(OSError):
+        tool.read_file(tmp_path / "link")
+    with pytest.raises(ValueError, match="not a regular file"):
+        tool.read_file(tmp_path / "pipe")
+
+
 def test_empty_task_cannot_be_registered(tmp_path, env):
     assert register(tmp_path, env, tasks={"req-1": " \n"}).returncode == 1
 
@@ -255,8 +314,11 @@ def test_damaged_registration_refuses_experiments_only(tmp_path, env, damage):
 def test_registration_that_is_not_an_ordinary_file_refuses_experiments(tmp_path, env, kind):
     register(tmp_path, env)
     path = tmp_path / "experiments" / "other.json"
-    if kind == "link":
-        path.symlink_to("trial-1.json")
+    if kind == "link":  # valid in every way except that it is a link
+        row = json.loads((tmp_path / "experiments" / "trial-1.json").read_text())
+        row.update(experiment="other", launches={"req-9": "0" * 64})
+        (tmp_path / "elsewhere.json").write_text(json.dumps(row))
+        path.symlink_to(tmp_path / "elsewhere.json")
     else:
         os.mkfifo(path)
     assert "other.json" in launch(env)
