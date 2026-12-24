@@ -192,7 +192,8 @@
         "post_block_reviewed_commits": { "type": "integer", "minimum": 0 },
         "r7_undercount_delta": { "type": "integer" },
         "unmatched_dispatches": { "type": "integer", "minimum": 0 },
-        "unmatched_receipts": { "type": "integer", "minimum": 0 }
+        "unmatched_receipts": { "type": "integer", "minimum": 0 },
+        "reviewed_pr_count": { "type": "integer", "minimum": 0 }
       }
     },
     "EscapeMetrics": {
@@ -347,6 +348,20 @@
           "if": {
             "properties": { "merged_pr_count": { "const": 0 } },
             "required": ["merged_pr_count"]
+          },
+          "then": {
+            "properties": { "baseline_ready_for_trial": { "const": false } }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "review_metrics": {
+                "properties": { "total_review_attempts": { "const": 0 } },
+                "required": ["total_review_attempts"]
+              }
+            },
+            "required": ["review_metrics"]
           },
           "then": {
             "properties": { "baseline_ready_for_trial": { "const": false } }

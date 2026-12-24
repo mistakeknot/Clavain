@@ -19,6 +19,8 @@ mk-dtb2x.2.1, mk-dtb2x.4):
     counts_as_tier1_review == True.
   - Retrospective guard: cohort_mode != "prospective" forces
     baseline_ready_for_trial = False.
+  - Review-evidence guard: merged PRs with no matched Tier 1 review attempt force
+    baseline_ready_for_trial = False, so missing receipts never read as READY.
 
 Pure Python stdlib + jsonschema (Draft202012Validator). Zero network calls.
 """
@@ -545,6 +547,9 @@ def collect_baseline(
         unmatched_receipts += 1
 
     total_review_attempts = len(matched_attempts)
+    reviewed_pr_count = len({a.pr_number for a in matched_attempts})
+    if merged_pr_count > 0 and total_review_attempts == 0:
+        _add_reason(blocking_reasons, "no_matched_review_attempts")
     distinct_reviewed_heads = len({(a.repo_id, a.head_sha) for a in matched_attempts})
     repeat_review_attempts_on_same_head = (
         total_review_attempts - distinct_reviewed_heads
@@ -752,6 +757,7 @@ def collect_baseline(
         cohort_mode == "prospective"
         and integrity_errors == 0
         and merged_pr_count > 0
+        and total_review_attempts > 0
     )
 
     report: dict[str, Any] = {
@@ -765,6 +771,7 @@ def collect_baseline(
         "merged_pr_count": merged_pr_count,
         "lead_time_seconds": lead_time_summary,
         "review_metrics": {
+            "reviewed_pr_count": reviewed_pr_count,
             "distinct_reviewed_heads": distinct_reviewed_heads,
             "total_review_attempts": total_review_attempts,
             "repeat_review_attempts_on_same_head": repeat_review_attempts_on_same_head,
@@ -912,6 +919,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         "",
         "| Metric | Value |",
         "|---|---|",
+        f"| Merged PRs With a Matched Tier 1 Review | "
+        f"`{rm.get('reviewed_pr_count', 'n/a')} of {report['merged_pr_count']}` |",
         f"| Distinct Reviewed Heads | `{rm['distinct_reviewed_heads']}` |",
         f"| Total Tier 1 Review Attempts | `{rm['total_review_attempts']}` |",
         f"| Repeat Review Attempts on Same Head | `{rm['repeat_review_attempts_on_same_head']}` |",

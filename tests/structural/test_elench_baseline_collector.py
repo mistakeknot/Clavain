@@ -88,6 +88,15 @@ def _make_pr(
     return pr
 
 
+def _make_review(dispatch_id: str, head_sha: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One matched cross-lab Tier 1 dispatch and its receipt."""
+    key = {"dispatch_id": dispatch_id, "repo_id": REPO_ID, "head_sha": head_sha}
+    return (
+        {**key, "role": "tier1_reviewer"},
+        {**key, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+    )
+
+
 def test_baseline_schema_is_valid_draft_2020_12_and_strict() -> None:
     schema = load_baseline_schema(BASELINE_SCHEMA_PATH)
     jsonschema.Draft202012Validator.check_schema(schema)
@@ -102,12 +111,15 @@ def test_baseline_schema_is_valid_draft_2020_12_and_strict() -> None:
 
     # Valid prospective report baseline.
     pr1 = _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T01:00:00Z", _sha("a"))
+    dispatch, receipt = _make_review("d-401", _sha("a"))
     valid_report = collect_baseline(
         repo_full_name=REPO_NAME,
         repo_id=REPO_ID,
         window_start_utc=WIN_START,
         window_end_utc=WIN_END,
         merged_prs=[pr1],
+        dispatch_receipts=[dispatch],
+        review_receipts=[receipt],
     )
     validate_baseline_artifact(valid_report)
     assert valid_report["baseline_ready_for_trial"] is True
@@ -202,12 +214,15 @@ def test_window_half_open_filtering_and_empty_cohort_blocks_trial() -> None:
         # Exactly at window_end -> EXCLUDED
         _make_pr(403, "2026-12-25T20:00:00Z", WIN_END, _sha("4")),
     ]
+    dispatch, receipt = _make_review("d-401", _sha("2"))
     report = collect_baseline(
         repo_full_name=REPO_NAME,
         repo_id=REPO_ID,
         window_start_utc=WIN_START,
         window_end_utc=WIN_END,
         merged_prs=prs,
+        dispatch_receipts=[dispatch],
+        review_receipts=[receipt],
     )
     assert report["merged_pr_count"] == 3
     # Lead times: [600.0, 1800.0, 3600.0] -> p50=1800.0, p95=1800 + 0.9*(3600-1800)=3420.0
@@ -231,6 +246,51 @@ def test_window_half_open_filtering_and_empty_cohort_blocks_trial() -> None:
     assert empty_report["token_metrics"]["coverage_ratio"] is None
     assert empty_report["baseline_ready_for_trial"] is False
     assert "empty_merged_pr_cohort" in empty_report["blocking_reasons"]
+
+
+def test_merged_prs_without_matched_reviews_are_never_ready() -> None:
+    reviewed, unreviewed = _sha("a"), _sha("b")
+    prs = [
+        _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", reviewed),
+        _make_pr(402, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", unreviewed),
+    ]
+    dispatch, receipt = _make_review("d-401", reviewed)
+
+    def collect(**kwargs: Any) -> dict[str, Any]:
+        return collect_baseline(
+            repo_full_name=REPO_NAME,
+            repo_id=REPO_ID,
+            window_start_utc=WIN_START,
+            window_end_utc=WIN_END,
+            merged_prs=prs,
+            **kwargs,
+        )
+
+    # No records at all, or only one half of the join: no review evidence.
+    for kwargs in (
+        {},
+        {"dispatch_receipts": [dispatch]},
+        {"review_receipts": [receipt]},
+    ):
+        report = collect(**kwargs)
+        assert report["integrity_errors"] == 0
+        assert report["review_metrics"]["reviewed_pr_count"] == 0
+        assert report["baseline_ready_for_trial"] is False
+        assert report["blocking_reasons"] == ["no_matched_review_attempts"]
+        assert "NOT READY (BLOCKED)" in format_markdown_report(report)
+
+        # The schema refuses a hand-edited READY as well.
+        tampered = copy.deepcopy(report)
+        tampered["baseline_ready_for_trial"] = True
+        with pytest.raises(jsonschema.ValidationError):
+            validate_baseline_artifact(tampered)
+
+    # One matched review is enough to be ready, and the report shows the coverage.
+    partial = collect(dispatch_receipts=[dispatch], review_receipts=[receipt])
+    assert partial["baseline_ready_for_trial"] is True
+    assert partial["blocking_reasons"] == []
+    assert partial["review_metrics"]["reviewed_pr_count"] == 1
+    assert "`1 of 2`" in format_markdown_report(partial)
 
 
 def test_retrospective_mode_guard_blocks_trial_readiness() -> None:
@@ -405,12 +465,15 @@ def test_join2_escaped_defects_and_premerge_or_unmatched_rejection() -> None:
         {"repo_id": REPO_ID, "merged_head_sha": head_2, "severity": "P2", "escape_kind": "post_merge_bug", "discovered_utc": "2026-12-20T05:00:00Z"},
         {"repo_id": REPO_ID, "merged_head_sha": merge_2, "severity": "P3", "escape_kind": "incident", "discovered_utc": "2026-12-21T00:00:00Z"},
     ]
+    dispatch, receipt = _make_review("d-401", head_1)
     clean_report = collect_baseline(
         repo_full_name=REPO_NAME,
         repo_id=REPO_ID,
         window_start_utc=WIN_START,
         window_end_utc=WIN_END,
         merged_prs=prs,
+        dispatch_receipts=[dispatch],
+        review_receipts=[receipt],
         escapes=valid_escapes,
     )
     em = clean_report["escape_metrics"]
