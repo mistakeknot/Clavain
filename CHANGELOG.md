@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add a rules-first skill router in code (`config/skill-routes.json`, `scripts/clavain_selector/skill_rules.py`). It is off by default. When switched on with `CLAVAIN_SKILL_ROUTES=observe`, it logs which skills it would have suggested and changes nothing an agent sees. `scripts/replay-skill-routes.py` compares it with past sessions and prints counts only. See `docs/reference/skill-routes.md`.
+
 ### Removed
 
 - Remove seven commands: `/clavain:fixbuild`, `/clavain:generate-command`, `/clavain:heal-skill`, `/clavain:sprint-dag`, `/clavain:review-doc`, `/clavain:freeze` and `/clavain:unfreeze`. What to do instead:

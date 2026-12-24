@@ -1,0 +1,550 @@
+{
+ "schema": "clavain-skill-routes-v1",
+ "mode": "off",
+ "scan_chars": 600,
+ "max_suggestions": 2,
+ "explicit_only": [
+  "grill-me",
+  "correct",
+  "comms-polish"
+ ],
+ "model_choice": {
+  "internext:next-work": "route covers the same request",
+  "interflux:pollard-brief": "needs judgement about research scope",
+  "remontoire": "portfolio operations are started by name",
+  "show-me-your-work": "depends on how long the work will run unattended"
+ },
+ "routes": [
+  {
+   "id": "grill",
+   "skill": "grill-me",
+   "any": [
+    "\\bgrill me\\b",
+    "\\binterview me\\b.{0,60}\\b(design|plan|idea|decision|spec)"
+   ]
+  },
+  {
+   "id": "correct",
+   "skill": "correct",
+   "any": [
+    "\\b(agents?|you|claude|codex) keeps? (making|repeating)\\b.{0,40}\\b(mistake|error)",
+    "\\bmake (this|that|the) (mistake|error)s? impossible\\b"
+   ]
+  },
+  {
+   "id": "comms",
+   "skill": "comms-polish",
+   "any": [
+    "\\b(polish|tighten|compress|blind.?read)\\b.{0,60}\\b(announcement|email|letter|memo|press release|investor|external|public) ?"
+   ],
+   "not": "\\binternal\\b"
+  },
+  {
+   "id": "retro",
+   "skill": "retro",
+   "any": [
+    "\\b(retro|retrospective)\\b",
+    "\\b(read|review|look (at|through))\\b.{0,40}\\b(session|merged prs?)\\b.{0,80}\\b(prevent|stopped|avoid|repeated)"
+   ]
+  },
+  {
+   "id": "reflect",
+   "skill": "reflect",
+   "any": [
+    "\\b(capture|record|write down)\\b.{0,40}\\blearn(ed|ings?)\\b.{0,40}\\bsprint\\b",
+    "\\bregister (the|a) reflection\\b"
+   ]
+  },
+  {
+   "id": "sprint-status",
+   "skill": "sprint-status",
+   "any": [
+    "\\bsprint\\b.{0,20}\\b(status|state|progress|health)\\b",
+    "\\b(status|state|progress) of (the|this|our|my) sprint\\b"
+   ]
+  },
+  {
+   "id": "next-work",
+   "skill": "route",
+   "any": [
+    "\\bwhat (should|do|can) (i|we) (work on|do|tackle|pick up)\\b.{0,20}\\bnext\\b",
+    "\\b(resume|continue|pick up)\\b.{0,40}\\bsprint\\b",
+    "\\b(find|pick|choose) (the |my |our )?next (task|work|bead|issue)\\b"
+   ]
+  },
+  {
+   "id": "next-goal",
+   "skill": "next-goal",
+   "any": [
+    "\\bnext.goal\\b",
+    "\\b(rank|suggest|propose)\\b.{0,30}\\bgoals?\\b.{0,20}\\bnext\\b"
+   ]
+  },
+  {
+   "id": "sprint",
+   "skill": "sprint",
+   "any": [
+    "\\b(run|start|do|kick off)\\b.{0,20}\\b(a|the|full|whole|new)\\b.{0,20}\\bsprint\\b"
+   ]
+  },
+  {
+   "id": "campaign",
+   "skill": "campaign",
+   "any": [
+    "\\b(run|execute|orchestrate|work through|drive)\\b.{0,40}\\bepics?\\b"
+   ]
+  },
+  {
+   "id": "pr-triage",
+   "skill": "pr-triage",
+   "any": [
+    "\\btriage\\b.{0,30}\\b(prs?|pull requests?)\\b"
+   ]
+  },
+  {
+   "id": "pr-comments",
+   "skill": "pr-comment-resolver",
+   "any": [
+    "\\b(resolve|address|fix|answer|handle)\\b.{0,40}\\b(pr|pull request|review|inline)\\b.{0,15}\\bcomments?\\b"
+   ]
+  },
+  {
+   "id": "triage",
+   "skill": "triage",
+   "any": [
+    "\\b(triage|categori[sz]e|prioriti[sz]e)\\b.{0,50}\\b(findings?|todos?)\\b"
+   ]
+  },
+  {
+   "id": "resolve",
+   "skill": "resolve",
+   "any": [
+    "\\b(resolve|clear|work through|fix)\\b.{0,30}\\b(all|every|the|open|outstanding)\\b.{0,30}\\b(findings?|todos?)\\b"
+   ]
+  },
+  {
+   "id": "describe-pr",
+   "skill": "describe-pr",
+   "any": [
+    "\\b(write|draft|generate)\\b.{0,30}\\b(pr|pull request) (title|description|body)\\b"
+   ]
+  },
+  {
+   "id": "handoff",
+   "skill": "handoff",
+   "any": [
+    "\\b(session|context) handoff\\b",
+    "\\bhand(ing)? ?off (this|the|my) session\\b",
+    "\\b(write|create|generate|leave)\\b.{0,30}\\bhandoff\\b.{0,40}\\b(next session|session|tomorrow|pick(s|ed)? up)\\b"
+   ]
+  },
+  {
+   "id": "changelog",
+   "skill": "changelog",
+   "any": [
+    "\\b(write|create|draft|generate)\\b.{0,20}\\bchangelog\\b"
+   ]
+  },
+  {
+   "id": "quality-gates",
+   "skill": "quality-gates",
+   "any": [
+    "\\b(run|pass|check)\\b.{0,20}\\b(quality )gates?\\b"
+   ]
+  },
+  {
+   "id": "migration-full",
+   "skill": "migration-safety",
+   "any": [
+    "\\b(full|pre.?deploy|complete)\\b.{0,30}\\b(migration|backfill)\\b.{0,30}\\b(safety|assessment|check|review)\\b"
+   ]
+  },
+  {
+   "id": "migration",
+   "skill": "data-migration-expert",
+   "any": [
+    "\\b(validate|check|review|is|verify|safe)\\b.{0,50}\\b(migration|backfill(s|ed|ing)?|enum conversion|id mapping|schema change)\\b"
+   ]
+  },
+  {
+   "id": "blast-radius",
+   "skill": "blast-radius",
+   "any": [
+    "\\bblast.radius\\b",
+    "\\bwhat\\b.{0,30}\\b(could|might|would|will|does)\\b.{0,40}\\bbreak\\b.{0,40}\\b(elsewhere|else|downstream|other)\\b"
+   ]
+  },
+  {
+   "id": "tdd",
+   "skill": "aleph-tdd",
+   "any": [
+    "\\btdd\\b",
+    "\\bred.green\\b",
+    "\\btest.(first|driven)\\b",
+    "\\b(failing|regression|characteri[sz]ation) tests?\\b.{0,40}\\b(first|before|then|and confirm)\\b",
+    "\\b(write|add) (a|the) (failing|regression|characteri[sz]ation) test\\b"
+   ],
+   "not": "\\brefactor (of|the)\\b"
+  },
+  {
+   "id": "refactor",
+   "skill": "refactor-safely",
+   "any": [
+    "\\brefactor(ing)?\\b.{0,60}\\b(safe(ly)?|module|package|across|multi.?file|files|service|behaviou?r)\\b",
+    "\\bsafe\\b.{0,15}\\brefactor\\b",
+    "\\b(extract|split|consolidate|deduplicate)\\b.{0,40}\\b(modules?|packages?|duplicated? (code|logic))\\b"
+   ]
+  },
+  {
+   "id": "repro",
+   "skill": "repro-first-debugging",
+   "any": [
+    "\\brepro(duce)?\\b.{0,40}\\b(first|before)\\b",
+    "\\breproduction.first\\b"
+   ]
+  },
+  {
+   "id": "debug",
+   "skill": "aleph-debug",
+   "any": [
+    "\\broot.?cause\\b",
+    "\\b(tests?|build|ci|suite|job)\\b.{0,30}\\b(fails?|failing|failed|broken|breaks|is red|flak(y|es|ing))\\b",
+    "\\b(debug|diagnose|track down|figure out why)\\b.{0,60}\\b(bugs?|crash(es)?|errors?|failures?|broken|wrong|intermittent(ly)?|hangs?|fails?|leak)\\b",
+    "\\b(intermittent(ly)?|race condition|stack ?trace|segfault|deadlock|memory leak)\\b"
+   ]
+  },
+  {
+   "id": "verify",
+   "skill": "aleph-verify",
+   "any": [
+    "\\b(is|are) (this|that|it|the|these)\\b.{0,30}\\b(actually|really|truly)\\b.{0,10}\\b(done|fixed|finished|complete|working|passing)\\b",
+    "\\bbefore (i|we|you)\\b.{0,30}\\b(commit|merge|open|claim|ship|hand)\\b.{0,60}\\b(verify|confirm|check|prove)\\b",
+    "\\b(verify|confirm|prove)\\b.{0,50}\\b(fresh|before (committing|merging|claiming|shipping|we ship|i commit)|is (done|complete|fixed))\\b"
+   ]
+  },
+  {
+   "id": "land",
+   "skill": "land",
+   "any": [
+    "\\bland\\b.{0,50}\\b(this|the|it|branch|change|work|feature|trunk|main)\\b",
+    "\\b(commit and push|push (this|it) (to|and))\\b",
+    "\\bmerge.ready\\b.{0,20}\\b(pr|pull request)\\b",
+    "\\b(finish|close out|wrap up)\\b.{0,20}\\b(this|the)\\b.{0,15}\\b(branch|worktree)\\b"
+   ]
+  },
+  {
+   "id": "grill-plan-review",
+   "skill": "plan-review",
+   "any": [
+    "\\b(review|critique|check)\\b.{0,30}\\b(plan|implementation plan)\\b.{0,60}\\b(agents?|reviewers?|parallel|perspectives?|before)\\b",
+    "\\bplan review\\b"
+   ]
+  },
+  {
+   "id": "execute-plan",
+   "skill": "executing-plans",
+   "any": [
+    "\\b(execute|implement|carry out|run|work through)\\b.{0,25}\\b(the|this|that|our|my|written|existing|approved)\\b.{0,15}\\bplans?\\b"
+   ]
+  },
+  {
+   "id": "strategy",
+   "skill": "strategy",
+   "any": [
+    "\\b(brainstorm|idea|notes)\\b.{0,50}\\bprd\\b",
+    "\\b(turn|structure)\\b.{0,50}\\binto (a )?prd\\b"
+   ]
+  },
+  {
+   "id": "brainstorm",
+   "skill": "brainstorm",
+   "any": [
+    "\\bbrainstorm\\b",
+    "\\b(explore|think through)\\b.{0,30}\\b(approaches|options|ideas)\\b.{0,40}\\b(before|for|to)\\b"
+   ]
+  },
+  {
+   "id": "write-plan",
+   "skill": "writing-plans",
+   "any": [
+    "\\b(write|create|draft|make|prepare)\\b.{0,30}\\b(implementation|step.by.step|detailed|technical|multi.step)\\b.{0,15}\\bplan\\b",
+    "\\bplan (out )?(the|this|an?)\\b.{0,40}\\b(implementation|feature|rollout)\\b"
+   ]
+  },
+  {
+   "id": "prototype",
+   "skill": "prototype",
+   "any": [
+    "\\b(throwaway|disposable|quick)\\b.{0,20}\\b(prototype|experiment|spike)\\b",
+    "\\bprototype\\b.{0,60}\\b(to (answer|learn|find out|see)|before)\\b"
+   ]
+  },
+  {
+   "id": "smoke",
+   "skill": "smoke-test",
+   "any": [
+    "\\bsmoke.?tests?\\b.{0,40}\\b(app|site|running|journeys?|flows?|dev server)\\b",
+    "\\brun\\b.{0,15}\\bsmoke.?tests?\\b"
+   ]
+  },
+  {
+   "id": "peer",
+   "skill": "interflux:aleph-peer",
+   "any": [
+    "\\b(second opinion|cross.model|another (model|lab)|gpt|gemini|oracle)\\b.{0,50}\\b(review|opinion|disagree\\w*|check|critique|look)\\b",
+    "\\b(review|opinion|critique)\\b.{0,40}\\b(from|by|with)\\b.{0,20}\\b(another|other|different|second) (model|lab)s?\\b"
+   ]
+  },
+  {
+   "id": "trace",
+   "skill": "interflux:aleph-trace",
+   "any": [
+    "\\b(trace|find|check)\\b.{0,50}\\b(unverified consumers?|integration gaps?|event.bus|cross.module)\\b"
+   ]
+  },
+  {
+   "id": "dialectic",
+   "skill": "interflux:aleph-dialectic",
+   "any": [
+    "\\bdialectic\\b",
+    "\\b(argue|debate)\\b.{0,30}\\b(both sides|opposing)\\b"
+   ]
+  },
+  {
+   "id": "debate",
+   "skill": "debate",
+   "any": [
+    "\\bdebate\\b.{0,60}\\b(implement|codex|claude|approach|before)\\b"
+   ]
+  },
+  {
+   "id": "agent-arch",
+   "skill": "interflux:aleph-agent-arch",
+   "any": [
+    "\\bagent.native\\b",
+    "\\baction parity\\b"
+   ]
+  },
+  {
+   "id": "flux",
+   "skill": "interflux:aleph-flux",
+   "any": [
+    "\\b(parallel|multi.agent|several|specialist|multiple)\\b.{0,40}\\breview(ers?|s)?\\b",
+    "\\breview\\b.{0,80}\\b(security|correctness|architecture)\\b.{0,30}\\b(and|,)\\b.{0,40}\\b(security|correctness|architecture|performance)\\b",
+    "\\bflux.?(drive|melange|review)\\b"
+   ]
+  },
+  {
+   "id": "review-feedback",
+   "skill": "code-review-discipline",
+   "any": [
+    "\\b(request|ask for|get)\\b.{0,15}\\bcode review\\b",
+    "\\b(review(er)?|pr)\\b.{0,20}\\b(feedback|findings?|suggest(ion|ed|s))\\b",
+    "\\breview (this|the|my) (code|diff|pr|pull request|change|branch)\\b"
+   ]
+  },
+  {
+   "id": "skill-author",
+   "skill": "interskill:aleph-skill",
+   "any": [
+    "\\b(write|create|author|edit|audit|improve|test)\\b.{0,40}\\bskill(\\.md)?s?\\b"
+   ],
+   "not": "\\bmy skills? (as|at)\\b"
+  },
+  {
+   "id": "plugin",
+   "skill": "interplug:aleph-plugin",
+   "any": [
+    "\\b(scaffold|validate|publish|troubleshoot|bump|create|package)\\b.{0,50}\\bplugins?\\b",
+    "\\bplugin\\b.{0,20}\\b(manifest|marketplace)\\b"
+   ]
+  },
+  {
+   "id": "cost",
+   "skill": "interstat:aleph-cost",
+   "any": [
+    "\\b(tokens?|quota|model)\\b.{0,25}\\b(usage|spend|cost|consumption|burn)\\b",
+    "\\b(cost|spend)\\b.{0,30}\\b(per|by|across)\\b.{0,20}\\b(sessions?|models?|projects?)\\b"
+   ]
+  },
+  {
+   "id": "diagnostics",
+   "skill": "interhelm:aleph-diagnostics",
+   "any": [
+    "\\b(add|expose|instrument|create)\\b.{0,60}\\b(diagnostics?|health (endpoint|check)|/diag|/health|liveness|app.state)\\b"
+   ]
+  },
+  {
+   "id": "design-audit",
+   "skill": "intersight:aleph-design-audit",
+   "any": [
+    "\\b(extract|audit|analy[sz]e)\\b.{0,50}\\b(design (tokens?|system)|component inventory|ui from)\\b"
+   ]
+  },
+  {
+   "id": "voice",
+   "skill": "intervox:aleph-voice",
+   "any": [
+    "\\b(in|match|using) (my|our)\\b.{0,20}\\b(writing )?voice\\b",
+    "\\b(llmisms?|stylometric|housecheck)\\b",
+    "\\b(sounds?|reads?) like (ai|an? llm|chatgpt)\\b"
+   ]
+  },
+  {
+   "id": "session",
+   "skill": "intersearch:aleph-session",
+   "any": [
+    "\\b(find|search|look up|locate|export)\\b.{0,50}\\b(past|previous|old|earlier|last)\\b.{0,20}\\b(sessions?|conversations?|transcripts?)\\b",
+    "\\b(which|what) session\\b.{0,30}\\b(did|where|was)\\b"
+   ]
+  },
+  {
+   "id": "recall",
+   "skill": "recall",
+   "any": [
+    "\\b(have we|did we)\\b.{0,30}\\b(solved?|seen|hit|fix(ed)?)\\b.{0,40}\\b(before|already|previously)\\b"
+   ]
+  },
+  {
+   "id": "memory",
+   "skill": "intermem:aleph-memory",
+   "any": [
+    "\\bmemory\\.md\\b",
+    "\\b(prune|tidy|clean up|promote|audit|synthesi[sz]e)\\b.{0,60}\\bmemor(y|ies)\\b"
+   ]
+  },
+  {
+   "id": "docs",
+   "skill": "interwatch:aleph-docs",
+   "any": [
+    "\\b(docs?|documentation|agents\\.md|claude\\.md|readme)\\b.{0,50}\\b(drift(ed)?|stale|out of (date|sync)|refresh|consolidat\\w+|boundar(y|ies))\\b",
+    "\\b(drift|stale|refresh|audit|consolidate|regenerate|generate)\\b.{0,40}\\b(docs|documentation|agents\\.md|claude\\.md)\\b"
+   ]
+  },
+  {
+   "id": "artifacts",
+   "skill": "interpath:aleph-artifacts",
+   "any": [
+    "\\b(generate|create|write|build|update|refresh)\\b.{0,30}\\b(roadmap|prd|vision doc|status report)\\b"
+   ]
+  },
+  {
+   "id": "lab",
+   "skill": "interlab:aleph-lab",
+   "any": [
+    "\\b(benchmark|optimi[sz]e|profile|profiling)\\b.{0,60}\\b(loop|iterations?|throughput|latency|metric|hot ?spots?|slow|performance|speed)\\b",
+    "\\b(slow|slower|latency)\\b.{0,40}\\b(don'?t know why|figure out|find out|why)\\b",
+    "\\bwhy\\b.{0,30}\\bso slow\\b"
+   ]
+  },
+  {
+   "id": "research",
+   "skill": "interflux:aleph-research",
+   "any": [
+    "\\b(deep|multi.source|external|thorough|literature)\\b.{0,20}\\bresearch\\b",
+    "\\bresearch\\b.{0,60}\\b(papers?|sources?|citations?|rfcs?|literature|state of the art)\\b"
+   ]
+  },
+  {
+   "id": "delegate",
+   "skill": "delegate-work",
+   "any": [
+    "\\bdelegate\\b.{0,60}\\b(to|this|these|task|codex|agents?|work)\\b",
+    "\\b(hand|send|give) (this|it|these)\\b.{0,30}\\bto (codex|a subagent|another agent)\\b",
+    "\\bin parallel\\b.{0,30}\\b(agents?|subagents?|codex)\\b"
+   ]
+  },
+  {
+   "id": "beads",
+   "skill": "aleph-beads",
+   "any": [
+    "\\b(beads?|bd)\\b.{0,50}\\b(create|track|close|update|issue|dependenc\\w+|blocked|hold)\\b",
+    "\\b(create|track|file|close|update|record)\\b.{0,40}\\b(beads?|structured hold|file reservation|blocked work item)\\b",
+    "\\b(file )?reservations?\\b.{0,30}\\bconflicts?\\b"
+   ]
+  },
+  {
+   "id": "bead-sweep",
+   "skill": "bead-sweep",
+   "any": [
+    "\\b(stale|old|already (done|implemented))\\b.{0,30}\\bbeads\\b"
+   ]
+  },
+  {
+   "id": "compound",
+   "skill": "compound",
+   "any": [
+    "\\b(team'?s? knowledge|compounds?)\\b.{0,40}\\b(knowledge|solved|solution|compounds?)\\b",
+    "\\bdocument\\b.{0,40}\\bsolved\\b.{0,40}\\b(team|compound)"
+   ]
+  },
+  {
+   "id": "solution-doc",
+   "skill": "engineering-docs",
+   "any": [
+    "\\b(document|write up)\\b.{0,40}\\b(solved|fix(ed)?|solution)\\b",
+    "\\bsolution\\b.{0,30}\\bfrontmatter\\b"
+   ],
+   "not": "\\bcompound"
+  },
+  {
+   "id": "distill",
+   "skill": "distill",
+   "any": [
+    "\\b(synthesi[sz]e|distill)\\b.{0,40}\\b(docs|documents|solutions)\\b"
+   ]
+  },
+  {
+   "id": "gardener",
+   "skill": "gardener",
+   "any": [
+    "\\b(repo(sitory)?|dependency|dependencies|lint)\\b.{0,20}\\b(upkeep|cleanup|clean.?up|hygiene|maintenance|bumps?|upgrades?)\\b",
+    "\\b(cves?|vulnerable dependenc\\w+)\\b",
+    "\\b(clean up|shrink)\\b.{0,25}\\b(lint|baseline)\\b"
+   ]
+  },
+  {
+   "id": "onboard",
+   "skill": "project-onboard",
+   "any": [
+    "\\b(set ?up|bootstrap|onboard|scaffold|start)\\b.{0,25}\\b(new|existing)\\b.{0,15}\\b(project|repo(sitory)?)\\b"
+   ]
+  },
+  {
+   "id": "ui",
+   "skill": "ui-polish",
+   "any": [
+    "\\b(polish|fix|adjust|tweak|improve|tighten)\\b.{0,50}\\b(ui|tooltips?|spacing|layout|labels?|padding|alignment|chart styling|mobile (view|layout))\\b"
+   ]
+  },
+  {
+   "id": "tmux",
+   "skill": "using-tmux-for-interactive-commands",
+   "any": [
+    "\\btmux\\b",
+    "\\b(rebase -i|interactive rebase|interactive (cli|terminal|repl))\\b"
+   ]
+  },
+  {
+   "id": "doctor",
+   "skill": "clavain-doctor",
+   "any": [
+    "\\b(clavain|plugins?|mcp servers?)\\b.{0,30}\\b(health|doctor|broken|not (loading|working))\\b"
+   ]
+  },
+  {
+   "id": "update-check",
+   "skill": "update-check",
+   "any": [
+    "\\b(clavain|sylveste|plugin)\\b.{0,20}\\bupdates?\\b.{0,20}\\b(available|check)?\\b"
+   ]
+  },
+  {
+   "id": "oodarcs",
+   "skill": "using-clavain",
+   "any": [
+    "\\boodarcs?\\b"
+   ]
+  }
+ ]
+}

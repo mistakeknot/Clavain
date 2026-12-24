@@ -471,6 +471,18 @@ def _hook_event() -> dict[str, Any]:
     return event
 
 
+def _observe_skill_routes(prompt: str, event: dict[str, Any], harness: str) -> None:
+    """Off by default. Adds nothing to the prompt and never fails the hook."""
+    if os.environ.get("CLAVAIN_SKILL_ROUTES") == "off":
+        return
+    try:
+        from clavain_selector import skill_rules
+
+        skill_rules.observe(prompt, str(event.get("session_id") or ""), harness, os.environ)
+    except Exception:  # noqa: BLE001 - observation must never block a prompt
+        return
+
+
 def command_hook(args: argparse.Namespace) -> int:
     try:
         event = _hook_event()
@@ -479,6 +491,7 @@ def command_hook(args: argparse.Namespace) -> int:
     prompt = event.get("prompt")
     if not isinstance(prompt, str) or not prompt:
         return 0
+    _observe_skill_routes(prompt, event, args.harness)
     project_value = event.get("cwd") or os.getcwd()
     project = Path(str(project_value)).expanduser().resolve()
     decision, _ = decide(
