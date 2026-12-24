@@ -37,7 +37,7 @@ Agents are specialized execution units dispatched by skills and commands. They r
 
 **Workflow:** Codex delegation, PR comment resolution, and targeted UI polish.
 
-### Commands (61)
+### Commands (54)
 
 Slash commands are the user-facing entry points. Most of them load a skill underneath.
 
@@ -64,7 +64,6 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/plan-review` | Parallel plan review |
 | `/quality-gates` | Gate orchestrator — delegates review to flux-drive, enforces pass/fail |
 | `/interserve` | Run Codex-first execution flow for larger scope work |
-| `/fixbuild` | Fast build-error fix loop: run, parse, fix, re-run |
 | `/tdd` | Run RED-GREEN-REFACTOR for a task before coding |
 | `/smoke-test` | End-to-end smoke test: detect app, walk user journeys, report results |
 | `/repro-first-debugging` | Disciplined bug investigation |
@@ -82,10 +81,7 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/resolve` | Resolve findings from any source (auto-detects TODOs, PR comments, or todo files) |
 | `/remontoire` | Operate Remontoire on its scheduler host: status, shadow, proposal, decisions, resume, receipts |
 | `/create-agent-skill` | Create new skills or agents |
-| `/generate-command` | Generate new commands |
-| `/heal-skill` | Fix broken skills |
 | `/pr-triage` | Triage open PR backlog with parallel review agents, or run one follow-up pass on your own PR (`/pr-triage owner/repo#N`) |
-| `/review-doc` | Quick single-pass document refinement (lighter than flux-drive) |
 | `/sprint-status` | Deep scan of sprint workflow state: sessions, pipeline, beads |
 | `/flux-gen` | Generate project-specific review agents from detected domain profiles |
 | `/clavain:clavain-help` | Show Clavain commands organized by daily drivers first |
@@ -259,7 +255,7 @@ The following tables enumerate the source tree for this revision.
 | [pr-comment-resolver](../agents/workflow/pr-comment-resolver.md) | Addresses PR review comments by implementing requested changes and reporting resolutions. Use when code review feedback needs to be resolved with code changes. |
 | [ui-polish](../agents/workflow/ui-polish.md) | Iterates on UI refinements — tooltips, labels, layouts, mobile fixes, spacing, chart styling. Takes a screenshot or URL + natural language instruction and makes targeted frontend edits. Use when the user provides visual feedback about a web or TUI interface. |
 
-### All commands (61)
+### All commands (54)
 
 | Component | Description |
 |---|---|
@@ -283,14 +279,10 @@ The following tables enumerate the source tree for this revision.
 | [describe-pr](../commands/describe-pr.md) | Generate PR title and description from current branch commits |
 | [distill](../commands/distill.md) | Synthesize accumulated docs into categorized solutions and generate missing SKILL-compact.md files |
 | [execute-plan](../commands/execute-plan.md) | Slash-command entry that enforces the pre-execution gate, records the phase transition, then runs a written plan via the executing-plans skill. Use the executing-plans skill directly when no gate or phase tracking is wanted. |
-| [fixbuild](../commands/fixbuild.md) | Run build, capture error, fix it, re-run — fast loop for type errors and build failures without heavyweight debugging |
-| [freeze](../commands/freeze.md) | Restrict file edits to declared paths — scope-lock for parallel-session safety |
 | [galiana](../commands/galiana.md) | Discipline analytics — view KPIs, report defects, or reset cache |
-| [generate-command](../commands/generate-command.md) | Create a new custom slash command following conventions and best practices |
 | [goal-form](../commands/goal-form.md) | Collaborative goal-formation ritual: research-first inter-elicitation → charter → stakes-routed review → mint (ic goal) → /goal handoff |
 | [grill-me](../commands/grill-me.md) | Interview the user relentlessly about a plan or design until every branch of the decision tree is settled |
 | [handoff](../commands/handoff.md) | Generate a concise session handoff summary as a dated markdown file, grounded in intercore run state |
-| [heal-skill](../commands/heal-skill.md) | Fix incorrect SKILL.md files when a skill has wrong instructions or outdated API references |
 | [interserve](../commands/interserve.md) | Run Codex-first execution flow for larger scope work |
 | [migration-safety](../commands/migration-safety.md) | Slash-command entry that fans out three parallel agents for a full pre-deploy safety assessment of a DB migration or data change. For a single-reviewer validation of migration code against production data, use the data-migration-expert skill instead. |
 | [model-routing](../commands/model-routing.md) | Toggle subagent model routing between economy (smart defaults) and quality (all opus) mode |
@@ -306,18 +298,15 @@ The following tables enumerate the source tree for this revision.
 | [repro-first-debugging](../commands/repro-first-debugging.md) | Disciplined bug investigation — reproduce first, then diagnose. Composes debugging agents. |
 | [resolve](../commands/resolve.md) | Resolve findings from any source — auto-detects TODOs, PR comments, or todo files, then resolves in parallel |
 | [retro](../commands/retro.md) | Read a session, a PR with its session, or a week of merged PRs and propose ranked changes to the environment that would have stopped repeated mistakes |
-| [review-doc](../commands/review-doc.md) | Quick single-pass document refinement — assess clarity, score quality, fix issues, offer iteration |
 | [route](../commands/route.md) | Universal entry point — discovers work, resumes sprints, classifies tasks, and dispatches to /sprint or /work |
 | [setup](../commands/setup.md) | Bootstrap Clavain for the active runtime (Codex or Claude Code) and verify health |
 | [show-me-your-work](../commands/show-me-your-work.md) | Keep a reviewable decision trail for long-running or unattended work, one TSV row per decision |
 | [smoke-test](../commands/smoke-test.md) | Run smoke tests against a running app — detect dev server, walk critical user journeys, report results |
-| [sprint-dag](../commands/sprint-dag.md) | Visualize sprint execution as a DAG — shows phases, dispatches, and artifacts |
 | [sprint-status](../commands/sprint-status.md) | Deep sprint workflow scan — session continuity, pipeline, plan, beads, recommendations. |
 | [sprint](../commands/sprint.md) | Phase sequencer — brainstorm, strategize, plan, execute, review, ship. Use /route for smart dispatch. |
 | [strategy](../commands/strategy.md) | Structure brainstorm output into a PRD with features, create beads for tracking, and validate before detailed planning |
 | [tdd](../commands/tdd.md) | Run disciplined test-driven development (RED-GREEN-REFACTOR) for a task |
 | [triage](../commands/triage.md) | Triage and categorize findings for the CLI todo system |
-| [unfreeze](../commands/unfreeze.md) | Lift the /freeze scope lock — restore full edit permissions |
 | [update-check](../commands/update-check.md) | Conservative update check — reports available Sylveste/Clavain/Codex updates without changing anything |
 | [verify](../commands/verify.md) | Run completion verification before claiming work is done |
 | [wayfind](../commands/wayfind.md) | Chart or work a decision map in beads for an effort whose destination is known but whose route spans many sessions |

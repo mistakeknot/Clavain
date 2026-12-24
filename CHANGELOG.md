@@ -8,6 +8,17 @@
 
 - Use the plugin name `pollard` for the skills, commands and agents that shipped as `interflux`. Saved sprint steps keep the former name and both names are read. The repository, folder, data and `INTERFLUX_*` setting names do not change.
 
+### Removed
+
+- Remove seven commands: `/clavain:fixbuild`, `/clavain:generate-command`, `/clavain:heal-skill`, `/clavain:sprint-dag`, `/clavain:review-doc`, `/clavain:freeze` and `/clavain:unfreeze`. What to do instead:
+  - `fixbuild`: use `/clavain:repro-first-debugging`.
+  - `generate-command`: write `.claude/commands/<name>.md` by hand, with `name` and `description` in its frontmatter.
+  - `heal-skill`: edit the skill's `SKILL.md` and its reference files directly.
+  - `sprint-dag`: run `clavain-cli cxdb-history <bead-id>`. It needs CXDB and prints the sprint's history as JSON. It does not draw a graph.
+  - `review-doc`: use `/clavain:plan-review` for plans or `pollard:aleph-flux` for other documents. Their workflows differ from the old command.
+  - `freeze` and `unfreeze`: nothing in Clavain replaces the edit block. It relied on hookify, which Clavain does not install and recommends disabling. Interlock can reserve files so that other sessions see the claim, but a reservation does not limit your own session's edits.
+- To clean up after an old `/clavain:freeze`, delete `.claude/hookify.freeze-scope.local.md` from the project. If that session also reserved files through Interlock, call `my_reservations` and use `release_files` on only the matching paths. Otherwise the claims last until they expire.
+
 ## 0.6.349
 
 ### Added

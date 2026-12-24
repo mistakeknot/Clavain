@@ -128,7 +128,7 @@ These tests verify that key multi-step workflows are wired correctly. They piggy
 ### Workflow 18: Help catalog completeness
 - Source: Command 11 (help) output
 - Chain verified: command → complete catalog rendering
-- PASS criteria: Output contains at least 28 distinct `/clavain:` references (we have 35 commands, allowing for some omissions in help display)
+- PASS criteria: Output contains at least 28 distinct `/clavain:` references (help shows a selection of the commands, not all of them)
 
 ---
 
