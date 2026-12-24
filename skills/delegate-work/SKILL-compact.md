@@ -1,6 +1,6 @@
 # Delegate Work (compact)
 
-Harness-neutral governed delegation for single tasks (role-routed) and multi-task/campaign orchestration (`/clavain:interserve`). Never call `codex` directly — always use `dispatch.sh` (or `task-delivery.py` when enrolled).
+Harness-neutral governed delegation for single tasks (role-routed) and multi-task/campaign orchestration (`/clavain:interserve`). Never call `codex` directly — always use `dispatch.sh` (or `task-delivery.py` when enrolled). In a T3 Code thread (`T3CODE_THREAD_ID` is set) where `delegate_task` is available, resolve the role, then use `delegate_task` instead of `dispatch.sh`; enrolled work is unchanged.
 
 ## Enrolled measured work
 

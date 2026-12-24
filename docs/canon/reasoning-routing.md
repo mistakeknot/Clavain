@@ -18,6 +18,8 @@ Settled routine work records `reasons: []` with rationale. An empty reasons arra
 
 Resolve roles with `ic --json route dispatch --policy=<selected-policy> --role=planning --context-file=<decision.json>`. Execute through packaged `scripts/dispatch.sh --role <role>` with the same `CLAVAIN_ROUTING_POLICY` and `CLAVAIN_DECISION_CONTEXT`. Unsupported `--role` stays open; `--type` or `--tier` cannot satisfy it. Receipts retain policy source/hash, reasons, exclusions, profile and actual model/effort. Source order: `--policy`, `CLAVAIN_ROUTING_POLICY`, `CLAVAIN_ROOT`, selected Claude plugin root, managed Clavain skill link, legacy discovery; bad explicit choices fail closed. The dispatch wrapper selects its packaged policy unless explicitly overridden. Never select the newest cache directory by accident. Configuration does not change a running parent model.
 
+In a T3 Code thread (`T3CODE_THREAD_ID` is set) where `delegate_task` is available, resolve the role the same way, then run governed work and required reviews through `delegate_task` with the resolved provider, model and effort. Do not use `scripts/dispatch.sh` there: outside the BB account pool it starts Codex on a separate login. Keep the task ID with the decision context as the receipt. Enrolled measured work keeps its own dispatcher.
+
 Routine example (settled scope). `CLAVAIN_SELECTED_ROOT` is the verified root of the native Clavain skill location; the `ic` line previews resolution, and the dispatch receipt is authoritative:
 
 ```json
