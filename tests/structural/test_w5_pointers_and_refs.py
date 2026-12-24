@@ -486,3 +486,69 @@ def test_public_hygiene_across_new_and_clean_touched_files() -> None:
     assert _hygiene_violations("run on " + "zk" + "lw host")
     assert _hygiene_violations("path /" + "ho" + "me/alice/repo")
     assert _hygiene_violations("bead " + "m" + "k-ab12")
+
+
+# Calling a Pollard command or agent by the right name is not enough: the call
+# must also match what the callee reads and writes.
+
+
+def _review_synthesis_contract_violations(text: str) -> list[str]:
+    """clavain-review must read what the review synthesizer writes, and fail safe."""
+    violations: list[str] = []
+    setup, _, synthesis = text.partition("## Phase 4: Synthesis")
+    if "synthesis.md" in text:
+        violations.append("reads synthesis.md (research output); review mode writes summary.md")
+    for needle in ("SYNTHESIS_PROTOCOL_VERSION=1.0", "{OUTPUT_DIR}/summary.md", "{OUTPUT_DIR}/findings.json"):
+        if needle not in synthesis:
+            violations.append(f"synthesis phase missing {needle}")
+    if "degraded synthesis — intersynth unavailable" not in synthesis:
+        violations.append("missing labelled fallback for failed synthesis")
+    if "never `safe`" not in synthesis:
+        violations.append("missing rule that no valid reviewer output is never safe")
+    if not re.search(r"^rm -f .*findings\.json", setup, re.MULTILINE):
+        violations.append("setup leaves a stale findings.json behind")
+    return violations
+
+
+def _peer_mode_as_target_violations(text: str) -> list[str]:
+    """/pollard:interpeer takes a review target; a mode word would become the target."""
+    return re.findall(r"/pollard:interpeer (?:quick|deep|council|mine)\b", text)
+
+
+def _distill_input_violations(text: str) -> list[str]:
+    """synthesize-documents reads the cluster, its topic and existing entries."""
+    call = next((line for line in text.splitlines() if "pollard:synthesize-documents" in line), "")
+    return [needle for needle in ("cluster contents", "cluster topic", "existing `docs/solutions/` entries") if needle not in call]
+
+
+def test_clavain_review_matches_synthesis_contract() -> None:
+    text = (COMMANDS_DIR / "clavain-review.md").read_text(encoding="utf-8")
+    assert _review_synthesis_contract_violations(text) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("{OUTPUT_DIR}/summary.md", "{OUTPUT_DIR}/synthesis.md"),
+        ("SYNTHESIS_PROTOCOL_VERSION=1.0", ""),
+        ("degraded synthesis — intersynth unavailable", ""),
+        ("never `safe`", "`safe`"),
+        (' "$OUTPUT_DIR"/findings.json', ""),
+    ],
+)
+def test_clavain_review_contract_check_catches_planted_faults(old: str, new: str) -> None:
+    text = (COMMANDS_DIR / "clavain-review.md").read_text(encoding="utf-8")
+    assert old in text
+    assert _review_synthesis_contract_violations(text.replace(old, new))
+
+
+def test_commands_do_not_pass_peer_mode_as_review_target() -> None:
+    assert _peer_mode_as_target_violations("Run `/pollard:interpeer quick`.")
+    for path in sorted(COMMANDS_DIR.glob("*.md")):
+        assert _peer_mode_as_target_violations(path.read_text(encoding="utf-8")) == [], path.name
+
+
+def test_distill_passes_every_synthesizer_input() -> None:
+    text = (COMMANDS_DIR / "distill.md").read_text(encoding="utf-8")
+    assert _distill_input_violations(text) == []
+    assert _distill_input_violations(text.replace("cluster topic", "")) == ["cluster topic"]

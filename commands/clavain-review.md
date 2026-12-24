@@ -22,7 +22,7 @@ disable-model-invocation: true
 REVIEW_TARGET="current"  # or PR number / branch name
 OUTPUT_DIR="${PROJECT_ROOT}/.clavain/reviews/${REVIEW_TARGET}"
 mkdir -p "$OUTPUT_DIR"
-rm -f "$OUTPUT_DIR"/*.md "$OUTPUT_DIR"/*.md.partial 2>/dev/null
+rm -f "$OUTPUT_DIR"/*.md "$OUTPUT_DIR"/*.md.partial "$OUTPUT_DIR"/findings.json 2>/dev/null
 DIFF_FILE="/tmp/review-diff-$(date +%s).txt"
 git diff HEAD > "$DIFF_FILE"
 ```
@@ -79,12 +79,13 @@ DISPLAY=:99 CHROME_PATH=/usr/local/bin/google-chrome-wrapper \
 
 ## Phase 4: Synthesis
 
-Do NOT read agent output files yourself. Delegate to subagent:
+Do NOT read agent output files yourself, except in the fallback below. Delegate to subagent:
 
 Every spawn names a model — execution `model: sonnet`, validation `model: opus`, frontier-in-the-loop `model: inherit` (routing doctrine, commands/model-routing.md). Unpinned spawns inherit the session model.
 
 ```
 Task(pollard:synthesize-review, model="haiku"):
+  SYNTHESIS_PROTOCOL_VERSION=1.0
   OUTPUT_DIR={OUTPUT_DIR}
   VERDICT_LIB={CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh
   MODE=review
@@ -92,4 +93,11 @@ Task(pollard:synthesize-review, model="haiku"):
   PROTECTED_PATHS=docs/plans/*.md, docs/solutions/*.md
 ```
 
-After synthesis: read `{OUTPUT_DIR}/synthesis.md`, present to user (~30-50 lines). P1 findings block merge. If `.beads/` exists and findings > 3, ask user about filing beads issues.
+After synthesis: check that `{OUTPUT_DIR}/summary.md` and `{OUTPUT_DIR}/findings.json` both exist and that the reply starts with `Protocol: 1.` (any 1.x is compatible). Then read `summary.md` and present to user (~30-50 lines).
+
+**Fallback:** if the agent is missing, errors or times out, either file is missing, or the protocol line is absent or has another major version, synthesize it yourself:
+1. Read only the Findings Index of each valid agent file (≤30 lines each). Deduplicate by section + title.
+2. Verdict: any P0 → `risky`; any P1 → `needs-changes`; otherwise `safe`. With no valid agent file, report the review as failed, never `safe`.
+3. Write `summary.md`, and `findings.json` with `"synthesis_protocol_version": "1.0"`. Start both `summary.md` and your message to the user with `degraded synthesis — intersynth unavailable`.
+
+P0 and P1 findings block merge. If `.beads/` exists and findings > 3, ask user about filing beads issues.
