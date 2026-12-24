@@ -9,8 +9,9 @@
 
   Review: bead=<id> round=<n> class=prototype|live|protected [stage=plan] [replaces=<id>] [approved="..."]
 
-Counting and limits live in scripts/review-round-limit.py. Any error on a review
-call refuses it.
+Counting and limits live in scripts/review-round-limit.py. A launch that belongs to
+an experiment registered with scripts/review-experiment.py needs no such line and
+is recorded apart from reviews. Any error on a review call refuses it.
 """
 import importlib.util
 import json
@@ -160,6 +161,12 @@ def review_call(payload):
 def admit(args):
     fields = parse_header(args.get("task"))
     if fields is None:
+        experiments = load_script("review_experiment", "review-experiment.py")
+        try:
+            if experiments.admit(args.get("task"), args.get("clientRequestId"), experiments.default_folder()):
+                return None
+        except experiments.ExperimentRefused as refusal:
+            return str(refusal)
         return f"the first line of a review task must be:\n{FORMAT}"
     limiter = load_script("review_round_limit", "review-round-limit.py")
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "clavain"
