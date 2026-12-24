@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any
 
@@ -34,6 +35,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from elench.baseline import (  # noqa: E402
     BASELINE_SCHEMA_PATH,
+    _gate_eligible,
     collect_baseline,
     format_markdown_report,
     linear_percentile,
@@ -47,6 +49,8 @@ from elench.baseline import (  # noqa: E402
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures" / "elench"
 T0_COHORT_PATH = FIXTURES_DIR / "t0-clavain-cohort.json"
 CLAVAIN_FIXTURE_PATH = FIXTURES_DIR / "clavain_public_merged_prs_sample.json"
+
+RECEIPT_LIB = REPO_ROOT / "scripts" / "lib-review-receipt.sh"
 
 REPO_NAME = "mistakeknot/Clavain"
 REPO_ID = 1151593132
@@ -309,6 +313,10 @@ def test_merged_prs_without_matched_reviews_are_never_ready() -> None:
         ({"counts_as_tier1_review": False}, "ineligible_tier1_review_receipt"),
         ({"verdict": None}, "missing_review_verdict"),
         ({"verdict": "  "}, "missing_review_verdict"),
+        ({"verdict": "UNKNOWN"}, "missing_review_verdict"),
+        ({"verdict": True}, "missing_review_verdict"),
+        ({"verdict": ["pass"]}, "missing_review_verdict"),
+        ({"verdict": {"word": "pass"}}, "missing_review_verdict"),
     ],
 )
 def test_receipt_that_is_not_a_finished_tier1_review_is_not_evidence(
@@ -383,6 +391,163 @@ def test_shared_commits_resolve_the_same_way_in_any_pr_order() -> None:
         assert report["baseline_ready_for_trial"] is False
         assert reason in report["blocking_reasons"]
         assert report["review_metrics"]["total_review_attempts"] == 0
+
+
+def _collect(prs: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+    return collect_baseline(
+        repo_full_name=REPO_NAME,
+        repo_id=REPO_ID,
+        window_start_utc=WIN_START,
+        window_end_utc=WIN_END,
+        merged_prs=prs,
+        **kwargs,
+    )
+
+
+def _reviewed_pr() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    return [_make_pr(401, *times, _sha("a"))], *_make_review("d-401", _sha("a"))
+
+
+def _two_prs_sharing_a_commit() -> list[dict[str, Any]]:
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    return [
+        _make_pr(401, *times, _sha("a"), commit_shas=[_sha("c"), _sha("a")]),
+        _make_pr(402, *times, _sha("b"), commit_shas=[_sha("c"), _sha("b")]),
+    ]
+
+
+def test_role_the_receipt_writer_uses_counts_as_a_review() -> None:
+    assert 'role: "cross-lab-review"' in RECEIPT_LIB.read_text(encoding="utf-8")
+    prs, dispatch, receipt = _reviewed_pr()
+    role = {"role": "cross-lab-review"}
+    for halves in ((dispatch, receipt | role), (dispatch | role, receipt | role)):
+        report = _collect(prs, dispatch_receipts=[halves[0]], review_receipts=[halves[1]])
+        assert report["baseline_ready_for_trial"] is True
+        assert report["review_metrics"]["total_review_attempts"] == 1
+
+
+EXPERIMENT_MARKS: list[dict[str, Any]] = [
+    {"experimental": True},
+    {"gate_review_eligible": False},
+    {"experiment_arm": "x"},
+    {"policy_profile": "experiment-x"},
+    {"resolved_route": {"policy_profile": "experiment-x"}},
+]
+
+
+@pytest.mark.parametrize("mark", EXPERIMENT_MARKS, ids=lambda m: next(iter(m)))
+def test_experiment_evidence_is_dropped_whichever_half_carries_the_mark(
+    mark: dict[str, Any],
+) -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    real = _make_review("d-real", _sha("a"))
+    for d_mark, r_mark in ((mark, {}), ({}, mark), (mark, mark)):
+        dispatches, receipts = [dispatch | d_mark], [receipt | r_mark]
+        report = _collect(prs, dispatch_receipts=dispatches, review_receipts=receipts)
+        assert report["baseline_ready_for_trial"] is False
+        assert report["blocking_reasons"] == ["no_matched_review_attempts"]
+        assert report["review_metrics"]["unmatched_dispatches"] == 0
+        assert report["review_metrics"]["unmatched_receipts"] == 0
+
+        # It does not get in the way of a real review of the same commit either.
+        report = _collect(
+            prs,
+            dispatch_receipts=[*dispatches, real[0]],
+            review_receipts=[*receipts, real[1]],
+        )
+        assert report["baseline_ready_for_trial"] is True
+        assert report["review_metrics"]["total_review_attempts"] == 1
+
+
+def test_experiment_rule_matches_the_receipt_library(tmp_path: Path) -> None:
+    ordinary: list[dict[str, Any]] = [
+        {},
+        {"experimental": False, "gate_review_eligible": True, "experiment_arm": None},
+        {"experimental": None, "gate_review_eligible": None},
+        {"experimental": "true", "gate_review_eligible": "false"},
+        {"policy_profile": "ordinary", "resolved_route": {"policy_profile": 3}},
+        {"resolved_route": None},
+    ]
+    records = [*EXPERIMENT_MARKS, {"experiment_arm": ""}, *ordinary]
+    paths = []
+    for index, record in enumerate(records):
+        paths.append(tmp_path / f"{index}.json")
+        paths[-1].write_text(json.dumps(record), encoding="utf-8")
+    script = (
+        'source "$1"; shift; for f in "$@"; do '
+        'if _review_receipt_gate_eligible "$f"; then echo yes; else echo no; fi; done'
+    )
+    answers = subprocess.run(
+        ["bash", "-c", script, "bash", str(RECEIPT_LIB), *map(str, paths)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert answers == ["yes" if _gate_eligible(record) else "no" for record in records]
+    assert answers.count("yes") == len(ordinary)
+
+
+@pytest.mark.parametrize("role", ["author", "shadow", "specialist"])
+def test_runs_that_are_not_reviews_never_block_readiness(role: str) -> None:
+    prs = _two_prs_sharing_a_commit()
+    dispatch, receipt = _make_review("d-a", _sha("a"))
+    other = {"repo_id": REPO_ID, "head_sha": _sha("c"), "role": role}
+    report = _collect(
+        prs,
+        dispatch_receipts=[
+            other | {"dispatch_id": "o-1", "pr_number": 401},
+            other | {"dispatch_id": "o-2", "pr_number": "unclear"},
+            other,
+            dispatch,
+        ],
+        review_receipts=[other | {"dispatch_id": "o-1", "pr_number": 402}, receipt],
+    )
+    assert report["blocking_reasons"] == []
+    assert report["baseline_ready_for_trial"] is True
+    assert report["review_metrics"]["total_review_attempts"] == 1
+    assert report["review_metrics"]["unmatched_receipts"] == 0
+
+    # Unless it uses the ID of a review: then nobody can say which run it was.
+    clash = other | {"dispatch_id": "d-a", "head_sha": _sha("a")}
+    for order in ([clash, dispatch], [dispatch, clash]):
+        report = _collect(prs, dispatch_receipts=order, review_receipts=[receipt])
+        assert report["baseline_ready_for_trial"] is False
+        assert "duplicate_dispatch_id" in report["blocking_reasons"]
+
+
+def test_trial_arm_survives_on_author_and_experiment_pre_review_runs() -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    key = {"repo_id": REPO_ID, "head_sha": _sha("a")}
+    author = {**key, "dispatch_id": "o-1", "role": "author", "pre_review_trial_arm": "treatment"}
+    pre = {**key, "dispatch_id": "p-1", "role": "pre_review", "experimental": True}
+    report = _collect(
+        prs, dispatch_receipts=[author, pre, dispatch], review_receipts=[receipt]
+    )
+    assert report["baseline_ready_for_trial"] is True
+    arm = report["pre_review_ab_summary"]["treatment_arm"]
+    assert (arm["prs"], arm["pre_review_runs"], arm["counted_review_attempts"]) == (1, 1, 1)
+
+    conflicting = {**author, "dispatch_id": "o-2", "pre_review_trial_arm": "control"}
+    report = _collect(
+        prs, dispatch_receipts=[author, conflicting, dispatch], review_receipts=[receipt]
+    )
+    assert "conflicting_pre_review_arm_assignment" in report["blocking_reasons"]
+
+
+def test_token_record_that_names_a_pr_outside_the_window_is_not_reassigned() -> None:
+    dispatch, receipt = _make_review("d-a", _sha("a"))
+    for sha in (_sha("c"), _sha("a")):
+        report = _collect(
+            _two_prs_sharing_a_commit(),
+            dispatch_receipts=[dispatch],
+            review_receipts=[receipt],
+            token_records=[
+                {"repo_id": REPO_ID, "pr_number": 999, "head_sha": sha, "weighted_tokens": 5}
+            ],
+        )
+        assert report["baseline_ready_for_trial"] is True
+        assert report["token_metrics"]["attributed_pr_count"] == 0
 
 
 def test_retrospective_mode_guard_blocks_trial_readiness() -> None:

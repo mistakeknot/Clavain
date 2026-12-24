@@ -48,6 +48,7 @@ TIER1_REVIEW_ROLES = frozenset({
     "tier1_reviewer",
     "review",
     "counted_review",
+    "cross-lab-review",  # Written by scripts/lib-review-receipt.sh.
 })
 PRE_REVIEW_ROLES = frozenset({"pre_review", "uncounted_pre_review"})
 NON_REVIEW_ROLES = frozenset({"specialist", "author", "shadow"})
@@ -150,6 +151,72 @@ def _norm_sha(raw: Any) -> str | None:
         return None
     cleaned = raw.strip().lower()
     return cleaned if cleaned else None
+
+
+def _role(rec: dict[str, Any]) -> str:
+    return str(rec.get("role") or "").strip().lower()
+
+
+def _dispatch_id(rec: dict[str, Any]) -> str:
+    return str(rec.get("dispatch_id") or "").strip()
+
+
+def _gate_eligible(rec: dict[str, Any]) -> bool:
+    """False for experiment evidence, which is never an ordinary review.
+
+    Same rule as _review_receipt_gate_eligible in scripts/lib-review-receipt.sh;
+    a test runs both on the same records.
+    """
+    route = rec.get("resolved_route")
+    profiles = (
+        rec.get("policy_profile"),
+        route.get("policy_profile") if isinstance(route, dict) else None,
+    )
+    return not (
+        rec.get("experimental") is True
+        or rec.get("gate_review_eligible") is False
+        or rec.get("experiment_arm") is not None
+        or any(isinstance(p, str) and p.startswith("experiment-") for p in profiles)
+    )
+
+
+def _split_review_records(
+    dispatches: list[dict[str, Any]], receipts: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (review dispatches, review receipts, other dispatches).
+
+    Runs before any record is matched to a PR, so a record that is not a review can
+    neither count as one nor block readiness. If either half of a review is
+    experiment evidence, both halves are dropped. Pre-review runs stay either way:
+    they are the trial being measured and are never counted as reviews.
+    """
+    experiment_ids = {
+        _dispatch_id(rec) for rec in (*dispatches, *receipts) if not _gate_eligible(rec)
+    } - {""}
+
+    def usable(rec: dict[str, Any]) -> bool:
+        return _gate_eligible(rec) and _dispatch_id(rec) not in experiment_ids
+
+    others = [rec for rec in dispatches if _role(rec) in NON_REVIEW_ROLES]
+    reviews = [
+        rec
+        for rec in dispatches
+        if _role(rec) in PRE_REVIEW_ROLES
+        or (_role(rec) not in NON_REVIEW_ROLES and usable(rec))
+    ]
+    review_ids = {_dispatch_id(rec) for rec in reviews} - {""}
+    other_ids = {_dispatch_id(rec) for rec in others} - {""}
+    # A receipt that answers a review dispatch stays, so a contradiction still shows.
+    kept_receipts = [
+        rec
+        for rec in receipts
+        if usable(rec)
+        and (
+            _dispatch_id(rec) in review_ids
+            or not (_role(rec) in NON_REVIEW_ROLES or _dispatch_id(rec) in other_ids)
+        )
+    ]
+    return reviews, kept_receipts, others
 
 
 def _extract_timestamp_key(
@@ -318,6 +385,10 @@ def collect_baseline(
             if rec.get("counts_as_tier1_review", False) not in (None, False):
                 raise ValueError("pre_review_claimed_tier1")
 
+    dispatch_list, receipt_list, other_dispatches = _split_review_records(
+        dispatch_list, receipt_list
+    )
+
     integrity_errors = 0
     blocking_reasons: list[str] = []
 
@@ -409,8 +480,23 @@ def collect_baseline(
             else:
                 pr_match_id[pr_num] = match_val
 
+    def _bind_dispatch_ab_metadata(dispatch: dict[str, Any], pr: _NormalizedPR) -> None:
+        arm_raw = dispatch.get("pre_review_trial_arm")
+        arm = arm_raw.strip().lower() if isinstance(arm_raw, str) else None
+        match_raw = dispatch.get("prospective_match_id")
+        match_id = match_raw.strip() if isinstance(match_raw, str) else None
+        _bind_pr_ab_metadata(pr.number, arm or None, match_id or None)
+
     for pr in cohort_prs:
         _bind_pr_ab_metadata(pr.number, pr.pre_review_trial_arm, pr.prospective_match_id)
+
+    # Author, shadow and specialist runs may carry a PR's trial arm. Read it only
+    # where the commit names one PR; otherwise the record says nothing.
+    for dispatch in other_dispatches:
+        if dispatch.get("repo_id") == repo_id:
+            other_pr = _pr_for_commit(_norm_sha(dispatch.get("head_sha")))
+            if other_pr is not None:
+                _bind_dispatch_ab_metadata(dispatch, other_pr)
 
     # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
     # Both halves of a review share any PR number either one names.
@@ -446,6 +532,9 @@ def collect_baseline(
             _add_reason(blocking_reasons, "ambiguous_shared_commit")
         return pr
 
+    other_dispatch_ids = {
+        _dispatch_id(rec) for rec in other_dispatches if rec.get("repo_id") == repo_id
+    } - {""}
     all_dispatches_by_id: dict[str, dict[str, Any]] = {}
     in_cohort_dispatches: list[tuple[int, dict[str, Any], _NormalizedPR]] = []
     for idx, rec in enumerate(dispatch_list):
@@ -453,7 +542,7 @@ def collect_baseline(
         rec_pr = _pr_for_review_record(rec)
         in_cohort = rec_pr is not None
 
-        if did in all_dispatches_by_id:
+        if did in all_dispatches_by_id or did in other_dispatch_ids:
             if in_cohort:
                 integrity_errors += 1
                 _add_reason(blocking_reasons, "duplicate_dispatch_id")
@@ -502,20 +591,10 @@ def collect_baseline(
         d_sha = _norm_sha(dispatch.get("head_sha"))
         assert d_sha is not None
 
-        arm_raw = dispatch.get("pre_review_trial_arm")
-        arm = str(arm_raw).strip().lower() if isinstance(arm_raw, str) and arm_raw.strip() else None
-        match_raw = dispatch.get("prospective_match_id")
-        match_id = (
-            str(match_raw).strip()
-            if isinstance(match_raw, str) and match_raw.strip()
-            else None
-        )
-        _bind_pr_ab_metadata(pr.number, arm, match_id)
+        _bind_dispatch_ab_metadata(dispatch, pr)
 
         if role in PRE_REVIEW_ROLES:
             pr_pre_review_runs[pr.number] += 1
-            continue
-        if role in NON_REVIEW_ROLES:
             continue
         if role not in TIER1_REVIEW_ROLES:
             integrity_errors += 1
@@ -547,8 +626,9 @@ def collect_baseline(
             _add_reason(blocking_reasons, "ineligible_tier1_review_receipt")
             unmatched_dispatches += 1
             continue
-        verdict = str(receipt.get("verdict") or "").strip().lower()
-        if not verdict:
+        verdict_raw = receipt.get("verdict")
+        verdict = verdict_raw.strip().lower() if isinstance(verdict_raw, str) else ""
+        if verdict in ("", "unknown"):
             integrity_errors += 1
             _add_reason(blocking_reasons, "missing_review_verdict")
             unmatched_dispatches += 1
@@ -724,8 +804,9 @@ def collect_baseline(
         if rec_pr_num is None:
             rec_pr_num = rec.get("number")
         if rec_pr_num is not None:
+            # A record that names a PR belongs to that PR or to none in this window.
             target_pr = pr_by_number.get(int(rec_pr_num))
-        if target_pr is None:
+        else:
             rec_sha = _norm_sha(
                 rec.get("head_sha")
                 or rec.get("headRefOid")
