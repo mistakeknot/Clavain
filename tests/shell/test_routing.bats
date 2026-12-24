@@ -1289,11 +1289,12 @@ YAML
     [[ -z "$output" ]]
 }
 
-@test "shipped safety floors name the reviewers both ways, as ic still builds the former name" {
+@test "shipped safety floors cover the reviewers under both plugin names, with and without the category" {
     local policy="$BATS_TEST_DIRNAME/../../config/routing.yaml" plugin agent
     for plugin in pollard interflux; do
         for agent in fd-safety fd-correctness; do
             grep -qx "    $plugin:review:$agent: sonnet" "$policy"
+            grep -qx "    $plugin:$agent: sonnet" "$policy"
         done
     done
 }

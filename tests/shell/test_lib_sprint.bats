@@ -236,9 +236,13 @@ _mock_intercore_available() {
     _sprint_resolve_run_id() { echo "run-names1"; }
     for name in pollard interflux; do
         eval "intercore_run_action_list() { echo '[{\"command\":\"/$name:flux-drive\"}]'; }"
-        run sprint_next_step planned
+        # This phase's fallback is quality-gates, so flux-drive can only come from the saved command.
+        run sprint_next_step executing
         [ "$output" = "flux-drive" ]
     done
+    intercore_run_action_list() { echo '[]'; }
+    run sprint_next_step executing
+    [ "$output" = "quality-gates" ]
 }
 
 # ─── 6. sprint_create fails when ic run creation fails ───────────

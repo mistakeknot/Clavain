@@ -56,10 +56,12 @@ subagents:
     pollard:review:fd-correctness: sonnet
     pollard:fd-safety: sonnet
     pollard:fd-correctness: sonnet
-    # `ic route batch` still builds the former plugin name (inferAgentID in intercore),
-    # so its two floors stay until ic changes.
+    # The former plugin name keeps the same floors. `ic route batch` still builds it
+    # (inferAgentID in intercore), and a caller that still sends it must not reach Haiku.
     interflux:review:fd-safety: sonnet
     interflux:review:fd-correctness: sonnet
+    interflux:fd-safety: sonnet
+    interflux:fd-correctness: sonnet
 
   phases:
     brainstorm:
