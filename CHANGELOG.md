@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.6.351
+
+### Added
+
+- Let a person register the launches of a review experiment, so the review-launch guard admits them without counting them as review rounds. Run `scripts/review-experiment.py register MANIFEST.json` in your own terminal and type the number of launches. Each registered request ID works once, and only with the exact task text that was registered. The command refuses to run inside an agent session or without a terminal, but it can't stop a process that fakes a terminal or edits the state files. Ordinary reviews are limited as before (PR #368).
+
 ## 0.6.350
 
 ### Changed
