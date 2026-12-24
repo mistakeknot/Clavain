@@ -1,6 +1,5 @@
 {
  "schema": "clavain-skill-routes-v1",
- "mode": "off",
  "scan_chars": 600,
  "max_suggestions": 2,
  "explicit_only": [
@@ -10,7 +9,6 @@
  ],
  "model_choice": {
   "internext:next-work": "route covers the same request",
-  "interflux:pollard-brief": "needs judgement about research scope",
   "remontoire": "portfolio operations are started by name",
   "show-me-your-work": "depends on how long the work will run unattended"
  },
@@ -19,25 +17,28 @@
    "id": "grill",
    "skill": "grill-me",
    "any": [
-    "\\bgrill me\\b",
-    "\\binterview me\\b.{0,60}\\b(design|plan|idea|decision|spec)"
-   ]
+    "grill me\\b",
+    "interview me\\b.{0,60}\\b(?:design|plan|idea|decision|spec)"
+   ],
+   "task": "Requirements are vague or a plan has open branches"
   },
   {
    "id": "correct",
    "skill": "correct",
    "any": [
-    "\\b(agents?|you|claude|codex) keeps? (making|repeating)\\b.{0,40}\\b(mistake|error)",
-    "\\bmake (this|that|the) (mistake|error)s? impossible\\b"
-   ]
+    "make (?:this|that|these|those|the|our)\\b.{0,30}\\b(?:mistakes?|errors?) impossible\\b",
+    "stop (?:the )?agents? (?:from )?(?:making|repeating)\\b.{0,40}\\b(?:mistakes?|errors?)\\b"
+   ],
+   "task": "The operator corrects the same agent mistake again"
   },
   {
    "id": "comms",
    "skill": "comms-polish",
    "any": [
-    "\\b(polish|tighten|compress|blind.?read)\\b.{0,60}\\b(announcement|email|letter|memo|press release|investor|external|public) ?"
+    "(?:polish|tighten|compress|blind.?read)\\b.{0,60}\\b(?:announcement|email|letter|memo|press release|investor update|(?:external|public) (?:message|statement|note|post))\\b"
    ],
-   "not": "\\binternal\\b"
+   "not": "\\binternal\\b",
+   "task": "High-stakes or external communication"
   },
   {
    "id": "retro",
@@ -172,7 +173,8 @@
    "any": [
     "\\bblast.radius\\b",
     "\\bwhat\\b.{0,30}\\b(could|might|would|will|does)\\b.{0,40}\\bbreak\\b.{0,40}\\b(elsewhere|else|downstream|other)\\b"
-   ]
+   ],
+   "task": "Judge what a change could break elsewhere"
   },
   {
    "id": "tdd",
@@ -184,7 +186,8 @@
     "\\b(failing|regression|characteri[sz]ation) tests?\\b.{0,40}\\b(first|before|then|and confirm)\\b",
     "\\b(write|add) (a|the) (failing|regression|characteri[sz]ation) test\\b"
    ],
-   "not": "\\brefactor (of|the)\\b"
+   "not": "\\brefactor (of|the)\\b",
+   "task": "Implement feature or fix"
   },
   {
    "id": "refactor",
@@ -211,7 +214,8 @@
     "\\b(tests?|build|ci|suite|job)\\b.{0,30}\\b(fails?|failing|failed|broken|breaks|is red|flak(y|es|ing))\\b",
     "\\b(debug|diagnose|track down|figure out why)\\b.{0,60}\\b(bugs?|crash(es)?|errors?|failures?|broken|wrong|intermittent(ly)?|hangs?|fails?|leak)\\b",
     "\\b(intermittent(ly)?|race condition|stack ?trace|segfault|deadlock|memory leak)\\b"
-   ]
+   ],
+   "task": "Diagnose bug or failure"
   },
   {
    "id": "verify",
@@ -220,7 +224,8 @@
     "\\b(is|are) (this|that|it|the|these)\\b.{0,30}\\b(actually|really|truly)\\b.{0,10}\\b(done|fixed|finished|complete|working|passing)\\b",
     "\\bbefore (i|we|you)\\b.{0,30}\\b(commit|merge|open|claim|ship|hand)\\b.{0,60}\\b(verify|confirm|check|prove)\\b",
     "\\b(verify|confirm|prove)\\b.{0,50}\\b(fresh|before (committing|merging|claiming|shipping|we ship|i commit)|is (done|complete|fixed))\\b"
-   ]
+   ],
+   "task": "Prepare an authorized release"
   },
   {
    "id": "land",
@@ -245,7 +250,8 @@
    "skill": "executing-plans",
    "any": [
     "\\b(execute|implement|carry out|run|work through)\\b.{0,25}\\b(the|this|that|our|my|written|existing|approved)\\b.{0,15}\\bplans?\\b"
-   ]
+   ],
+   "task": "Execute existing plan"
   },
   {
    "id": "strategy",
@@ -269,7 +275,8 @@
    "any": [
     "\\b(write|create|draft|make|prepare)\\b.{0,30}\\b(implementation|step.by.step|detailed|technical|multi.step)\\b.{0,15}\\bplan\\b",
     "\\bplan (out )?(the|this|an?)\\b.{0,40}\\b(implementation|feature|rollout)\\b"
-   ]
+   ],
+   "task": "Plan implementation"
   },
   {
    "id": "prototype",
@@ -341,7 +348,8 @@
     "\\b(request|ask for|get)\\b.{0,15}\\bcode review\\b",
     "\\b(review(er)?|pr)\\b.{0,20}\\b(feedback|findings?|suggest(ion|ed|s))\\b",
     "\\breview (this|the|my) (code|diff|pr|pull request|change|branch)\\b"
-   ]
+   ],
+   "task": "Review code or plan"
   },
   {
    "id": "skill-author",
@@ -419,7 +427,8 @@
    "any": [
     "\\b(docs?|documentation|agents\\.md|claude\\.md|readme)\\b.{0,50}\\b(drift(ed)?|stale|out of (date|sync)|refresh|consolidat\\w+|boundar(y|ies))\\b",
     "\\b(drift|stale|refresh|audit|consolidate|regenerate|generate)\\b.{0,40}\\b(docs|documentation|agents\\.md|claude\\.md)\\b"
-   ]
+   ],
+   "task": "Audit or consolidate docs"
   },
   {
    "id": "artifacts",
@@ -435,7 +444,8 @@
     "\\b(benchmark|optimi[sz]e|profile|profiling)\\b.{0,60}\\b(loop|iterations?|throughput|latency|metric|hot ?spots?|slow|performance|speed)\\b",
     "\\b(slow|slower|latency)\\b.{0,40}\\b(don'?t know why|figure out|find out|why)\\b",
     "\\bwhy\\b.{0,30}\\bso slow\\b"
-   ]
+   ],
+   "task": "Profile or run controlled experiments"
   },
   {
    "id": "research",
@@ -501,7 +511,8 @@
     "\\b(repo(sitory)?|dependency|dependencies|lint)\\b.{0,20}\\b(upkeep|cleanup|clean.?up|hygiene|maintenance|bumps?|upgrades?)\\b",
     "\\b(cves?|vulnerable dependenc\\w+)\\b",
     "\\b(clean up|shrink)\\b.{0,25}\\b(lint|baseline)\\b"
-   ]
+   ],
+   "task": "Repository upkeep"
   },
   {
    "id": "onboard",

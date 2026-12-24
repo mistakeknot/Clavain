@@ -3,7 +3,8 @@
 
 Compares what the rules would have suggested for each typed prompt with the
 skills the agent then loaded in that session. What an agent loaded is not proof
-of what was right, so read the result as volume and overlap, not accuracy.
+of what was right, and a skill counts even if it was loaded before the prompt,
+so read the result as volume and overlap, not accuracy.
 
 Usage: replay-skill-routes.py [--days 30] [--root DIR ...]
 """
@@ -46,55 +47,66 @@ def session_files(roots: list[Path], days: float) -> list[Path]:
 
 
 def _prompt(entry: dict) -> str | None:
+    """The typed text of a user entry, or None for tool results and machine text."""
     if entry.get("isMeta") or entry.get("isSidechain"):
         return None
-    content = (entry.get("message") or {}).get("content")
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
-        if any(b.get("type") == "tool_result" for b in content if isinstance(b, dict)):
+        blocks = [block for block in content if isinstance(block, dict)]
+        if any(block.get("type") == "tool_result" for block in blocks):
             return None
-        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+        texts = [block.get("text") for block in blocks if block.get("type") == "text"]
+        content = "\n".join(text for text in texts if isinstance(text, str))
     if not isinstance(content, str) or not content.strip():
         return None
     return None if content.lstrip().startswith(MACHINE) else content
 
 
+def _loaded(entry: dict) -> set[str]:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    names: set[str] = set()
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        args = block.get("input")
+        if not isinstance(args, dict):
+            continue
+        if block.get("name") == "Skill":
+            if isinstance(args.get("skill"), str):
+                names.add(args["skill"].split(":")[-1])
+        elif block.get("name") in ("Read", "Bash"):
+            names.update(READ.findall(json.dumps(args)))
+    return names
+
+
 def replay(path: Path, installed: frozenset[str], rules: dict) -> tuple:
-    prompts = with_suggestion = 0
+    prompts = with_suggestion = unreadable = 0
     suggested: set[str] = set()
     loaded: set[str] = set()
     try:
         with path.open("rb") as handle:
             for line in handle:
-                user = b'"type":"user"' in line
-                if not user and b"SKILL.md" not in line and b'"Skill"' not in line:
-                    continue
-                if user and b'"tool_result"' in line:
+                if b'"user"' not in line and b"SKILL.md" not in line and b'"Skill"' not in line:
                     continue
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    unreadable += 1
                     continue
-                if entry.get("type") == "user":
-                    text = _prompt(entry)
-                    if text is None:
-                        continue
+                kind = entry.get("type") if isinstance(entry, dict) else None
+                if kind == "assistant":
+                    loaded |= _loaded(entry)
+                elif kind == "user" and (text := _prompt(entry)) is not None:
                     prompts += 1
                     picks = skill_rules.suggest(text, installed, rules)
                     with_suggestion += bool(picks)
                     suggested.update(p.skill for p in picks)
-                elif entry.get("type") == "assistant":
-                    for block in (entry.get("message") or {}).get("content") or []:
-                        if not isinstance(block, dict) or block.get("type") != "tool_use":
-                            continue
-                        args = block.get("input") or {}
-                        if block.get("name") == "Skill":
-                            loaded.add(str(args.get("skill", "")).split(":")[-1])
-                        elif block.get("name") in ("Read", "Bash"):
-                            loaded.update(READ.findall(json.dumps(args)))
     except OSError:
-        pass
+        unreadable += 1
     loaded.discard("using-clavain")
-    return prompts, with_suggestion, suggested, loaded
+    return prompts, with_suggestion, suggested, loaded, unreadable
 
 
 def main() -> int:
@@ -110,7 +122,8 @@ def main() -> int:
     total: Counter[str] = Counter()
     by_skill: Counter[str] = Counter()
     with ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        for prompts, hits, suggested, loaded in pool.map(work, files, chunksize=8):
+        for prompts, hits, suggested, loaded, unreadable in pool.map(work, files, chunksize=8):
+            total["unreadable records skipped"] += unreadable
             if not prompts:
                 continue
             short = {name.split(":")[-1] for name in suggested}

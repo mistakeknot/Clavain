@@ -471,15 +471,29 @@ def _hook_event() -> dict[str, Any]:
     return event
 
 
-def _observe_skill_routes(prompt: str, event: dict[str, Any], harness: str) -> None:
-    """Off by default. Adds nothing to the prompt and never fails the hook."""
-    if os.environ.get("CLAVAIN_SKILL_ROUTES") == "off":
-        return
-    try:
-        from clavain_selector import skill_rules
+def _observe_skill_routes(event: dict[str, Any], prompt: str, harness: str) -> None:
+    """Hand the prompt's start to a detached observer. Off unless switched on.
 
-        skill_rules.observe(prompt, str(event.get("session_id") or ""), harness, os.environ)
-    except Exception:  # noqa: BLE001 - observation must never block a prompt
+    The observer has its own time limit and no shared output, so nothing it does
+    can delay or change this hook's result.
+    """
+    sys.stdout.flush()
+    payload = json.dumps(
+        {"prompt": prompt[:2000], "session": str(event.get("session_id") or "")[:200],
+         "harness": harness}
+    ).encode()
+    try:
+        observer = subprocess.Popen(
+            [sys.executable, "-I", str(Path(__file__).parent / "clavain_selector/skill_rules.py")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        assert observer.stdin is not None
+        observer.stdin.write(payload)  # far below the pipe buffer, so this can't block
+        observer.stdin.close()
+    except OSError:
         return
 
 
@@ -491,7 +505,6 @@ def command_hook(args: argparse.Namespace) -> int:
     prompt = event.get("prompt")
     if not isinstance(prompt, str) or not prompt:
         return 0
-    _observe_skill_routes(prompt, event, args.harness)
     project_value = event.get("cwd") or os.getcwd()
     project = Path(str(project_value)).expanduser().resolve()
     decision, _ = decide(
@@ -502,22 +515,27 @@ def command_hook(args: argparse.Namespace) -> int:
         min_confidence=args.min_confidence,
         test_command=args.test_command,
     )
-    if decision.decision != "inject":
-        return 0
-    if args.harness == "kimi":
-        sys.stdout.write(decision.packet)
+    if decision.decision == "inject":
+        _emit_packet(decision.packet, args.harness)
+    if os.environ.get("CLAVAIN_SKILL_ROUTES") == "observe":
+        _observe_skill_routes(event, prompt, args.harness)
+    return 0
+
+
+def _emit_packet(packet: str, harness: str) -> None:
+    if harness == "kimi":
+        sys.stdout.write(packet)
     else:
         json.dump(
             {
                 "hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
-                    "additionalContext": decision.packet,
+                    "additionalContext": packet,
                 }
             },
             sys.stdout,
             separators=(",", ":"),
         )
-    return 0
 
 
 def _doctor_receipt_directory() -> dict[str, Any]:

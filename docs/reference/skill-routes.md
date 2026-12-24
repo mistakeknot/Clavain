@@ -14,17 +14,28 @@ gives the same answer: no model, network or clock is involved.
 3. At most two suggestions, from the first 600 characters. No match gives none,
    which is the normal result.
 
-It never suggests a skill that is not installed. `explicit_only` skills need a
-direct request. `model_choice` lists skills from the `using-clavain` table that
-rules can't pick, and why. A test fails if that table and the rules drift apart.
+It never suggests a skill whose files are missing. Present files don't prove
+that the harness offers a command, and outside Claude Code only Clavain's own
+files are counted. `explicit_only` skills need a direct request that opens a
+sentence, such as "please grill me on this". A name after "don't" or "instead
+of" is ignored.
+
+A test checks each row of the `using-clavain` table: its main skill must have a
+rule marked with that row's task, or be listed under `model_choice` with a
+reason, and every other skill it names must exist.
 
 ## Observe
 
-Set `CLAVAIN_SKILL_ROUTES=observe` for one session, or `"mode": "observe"` in
-the rules file. `CLAVAIN_SKILL_ROUTES=off` always wins. Each prompt adds one
-line to `~/.clavain/skill-routes.jsonl` (owner-only, stops at 5 MB): time,
-hashed session id, harness, skill names, rule ids and milliseconds. Prompt text
-and paths are never logged. Any error is ignored, so a prompt is never blocked.
+Set `CLAVAIN_SKILL_ROUTES=observe`. Unset or any other value means off, and the
+prompt hook then does nothing extra. When on, the hook finishes its normal work
+first, then hands the first 2,000 characters to a separate process that ends
+itself after two seconds. The hook doesn't wait for it.
+
+Each prompt adds one line to `~/.clavain/skill-routes/log.jsonl`: time, hashed
+session id, harness, skill names, rule ids and milliseconds, never prompt text
+or paths. Nothing is written if the folder or file is a link, isn't a normal
+file, belongs to someone else or is readable by others, or if the file would
+pass 5 MB. If two prompts write at once, one record may be dropped.
 
 ## Measure
 
