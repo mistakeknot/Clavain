@@ -255,7 +255,7 @@ policy order.
 A provider safety refusal, an expired login or denied account access stops the
 dispatch and reports the reason. No other model gets the prompt, on role, tier
 and `--to auto` launches alike. When one of these arrives with an error that
-would normally try the next model, the stop wins, except for these login errors:
+would normally try the next model, the stop wins, with these exceptions:
 
 - When Codex's event stream reports a usage or rate limit, that limit wins over
   a 401 in Codex's error output.
@@ -263,6 +263,10 @@ would normally try the next model, the stop wins, except for these login errors:
   limit wins, whichever came first.
 - Claude's error output is checked only on its last nonempty line. A login error
   followed by another error line is not recognized.
+- Refusals, login errors and account denials are recognized by known wording or
+  error codes. Any other wording stops as a general error when it arrives alone,
+  but beside a usage limit, rate limit or missing model it goes unseen and the
+  next model runs.
 
 ### Capacity-substitute reviews are provisional, never blocking
 
