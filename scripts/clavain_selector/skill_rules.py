@@ -2,7 +2,7 @@
 
 ``suggest`` is a pure function over ``config/skill-routes.json``. It calls no
 model, network or clock, and no match is the normal result. Nothing live calls
-it. ``scripts/replay-skill-routes.py`` runs it over finished sessions.
+it. ``scripts/replay-skill-routes.py`` runs it over past session files.
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from typing import Any, Mapping
 
 RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "skill-routes.json"
 SCHEMA = "clavain-skill-routes-v1"
-_SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
+_QUOTES = str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"")
+_SENTENCE = re.compile(r"(?<=[.!?;])[\"')\]]*\s+|\n+")
 _NEGATED = re.compile(
     r"\b(?:do not|don'?t|never|not|without|avoid|skip|instead of|rather than)\b", re.IGNORECASE
 )
@@ -45,8 +46,12 @@ def _asks(route: Mapping[str, Any], sentence: str) -> bool:
 
 
 def suggest(prompt: str, rules: Mapping[str, Any]) -> tuple[Suggestion, ...]:
-    """Skills whose rule matches within one sentence, in file order."""
-    sentences = [s for s in _SENTENCE.split(prompt[: rules["scan_chars"]]) if s]
+    """Skills whose rule matches between sentence breaks, in file order.
+
+    A match counts only if no refusal word comes before it in that sentence.
+    """
+    text = prompt[: rules["scan_chars"]].translate(_QUOTES)
+    sentences = [s for s in _SENTENCE.split(text) if s]
     found = [
         Suggestion(route["skill"], route["id"])
         for route in rules["routes"]

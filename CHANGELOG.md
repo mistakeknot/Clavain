@@ -4,7 +4,7 @@
 
 ### Added
 
-- Add rules that map a request to a skill in code (`config/skill-routes.json`, `scripts/clavain_selector/skill_rules.py`), and `scripts/replay-skill-routes.py` to measure them on finished sessions. Nothing live uses them yet. See `docs/reference/skill-routes.md`.
+- Add rules that map a request to a skill in code (`config/skill-routes.json`, `scripts/clavain_selector/skill_rules.py`), and `scripts/replay-skill-routes.py` to measure them on past sessions. Nothing live uses them yet. See `docs/reference/skill-routes.md`.
 
 ### Removed
 

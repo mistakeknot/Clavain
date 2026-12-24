@@ -9,9 +9,11 @@ with the `using-clavain` skill.
 
 ## How it decides
 
-- It reads the first 600 characters, one sentence at a time. A rule must match
-  within one sentence.
-- A match after a word such as "don't" or "without" in that sentence is ignored.
+- It reads the first 600 characters and splits them at line breaks and after
+  `.`, `!`, `?` or `;`. A rule must match within one piece.
+- A match is ignored if a listed refusal word, such as "don't" or "without",
+  comes before it in that piece. A refusal word inside the matched words doesn't
+  count, so "run tests without the quality gates" still suggests a skill.
 - It returns at most two skills, in file order. Specific requests are listed
   before general ones. No match gives none, which is the normal result.
 - Skills that must be asked for (`grill-me`, `correct`, `comms-polish`) have no
@@ -19,14 +21,15 @@ with the `using-clavain` skill.
 
 `quick_router` records the main skill of each row in the `using-clavain` table,
 with the rule that covers it or the reason none does. A test fails if a row, its
-main skill or its entry changes on one side only. It doesn't check the table's
+main skill or its entry changes on one side only, or a rule is missing. It doesn't check the table's
 "Add when relevant" column.
 
 ## Measure
 
-- `python3 scripts/replay-skill-routes.py --days 30` runs the rules over
-  finished Claude Code sessions. It prints counts and names of suggested skills,
-  never session text.
+- `python3 scripts/replay-skill-routes.py --days 30` runs the rules over recently
+  changed Claude Code session files. It prints counts and names of suggested
+  skills, never session text. Only Skill calls with a successful result count as
+  loads. The script's header lists what else is and isn't counted.
 - `tests/evals/skill-routing.json` has labelled prompts. If you tune rules to
   them, they stop being a fair test, so add new cases first.
 

@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
-"""Replay skill-routes rules over local Claude Code sessions.
+"""Replay skill-routes rules over local Claude Code session files.
 
 Prints counts and the names of suggested skills, never session text.
 
-Compares what the rules would have suggested for each typed prompt with the
-skills the agent then loaded in that session. What an agent loaded is not proof
-of what was right, and a skill counts even if it was loaded before the prompt,
-so read the result as volume and overlap, not accuracy.
+What is counted:
+
+- Files: regular ``*.jsonl`` files changed in the last ``--days`` days, outside
+  ``subagents`` folders. A file may belong to a session that is still running.
+  A file with at least one counted message is one session.
+- Messages: user records with text, whatever their date. Tool results, meta and
+  sidechain records are left out, and so is text that starts with ``<`` or a
+  known machine prefix, even if a person typed it.
+- Loads: Skill tool calls whose own result came back without an error. Reading
+  a SKILL.md file, or naming one in a command, is not counted.
+
+Suggestions and loads are compared across a whole session by exact name, without
+the ``clavain:`` prefix. ``using-clavain`` is left out of both. A load may come
+before the message it is compared with, and a loaded skill is not proof of the
+right one, so this shows volume and overlap, not accuracy.
 
 Usage: replay-skill-routes.py [--days 30] [--root DIR ...]
 """
@@ -20,72 +31,65 @@ from functools import partial
 import json
 import os
 from pathlib import Path
-import re
+import stat
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clavain_selector import skill_rules  # noqa: E402
 
-READ = re.compile(r"([a-z0-9-]+)/SKILL\.md")
+ROUTER = "using-clavain"
 MACHINE = ("<", "[T3 Code:", "[SYSTEM", "Caveat:")
 
 
 def session_files(roots: list[Path], days: float) -> list[Path]:
+    """Recently changed regular files, largest first. Odd entries are skipped."""
     oldest = time.time() - days * 86400
-    found = {}
+    found: dict[Path, int] = {}
     for root in roots:
-        for path in root.rglob("*.jsonl"):
-            if "subagents" in path.parts:
-                continue
-            real = path.resolve()
-            try:
-                stat = real.stat()
-            except OSError:
-                continue
-            if stat.st_mtime >= oldest:
-                found[real] = stat.st_size
+        for folder, subfolders, files in os.walk(root):
+            if "subagents" in subfolders:
+                subfolders.remove("subagents")
+            for name in files:
+                if not name.endswith(".jsonl"):
+                    continue
+                try:
+                    path = Path(folder, name).resolve()
+                    info = path.stat()
+                except (OSError, RuntimeError):
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_mtime >= oldest:
+                    found[path] = info.st_size
     return sorted(found, key=found.__getitem__, reverse=True)
 
 
-def _prompt(entry: dict) -> str | None:
-    """The typed text of a user entry, or None for tool results and machine text."""
+def _blocks(entry: dict) -> list[dict]:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _message(entry: dict, blocks: list[dict]) -> str | None:
+    """The text of a counted user message, or None."""
     if entry.get("isMeta") or entry.get("isSidechain"):
         return None
-    message = entry.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, list):
-        blocks = [block for block in content if isinstance(block, dict)]
-        if any(block.get("type") == "tool_result" for block in blocks):
-            return None
-        texts = [block.get("text") for block in blocks if block.get("type") == "text"]
-        content = "\n".join(text for text in texts if isinstance(text, str))
-    if not isinstance(content, str) or not content.strip():
+    if any(block.get("type") == "tool_result" for block in blocks):
         return None
-    return None if content.lstrip().startswith(MACHINE) else content
+    texts = [block.get("text") for block in blocks if block.get("type") == "text"]
+    text = "\n".join(t for t in texts if isinstance(t, str))
+    return text if text.strip() and not text.lstrip().startswith(MACHINE) else None
 
 
-def _loaded(entry: dict) -> set[str]:
-    message = entry.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    names: set[str] = set()
-    for block in content if isinstance(content, list) else []:
-        if not isinstance(block, dict) or block.get("type") != "tool_use":
-            continue
-        args = block.get("input")
-        if not isinstance(args, dict):
-            continue
-        if block.get("name") == "Skill":
-            if isinstance(args.get("skill"), str):
-                names.add(args["skill"].split(":")[-1])
-        elif block.get("name") in ("Read", "Bash"):
-            names.update(READ.findall(json.dumps(args)))
-    return names
+def _name(skill: str) -> str:
+    return skill.removeprefix("clavain:")
 
 
-def replay(path: Path, rules: dict) -> tuple:
-    prompts = with_suggestion = unreadable = 0
+def replay(path: Path, rules: dict) -> tuple | None:
+    messages = with_suggestion = rejected = 0
     suggested: set[str] = set()
+    asked: dict[str, str] = {}
     loaded: set[str] = set()
     try:
         with path.open("rb") as handle:
@@ -93,20 +97,33 @@ def replay(path: Path, rules: dict) -> tuple:
                 try:
                     entry = json.loads(line)
                 except (ValueError, RecursionError):
-                    unreadable += 1
+                    rejected += 1
                     continue
-                kind = entry.get("type") if isinstance(entry, dict) else None
-                if kind == "assistant":
-                    loaded |= _loaded(entry)
-                elif kind == "user" and (text := _prompt(entry)) is not None:
-                    prompts += 1
-                    picks = skill_rules.suggest(text, rules)
-                    with_suggestion += bool(picks)
-                    suggested.update(p.skill for p in picks)
+                if not isinstance(entry, dict):
+                    continue
+                blocks = _blocks(entry)
+                if entry.get("type") == "assistant":
+                    for block in blocks:
+                        args, call = block.get("input"), block.get("id")
+                        if block.get("type") != "tool_use" or block.get("name") != "Skill":
+                            continue
+                        if isinstance(call, str) and isinstance(args, dict):
+                            if isinstance(args.get("skill"), str):
+                                asked[call] = _name(args["skill"])
+                elif entry.get("type") == "user":
+                    for block in blocks:
+                        call = block.get("tool_use_id")
+                        if block.get("type") == "tool_result" and isinstance(call, str):
+                            if call in asked and not block.get("is_error"):
+                                loaded.add(asked[call])
+                    if (text := _message(entry, blocks)) is not None:
+                        messages += 1
+                        picks = {p.skill for p in skill_rules.suggest(text, rules)} - {ROUTER}
+                        with_suggestion += bool(picks)
+                        suggested |= picks
     except OSError:
-        unreadable += 1
-    loaded.discard("using-clavain")
-    return prompts, with_suggestion, suggested, loaded, unreadable
+        return None
+    return messages, with_suggestion, suggested, loaded - {ROUTER}, rejected
 
 
 def main() -> int:
@@ -120,20 +137,25 @@ def main() -> int:
     total: Counter[str] = Counter()
     by_skill: Counter[str] = Counter()
     with ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        for prompts, hits, suggested, loaded, unreadable in pool.map(work, files, chunksize=8):
-            total["lines that are not valid JSON, skipped"] += unreadable
-            if not prompts:
+        for result in pool.map(work, files, chunksize=8):
+            if result is None:
+                total["files that could not be read"] += 1
                 continue
-            short = {name.split(":")[-1] for name in suggested}
+            messages, hits, suggested, loaded, rejected = result
+            total["lines the JSON decoder rejected"] += rejected
+            if not messages:
+                continue
             total["sessions"] += 1
-            total["prompts"] += prompts
-            total["prompts with a suggestion"] += hits
+            total["messages"] += messages
+            total["messages with a suggestion"] += hits
             total["sessions with a suggestion"] += bool(suggested)
-            total["sessions that loaded a skill"] += bool(loaded)
-            total["  of those, rules suggested one of the same skills"] += bool(short & loaded)
-            total["  of those, rules suggested only others"] += bool(loaded and short and not short & loaded)
-            total["  of those, rules suggested nothing"] += bool(loaded and not short)
-            total["sessions with a suggestion that loaded no skill"] += bool(short and not loaded)
+            total["sessions with a confirmed skill load"] += bool(loaded)
+            total["  of those, rules suggested one of the same skills"] += bool(suggested & loaded)
+            total["  of those, rules suggested only others"] += bool(
+                loaded and suggested and not suggested & loaded
+            )
+            total["  of those, rules suggested nothing"] += bool(loaded and not suggested)
+            total["sessions with a suggestion and no confirmed load"] += bool(suggested and not loaded)
             by_skill.update(suggested)
     for name, count in total.items():
         print(f"{count:7d}  {name}")
