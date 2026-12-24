@@ -15,18 +15,29 @@
     "r7_scorecard": { "$ref": "#/$defs/R7Scorecard" }
   },
   "$defs": {
-    "GitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$", "maxLength": 40 },
+    "GitSha": {
+      "description": "A full commit ID. Git writes forty zeros for a commit that does not exist.",
+      "type": "string",
+      "pattern": "^(?!0{40})[0-9a-f]{40}$",
+      "maxLength": 40
+    },
     "UtcTime": {
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
       "maxLength": 20,
       "format": "utc-time"
     },
-    "Id": {
-      "description": "Printable ASCII without spaces.",
+    "DispatchId": {
+      "description": "One of three forms, always lowercase: the UUID or the time-process-random ID that scripts/lib-dispatch-audit.sh writes, or reconstructed:<name and number>:r<round> for a run rebuilt from other records. The parts of an ID are not read. A word that stands for a missing ID fits none of them.",
       "type": "string",
-      "minLength": 1,
-      "not": { "pattern": "[^!-~]" }
+      "pattern": "^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[1-9][0-9]{9}-[1-9][0-9]*-[0-9]{1,5}-[0-9]{1,5}|reconstructed:[a-z][a-z-]*[1-9][0-9]*:r[1-9][0-9]*)$",
+      "not": { "pattern": "\\n" }
+    },
+    "MatchId": {
+      "description": "A lowercase name and a number, such as pair-001.",
+      "type": "string",
+      "pattern": "^[a-z]+(-[a-z]+)*-[0-9]+$",
+      "not": { "pattern": "\\n" }
     },
     "PositiveInteger": { "type": "integer", "minimum": 1 },
     "TrialArm": { "enum": ["off", "control", "treatment"] },
@@ -93,7 +104,7 @@
         "headRefName": { "type": "string" },
         "baseRefName": { "type": "string" },
         "pre_review_trial_arm": { "$ref": "#/$defs/TrialArm" },
-        "prospective_match_id": { "$ref": "#/$defs/Id" }
+        "prospective_match_id": { "$ref": "#/$defs/MatchId" }
       },
       "if": { "properties": { "mergedAt": { "type": "null" } } },
       "then": { "properties": { "mergeCommit": { "type": "null" } } },
@@ -104,7 +115,7 @@
       "additionalProperties": false,
       "required": ["dispatch_id", "repo_id", "head_sha", "role"],
       "properties": {
-        "dispatch_id": { "$ref": "#/$defs/Id" },
+        "dispatch_id": { "$ref": "#/$defs/DispatchId" },
         "repo_id": { "$ref": "#/$defs/PositiveInteger" },
         "head_sha": { "$ref": "#/$defs/GitSha" },
         "role": { "$ref": "#/$defs/Role" },
@@ -112,7 +123,7 @@
         "pr_number": { "$ref": "#/$defs/PositiveInteger" },
         "counts_as_tier1_review": { "type": "boolean" },
         "pre_review_trial_arm": { "$ref": "#/$defs/TrialArm" },
-        "prospective_match_id": { "$ref": "#/$defs/Id" },
+        "prospective_match_id": { "$ref": "#/$defs/MatchId" },
         "experimental": { "type": "boolean" },
         "gate_review_eligible": { "type": "boolean" },
         "experiment_arm": { "type": "string" },
@@ -129,7 +140,7 @@
       "additionalProperties": false,
       "required": ["dispatch_id", "repo_id", "head_sha", "role"],
       "properties": {
-        "dispatch_id": { "$ref": "#/$defs/Id" },
+        "dispatch_id": { "$ref": "#/$defs/DispatchId" },
         "repo_id": { "$ref": "#/$defs/PositiveInteger" },
         "head_sha": { "$ref": "#/$defs/GitSha" },
         "role": { "$ref": "#/$defs/Role" },

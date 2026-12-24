@@ -27,7 +27,8 @@ mk-dtb2x.2.1, mk-dtb2x.4):
     Review records carry no dates, so the caller must supply only reviews that
     finished before the window closed. A review of a commit that its PR no longer
     lists must name the PR: then it is reported. Without a number it looks like a
-    review of some other PR and is left out.
+    review of some other PR and is left out, or, if another PR still lists that
+    commit, as a review of that PR.
   - Input order: readiness never depends on it, and a report with no integrity
     errors is the same for any order of the input records. Review order comes only
     from round_index.
@@ -180,25 +181,26 @@ def _input_validator() -> Any:
     return strict(schema, format_checker=formats)
 
 
+def _describe(error: jsonschema.ValidationError, schema_path: Path) -> str:
+    """Say where an input breaks its format, without quoting the input."""
+    place = "".join(
+        f"[{part}]" if isinstance(part, int) else f".{part}"
+        for part in error.absolute_path
+    ).lstrip(".")
+    # These two messages hold only field names. Others would quote the record.
+    detail = (
+        error.message
+        if error.validator in ("required", "additionalProperties")
+        else f"breaks the {error.validator!r} rule"
+    )
+    return f"{place or 'top level'}: {detail} (see {schema_path.name})"
+
+
 def _check_input(records: dict[str, Any]) -> None:
     """Raise ValueError, naming the place, unless every record fits the input format."""
-
-    def place(path: Iterable[str | int]) -> str:
-        return "".join(
-            f"[{part}]" if isinstance(part, int) else f".{part}" for part in path
-        ).lstrip(".")
-
     error = next(iter(_input_validator().iter_errors(records)), None)
     if error is not None:
-        # These two messages hold only field names. Others would quote the record.
-        detail = (
-            error.message
-            if error.validator in ("required", "additionalProperties")
-            else f"breaks the {error.validator!r} rule"
-        )
-        raise ValueError(
-            f"{place(error.absolute_path)}: {detail} (see {INPUT_SCHEMA_PATH.name})"
-        )
+        raise ValueError(_describe(error, INPUT_SCHEMA_PATH))
     for index, pr in enumerate(records["merged_prs"]):
         # A list cut short would hide commits this PR shares with another.
         if pr["headRefOid"] not in {commit["oid"] for commit in pr["commits"]}:
@@ -208,6 +210,13 @@ def _check_input(records: dict[str, Any]) -> None:
 def _record_key(rec: dict[str, Any]) -> tuple[int, str]:
     """Dispatch IDs are only unique within a repository."""
     return rec["repo_id"], rec["dispatch_id"]
+
+
+def _role_kind(rec: dict[str, Any]) -> str:
+    """Tier 1 review, pre-review or other; names of one kind mean the same."""
+    if rec["role"] in TIER1_REVIEW_ROLES:
+        return "tier1"
+    return "pre_review" if rec["role"] in PRE_REVIEW_ROLES else "other"
 
 
 def _gate_eligible(rec: dict[str, Any]) -> bool:
@@ -252,17 +261,10 @@ def _split_review_records(
         if rec["role"] in PRE_REVIEW_ROLES
         or (rec["role"] in TIER1_REVIEW_ROLES and _record_key(rec) not in experiment_keys)
     ]
-    review_keys = {_record_key(rec) for rec in reviews}
-    other_keys = {_record_key(rec) for rec in others}
-    # A receipt that answers a review dispatch stays, so a contradiction still shows.
     kept_receipts = [
         rec
         for rec in receipts
-        if _record_key(rec) not in experiment_keys
-        and (
-            _record_key(rec) in review_keys
-            or not (rec["role"] in NON_REVIEW_ROLES or _record_key(rec) in other_keys)
-        )
+        if rec["role"] not in NON_REVIEW_ROLES and _record_key(rec) not in experiment_keys
     ]
     return reviews, kept_receipts, others
 
@@ -370,9 +372,41 @@ def collect_baseline(
                 integrity_errors += count - 1
                 _add_reason(blocking_reasons, duplicate_reason)
 
+    dispatch_list = [rec for rec in dispatch_list if rec["dispatch_id"] not in repeated_ids]
+    receipt_list = [rec for rec in receipt_list if rec["dispatch_id"] not in repeated_ids]
+
+    # The two halves of a run must agree on what kind of run it was and, unless the
+    # Tier 1 join below compares them, on its commit and round. If they do not, that
+    # is an error and neither half is used. This comes before experiment evidence and
+    # non-reviews are left out, which would hide one half.
+    halves_by_id: dict[str, list[dict[str, Any]]] = {}
+    for rec in (*dispatch_list, *receipt_list):
+        if rec["repo_id"] == repo_id:
+            halves_by_id.setdefault(rec["dispatch_id"], []).append(rec)
+    contradictory_ids: set[str] = set()
+    for did, halves in halves_by_id.items():
+        kinds = {_role_kind(rec) for rec in halves}
+        if len(kinds) > 1:
+            reason = "dispatch_receipt_role_mismatch"
+        elif kinds != {"tier1"} and any(
+            len({rec[field] for rec in halves if field in rec}) > 1
+            for field in ("head_sha", "round_index")
+        ):
+            reason = "dispatch_receipt_key_mismatch"
+        else:
+            continue
+        integrity_errors += 1
+        contradictory_ids.add(did)
+        _add_reason(blocking_reasons, reason)
+    # Both halves share any PR number either one names.
+    named_prs_by_id = {
+        did: {rec["pr_number"] for rec in halves if "pr_number" in rec}
+        for did, halves in halves_by_id.items()
+    }
+
     dispatch_list, receipt_list, other_dispatches = _split_review_records(
-        [rec for rec in dispatch_list if rec["dispatch_id"] not in repeated_ids],
-        [rec for rec in receipt_list if rec["dispatch_id"] not in repeated_ids],
+        [rec for rec in dispatch_list if rec["dispatch_id"] not in contradictory_ids],
+        [rec for rec in receipt_list if rec["dispatch_id"] not in contradictory_ids],
     )
 
     if cohort_mode != "prospective":
@@ -465,46 +499,14 @@ def collect_baseline(
     for raw_pr in pr_list:
         _bind_trial_metadata(raw_pr["number"], raw_pr)
 
-    # Author, shadow and specialist runs may carry a PR's trial arm. A PR number
-    # settles which PR; without one, the commit must belong to a single PR. Losing an
-    # arm that way is reported. A run that carries no arm has nothing to place.
-    for dispatch in other_dispatches:
-        if dispatch["repo_id"] != repo_id:
-            continue
-        if (
-            dispatch.get("pre_review_trial_arm", "off") == "off"
-            and "prospective_match_id" not in dispatch
-        ):
-            continue
-        if "pr_number" in dispatch:
-            other_pr = pr_by_number.get(dispatch["pr_number"])
-            if other_pr is not None and dispatch["head_sha"] not in other_pr.commit_shas:
-                other_pr = None
-                integrity_errors += 1
-                _add_reason(blocking_reasons, "conflicting_trial_run_pr_number")
-        else:
-            other_pr, ambiguous = _pr_for_commit(dispatch["head_sha"])
-            if ambiguous:
-                integrity_errors += 1
-                _add_reason(blocking_reasons, "ambiguous_shared_commit")
-        if other_pr is not None:
-            _bind_trial_metadata(other_pr.number, dispatch)
-
-    # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
-    # Both halves of a review share any PR number either one names.
-    named_prs_by_id: dict[str, set[int]] = {}
-    for rec in (*dispatch_list, *receipt_list):
-        if rec["repo_id"] == repo_id and "pr_number" in rec:
-            named_prs_by_id.setdefault(rec["dispatch_id"], set()).add(rec["pr_number"])
-
-    def _pr_for_review_record(rec: dict[str, Any]) -> _CohortPR | None:
+    def _pr_for_run(rec: dict[str, Any]) -> _CohortPR | None:
         """Resolve a dispatch or receipt to its cohort PR; None if out of scope."""
         nonlocal integrity_errors
         if rec["repo_id"] != repo_id:
             return None
         sha = rec["head_sha"]
-        named = named_prs_by_id.get(rec["dispatch_id"], set())
-        # Naming a cohort PR is enough. Otherwise a review of a commit that was later
+        named = named_prs_by_id[rec["dispatch_id"]]
+        # Naming a cohort PR is enough. Otherwise a run on a commit that was later
         # force-pushed away, so that no PR lists it, would vanish without a word.
         if sha not in cohort_shas and named.isdisjoint(pr_by_number):
             return None
@@ -514,7 +516,7 @@ def collect_baseline(
                 return pr_by_number.get(number)  # None for a PR outside the window.
         if named:
             integrity_errors += 1
-            _add_reason(blocking_reasons, "conflicting_review_pr_number")
+            _add_reason(blocking_reasons, "conflicting_run_pr_number")
             return None
         pr, ambiguous = _pr_for_commit(sha)
         if ambiguous:
@@ -522,10 +524,23 @@ def collect_baseline(
             _add_reason(blocking_reasons, "ambiguous_shared_commit")
         return pr
 
+    # Author, shadow and specialist runs matter only for the trial arm they may carry.
+    # A run that carries none has nothing to place.
+    for dispatch in other_dispatches:
+        if (
+            dispatch.get("pre_review_trial_arm", "off") == "off"
+            and "prospective_match_id" not in dispatch
+        ):
+            continue
+        other_pr = _pr_for_run(dispatch)
+        if other_pr is not None:
+            _bind_trial_metadata(other_pr.number, dispatch)
+
+    # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
     def _in_cohort(
         half: list[dict[str, Any]],
     ) -> list[tuple[dict[str, Any], _CohortPR]]:
-        placed = ((rec, _pr_for_review_record(rec)) for rec in half)
+        placed = ((rec, _pr_for_run(rec)) for rec in half)
         return [(rec, pr) for rec, pr in placed if pr is not None]
 
     def _by_id(half: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -561,9 +576,7 @@ def collect_baseline(
             continue
 
         receipt = (local or answers)[0]
-        # A receipt that is not a review may leave its round out.
-        round_index = receipt.get("round_index", dispatch["round_index"])
-        if (receipt["repo_id"], receipt["head_sha"], round_index) != (
+        if (receipt["repo_id"], receipt["head_sha"], receipt["round_index"]) != (
             repo_id,
             d_sha,
             dispatch["round_index"],
@@ -575,7 +588,7 @@ def collect_baseline(
             continue
 
         # Only a counted Tier 1 receipt is evidence of a review.
-        if receipt["role"] not in TIER1_REVIEW_ROLES or not all(
+        if not all(
             rec.get("counts_as_tier1_review", True) for rec in (dispatch, receipt)
         ):
             integrity_errors += 1
@@ -605,7 +618,7 @@ def collect_baseline(
         did = receipt["dispatch_id"]
         if did in matched_dispatch_ids:
             continue
-        if receipt["role"] in PRE_REVIEW_ROLES or _record_key(receipt) in pre_review_keys:
+        if receipt["role"] in PRE_REVIEW_ROLES:
             continue
         # Detect cross-key mismatch when the dispatch exists outside the cohort scope.
         if did not in mismatch_recorded_dispatch_ids and any(
@@ -1016,11 +1029,14 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _load_json(path: Path) -> Any:
-    return json.loads(
-        path.read_text(encoding="utf-8"),
-        parse_constant=_reject_nonfinite,
-        object_pairs_hook=_reject_duplicate_keys,
-    )
+    try:
+        return json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_constant=_reject_nonfinite,
+            object_pairs_hook=_reject_duplicate_keys,
+        )
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def _load_json_list(path: Path | None) -> list[dict[str, Any]]:
@@ -1039,6 +1055,20 @@ def _load_json_obj(path: Path | None) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         raise ValueError(f"Expected JSON object in {path}")
     return raw
+
+
+def _load_cohort(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return (a valid T0 cohort manifest, its summary)."""
+    cohort = _load_json_obj(path)
+    assert cohort is not None
+    try:
+        return cohort, verify_t0_cohort(cohort)
+    except jsonschema.ValidationError as exc:
+        # The schema also allows a report here. Say what is wrong with the manifest.
+        cause = next((e for e in exc.context if e.relative_schema_path[0] == 0), exc)
+        raise ValueError(f"{path}: {_describe(cause, BASELINE_SCHEMA_PATH)}") from exc
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1112,16 +1142,12 @@ def run_baseline_cli(argv: list[str]) -> int:
 
     try:
         if args.command == "verify-t0":
-            cohort = _load_json_obj(args.cohort)
-            assert cohort is not None
-            summary = verify_t0_cohort(cohort)
+            _cohort, summary = _load_cohort(args.cohort)
             print(json.dumps(summary, indent=2, sort_keys=True))
             return 0
 
         if args.command == "collect":
-            cohort = _load_json_obj(args.cohort)
-            assert cohort is not None
-            verify_t0_cohort(cohort)
+            cohort, _summary = _load_cohort(args.cohort)
 
             window_start = args.window_start or cohort["window_start_utc"]
             window_end = args.window_end or cohort["window_end_utc"]
