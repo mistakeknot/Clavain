@@ -370,12 +370,9 @@ def collect_baseline(
                 integrity_errors += count - 1
                 _add_reason(blocking_reasons, duplicate_reason)
 
-    def _usable_id(rec: dict[str, Any]) -> bool:
-        return rec["repo_id"] != repo_id or rec["dispatch_id"] not in repeated_ids
-
     dispatch_list, receipt_list, other_dispatches = _split_review_records(
-        [rec for rec in dispatch_list if _usable_id(rec)],
-        [rec for rec in receipt_list if _usable_id(rec)],
+        [rec for rec in dispatch_list if rec["dispatch_id"] not in repeated_ids],
+        [rec for rec in receipt_list if rec["dispatch_id"] not in repeated_ids],
     )
 
     if cohort_mode != "prospective":
@@ -466,8 +463,7 @@ def collect_baseline(
             _add_reason(blocking_reasons, "conflicting_prospective_match_id")
 
     for raw_pr in pr_list:
-        if raw_pr["number"] in pr_by_number:
-            _bind_trial_metadata(raw_pr["number"], raw_pr)
+        _bind_trial_metadata(raw_pr["number"], raw_pr)
 
     # Author, shadow and specialist runs may carry a PR's trial arm. A PR number
     # settles which PR; without one, the commit must belong to a single PR. Losing an
@@ -565,14 +561,13 @@ def collect_baseline(
             continue
 
         receipt = (local or answers)[0]
-        same_key = receipt["repo_id"] == repo_id and receipt["head_sha"] == d_sha
-        if (
-            same_key
-            and receipt["role"] in TIER1_REVIEW_ROLES
-            and receipt["round_index"] != dispatch["round_index"]
+        # A receipt that is not a review may leave its round out.
+        round_index = receipt.get("round_index", dispatch["round_index"])
+        if (receipt["repo_id"], receipt["head_sha"], round_index) != (
+            repo_id,
+            d_sha,
+            dispatch["round_index"],
         ):
-            same_key = False
-        if not same_key:
             integrity_errors += 1
             mismatch_recorded_dispatch_ids.add(did)
             _add_reason(blocking_reasons, "dispatch_receipt_key_mismatch")
@@ -805,7 +800,6 @@ def collect_baseline(
     baseline_ready_for_trial = (
         cohort_mode == "prospective"
         and integrity_errors == 0
-        and merged_pr_count > 0
         and total_review_attempts > 0
     )
 

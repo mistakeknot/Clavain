@@ -1067,6 +1067,7 @@ _NOT_A_TIME = [
     "2026-02-30T00:00:00Z",
     "2026-12-19T24:00:00Z",
     "2026-12-19T00:00:00Z\n",
+    "2026-12-19T0:00:00Z",
     1766102400,
 ]
 _REFUSED: dict[tuple[str, str], list[Any]] = {
@@ -1075,12 +1076,17 @@ _REFUSED: dict[tuple[str, str], list[Any]] = {
     ("prs", "mergedAt"): [_DROP, *_NOT_A_TIME],  # None: mergeCommit says it was merged
     ("prs", "headRefOid"): [_DROP, *_NOT_A_SHA],
     ("prs", "mergeCommit"): [_DROP, None, {}, _sha("a"), {"sha": _sha("a")}]
-    + [{"oid": bad} for bad in _NOT_A_SHA],
+    + [{"oid": bad} for bad in _NOT_A_SHA]
+    + [{"oid": _sha("a"), "sha": _sha("b")}],
     ("prs", "commits"): [_DROP, None, [], {}, [_sha("a")], [{}], [{"sha": _sha("a")}]]
     + [[{"oid": _sha("a")}, {"oid": bad}] for bad in _NOT_A_SHA]
     + [[{"oid": _sha("b")}]],  # the head commit is not listed
     ("prs", "repo_id"): [None, REPO_ID, "unknown"],
     ("prs", "pre_review_trial_arm"): [None, "", "Treatment", "unknown"],
+    ("prs", "prospective_match_id"): [None, "", "m 1", 7],
+    ("prs", "title"): [None, 7],
+    ("prs", "headRefName"): [None, 7],
+    ("prs", "baseRefName"): [None, 7],
     ("prs", "merge_commit_sha"): [_sha("a")],
     ("prs", "commit_shas"): [[_sha("a")]],
     ("prs", "pr_number"): [401],
@@ -1099,6 +1105,10 @@ _REFUSED: dict[tuple[str, str], list[Any]] = {
     ("dispatch_receipts", "resolved_route"): [None, "experiment-x", [], {}]
     + [{"profile": "experiment-x"}, {"policy_profile": "Experiment-x"}],
     ("dispatch_receipts", "attempt_id"): ["d-401"],
+    ("dispatch_receipts", "gate_review_eligible"): [None, 0, "false"],
+    ("dispatch_receipts", "experiment_arm"): [None, 1],
+    ("dispatch_receipts", "reconstructed"): [None, 1, "true"],
+    ("dispatch_receipts", "source"): [None, 7, [7]],
     ("review_receipts", "dispatch_id"): [_DROP, None, "", 7],
     ("review_receipts", "repo_id"): [_DROP, *_NOT_A_NUMBER],
     ("review_receipts", "head_sha"): [_DROP, *_NOT_A_SHA],
@@ -1110,6 +1120,11 @@ _REFUSED: dict[tuple[str, str], list[Any]] = {
     ("review_receipts", "producer_lab"): [_DROP, None, "", "unknown", "Anthropic", ["anthropic"]],
     ("review_receipts", "reviewer_lab"): [_DROP, None, "  ", "unknown", " openai", ["openai"]],
     ("review_receipts", "attempt_id"): ["d-401"],
+    ("review_receipts", "counts_as_tier1_review"): [None, 1, "true"],
+    ("review_receipts", "experimental"): [None, 1, "true"],
+    ("review_receipts", "gate_review_eligible"): [None, 0, "false"],
+    ("review_receipts", "experiment_arm"): [None, 1],
+    ("review_receipts", "reconstructed"): [None, 1, "true"],
     ("review_receipts", "reviewed_utc"): ["2026-12-19T01:00:00Z"],
     ("escapes", "repo_id"): [_DROP, *_NOT_A_NUMBER],
     ("escapes", "merged_head_sha"): [_DROP, *_NOT_A_SHA],
@@ -1173,20 +1188,320 @@ def test_a_bad_value_is_not_repeated_in_the_error() -> None:
 
 @pytest.mark.parametrize(
     "scorecard",
-    [{}, {"distinct_reviewed_heads": None}, {"distinct_reviewed_heads": -1}]
+    [{}, [], {"distinct_reviewed_heads": None}, {"distinct_reviewed_heads": -1}]
     + [{"distinct_reviewed_heads": True}, {"distinct_reviewed_heads": 1, "window": "other"}],
 )
-def test_a_scorecard_outside_the_input_format_is_refused(scorecard: dict[str, Any]) -> None:
+def test_a_scorecard_outside_the_input_format_is_refused(scorecard: Any) -> None:
     with pytest.raises(ValueError, match="^r7_scorecard"):
         _collect(**_valid_inputs(), r7_scorecard=scorecard)
 
 
 def test_a_merged_pr_and_its_merge_commit_come_together() -> None:
-    for change in ({"mergedAt": None}, {"mergeCommit": None}):
+    for change in (
+        {"mergedAt": None},
+        {"mergeCommit": None},
+        {"mergedAt": _DROP, "mergeCommit": None},
+    ):
         with pytest.raises(ValueError, match=r"^merged_prs\[0\]"):
             _collect_changed("prs", change)
     report = _collect_changed("prs", {"mergedAt": None, "mergeCommit": None})
     assert report["merged_pr_count"] == 0
+
+
+def _with_reviewed_pr(**extra: list[dict[str, Any]]) -> dict[str, Any]:
+    """Collect records about other PRs next to one PR that is ready by itself."""
+    inputs = _valid_inputs()
+    for kind, records in extra.items():
+        inputs[kind] += records
+    return _collect(**inputs)
+
+
+_TIMES = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+_BEFORE = ("2026-12-01T00:00:00Z", "2026-12-01T02:00:00Z")
+_PR_B = _make_pr(402, *_TIMES, _sha("b"))
+_SHARED = [
+    _make_pr(402, *_TIMES, _sha("b"), _sha("c")),
+    _make_pr(403, *_TIMES, _sha("d"), _sha("c")),
+]
+_KEY_B: dict[str, Any] = {"repo_id": REPO_ID, "head_sha": _sha("b")}
+_KEY_C: dict[str, Any] = {"repo_id": REPO_ID, "head_sha": _sha("c")}
+_REVIEW_B = _make_review("d-402", _sha("b"))
+_ESCAPE_B = _valid_inputs()["escapes"][0] | {"merged_head_sha": _sha("b")}
+_REVIEW_ERRORS: dict[str, tuple[dict[str, list[dict[str, Any]]], tuple[int, int]]] = {
+    "ineligible_tier1_review_receipt": (
+        {
+            "dispatch_receipts": [_REVIEW_B[0]],
+            "review_receipts": [_KEY_B | {"dispatch_id": "d-402", "role": "pre_review"}],
+        },
+        (1, 0),
+    ),
+    "same_lab_tier1_review_receipt": (
+        {
+            "dispatch_receipts": [_REVIEW_B[0]],
+            "review_receipts": [_REVIEW_B[1] | {"reviewer_lab": "anthropic"}],
+        },
+        (1, 1),
+    ),
+    # A receipt for another repository answers nothing here.
+    "dispatch_receipt_key_mismatch": (
+        {
+            "dispatch_receipts": [_REVIEW_B[0]],
+            "review_receipts": [_REVIEW_B[1] | {"repo_id": 7}],
+        },
+        (1, 0),
+    ),
+}
+
+
+@pytest.mark.parametrize("reason", _REVIEW_ERRORS)
+def test_one_bad_review_blocks_a_baseline_that_is_otherwise_ready(reason: str) -> None:
+    records, unmatched = _REVIEW_ERRORS[reason]
+    report = _with_reviewed_pr(prs=[_PR_B], **records)
+    metrics = report["review_metrics"]
+    assert report["blocking_reasons"] == [reason]
+    assert report["integrity_errors"] == 1
+    assert report["baseline_ready_for_trial"] is False
+    assert metrics["total_review_attempts"] == 1
+    assert (metrics["unmatched_dispatches"], metrics["unmatched_receipts"]) == unmatched
+
+
+def test_a_receipt_for_another_commit_than_its_run_is_one_error() -> None:
+    run = _make_review("d-402", _sha("9"))[0]
+    # The run is on a commit no PR lists, so only the receipt is in the cohort.
+    report = _with_reviewed_pr(
+        prs=[_PR_B], dispatch_receipts=[run], review_receipts=[_REVIEW_B[1]]
+    )
+    assert report["blocking_reasons"] == ["dispatch_receipt_key_mismatch"]
+    assert (report["integrity_errors"], report["baseline_ready_for_trial"]) == (1, False)
+    assert report["review_metrics"]["unmatched_receipts"] == 1
+
+    # When both are in the cohort, the one mistake is still counted once.
+    report = _with_reviewed_pr(
+        prs=[_PR_B, _make_pr(403, *_TIMES, _sha("9"))],
+        dispatch_receipts=[run],
+        review_receipts=[_REVIEW_B[1]],
+    )
+    assert report["blocking_reasons"] == ["dispatch_receipt_key_mismatch"]
+    assert report["integrity_errors"] == 1
+
+    # Another repository's pre-review run under that ID is not this review's run.
+    report = _with_reviewed_pr(
+        prs=[_PR_B],
+        dispatch_receipts=[_KEY_B | {"dispatch_id": "d-402", "repo_id": 7, "role": "pre_review"}],
+        review_receipts=[_REVIEW_B[1]],
+    )
+    assert report["blocking_reasons"] == []
+    assert report["review_metrics"]["unmatched_receipts"] == 1
+
+
+_OTHER_ERRORS: list[tuple[str, dict[str, list[dict[str, Any]]]]] = [
+    ("negative_pr_lead_time", {"prs": [_make_pr(402, _TIMES[1], _TIMES[0], _sha("b"))]}),
+    (
+        "conflicting_prospective_match_id",
+        {
+            "prs": [_make_pr(402, *_TIMES, _sha("b"), prospective_match_id="m-1")],
+            "dispatch_receipts": [
+                _KEY_B | {"dispatch_id": "o-1", "role": "author", "prospective_match_id": "m-2"}
+            ],
+        },
+    ),
+    (
+        "ambiguous_shared_commit",
+        {
+            "prs": _SHARED,
+            "dispatch_receipts": [
+                _KEY_C
+                | {"dispatch_id": "o-1", "role": "author", "pre_review_trial_arm": "control"}
+            ],
+        },
+    ),
+    (
+        "ambiguous_shared_commit",
+        {
+            "prs": _SHARED,
+            "dispatch_receipts": [_KEY_C | {"dispatch_id": "p-1", "role": "pre_review"}],
+        },
+    ),
+    (
+        "ambiguous_shared_commit",
+        {"prs": _SHARED, "token_records": [_KEY_C | {"weighted_tokens": 5}]},
+    ),
+    (
+        "ambiguous_shared_commit",
+        {"prs": _SHARED, "escapes": [_ESCAPE_B | {"merged_head_sha": _sha("c")}]},
+    ),
+    ("unmatched_or_premerge_escape", {"escapes": [_ESCAPE_B]}),
+    ("unmatched_or_premerge_escape", {"prs": [_PR_B], "escapes": [_ESCAPE_B | {"repo_id": 7}]}),
+    (
+        "unmatched_or_premerge_escape",
+        {
+            "prs": [_make_pr(402, *_TIMES, _sha("d"), commit_shas=[_sha("b"), _sha("d")])],
+            "escapes": [_ESCAPE_B],
+        },
+    ),
+    (
+        "unmatched_or_premerge_escape",
+        {"prs": [_PR_B], "escapes": [_ESCAPE_B | {"discovered_utc": "2026-12-19T01:00:00Z"}]},
+    ),
+]
+
+
+@pytest.mark.parametrize(("reason", "records"), _OTHER_ERRORS)
+def test_one_error_blocks_a_baseline_that_is_otherwise_ready(
+    reason: str, records: dict[str, list[dict[str, Any]]]
+) -> None:
+    report = _with_reviewed_pr(**records)
+    assert report["review_metrics"]["total_review_attempts"] == 1
+    assert report["blocking_reasons"] == [reason]
+    assert report["integrity_errors"] == 1
+    assert report["baseline_ready_for_trial"] is False
+    escape_metrics = report["escape_metrics"]
+    assert escape_metrics["unmatched_or_premerge_escapes"] == len(records.get("escapes", []))
+    assert escape_metrics["p0_p1_count"] == 1
+
+
+def test_records_with_nothing_to_measure_here_change_nothing() -> None:
+    expected = _with_reviewed_pr(prs=[_PR_B])
+    arm = {"role": "author", "pre_review_trial_arm": "control"}
+    old = [
+        _make_pr(number, *_BEFORE, sha, _sha("e"))
+        for number, sha in ((301, _sha("d")), (302, _sha("f")))
+    ]
+    for records in (
+        # Receipts of runs that are not reviews, and a review receipt for such a run.
+        {"review_receipts": [_KEY_B | {"dispatch_id": "o-1", "role": "author"}]},
+        {"review_receipts": [_KEY_B | {"dispatch_id": "p-1", "role": "pre_review"}]},
+        {
+            "dispatch_receipts": [_KEY_B | {"dispatch_id": "d-402", "role": "author"}],
+            "review_receipts": [_REVIEW_B[1]],
+        },
+        # Another repository's records, even under the same commit or ID.
+        {"dispatch_receipts": [_KEY_B | arm | {"dispatch_id": "o-1", "repo_id": 7}]},
+        {
+            "dispatch_receipts": [
+                _KEY_B | {"dispatch_id": "d-401", "repo_id": 7, "role": "author"},
+                _make_review("d-401", _sha("b"))[0] | {"repo_id": 7, "pr_number": 402},
+            ]
+        },
+        {"token_records": [_KEY_B | {"repo_id": 7, "weighted_tokens": 5}]},
+        # A commit that no PR in the window lists, unknown or shared by older PRs.
+        {"dispatch_receipts": [_KEY_C | arm | {"dispatch_id": "o-1"}]},
+        {"token_records": [_KEY_C | {"weighted_tokens": 5}]},
+        {
+            "prs": old,
+            "dispatch_receipts": [_KEY_C | arm | {"dispatch_id": "o-1", "head_sha": _sha("e")}],
+            "token_records": [_KEY_C | {"head_sha": _sha("e"), "weighted_tokens": 5}],
+        },
+    ):
+        records = {**records, "prs": [_PR_B, *records.get("prs", [])]}
+        assert _with_reviewed_pr(**records) == expected, records
+
+
+def test_a_review_receipt_for_a_pre_review_run_is_not_a_missing_review() -> None:
+    pre = _KEY_B | {"dispatch_id": "d-402", "role": "pre_review"}
+    report = _with_reviewed_pr(
+        prs=[_PR_B], dispatch_receipts=[pre], review_receipts=[_REVIEW_B[1]]
+    )
+    assert report["review_metrics"]["unmatched_receipts"] == 0
+    assert report["review_metrics"]["total_review_attempts"] == 1
+
+
+def test_a_pre_review_receipt_alone_cannot_claim_to_count() -> None:
+    claim = _KEY_B | {"dispatch_id": "p-1", "role": "pre_review", "counts_as_tier1_review": True}
+    with pytest.raises(ValueError, match="pre_review_claimed_tier1"):
+        _with_reviewed_pr(review_receipts=[claim])
+
+
+def test_a_repeated_id_hides_the_other_half_too() -> None:
+    dispatch, receipt = _REVIEW_B
+    for records in (
+        {"dispatch_receipts": [dispatch, dispatch], "review_receipts": [receipt]},
+        {"dispatch_receipts": [dispatch], "review_receipts": [receipt, receipt]},
+    ):
+        report = _with_reviewed_pr(prs=[_PR_B], **records)
+        assert report["integrity_errors"] == 1
+        assert report["review_metrics"]["total_review_attempts"] == 1
+        assert report["review_metrics"]["unmatched_dispatches"] == 0
+        assert report["review_metrics"]["unmatched_receipts"] == 0
+
+
+def test_only_a_prospective_cohort_with_reviews_is_ready() -> None:
+    report = _collect(**_valid_inputs(), cohort_mode="retrospective_observational_only")
+    assert report["blocking_reasons"] == ["retrospective_observational_only"]
+    assert report["integrity_errors"] == 0
+    assert report["baseline_ready_for_trial"] is False
+    report = _collect([])
+    assert report["blocking_reasons"] == ["empty_merged_pr_cohort"]
+    assert report["baseline_ready_for_trial"] is False
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"cohort_mode": "Prospective"}, {"window_end_utc": WIN_START}, {"window_start_utc": WIN_END}]
+    + [{"repo_id": bad} for bad in ("1", 1.0, True, 0, -1)],
+)
+def test_a_bad_repository_or_window_is_refused(change: dict[str, Any]) -> None:
+    window = {"window_start_utc": WIN_START, "window_end_utc": WIN_END}
+    arguments = {"repo_full_name": REPO_NAME, "repo_id": REPO_ID, "merged_prs": [], **window}
+    assert collect_baseline(**arguments)["merged_pr_count"] == 0
+    with pytest.raises(ValueError, match="cohort_mode|Invalid window|Invalid repo_id"):
+        collect_baseline(**(arguments | change))
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ([{"codex_weighted_verified": True}], "verified"),
+        ([{"provider": "codex", "codex_weighted_verified": True}], "verified"),
+        ([{"provider": "claude"}], "unverified"),
+        ([{"codex_weighted_verified": True}, {"provider": "claude"}], "verified"),
+        ([{"codex_weighted_verified": True}, {"provider": "codex"}], "unverified"),
+        ([{"codex_weighted_verified": True}, {}], "unverified"),
+        (
+            [
+                {"codex_weighted_verified": True},
+                {"provider": "claude", "codex_weighted_verified": False},
+            ],
+            "unverified",
+        ),
+        ([{"codex_weighted_verified": True}, {"weighted_tokens": None}], "verified"),
+        (
+            [
+                {"codex_weighted_verified": True},
+                {"weighted_tokens": None, "codex_weighted_verified": False},
+            ],
+            "unverified",
+        ),
+    ],
+)
+def test_codex_weights_are_verified_only_when_no_record_says_otherwise(
+    changes: list[dict[str, Any]], status: str
+) -> None:
+    inputs = _valid_inputs()
+    inputs["token_records"] = [inputs["token_records"][0] | change for change in changes]
+    assert _collect(**inputs)["token_metrics"]["codex_weighting_status"] == status
+
+
+@pytest.mark.parametrize(
+    ("arms", "pairs"),
+    [
+        ([("control", "m-1"), ("treatment", "m-1")], 1),
+        ([("control", "m-1"), ("treatment", "m-2")], 0),
+        ([("control", "m-1"), ("control", "m-1")], 0),
+        ([("treatment", "m-1"), ("treatment", "m-1")], 0),
+        ([("control", None), ("treatment", None)], 0),
+    ],
+)
+def test_a_matched_pair_is_one_control_and_one_treatment(
+    arms: list[tuple[str, str | None]], pairs: int
+) -> None:
+    prs = [
+        _make_pr(
+            402 + index, *_TIMES, _sha(sha), pre_review_trial_arm=arm, prospective_match_id=mid
+        )
+        for index, (sha, (arm, mid)) in enumerate(zip("bc", arms, strict=True))
+    ]
+    assert _with_reviewed_pr(prs=prs)["pre_review_ab_summary"]["matched_pairs"] == pairs
 
 
 def test_a_pr_exactly_as_github_lists_it_is_accepted() -> None:
