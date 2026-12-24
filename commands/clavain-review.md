@@ -58,7 +58,7 @@ Zero findings: empty index + verdict: safe.
 2. `pollard:fd-safety` — security scan
 3. `pollard:fd-quality` — naming, conventions, idioms
 4. `pollard:git-history-analyzer` — historical context
-5. `intercraft:review:agent-native-reviewer` — agent-native parity
+5. `pollard:agent-native-reviewer` — agent-native parity
 
 **Conditional:**
 - Async/concurrent/data changes → `pollard:fd-correctness`
@@ -84,7 +84,7 @@ Do NOT read agent output files yourself. Delegate to subagent:
 Every spawn names a model — execution `model: sonnet`, validation `model: opus`, frontier-in-the-loop `model: inherit` (routing doctrine, commands/model-routing.md). Unpinned spawns inherit the session model.
 
 ```
-Task(intersynth:synthesize-review, model="haiku"):
+Task(pollard:synthesize-review, model="haiku"):
   OUTPUT_DIR={OUTPUT_DIR}
   VERDICT_LIB={CLAUDE_PLUGIN_ROOT}/hooks/lib-verdict.sh
   MODE=review

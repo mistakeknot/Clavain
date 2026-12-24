@@ -23,6 +23,10 @@ RETIRED_POINTERS = (
     "systematic-debugging",
     "interscribe:interscribe",
     "interwatch:doc-watch",
+    # Moved into Pollard; the old plugins are switched off.
+    "interpeer:interpeer",
+    "intercraft:review",
+    "intersynth:synthesize",
 )
 
 # Assemble internal hygiene needles dynamically so this test file stays clean.
@@ -214,6 +218,10 @@ POINTER_CLEAN_FILES = (
     COMMANDS_DIR / "tdd.md",
     COMMANDS_DIR / "verify.md",
     COMMANDS_DIR / "repro-first-debugging.md",
+    COMMANDS_DIR / "clavain-help.md",
+    COMMANDS_DIR / "clavain-review.md",
+    COMMANDS_DIR / "distill.md",
+    COMMANDS_DIR / "work.md",
     SKILLS_DIR / "using-clavain" / "SKILL.md",
     SKILLS_DIR / "using-clavain" / "references" / "routing-tables.md",
 )
