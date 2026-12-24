@@ -17,6 +17,11 @@ _dispatch_capture_attribution() {
   fi
 }
 
+# Wording that always stops the work. dispatch.sh also uses it to keep another
+# failure's text out of the saved reason.
+_REFUSAL_PATTERN='flagged for potentially high[- ]risk cyber activity'
+_ACCOUNT_DENIED_PATTERN='not available (to|for) (this|your) account|account[^[:alnum:]]+access'
+
 _classify_dispatch_failure() {
   local stderr_file="$1" exit_code="${2:-1}"
   [[ "$exit_code" == 0 ]] && { echo success; return 0; }
@@ -92,10 +97,10 @@ _classify_dispatch_failure() {
     #   that false positive stays excluded.
     # A provider safety refusal is checked first, so no other wording in the same
     # output can hide it. It stops the work and is reported as its own class.
-    if grep -qiE 'flagged for potentially high[- ]risk cyber activity' "$stderr_file"; then echo content_filter_refused
+    if grep -qiE "$_REFUSAL_PATTERN" "$stderr_file"; then echo content_filter_refused
     elif grep -qiE 'http/[0-9.]+[[:space:]]+403\b|\b(status_code|status|code|http)[^0-9a-z]{0,15}403\b|\b403[^0-9a-z]{0,15}forbidden|forbidden|misalignment|policy[^[:alnum:]]+(block|den)' "$stderr_file"; then echo terminal_policy
     elif grep -qiE 'http/[0-9.]+[[:space:]]+401\b|\b(status_code|status|code|http)[^0-9a-z]{0,15}401\b|\b401[^0-9a-z]{0,15}unauthor|unauthorized|unauthenticated|invalid_api_key|invalid[^0-9a-z]{1,10}x-api-key|authentication[^[:alnum:]]+fail' "$stderr_file"; then echo terminal_configuration
-    elif grep -qiE 'not available (to|for) (this|your) account|account[^[:alnum:]]+access' "$stderr_file"; then echo account_access_absent
+    elif grep -qiE "$_ACCOUNT_DENIED_PATTERN" "$stderr_file"; then echo account_access_absent
     elif grep -qiE '429[[:space:]]+too many requests|too many requests[^0-9]{0,20}429|http/[0-9.]+[[:space:]]+429\b|(status_code|status|code|http)[^0-9a-z]{0,15}429\b|\berror[[:space:]]+429:|upstream responded[[:space:]]+429|rate_limit_exceeded|rate_limit_reached_error|rate limit reached for|rate_limit_error|rate[-_ ]?limited\b|rate[-_ ]limit[[:space:]]+exceeded' "$stderr_file"; then echo rate_limited
     elif grep -qiE 'not supported when using Codex with a ChatGPT account|model_not_found|model[^[:alnum:]]+(not found|does not exist|unavailable)|unknown model' "$stderr_file"; then echo model_unavailable
     elif grep -qiE '\b4[0-9]{2}\b|bad request|unauthorized|forbidden' "$stderr_file"; then echo terminal_configuration

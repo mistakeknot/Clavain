@@ -27,8 +27,9 @@ CLAUDE_LIMIT_MESSAGE = re.compile(
 # result event repeats it with an empty error. It is seat availability (the
 # class a Codex account refusal gets), not a task failure.
 CLAUDE_AUTH_FAILED = "authentication_failed"
-# Codex's own retries ran out on HTTP 429. Dispatch retries the same model;
-# a persistent 429 does not walk (tests/routing/role-dispatch-test.sh).
+# Codex's own retries ran out on HTTP 429. Dispatch retries the same model
+# once. A 429 that persists moves on to the next model on role and tier routes,
+# and stops on `--to auto`.
 CODEX_EXHAUSTED_429 = re.compile(r"^exceeded retry limit, last status: 429\b")
 # Codex reports a full model pool and an entitlement gap as plain error
 # messages with no code. Both are seat availability, not task failures, so the
@@ -43,6 +44,11 @@ CODEX_ACCOUNT_UNSUPPORTED = re.compile(
 # is its own class so a receipt states the true cause.
 CONTENT_FILTER_REFUSED = re.compile(
     r"\bflagged for potentially high[- ]risk cyber activity\b", re.IGNORECASE)
+# The provider denied this account, in the wording lib-dispatch-audit.sh also
+# matches on stderr. It stops the work even when the same message or code reads
+# like a limit or a missing model. An unsupported plan alone does not match.
+ACCOUNT_DENIED = re.compile(
+    r"not available (?:to|for) (?:this|your) account|account[^A-Za-z0-9]+access", re.IGNORECASE)
 STDERR_USAGE_LIMIT = re.compile(
     r"^(?:\x1b\[[0-9;]*m)*(?:ERROR\s*:\s*)?You[’']ve hit your usage limit\."
 )
@@ -154,10 +160,11 @@ def _claude_error_text(event, kind):
     return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
 
 
-def classify(events, stderr=""):
+def classify(events, stderr=None):
+    """Name the failure. Pass stderr, even if empty, only when the process failed."""
     failures = set()
     transient_errors = set()
-    refused = False
+    refused = denied = False
     claude_auth_text = None  # text of an authentication failure awaiting its closing result
     for event in events:
         event, kind, error = _envelope(event)
@@ -188,10 +195,11 @@ def classify(events, stderr=""):
         if isinstance(error, dict):
             codes = {str(error.get(k, "")) for k in ("codex_error_info", "code", "type", "status")}
         # Noted apart from the chain below, so no other wording in the same
-        # event can hide a safety refusal.
-        texts = [error.get("message") if isinstance(error, dict) else error, event.get("message")]
-        if any(isinstance(text, str) and CONTENT_FILTER_REFUSED.search(text) for text in texts):
-            refused = True
+        # event can hide a safety refusal or a denied account.
+        texts = [text for text in (error.get("message") if isinstance(error, dict) else error,
+                                   event.get("message")) if isinstance(text, str)]
+        refused = refused or any(CONTENT_FILTER_REFUSED.search(text) for text in texts)
+        denied = denied or any(ACCOUNT_DENIED.search(text) for text in texts)
         if codes & DENIAL:
             failures.add("terminal_policy")
         elif codes & CONFIG:
@@ -210,11 +218,19 @@ def classify(events, stderr=""):
         else:
             target.add("terminal_error")
     failures.update(transient_errors)
-    if any(STDERR_USAGE_LIMIT.match(line.strip()) for line in stderr.splitlines()):
+    if any(STDERR_USAGE_LIMIT.match(line.strip()) for line in (stderr or "").splitlines()):
         failures.add("quota_exhausted")
-    if refused and failures:
+    # A turn that completed clears its stream errors, but not a refusal or a
+    # denied account when the process then failed.
+    failed = bool(failures) or stderr is not None
+    if refused and failed:
         return "content_filter_refused"
-    for failure in ("terminal_policy", "terminal_configuration", "terminal_error",
+    for failure in ("terminal_policy", "terminal_configuration"):
+        if failure in failures:
+            return failure
+    if denied and failed:
+        return "account_access_absent"
+    for failure in ("terminal_error",
                     "quota_exhausted", "rate_limited", "account_access_absent",
                     "model_unavailable"):
         if failure in failures:
@@ -725,7 +741,7 @@ def main(argv=None):
             receipt_path=args.receipt_path,
         ), separators=(",", ":")))
     else:
-        print(classify(events, stderr))
+        print(classify(events, stderr if args.stderr else None))
 
 
 if __name__ == "__main__":

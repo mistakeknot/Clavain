@@ -7596,7 +7596,9 @@ _finalize_dispatch_result() {
   # elsewhere in the same stderr was silently turning a real,
   # correctly-classified capacity failure into a terminal one and suppressing
   # the fallback walk). Once provider-errors.py has already structured the
-  # failure as one of those two, only a policy denial can override it.
+  # failure as one of those two, only a policy denial, a safety refusal or a
+  # denied account can override it here. The claude login check below can too.
+  local event_class="$failure_class"
   if [[ -n "$failure_class" || -n "$CODEX_CAPTURE_FAILURE" ]]; then
     local stderr_class
     stderr_class="$(_classify_dispatch_failure "$STDERR_FILE" 1)"
@@ -7639,13 +7641,28 @@ _finalize_dispatch_result() {
       local provider_text=""
       provider_text=$(_provider_error_text "$PROVIDER_EVENTS" || true)
       provider_text="${provider_text#*$'\t'}"
-      _write_error_verdict "$OUTPUT" error "$failure_class (structured provider event)${provider_text:+: $provider_text}"
+      if [[ "$failure_class" != "$event_class" ]]; then
+        # Stderr decided the class, so the event text describes another error.
+        _write_error_verdict "$OUTPUT" error "$failure_class (provider stderr)"
+      else
+        # The last event may not be the one that stopped the work.
+        case "$failure_class" in
+          content_filter_refused) grep -qiE "$_REFUSAL_PATTERN" <<< "$provider_text" || provider_text="" ;;
+          account_access_absent) grep -qiE "$_ACCOUNT_DENIED_PATTERN" <<< "$provider_text" || provider_text="" ;;
+        esac
+        _write_error_verdict "$OUTPUT" error "$failure_class (structured provider event)${provider_text:+: $provider_text}"
+      fi
     fi
   fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$exit_code" != 0 ]]; then
     failure_class=terminal_accounting
   elif [[ -z "$failure_class" ]]; then
     failure_class="$(_classify_dispatch_failure "$STDERR_FILE" "$exit_code")"
+    # Replace an earlier verdict that names a 429 or another error instead.
+    case "$failure_class" in
+      content_filter_refused|account_access_absent)
+        [[ -z "$OUTPUT" ]] || _write_error_verdict "$OUTPUT" error "$failure_class (provider stderr)" ;;
+    esac
   fi
   # Local deep execution can fail before Codex emits its first event if the
   # parent sandbox mounts Codex state read-only. The PATH alias warning alone

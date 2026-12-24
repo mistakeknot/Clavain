@@ -255,10 +255,13 @@ policy order.
 A provider safety refusal, an expired login or denied account access stops the
 dispatch and reports the reason. No other model gets the prompt, on role, tier
 and `--to auto` launches alike. When one of these arrives with an error that
-would normally try the next model, the stop wins. One case differs: when a
-provider's own event stream reports a usage limit, a 401 elsewhere in a Codex
-error output, or an earlier login error in the Claude event stream, does not
-override that limit.
+would normally try the next model, the stop wins, except for these login errors:
+
+- When a provider's own event stream reports a usage limit, that limit wins over
+  a 401 in Codex's error output and over a login error in Claude's event stream,
+  whichever came first.
+- Claude's error output is checked only on its last nonempty line. A login error
+  followed by another error line is not recognized.
 
 ### Capacity-substitute reviews are provisional, never blocking
 

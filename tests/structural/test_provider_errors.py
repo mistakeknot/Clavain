@@ -813,9 +813,33 @@ def test_a_refusal_is_never_hidden_by_another_failure(events):
     assert provider_errors.classify(events) == "content_filter_refused"
 
 
-def test_a_recovered_refusal_is_not_a_failure():
+DENIED = "Account access denied."
+
+
+@pytest.mark.parametrize("error", [
+    {"message": f"{UNSUPPORTED} {DENIED}"},
+    {"message": f"{DENIED} {UNSUPPORTED}"},
+    {"code": "usage_limit_exceeded", "message": DENIED},
+    {"message": "This feature is not available for your account."},
+])
+def test_a_denied_account_is_never_hidden_by_a_capacity_failure(error):
     assert provider_errors.classify(
-        [{"type": "error", "message": REFUSED}, {"type": "turn.completed"}]) == ""
+        [{"type": "turn.failed", "error": error}]) == "account_access_absent"
+
+
+def test_an_unsupported_plan_alone_is_a_missing_model():
+    assert provider_errors.classify(
+        [{"type": "turn.failed", "error": {"message": UNSUPPORTED}}]) == "model_unavailable"
+
+
+@pytest.mark.parametrize("message, failure", [
+    (REFUSED, "content_filter_refused"), (DENIED, "account_access_absent")])
+def test_a_completed_turn_clears_a_stop_only_when_the_process_succeeded(message, failure):
+    events = [{"type": "error", "message": message}, {"type": "turn.completed"}]
+    # Dispatch passes stderr only for a provider process that failed.
+    assert provider_errors.classify(events) == ""
+    assert provider_errors.classify(events, "unknown model") == failure
+    assert provider_errors.classify(events, "") == failure
 
 
 def test_other_unmatched_errors_stay_terminal():

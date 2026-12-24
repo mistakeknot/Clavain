@@ -170,6 +170,14 @@ for route in "--tier deep" "--to auto"; do
     [[ "$(wc -l < "$FAKE_CODEX_LOG" | tr -d ' ')" == 1 && ! -s "$FAKE_CLAUDE_LOG" ]] \
       || fail "$route/$mixed_name: launched another model: $(cat "$FAKE_CODEX_LOG" "$FAKE_CLAUDE_LOG")"
     [[ "$mixed_out" == *"$mixed_class"* ]] || fail "$route/$mixed_name: no reason given: $mixed_out"
+    # The saved verdict names what stopped the work, not the other error.
+    mixed_verdict="$(cat "$TMP_ROOT/answer-mixed.md.verdict")"
+    [[ "$mixed_verdict" == *"STATUS: error"* && "$mixed_verdict" != *"hit a limit"* ]] \
+      || fail "$route/$mixed_name: the verdict names another error: $mixed_verdict"
+    case "$mixed_class" in content_filter_refused|account_access_absent)
+      [[ "$mixed_verdict" == *"SUMMARY: $mixed_class"* && "$mixed_verdict" != *429* ]] \
+        || fail "$route/$mixed_name: the verdict hides the reason: $mixed_verdict" ;;
+    esac
   done
 done
 
