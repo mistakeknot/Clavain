@@ -1,7 +1,7 @@
 # Clavain Philosophy
 
 ## Purpose
-Self-improving agent rig — codifies product and engineering discipline into composable workflows from brainstorm to ship. Compounds knowledge, generates domain agents, and monitors its own docs. Orchestrates Claude, Codex, and GPT-5.2 Pro through skills, agents, commands and hooks (full list: `docs/component-reference.md`). Companions: interphase, interline, pollard, interpath, interwatch, intercraft, interdev, interpeer, intertest.
+Self-improving agent rig — codifies product and engineering discipline into composable workflows from brainstorm to ship. Compounds knowledge, generates domain agents, and monitors its own docs. Orchestrates Claude, Codex, and GPT-5.2 Pro through skills, agents, commands and hooks (component reference: `docs/component-reference.md`; hook manifest: `hooks/hooks.json`). Companions: interphase, interline, pollard, interpath, interwatch, intercraft, interdev, interpeer, intertest.
 
 ## North Star
 Treat Clavain as the orchestration brain: disciplined workflow routing, robust review gates, and dependable inter-module handoffs before expanding automation surface area.
