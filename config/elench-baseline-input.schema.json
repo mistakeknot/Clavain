@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sylveste.local/schemas/elench/baseline-input-v1.schema.json",
+  "title": "Elench Baseline Collector Input (v1)",
+  "description": "The one input format that scripts/elench/baseline.py accepts. There are no other field names, spellings or placeholders: an unknown value is left out, except weighted_tokens, where null means unknown. baseline.py also requires calendar-valid times, finite numbers, whole numbers written without a decimal point, and each pull request's head among its commits.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["merged_prs", "dispatch_receipts", "review_receipts", "escapes", "token_records"],
+  "properties": {
+    "merged_prs": { "type": "array", "items": { "$ref": "#/$defs/PullRequest" } },
+    "dispatch_receipts": { "type": "array", "items": { "$ref": "#/$defs/Dispatch" } },
+    "review_receipts": { "type": "array", "items": { "$ref": "#/$defs/Receipt" } },
+    "escapes": { "type": "array", "items": { "$ref": "#/$defs/Escape" } },
+    "token_records": { "type": "array", "items": { "$ref": "#/$defs/TokenRecord" } },
+    "r7_scorecard": { "$ref": "#/$defs/R7Scorecard" }
+  },
+  "$defs": {
+    "GitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$", "maxLength": 40 },
+    "UtcTime": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "maxLength": 20,
+      "format": "utc-time"
+    },
+    "Id": {
+      "description": "Printable ASCII without spaces.",
+      "type": "string",
+      "minLength": 1,
+      "not": { "pattern": "[^!-~]" }
+    },
+    "PositiveInteger": { "type": "integer", "minimum": 1 },
+    "TrialArm": { "enum": ["off", "control", "treatment"] },
+    "Source": { "type": ["string", "array"], "items": { "type": "string" } },
+    "Tier1Role": {
+      "enum": ["tier1_review", "tier1_reviewer", "review", "counted_review", "cross-lab-review"]
+    },
+    "OtherRole": {
+      "enum": ["pre_review", "uncounted_pre_review", "specialist", "author", "shadow"]
+    },
+    "Role": { "anyOf": [{ "$ref": "#/$defs/Tier1Role" }, { "$ref": "#/$defs/OtherRole" }] },
+    "Lab": { "enum": ["anthropic", "openai", "google", "moonshot"] },
+    "Verdict": {
+      "enum": [
+        "pass", "pass_with_notes", "approve", "approved",
+        "block", "blocked", "fail", "failed", "changes_requested", "request_changes",
+        "send_back_fix", "reject", "rejected"
+      ]
+    },
+    "PolicyProfile": {
+      "description": "Lowercase only, so an experiment profile cannot be missed by its spelling.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "not": { "pattern": "\\n" }
+    },
+    "ResolvedRoute": {
+      "additionalProperties": false,
+      "required": ["policy_profile"],
+      "type": "object",
+      "properties": { "policy_profile": { "$ref": "#/$defs/PolicyProfile" } }
+    },
+    "PullRequest": {
+      "description": "One pull request of the measured repository, as `gh pr list --json` writes it. Unmerged ones are allowed: they show which commits are shared.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "createdAt", "mergedAt", "headRefOid", "mergeCommit", "commits"],
+      "properties": {
+        "number": { "$ref": "#/$defs/PositiveInteger" },
+        "createdAt": { "$ref": "#/$defs/UtcTime" },
+        "mergedAt": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/UtcTime" }] },
+        "headRefOid": { "$ref": "#/$defs/GitSha" },
+        "mergeCommit": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["oid"],
+              "properties": { "oid": { "$ref": "#/$defs/GitSha" } }
+            }
+          ]
+        },
+        "commits": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "description": "GitHub's other commit fields are allowed and ignored.",
+            "type": "object",
+            "required": ["oid"],
+            "properties": { "oid": { "$ref": "#/$defs/GitSha" } }
+          }
+        },
+        "title": { "type": "string" },
+        "headRefName": { "type": "string" },
+        "baseRefName": { "type": "string" },
+        "pre_review_trial_arm": { "$ref": "#/$defs/TrialArm" },
+        "prospective_match_id": { "$ref": "#/$defs/Id" }
+      },
+      "if": { "properties": { "mergedAt": { "type": "null" } } },
+      "then": { "properties": { "mergeCommit": { "type": "null" } } },
+      "else": { "properties": { "mergeCommit": { "type": "object" } } }
+    },
+    "Dispatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatch_id", "repo_id", "head_sha", "role"],
+      "properties": {
+        "dispatch_id": { "$ref": "#/$defs/Id" },
+        "repo_id": { "$ref": "#/$defs/PositiveInteger" },
+        "head_sha": { "$ref": "#/$defs/GitSha" },
+        "role": { "$ref": "#/$defs/Role" },
+        "round_index": { "$ref": "#/$defs/PositiveInteger" },
+        "pr_number": { "$ref": "#/$defs/PositiveInteger" },
+        "counts_as_tier1_review": { "type": "boolean" },
+        "pre_review_trial_arm": { "$ref": "#/$defs/TrialArm" },
+        "prospective_match_id": { "$ref": "#/$defs/Id" },
+        "experimental": { "type": "boolean" },
+        "gate_review_eligible": { "type": "boolean" },
+        "experiment_arm": { "type": "string" },
+        "policy_profile": { "$ref": "#/$defs/PolicyProfile" },
+        "resolved_route": { "$ref": "#/$defs/ResolvedRoute" },
+        "reconstructed": { "type": "boolean" },
+        "source": { "$ref": "#/$defs/Source" }
+      },
+      "if": { "properties": { "role": { "$ref": "#/$defs/Tier1Role" } } },
+      "then": { "required": ["round_index"] }
+    },
+    "Receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatch_id", "repo_id", "head_sha", "role"],
+      "properties": {
+        "dispatch_id": { "$ref": "#/$defs/Id" },
+        "repo_id": { "$ref": "#/$defs/PositiveInteger" },
+        "head_sha": { "$ref": "#/$defs/GitSha" },
+        "role": { "$ref": "#/$defs/Role" },
+        "round_index": { "$ref": "#/$defs/PositiveInteger" },
+        "verdict": { "$ref": "#/$defs/Verdict" },
+        "producer_lab": { "$ref": "#/$defs/Lab" },
+        "reviewer_lab": { "$ref": "#/$defs/Lab" },
+        "pr_number": { "$ref": "#/$defs/PositiveInteger" },
+        "counts_as_tier1_review": { "type": "boolean" },
+        "experimental": { "type": "boolean" },
+        "gate_review_eligible": { "type": "boolean" },
+        "experiment_arm": { "type": "string" },
+        "policy_profile": { "$ref": "#/$defs/PolicyProfile" },
+        "resolved_route": { "$ref": "#/$defs/ResolvedRoute" },
+        "reconstructed": { "type": "boolean" },
+        "source": { "$ref": "#/$defs/Source" }
+      },
+      "if": { "properties": { "role": { "$ref": "#/$defs/Tier1Role" } } },
+      "then": { "required": ["round_index", "verdict", "producer_lab", "reviewer_lab"] }
+    },
+    "Escape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_id", "merged_head_sha", "severity", "escape_kind", "discovered_utc"],
+      "properties": {
+        "repo_id": { "$ref": "#/$defs/PositiveInteger" },
+        "merged_head_sha": { "$ref": "#/$defs/GitSha" },
+        "severity": { "enum": ["P0", "P1", "P2", "P3"] },
+        "escape_kind": { "enum": ["revert", "hotfix", "incident", "post_merge_bug"] },
+        "discovered_utc": { "$ref": "#/$defs/UtcTime" },
+        "pr_number": { "$ref": "#/$defs/PositiveInteger" },
+        "source": { "$ref": "#/$defs/Source" }
+      }
+    },
+    "TokenRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_id", "weighted_tokens"],
+      "properties": {
+        "repo_id": { "$ref": "#/$defs/PositiveInteger" },
+        "pr_number": { "$ref": "#/$defs/PositiveInteger" },
+        "head_sha": { "$ref": "#/$defs/GitSha" },
+        "weighted_tokens": { "type": ["number", "null"], "minimum": 0, "maximum": 1e18 },
+        "provider": {
+          "enum": [
+            "codex", "openai", "claude", "anthropic", "google", "google_neon", "neon",
+            "kimi", "moonshot"
+          ]
+        },
+        "codex_weighted_verified": { "type": "boolean" }
+      },
+      "oneOf": [{ "required": ["pr_number"] }, { "required": ["head_sha"] }]
+    },
+    "R7Scorecard": {
+      "additionalProperties": false,
+      "description": "The one figure taken from an R7 scorecard for the same window.",
+      "type": "object",
+      "required": ["distinct_reviewed_heads"],
+      "properties": { "distinct_reviewed_heads": { "type": "integer", "minimum": 0 } }
+    }
+  }
+}

@@ -21,8 +21,16 @@ mk-dtb2x.2.1, mk-dtb2x.4):
     baseline_ready_for_trial = False.
   - Review-evidence guard: merged PRs with no matched Tier 1 review attempt force
     baseline_ready_for_trial = False, so missing receipts never read as READY.
+  - Input format: config/elench-baseline-input.schema.json. Every record is checked
+    before any is used, and one that does not fit stops the run with a ValueError.
+    So the code below reads fields directly and never guesses at a value.
+    Review records carry no dates, so the caller must supply only reviews that
+    finished before the window closed. A review of a commit that its PR no longer
+    lists must name the PR: then it is reported. Without a number it looks like a
+    review of some other PR and is left out.
   - Input order: readiness never depends on it, and a report with no integrity
-    errors is the same for any order of the input records.
+    errors is the same for any order of the input records. Review order comes only
+    from round_index.
 
 Pure Python stdlib + jsonschema (Draft202012Validator). Zero network calls.
 """
@@ -33,7 +41,6 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import chain
 import json
 import math
 from pathlib import Path
@@ -45,6 +52,7 @@ import jsonschema
 BASELINE_SCHEMA_PATH = (
     Path(__file__).resolve().parents[2] / "config" / "elench-baseline.schema.json"
 )
+INPUT_SCHEMA_PATH = BASELINE_SCHEMA_PATH.with_name("elench-baseline-input.schema.json")
 
 COHORT_MODES = frozenset({"prospective", "retrospective_observational_only"})
 TIER1_REVIEW_ROLES = frozenset({
@@ -67,18 +75,6 @@ BLOCKING_VERDICTS = frozenset({
     "reject",
     "rejected",
 })
-# A finished review says one of these. Anything else, such as "pending", does not count.
-COMPLETED_VERDICTS = BLOCKING_VERDICTS | {
-    "pass",
-    "pass_with_notes",
-    "approve",
-    "approved",
-}
-# LabName in config/elench-routing-contract.schema.json; a test compares them.
-REVIEW_LABS = frozenset({"anthropic", "openai", "google", "moonshot"})
-ESCAPE_SEVERITIES = frozenset({"P0", "P1", "P2", "P3"})
-ESCAPE_KINDS = frozenset({"revert", "hotfix", "incident", "post_merge_bug"})
-VALID_PRE_REVIEW_ARMS = frozenset({"off", "control", "treatment"})
 EXPLICIT_NON_CODEX_PROVIDERS = frozenset({
     "claude",
     "anthropic",
@@ -159,39 +155,59 @@ def _add_reason(reasons: list[str], reason: str) -> None:
         reasons.append(reason)
 
 
-def _norm_sha(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    cleaned = raw.strip().lower()
-    return cleaned if cleaned else None
+def _is_utc_time(value: Any) -> bool:
+    if isinstance(value, str):
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    return True
 
 
-def _role(rec: dict[str, Any]) -> str:
-    return str(rec.get("role") or "").strip().lower()
+def _input_validator() -> Any:
+    """Return the input-format validator, stricter than plain JSON Schema on numbers.
+
+    JSON Schema calls 1.0 an integer and lets NaN pass every range.
+    """
+    schema = json.loads(INPUT_SCHEMA_PATH.read_text(encoding="utf-8"))
+    base = jsonschema.Draft202012Validator
+    base.check_schema(schema)
+    types = base.TYPE_CHECKER.redefine_many({
+        "integer": lambda _checker, value: type(value) is int,
+        "number": lambda _checker, value: type(value) is int
+        or (type(value) is float and math.isfinite(value)),
+    })
+    formats = jsonschema.FormatChecker(formats=())
+    formats.checks("utc-time", raises=ValueError)(_is_utc_time)
+    strict = jsonschema.validators.extend(base, type_checker=types)
+    return strict(schema, format_checker=formats)
 
 
-def _dispatch_id(rec: dict[str, Any]) -> str:
-    return str(rec.get("dispatch_id") or "").strip()
+def _check_input(records: dict[str, Any]) -> None:
+    """Raise ValueError, naming the place, unless every record fits the input format."""
+
+    def place(path: Iterable[str | int]) -> str:
+        return "".join(
+            f"[{part}]" if isinstance(part, int) else f".{part}" for part in path
+        ).lstrip(".")
+
+    error = next(iter(_input_validator().iter_errors(records)), None)
+    if error is not None:
+        # These two messages hold only field names. Others would quote the record.
+        detail = (
+            error.message
+            if error.validator in ("required", "additionalProperties")
+            else f"breaks the {error.validator!r} rule"
+        )
+        raise ValueError(
+            f"{place(error.absolute_path)}: {detail} (see {INPUT_SCHEMA_PATH.name})"
+        )
+    for index, pr in enumerate(records["merged_prs"]):
+        # A list cut short would hide commits this PR shares with another.
+        if pr["headRefOid"] not in {commit["oid"] for commit in pr["commits"]}:
+            raise ValueError(f"merged_prs[{index}].commits: headRefOid is not listed")
 
 
-def _record_key(rec: dict[str, Any]) -> tuple[Any, str]:
+def _record_key(rec: dict[str, Any]) -> tuple[int, str]:
     """Dispatch IDs are only unique within a repository."""
-    repo = rec.get("repo_id")
-    return (repo if type(repo) is int else None, _dispatch_id(rec))
-
-
-def _norm_verdict(raw: Any) -> str | None:
-    """Return a finished verdict in its stored form, or None if it is not one."""
-    if not isinstance(raw, str):
-        return None
-    words = raw.strip().removesuffix(".").lower().replace("-", " ").replace("_", " ")
-    verdict = "_".join(words.split())
-    return verdict if verdict in COMPLETED_VERDICTS else None
-
-
-def _norm_lab(raw: Any) -> str | None:
-    lab = raw.strip().lower() if isinstance(raw, str) else ""
-    return lab if lab in REVIEW_LABS else None
+    return rec["repo_id"], rec["dispatch_id"]
 
 
 def _gate_eligible(rec: dict[str, Any]) -> bool:
@@ -229,164 +245,51 @@ def _split_review_records(
         _record_key(rec) for rec in (*dispatches, *receipts) if not _gate_eligible(rec)
     }
 
-    def usable(rec: dict[str, Any]) -> bool:
-        if not _dispatch_id(rec):
-            return _gate_eligible(rec)
-        return _record_key(rec) not in experiment_keys
-
-    others = [rec for rec in dispatches if _role(rec) in NON_REVIEW_ROLES]
+    others = [rec for rec in dispatches if rec["role"] in NON_REVIEW_ROLES]
     reviews = [
         rec
         for rec in dispatches
-        if _role(rec) in PRE_REVIEW_ROLES
-        or (_role(rec) not in NON_REVIEW_ROLES and usable(rec))
+        if rec["role"] in PRE_REVIEW_ROLES
+        or (rec["role"] in TIER1_REVIEW_ROLES and _record_key(rec) not in experiment_keys)
     ]
-    review_keys = {_record_key(rec) for rec in reviews if _dispatch_id(rec)}
-    other_keys = {_record_key(rec) for rec in others if _dispatch_id(rec)}
+    review_keys = {_record_key(rec) for rec in reviews}
+    other_keys = {_record_key(rec) for rec in others}
     # A receipt that answers a review dispatch stays, so a contradiction still shows.
     kept_receipts = [
         rec
         for rec in receipts
-        if usable(rec)
+        if _record_key(rec) not in experiment_keys
         and (
             _record_key(rec) in review_keys
-            or not (_role(rec) in NON_REVIEW_ROLES or _record_key(rec) in other_keys)
+            or not (rec["role"] in NON_REVIEW_ROLES or _record_key(rec) in other_keys)
         )
     ]
     return reviews, kept_receipts, others
 
 
-def _extract_timestamp_key(
-    receipt: dict[str, Any], dispatch: dict[str, Any]
-) -> datetime | None:
-    for src in (receipt, dispatch):
-        for key in (
-            "reviewed_utc",
-            "completed_utc",
-            "timestamp_utc",
-            "dispatched_utc",
-            "created_utc",
-            "sealed_utc",
-        ):
-            val = src.get(key)
-            if isinstance(val, str) and val.endswith("Z"):
-                try:
-                    return parse_utc(val)
-                except ValueError:
-                    continue
-    return None
-
-
 @dataclass(frozen=True)
-class _NormalizedPR:
+class _CohortPR:
     number: int
-    created_dt: datetime
     merged_dt: datetime
     head_sha: str
-    merge_commit_sha: str | None
-    commit_shas: tuple[str, ...]
-    pre_review_trial_arm: str | None
-    prospective_match_id: str | None
+    merge_commit_sha: str
+    commit_shas: frozenset[str]
 
 
 @dataclass(frozen=True)
 class _MatchedTier1Attempt:
-    dispatch_id: str
-    repo_id: int
     head_sha: str
     pr_number: int
     verdict: str
-    timestamp_dt: datetime | None
-    round_index: int | None
+    round_index: int
 
 
-def _pr_number(raw: dict[str, Any]) -> int | None:
-    number = raw.get("number")
-    if number is None:
-        number = raw.get("pr_number")
-    return None if number is None else int(number)
-
-
-def _pr_is_local(raw: dict[str, Any], repo_id: int) -> bool:
-    """False for a PR that says it is from another repository.
-
-    PR lists are usually fetched for one repository and then carry no repo_id.
-    """
-    pr_repo_id = raw.get("repo_id")
-    if pr_repo_id is None:
-        return True
-    if type(pr_repo_id) is not int:
-        raise ValueError(f"PR #{_pr_number(raw)} has an invalid repo_id: {pr_repo_id!r}")
-    return pr_repo_id == repo_id
-
-
-def _pr_commits(raw: dict[str, Any]) -> tuple[str | None, str | None, tuple[str, ...]]:
-    """Return (head, merge commit, every commit) that a PR record lists."""
-    head_sha = _norm_sha(raw.get("headRefOid") or raw.get("head_sha"))
-    merge_commit_raw = raw.get("mergeCommit")
-    if isinstance(merge_commit_raw, dict):
-        merge_commit_sha = _norm_sha(merge_commit_raw.get("oid"))
-    else:
-        merge_commit_sha = _norm_sha(
-            merge_commit_raw
-            or raw.get("merge_commit_sha")
-            or raw.get("merged_head_sha")
-        )
-
-    # Either field may be empty or partial, so both count. The longer list goes first
-    # because commit order can decide which review came first.
-    commit_lists = [
-        value
-        for value in (raw.get("commit_shas"), raw.get("commits"))
-        if isinstance(value, list)
-    ]
-    commits: list[str | None] = []
-    for entry in chain.from_iterable(sorted(commit_lists, key=len, reverse=True)):
-        if isinstance(entry, dict):
-            entry = entry.get("oid") or entry.get("sha")
-        sha = _norm_sha(entry)
-        if sha is None:
-            raise ValueError(f"PR #{_pr_number(raw)} lists a commit without an ID")
-        commits.append(sha)
-    commits += [head_sha, merge_commit_sha]
-    return head_sha, merge_commit_sha, tuple(dict.fromkeys(c for c in commits if c))
-
-
-def _normalize_pr(raw: dict[str, Any]) -> _NormalizedPR | None:
-    merged_raw = raw.get("mergedAt") or raw.get("merged_at")
-    if not merged_raw:
-        return None
-    created_raw = raw.get("createdAt") or raw.get("created_at")
-    if not created_raw:
-        raise ValueError(f"Merged PR missing createdAt/created_at: {raw!r}")
-
-    pr_number = _pr_number(raw)
-    if pr_number is None:
-        raise ValueError(f"Merged PR missing number/pr_number: {raw!r}")
-
-    head_sha, merge_commit_sha, commit_shas = _pr_commits(raw)
-    if not head_sha:
-        raise ValueError(f"Merged PR #{pr_number} missing headRefOid/head_sha")
-
-    arm_raw = raw.get("pre_review_trial_arm")
-    arm = str(arm_raw).strip().lower() if isinstance(arm_raw, str) and arm_raw.strip() else None
-    match_raw = raw.get("prospective_match_id")
-    match_id = (
-        str(match_raw).strip()
-        if isinstance(match_raw, str) and match_raw.strip()
-        else None
-    )
-
-    return _NormalizedPR(
-        number=pr_number,
-        created_dt=parse_utc(created_raw),
-        merged_dt=parse_utc(merged_raw),
-        head_sha=head_sha,
-        merge_commit_sha=merge_commit_sha,
-        commit_shas=commit_shas,
-        pre_review_trial_arm=arm,
-        prospective_match_id=match_id,
-    )
+def _pr_commits(raw: dict[str, Any]) -> frozenset[str]:
+    """Every commit that belongs to a PR, including the one its merge created."""
+    commits = {commit["oid"] for commit in raw["commits"]}
+    if raw["mergeCommit"] is not None:
+        commits.add(raw["mergeCommit"]["oid"])
+    return frozenset(commits)
 
 
 def collect_baseline(
@@ -405,8 +308,9 @@ def collect_baseline(
 ) -> dict[str, Any]:
     """Collect a schema-validated BaselineReport over [window_start_utc, window_end_utc).
 
-    Raises ValueError("pre_review_claimed_tier1") fail-closed if any pre_review
-    dispatch or receipt claims counts_as_tier1_review == True.
+    Raises ValueError if any record does not fit the input format, and
+    ValueError("pre_review_claimed_tier1") if any pre_review dispatch or receipt
+    claims counts_as_tier1_review == True.
     """
     if cohort_mode not in COHORT_MODES:
         raise ValueError(
@@ -421,32 +325,29 @@ def collect_baseline(
     if not isinstance(repo_id, int) or isinstance(repo_id, bool) or repo_id < 1:
         raise ValueError(f"Invalid repo_id: {repo_id!r}")
 
+    pr_list = list(merged_prs)
     dispatch_list = list(dispatch_receipts)
     receipt_list = list(review_receipts)
     escape_list = list(escapes)
     token_list = list(token_records)
+    records: dict[str, Any] = {
+        "merged_prs": pr_list,
+        "dispatch_receipts": dispatch_list,
+        "review_receipts": receipt_list,
+        "escapes": escape_list,
+        "token_records": token_list,
+    }
+    if r7_scorecard is not None:
+        records["r7_scorecard"] = r7_scorecard
+    _check_input(records)
 
     # Hard fail-closed pre-review Tier 1 non-substitution check (mk-dtb2x.4).
-    pre_review_keys: set[tuple[Any, str]] = set()
-    for rec in dispatch_list:
-        role = str(rec.get("role") or "").strip().lower()
-        if role in PRE_REVIEW_ROLES:
-            if rec.get("counts_as_tier1_review", False) not in (None, False):
-                raise ValueError("pre_review_claimed_tier1")
-            did = str(rec.get("dispatch_id") or "").strip()
-            if did:
-                pre_review_keys.add(_record_key(rec))
-    for rec in receipt_list:
-        role = str(rec.get("role") or "").strip().lower()
-        receipt_repo, did = _record_key(rec)
-        # Another repository may reuse the ID. A half that names no repository may
-        # be from this one, so it still counts as the same run.
-        answers_pre_review = any(
-            did == pre_did and (receipt_repo is None or pre_repo in (None, receipt_repo))
-            for pre_repo, pre_did in pre_review_keys
-        )
-        if role in PRE_REVIEW_ROLES or answers_pre_review:
-            if rec.get("counts_as_tier1_review", False) not in (None, False):
+    pre_review_keys = {
+        _record_key(rec) for rec in dispatch_list if rec["role"] in PRE_REVIEW_ROLES
+    }
+    for rec in (*dispatch_list, *receipt_list):
+        if rec["role"] in PRE_REVIEW_ROLES or _record_key(rec) in pre_review_keys:
+            if rec.get("counts_as_tier1_review"):
                 raise ValueError("pre_review_claimed_tier1")
 
     integrity_errors = 0
@@ -456,21 +357,21 @@ def collect_baseline(
     # receipts, whatever the role or PR. A repeat is an error, and nothing recorded
     # under that ID is used: no copy can be trusted over another.
     repeated_ids: set[str] = set()
-    for records, duplicate_reason in (
+    for half, duplicate_reason in (
         (dispatch_list, "duplicate_dispatch_id"),
         (receipt_list, "duplicate_review_receipt_dispatch_id"),
     ):
         id_counts = Counter(
-            _dispatch_id(rec) for rec in records if rec.get("repo_id") == repo_id
+            rec["dispatch_id"] for rec in half if rec["repo_id"] == repo_id
         )
         for did, count in id_counts.items():
-            if did and count > 1:
+            if count > 1:
                 repeated_ids.add(did)
                 integrity_errors += count - 1
                 _add_reason(blocking_reasons, duplicate_reason)
 
     def _usable_id(rec: dict[str, Any]) -> bool:
-        return rec.get("repo_id") != repo_id or _dispatch_id(rec) not in repeated_ids
+        return rec["repo_id"] != repo_id or rec["dispatch_id"] not in repeated_ids
 
     dispatch_list, receipt_list, other_dispatches = _split_review_records(
         [rec for rec in dispatch_list if _usable_id(rec)],
@@ -481,50 +382,54 @@ def collect_baseline(
         _add_reason(blocking_reasons, "retrospective_observational_only")
 
     # 1. Filter merged PRs strictly to [window_start_utc, window_end_utc).
-    cohort_prs: list[_NormalizedPR] = []
-    pr_by_number: dict[int, _NormalizedPR] = {}
+    cohort_prs: list[_CohortPR] = []
+    pr_by_number: dict[int, _CohortPR] = {}
     cohort_shas: set[str] = set()
     # Commit -> number of every supplied PR that lists it, in the window or not.
     prs_by_sha: dict[str, set[int]] = {}
     supplied_numbers: set[int] = set()
     lead_times: list[float] = []
 
-    for raw_pr in merged_prs:
-        if not _pr_is_local(raw_pr, repo_id):
+    for raw_pr in pr_list:
+        number = raw_pr["number"]
+        if number in supplied_numbers:
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "duplicate_merged_pr_number")
             continue
-        any_number = _pr_number(raw_pr)
-        if any_number is not None:
-            if any_number in supplied_numbers:
-                integrity_errors += 1
-                _add_reason(blocking_reasons, "duplicate_merged_pr_number")
-                continue
-            supplied_numbers.add(any_number)
-            for sha in _pr_commits(raw_pr)[2]:
-                prs_by_sha.setdefault(sha, set()).add(any_number)
-        pr = _normalize_pr(raw_pr)
-        if pr is None:
+        supplied_numbers.add(number)
+        commit_shas = _pr_commits(raw_pr)
+        for sha in commit_shas:
+            prs_by_sha.setdefault(sha, set()).add(number)
+        if raw_pr["mergedAt"] is None:
             continue
-        if not (window_start_dt <= pr.merged_dt < window_end_dt):
+        merged_dt = parse_utc(raw_pr["mergedAt"])
+        if not (window_start_dt <= merged_dt < window_end_dt):
             continue
-        lead_seconds = (pr.merged_dt - pr.created_dt).total_seconds()
+        lead_seconds = (merged_dt - parse_utc(raw_pr["createdAt"])).total_seconds()
         if lead_seconds < 0:
             integrity_errors += 1
             _add_reason(blocking_reasons, "negative_pr_lead_time")
             continue
 
+        pr = _CohortPR(
+            number=number,
+            merged_dt=merged_dt,
+            head_sha=raw_pr["headRefOid"],
+            merge_commit_sha=raw_pr["mergeCommit"]["oid"],
+            commit_shas=commit_shas,
+        )
         cohort_prs.append(pr)
-        pr_by_number[pr.number] = pr
+        pr_by_number[number] = pr
         lead_times.append(lead_seconds)
+        cohort_shas.update(commit_shas)
 
-        cohort_shas.update(pr.commit_shas)
-
-    def _pr_for_commit(sha: str | None) -> tuple[_NormalizedPR | None, bool]:
+    def _pr_for_commit(sha: str) -> tuple[_CohortPR | None, bool]:
         """Return (the cohort PR a commit belongs to, whether it is ambiguous).
 
         Several supplied PRs can list one commit. Then the commit alone never says
         which PR a record is about, so the record must name its PR.
         """
-        if sha is None or sha not in cohort_shas:
+        if sha not in cohort_shas:
             return None, False
         numbers = prs_by_sha[sha]
         if len(numbers) > 1:
@@ -549,92 +454,69 @@ def collect_baseline(
     pr_tier1_attempts_count: dict[int, int] = {pr.number: 0 for pr in cohort_prs}
     pr_p0_p1_escapes: dict[int, int] = {pr.number: 0 for pr in cohort_prs}
 
-    def _bind_pr_ab_metadata(
-        pr_num: int, arm_val: str | None, match_val: str | None
-    ) -> None:
+    def _bind_trial_metadata(pr_num: int, rec: dict[str, Any]) -> None:
         nonlocal integrity_errors
-        if arm_val is not None:
-            if arm_val not in VALID_PRE_REVIEW_ARMS:
-                integrity_errors += 1
-                _add_reason(blocking_reasons, "invalid_pre_review_trial_arm")
-            elif arm_val != "off":
-                existing = pr_arm.get(pr_num)
-                if existing is not None and existing != arm_val:
-                    integrity_errors += 1
-                    _add_reason(blocking_reasons, "conflicting_pre_review_arm_assignment")
-                else:
-                    pr_arm[pr_num] = arm_val
-        if match_val is not None:
-            existing_match = pr_match_id.get(pr_num)
-            if existing_match is not None and existing_match != match_val:
-                integrity_errors += 1
-                _add_reason(blocking_reasons, "conflicting_prospective_match_id")
-            else:
-                pr_match_id[pr_num] = match_val
+        arm = rec.get("pre_review_trial_arm", "off")
+        if arm != "off" and pr_arm.setdefault(pr_num, arm) != arm:
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "conflicting_pre_review_arm_assignment")
+        match_id = rec.get("prospective_match_id")
+        if match_id is not None and pr_match_id.setdefault(pr_num, match_id) != match_id:
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "conflicting_prospective_match_id")
 
-    def _trial_metadata(dispatch: dict[str, Any]) -> tuple[str | None, str | None]:
-        arm_raw = dispatch.get("pre_review_trial_arm")
-        arm = arm_raw.strip().lower() if isinstance(arm_raw, str) else None
-        match_raw = dispatch.get("prospective_match_id")
-        match_id = match_raw.strip() if isinstance(match_raw, str) else None
-        return arm or None, match_id or None
-
-    for pr in cohort_prs:
-        _bind_pr_ab_metadata(pr.number, pr.pre_review_trial_arm, pr.prospective_match_id)
+    for raw_pr in pr_list:
+        if raw_pr["number"] in pr_by_number:
+            _bind_trial_metadata(raw_pr["number"], raw_pr)
 
     # Author, shadow and specialist runs may carry a PR's trial arm. A PR number
     # settles which PR; without one, the commit must belong to a single PR. Losing an
     # arm that way is reported. A run that carries no arm has nothing to place.
     for dispatch in other_dispatches:
-        if dispatch.get("repo_id") != repo_id:
+        if dispatch["repo_id"] != repo_id:
             continue
-        arm, match_id = _trial_metadata(dispatch)
-        if arm in (None, "off") and match_id is None:
+        if (
+            dispatch.get("pre_review_trial_arm", "off") == "off"
+            and "prospective_match_id" not in dispatch
+        ):
             continue
-        named_number = dispatch.get("pr_number")
-        other_sha = _norm_sha(dispatch.get("head_sha"))
-        if named_number is None:
-            other_pr, ambiguous = _pr_for_commit(other_sha)
+        if "pr_number" in dispatch:
+            other_pr = pr_by_number.get(dispatch["pr_number"])
+            if other_pr is not None and dispatch["head_sha"] not in other_pr.commit_shas:
+                other_pr = None
+                integrity_errors += 1
+                _add_reason(blocking_reasons, "conflicting_trial_run_pr_number")
+        else:
+            other_pr, ambiguous = _pr_for_commit(dispatch["head_sha"])
             if ambiguous:
                 integrity_errors += 1
                 _add_reason(blocking_reasons, "ambiguous_shared_commit")
-        else:
-            digits = str(named_number).strip()
-            other_pr = pr_by_number.get(int(digits)) if digits.isdecimal() else None
-            if other_pr is not None and other_sha not in (None, *other_pr.commit_shas):
-                other_pr = None
         if other_pr is not None:
-            _bind_pr_ab_metadata(other_pr.number, arm, match_id)
+            _bind_trial_metadata(other_pr.number, dispatch)
 
     # 2. Join 1 (mk-dtb2x.2.1): dispatch_receipts <-> review_receipts scoped to cohort.
-    # Both halves of a review share any PR number either one names. A record without
-    # an ID has no other half, so its number is its own.
-    named_prs_by_id: dict[str, set[str]] = {}
+    # Both halves of a review share any PR number either one names.
+    named_prs_by_id: dict[str, set[int]] = {}
     for rec in (*dispatch_list, *receipt_list):
-        if rec.get("repo_id") == repo_id and rec.get("pr_number") is not None:
-            named = named_prs_by_id.setdefault(_dispatch_id(rec), set())
-            named.add(str(rec["pr_number"]).strip())
+        if rec["repo_id"] == repo_id and "pr_number" in rec:
+            named_prs_by_id.setdefault(rec["dispatch_id"], set()).add(rec["pr_number"])
 
-    def _pr_for_review_record(rec: dict[str, Any]) -> _NormalizedPR | None:
+    def _pr_for_review_record(rec: dict[str, Any]) -> _CohortPR | None:
         """Resolve a dispatch or receipt to its cohort PR; None if out of scope."""
         nonlocal integrity_errors
-        sha = _norm_sha(rec.get("head_sha"))
-        if rec.get("repo_id") != repo_id or sha is None or sha not in cohort_shas:
+        if rec["repo_id"] != repo_id:
             return None
-        did = _dispatch_id(rec)
-        if did:
-            named = named_prs_by_id.get(did, set())
-        else:
-            own = rec.get("pr_number")
-            named = set() if own is None else {str(own).strip()}
-        if len(named) > 1 or not all(n.isdecimal() for n in named):
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "conflicting_review_pr_number")
+        sha = rec["head_sha"]
+        named = named_prs_by_id.get(rec["dispatch_id"], set())
+        # Naming a cohort PR is enough. Otherwise a review of a commit that was later
+        # force-pushed away, so that no PR lists it, would vanish without a word.
+        if sha not in cohort_shas and named.isdisjoint(pr_by_number):
             return None
-        if named:
-            number = int(next(iter(named)))
-            if number in prs_by_sha[sha] or number not in supplied_numbers:
+        if len(named) == 1:
+            number = next(iter(named))
+            if number in prs_by_sha.get(sha, ()) or number not in supplied_numbers:
                 return pr_by_number.get(number)  # None for a PR outside the window.
+        if named:
             integrity_errors += 1
             _add_reason(blocking_reasons, "conflicting_review_pr_number")
             return None
@@ -644,35 +526,22 @@ def collect_baseline(
             _add_reason(blocking_reasons, "ambiguous_shared_commit")
         return pr
 
-    def _index_by_id(
-        records: list[dict[str, Any]], missing_reason: str
-    ) -> tuple[
-        dict[str, list[dict[str, Any]]], list[tuple[dict[str, Any], _NormalizedPR]]
-    ]:
-        """Group records by dispatch ID and return those that belong to the cohort."""
-        nonlocal integrity_errors
-        by_id: dict[str, list[dict[str, Any]]] = {}
-        in_cohort: list[tuple[dict[str, Any], _NormalizedPR]] = []
-        for rec in records:
-            did = _dispatch_id(rec)
-            if did:
-                by_id.setdefault(did, []).append(rec)
-            pr = _pr_for_review_record(rec)
-            if pr is None:
-                continue
-            if did:
-                in_cohort.append((rec, pr))
-            else:
-                integrity_errors += 1
-                _add_reason(blocking_reasons, missing_reason)
-        return by_id, in_cohort
+    def _in_cohort(
+        half: list[dict[str, Any]],
+    ) -> list[tuple[dict[str, Any], _CohortPR]]:
+        placed = ((rec, _pr_for_review_record(rec)) for rec in half)
+        return [(rec, pr) for rec, pr in placed if pr is not None]
 
-    all_dispatches_by_id, in_cohort_dispatches = _index_by_id(
-        dispatch_list, "missing_dispatch_id"
-    )
-    all_receipts_by_id, in_cohort_receipts = _index_by_id(
-        receipt_list, "missing_review_receipt_dispatch_id"
-    )
+    def _by_id(half: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        by_id: dict[str, list[dict[str, Any]]] = {}
+        for rec in half:
+            by_id.setdefault(rec["dispatch_id"], []).append(rec)
+        return by_id
+
+    all_dispatches_by_id = _by_id(dispatch_list)
+    all_receipts_by_id = _by_id(receipt_list)
+    in_cohort_dispatches = _in_cohort(dispatch_list)
+    in_cohort_receipts = _in_cohort(receipt_list)
 
     matched_dispatch_ids: set[str] = set()
     mismatch_recorded_dispatch_ids: set[str] = set()
@@ -681,100 +550,72 @@ def collect_baseline(
     unmatched_receipts = 0
 
     for dispatch, pr in in_cohort_dispatches:
-        did = str(dispatch.get("dispatch_id") or "").strip()
-        role = str(dispatch.get("role") or "").strip().lower()
-        d_sha = _norm_sha(dispatch.get("head_sha"))
-        assert d_sha is not None
+        did = dispatch["dispatch_id"]
+        d_sha = dispatch["head_sha"]
+        _bind_trial_metadata(pr.number, dispatch)
 
-        _bind_pr_ab_metadata(pr.number, *_trial_metadata(dispatch))
-
-        if role in PRE_REVIEW_ROLES:
+        if dispatch["role"] in PRE_REVIEW_ROLES:
             pr_pre_review_runs[pr.number] += 1
-            continue
-        if role not in TIER1_REVIEW_ROLES:
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "unknown_dispatch_role")
             continue
 
         answers = all_receipts_by_id.get(did, [])
-        local = [rec for rec in answers if rec.get("repo_id") == repo_id]
+        local = [rec for rec in answers if rec["repo_id"] == repo_id]
         if not answers:
             unmatched_dispatches += 1
             continue
 
         receipt = (local or answers)[0]
-        if receipt.get("repo_id") != repo_id or _norm_sha(receipt.get("head_sha")) != d_sha:
+        same_key = receipt["repo_id"] == repo_id and receipt["head_sha"] == d_sha
+        if (
+            same_key
+            and receipt["role"] in TIER1_REVIEW_ROLES
+            and receipt["round_index"] != dispatch["round_index"]
+        ):
+            same_key = False
+        if not same_key:
             integrity_errors += 1
             mismatch_recorded_dispatch_ids.add(did)
             _add_reason(blocking_reasons, "dispatch_receipt_key_mismatch")
             unmatched_dispatches += 1
             continue
 
-        # Only a counted Tier 1 receipt with a verdict is evidence of a review.
-        r_role = str(receipt.get("role") or "").strip().lower()
-        if (r_role and r_role not in TIER1_REVIEW_ROLES) or any(
-            rec.get("counts_as_tier1_review") not in (None, True)
-            for rec in (dispatch, receipt)
+        # Only a counted Tier 1 receipt is evidence of a review.
+        if receipt["role"] not in TIER1_REVIEW_ROLES or not all(
+            rec.get("counts_as_tier1_review", True) for rec in (dispatch, receipt)
         ):
             integrity_errors += 1
             _add_reason(blocking_reasons, "ineligible_tier1_review_receipt")
             unmatched_dispatches += 1
             continue
-        verdict = _norm_verdict(receipt.get("verdict"))
-        if verdict is None:
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "missing_review_verdict")
-            unmatched_dispatches += 1
-            continue
 
         # Cross-lab independence provenance check (Policy v1.5 Hard Invariant #2).
-        # A review that cannot show two different known labs is not counted.
-        producer_lab = _norm_lab(receipt.get("producer_lab"))
-        reviewer_lab = _norm_lab(receipt.get("reviewer_lab"))
-        if producer_lab is None or reviewer_lab is None or producer_lab == reviewer_lab:
+        if receipt["producer_lab"] == receipt["reviewer_lab"]:
             integrity_errors += 1
-            _add_reason(
-                blocking_reasons,
-                "missing_review_receipt_lab_provenance"
-                if producer_lab is None or reviewer_lab is None
-                else "same_lab_tier1_review_receipt",
-            )
+            _add_reason(blocking_reasons, "same_lab_tier1_review_receipt")
             unmatched_dispatches += 1
             continue
 
         matched_dispatch_ids.add(did)
-        round_raw = receipt.get("round_index")
-        if round_raw is None:
-            round_raw = dispatch.get("round_index")
-        round_index = int(round_raw) if round_raw is not None else None
-
         matched_attempts.append(
             _MatchedTier1Attempt(
-                dispatch_id=did,
-                repo_id=repo_id,
                 head_sha=d_sha,
                 pr_number=pr.number,
-                verdict=verdict,
-                timestamp_dt=_extract_timestamp_key(receipt, dispatch),
-                round_index=round_index,
+                verdict=receipt["verdict"],
+                round_index=receipt["round_index"],
             )
         )
         pr_tier1_attempts_count[pr.number] += 1
 
     for receipt, _pr in in_cohort_receipts:
-        did = str(receipt.get("dispatch_id") or "").strip()
+        did = receipt["dispatch_id"]
         if did in matched_dispatch_ids:
             continue
-        role = str(receipt.get("role") or "").strip().lower()
-        if role in PRE_REVIEW_ROLES or _record_key(receipt) in pre_review_keys:
+        if receipt["role"] in PRE_REVIEW_ROLES or _record_key(receipt) in pre_review_keys:
             continue
         # Detect cross-key mismatch when the dispatch exists outside the cohort scope.
         if did not in mismatch_recorded_dispatch_ids and any(
-            _role(other) in TIER1_REVIEW_ROLES
-            and (
-                other.get("repo_id") != repo_id
-                or _norm_sha(other.get("head_sha")) != _norm_sha(receipt.get("head_sha"))
-            )
+            other["role"] in TIER1_REVIEW_ROLES
+            and (other["repo_id"], other["head_sha"]) != (repo_id, receipt["head_sha"])
             for other in all_dispatches_by_id.get(did, [])
         ):
             integrity_errors += 1
@@ -786,7 +627,7 @@ def collect_baseline(
     reviewed_pr_count = len({a.pr_number for a in matched_attempts})
     if merged_pr_count > 0 and total_review_attempts == 0:
         _add_reason(blocking_reasons, "no_matched_review_attempts")
-    distinct_reviewed_heads = len({(a.repo_id, a.head_sha) for a in matched_attempts})
+    distinct_reviewed_heads = len({a.head_sha for a in matched_attempts})
     repeat_review_attempts_on_same_head = (
         total_review_attempts - distinct_reviewed_heads
     )
@@ -798,21 +639,15 @@ def collect_baseline(
         attempts_by_pr.setdefault(attempt.pr_number, []).append(attempt)
 
     post_block_reviewed_commits = 0
-    for pr_num, pr_attempts in attempts_by_pr.items():
-        pr = pr_by_number[pr_num]
-        commit_pos = {sha: i for i, sha in enumerate(pr.commit_shas)}
-        timed = all(a.timestamp_dt is not None for a in pr_attempts)
-        rounds = all(a.round_index is not None for a in pr_attempts)
-        # Time first, then round, then commit order. Reviews that still tie are of the
-        # same commit, where order changes nothing, so input order never matters.
-        ordered = sorted(
-            pr_attempts,
-            key=lambda a: (
-                a.timestamp_dt.timestamp() if timed and a.timestamp_dt else 0.0,
-                a.round_index if rounds and a.round_index is not None else 0,
-                commit_pos.get(a.head_sha, len(commit_pos)),
-            ),
-        )
+    for pr_attempts in attempts_by_pr.values():
+        # A round reviews one commit. Two commits in one round have no known order.
+        if len({(a.round_index, a.head_sha) for a in pr_attempts}) > len(
+            {a.round_index for a in pr_attempts}
+        ):
+            integrity_errors += 1
+            _add_reason(blocking_reasons, "conflicting_review_round")
+        # Reviews that tie on both are of one commit, where order changes nothing.
+        ordered = sorted(pr_attempts, key=lambda a: (a.round_index, a.head_sha))
 
         prior_blocked_shas: set[str] = set()
         post_block_commits_for_pr: set[str] = set()
@@ -823,12 +658,9 @@ def collect_baseline(
                 prior_blocked_shas.add(attempt.head_sha)
         post_block_reviewed_commits += len(post_block_commits_for_pr)
 
-    if (
-        r7_scorecard is not None
-        and r7_scorecard.get("distinct_reviewed_heads") is not None
-    ):
-        r7_undercount_delta = total_review_attempts - int(
-            r7_scorecard["distinct_reviewed_heads"]
+    if r7_scorecard is not None:
+        r7_undercount_delta = (
+            total_review_attempts - r7_scorecard["distinct_reviewed_heads"]
         )
     else:
         r7_undercount_delta = repeat_review_attempts_on_same_head
@@ -839,36 +671,18 @@ def collect_baseline(
     unmatched_or_premerge_escapes = 0
 
     for esc in escape_list:
-        esc_repo_id = esc.get("repo_id")
-        esc_sha = _norm_sha(esc.get("merged_head_sha"))
-        severity = str(esc.get("severity") or "").strip().upper()
-        escape_kind = str(esc.get("escape_kind") or "").strip().lower()
-        discovered_raw = esc.get("discovered_utc")
+        esc_sha = esc["merged_head_sha"]
+        severity = esc["severity"]
 
-        if severity not in ESCAPE_SEVERITIES or escape_kind not in ESCAPE_KINDS:
-            unmatched_or_premerge_escapes += 1
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "invalid_escape_record")
-            continue
-
-        if esc_repo_id != repo_id or not esc_sha or esc_sha not in cohort_shas:
+        if esc["repo_id"] != repo_id or esc_sha not in cohort_shas:
             unmatched_or_premerge_escapes += 1
             integrity_errors += 1
             _add_reason(blocking_reasons, "unmatched_or_premerge_escape")
             continue
 
-        try:
-            discovered_dt = parse_utc(discovered_raw)  # type: ignore[arg-type]
-        except (ValueError, TypeError):
-            unmatched_or_premerge_escapes += 1
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "invalid_escape_record")
-            continue
-
         owners = prs_by_sha[esc_sha]
-        if esc.get("pr_number") is not None:
-            named_esc = str(esc["pr_number"]).strip()
-            owners = {n for n in owners if str(n) == named_esc}
+        if "pr_number" in esc:
+            owners = owners & {esc["pr_number"]}
         if len(owners) > 1:
             unmatched_or_premerge_escapes += 1
             integrity_errors += 1
@@ -883,7 +697,7 @@ def collect_baseline(
             _add_reason(blocking_reasons, "unmatched_or_premerge_escape")
             continue
 
-        if discovered_dt < pr.merged_dt:
+        if parse_utc(esc["discovered_utc"]) < pr.merged_dt:
             unmatched_or_premerge_escapes += 1
             integrity_errors += 1
             _add_reason(blocking_reasons, "unmatched_or_premerge_escape")
@@ -909,24 +723,14 @@ def collect_baseline(
     any_unverified_codex = False
 
     for rec in token_list:
-        rec_repo_id = rec.get("repo_id")
-        if rec_repo_id is not None and rec_repo_id != repo_id:
+        if rec["repo_id"] != repo_id:
             continue
 
-        target_pr: _NormalizedPR | None = None
-        rec_pr_num = rec.get("pr_number")
-        if rec_pr_num is None:
-            rec_pr_num = rec.get("number")
-        if rec_pr_num is not None:
+        if "pr_number" in rec:
             # A record that names a PR belongs to that PR or to none in this window.
-            target_pr = pr_by_number.get(int(rec_pr_num))
+            target_pr = pr_by_number.get(rec["pr_number"])
         else:
-            rec_sha = _norm_sha(
-                rec.get("head_sha")
-                or rec.get("headRefOid")
-                or rec.get("merge_commit_sha")
-            )
-            target_pr, token_ambiguous = _pr_for_commit(rec_sha)
+            target_pr, token_ambiguous = _pr_for_commit(rec["head_sha"])
             if token_ambiguous:
                 integrity_errors += 1
                 _add_reason(blocking_reasons, "ambiguous_shared_commit")
@@ -934,30 +738,20 @@ def collect_baseline(
         if target_pr is None:
             continue
 
-        wt = rec.get("weighted_tokens")
+        wt = rec["weighted_tokens"]
         if wt is None:
             # Explicit unknown token record: never zero-fill, but preserve unverified Codex flag.
             if rec.get("codex_weighted_verified") is False:
                 any_unverified_codex = True
             continue
-        if isinstance(wt, bool) or not isinstance(wt, (int, float)) or wt < 0:
-            integrity_errors += 1
-            _add_reason(blocking_reasons, "invalid_weighted_tokens")
-            continue
 
         weighted_token_counts.append(float(wt))
         attributed_pr_numbers.add(target_pr.number)
 
-        provider_val = str(
-            rec.get("provider") or rec.get("lab") or ""
-        ).strip().lower()
-        is_explicit_non_codex = provider_val in EXPLICIT_NON_CODEX_PROVIDERS
         cwv = rec.get("codex_weighted_verified")
         if cwv is True:
             verified_codex_records += 1
-        elif cwv is False:
-            any_unverified_codex = True
-        elif not is_explicit_non_codex:
+        elif cwv is False or rec.get("provider") not in EXPLICIT_NON_CODEX_PROVIDERS:
             any_unverified_codex = True
 
     attributed_pr_count = len(attributed_pr_numbers)
@@ -1220,21 +1014,34 @@ def _reject_nonfinite(token: str) -> Any:
     raise ValueError(f"non_finite_number:{token}")
 
 
-def _load_json_list(path: Path | None, wrapper_key: str) -> list[dict[str, Any]]:
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate_json_key")
+    return obj
+
+
+def _load_json(path: Path) -> Any:
+    return json.loads(
+        path.read_text(encoding="utf-8"),
+        parse_constant=_reject_nonfinite,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
+
+
+def _load_json_list(path: Path | None) -> list[dict[str, Any]]:
     if path is None:
         return []
-    raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_nonfinite)
-    if isinstance(raw, list):
-        return raw
-    if isinstance(raw, dict) and isinstance(raw.get(wrapper_key), list):
-        return raw[wrapper_key]
-    raise ValueError(f"Expected JSON array in {path}")
+    raw = _load_json(path)
+    if not isinstance(raw, list):
+        raise ValueError(f"Expected JSON array in {path}")
+    return raw
 
 
 def _load_json_obj(path: Path | None) -> dict[str, Any] | None:
     if path is None:
         return None
-    raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_nonfinite)
+    raw = _load_json(path)
     if not isinstance(raw, dict):
         raise ValueError(f"Expected JSON object in {path}")
     return raw
@@ -1334,15 +1141,11 @@ def run_baseline_cli(argv: list[str]) -> int:
                 repo_id=cohort["repo_id"],
                 window_start_utc=window_start,
                 window_end_utc=window_end,
-                merged_prs=_load_json_list(args.merged_prs, "merged_prs"),
-                dispatch_receipts=_load_json_list(
-                    args.dispatch_receipts, "dispatch_receipts"
-                ),
-                review_receipts=_load_json_list(
-                    args.review_receipts, "review_receipts"
-                ),
-                escapes=_load_json_list(args.escapes, "escapes"),
-                token_records=_load_json_list(args.token_records, "token_records"),
+                merged_prs=_load_json_list(args.merged_prs),
+                dispatch_receipts=_load_json_list(args.dispatch_receipts),
+                review_receipts=_load_json_list(args.review_receipts),
+                escapes=_load_json_list(args.escapes),
+                token_records=_load_json_list(args.token_records),
                 r7_scorecard=_load_json_obj(args.r7_scorecard),
                 cohort_mode=args.cohort_mode,
             )

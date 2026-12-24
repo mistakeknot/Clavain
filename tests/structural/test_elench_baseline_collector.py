@@ -2,6 +2,7 @@
 """Deterministic offline tests for Elench Milestone 2 Track A Baseline Collector.
 
 Verifies:
+  - elench-baseline-input.schema.json: one exact input format, everything else is refused
   - baseline_schema.json (Draft 2020-12, additionalProperties: false, structural guards)
   - t0-clavain-cohort.json frozen T0 metadata & exact pre-T0 observational fixture stats
   - Half-open [window_start_utc, window_end_utc) filtering & linear percentile interpolation
@@ -34,8 +35,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from elench import baseline  # noqa: E402
 from elench.baseline import (  # noqa: E402
     BASELINE_SCHEMA_PATH,
+    INPUT_SCHEMA_PATH,
     collect_baseline,
     format_markdown_report,
     linear_percentile,
@@ -54,6 +57,7 @@ RECEIPT_LIB = REPO_ROOT / "scripts" / "lib-review-receipt.sh"
 
 REPO_NAME = "mistakeknot/Clavain"
 REPO_ID = 1151593132
+INPUT_SCHEMA = json.loads(INPUT_SCHEMA_PATH.read_text(encoding="utf-8"))
 WIN_START = "2026-12-18T22:17:00Z"
 WIN_END = "2026-12-25T22:17:00Z"
 
@@ -65,7 +69,7 @@ def _sha(seed: str) -> str:
 def _make_pr(
     number: int,
     created_at: str,
-    merged_at: str,
+    merged_at: str | None,
     head_sha: str,
     merge_sha: str | None = None,
     *,
@@ -80,11 +84,10 @@ def _make_pr(
         "createdAt": created_at,
         "mergedAt": merged_at,
         "headRefOid": head_sha,
-        "mergeCommit": {"oid": merge_sha or head_sha},
+        "mergeCommit": {"oid": merge_sha or head_sha} if merged_at else None,
+        "commits": [{"oid": sha} for sha in commit_shas or [head_sha]],
         "title": title,
     }
-    if commit_shas is not None:
-        pr["commit_shas"] = commit_shas
     if pre_review_trial_arm is not None:
         pr["pre_review_trial_arm"] = pre_review_trial_arm
     if prospective_match_id is not None:
@@ -92,11 +95,19 @@ def _make_pr(
     return pr
 
 
-def _make_review(dispatch_id: str, head_sha: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _make_review(
+    dispatch_id: str, head_sha: str, round_index: int = 1
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """One matched cross-lab Tier 1 dispatch and its receipt."""
-    key = {"dispatch_id": dispatch_id, "repo_id": REPO_ID, "head_sha": head_sha}
+    key = {
+        "dispatch_id": dispatch_id,
+        "repo_id": REPO_ID,
+        "head_sha": head_sha,
+        "role": "tier1_reviewer",
+        "round_index": round_index,
+    }
     return (
-        {**key, "role": "tier1_reviewer"},
+        key,
         {**key, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
     )
 
@@ -315,22 +326,7 @@ def test_merged_prs_without_matched_reviews_are_never_ready() -> None:
         ({"role": "pre_review", "counts_as_tier1_review": False}, "ineligible_tier1_review_receipt"),
         ({"role": "specialist"}, "ineligible_tier1_review_receipt"),
         ({"counts_as_tier1_review": False}, "ineligible_tier1_review_receipt"),
-        ({"verdict": None}, "missing_review_verdict"),
-        ({"verdict": "  "}, "missing_review_verdict"),
-        ({"verdict": "UNKNOWN"}, "missing_review_verdict"),
-        ({"verdict": True}, "missing_review_verdict"),
-        ({"verdict": ["pass"]}, "missing_review_verdict"),
-        ({"verdict": {"word": "pass"}}, "missing_review_verdict"),
-        ({"verdict": "PENDING"}, "missing_review_verdict"),
-        ({"verdict": "cancelled"}, "missing_review_verdict"),
-        ({"verdict": "UNRUN"}, "missing_review_verdict"),
-        ({"verdict": "insufficient"}, "missing_review_verdict"),
-        ({"verdict": "not a pass"}, "missing_review_verdict"),
-        ({"producer_lab": None}, "missing_review_receipt_lab_provenance"),
-        ({"reviewer_lab": "  "}, "missing_review_receipt_lab_provenance"),
-        ({"reviewer_lab": "unknown"}, "missing_review_receipt_lab_provenance"),
-        ({"reviewer_lab": ["openai"]}, "missing_review_receipt_lab_provenance"),
-        ({"reviewer_lab": " Anthropic "}, "same_lab_tier1_review_receipt"),
+        ({"reviewer_lab": "anthropic"}, "same_lab_tier1_review_receipt"),
     ],
 )
 def test_receipt_that_is_not_a_finished_tier1_review_is_not_evidence(
@@ -382,14 +378,18 @@ def test_a_review_of_a_shared_commit_must_name_its_pr() -> None:
     def named(
         pair: tuple[dict[str, Any], dict[str, Any]], d_pr: Any = None, r_pr: Any = None
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        return {**pair[0], "pr_number": d_pr}, {**pair[1], "pr_number": r_pr}
+        dispatch, receipt = (
+            {**half, "pr_number": number} if number is not None else half
+            for half, number in zip(pair, (d_pr, r_pr))
+        )
+        return dispatch, receipt
 
     # A PR number on either half of the review decides.
-    report = collect(named(_make_review("d-a", a), 401), _make_review("d-b", b))
+    report = collect(named(_make_review("d-a", a), 401), _make_review("d-b", b, 2))
     assert report["baseline_ready_for_trial"] is True
     assert report["review_metrics"]["reviewed_pr_count"] == 2
     for numbers in ((402, 402), (402, None), (None, 402)):
-        report = collect(named(_make_review("d-a", a), *numbers), _make_review("d-b", b))
+        report = collect(named(_make_review("d-a", a), *numbers), _make_review("d-b", b, 2))
         assert report["baseline_ready_for_trial"] is True
         assert report["review_metrics"]["reviewed_pr_count"] == 1
 
@@ -400,7 +400,6 @@ def test_a_review_of_a_shared_commit_must_name_its_pr() -> None:
         (_make_review("d-a", a), "ambiguous_shared_commit"),
         (named(_make_review("d-a", a), 401, 402), "conflicting_review_pr_number"),
         (named(_make_review("d-b", b), 401, 401), "conflicting_review_pr_number"),
-        (named(_make_review("d-b", b), "unclear"), "conflicting_review_pr_number"),
     ):
         report = collect(pair)
         assert report["baseline_ready_for_trial"] is False
@@ -516,8 +515,8 @@ def test_non_review_runs_do_not_block_unless_they_reuse_a_review_id(role: str) -
         prs,
         dispatch_receipts=[
             other | {"dispatch_id": "o-1", "pr_number": 401},
-            other | {"dispatch_id": "o-2", "pr_number": "unclear"},
-            other,
+            other | {"dispatch_id": "o-2", "pr_number": 999},
+            other | {"dispatch_id": "o-3"},
             dispatch,
         ],
         review_receipts=[other | {"dispatch_id": "o-1", "pr_number": 402}, receipt],
@@ -556,43 +555,33 @@ def test_trial_arm_survives_on_author_and_experiment_pre_review_runs() -> None:
 
 def test_token_record_that_names_a_pr_outside_the_window_is_not_reassigned() -> None:
     dispatch, receipt = _make_review("d-a", _sha("a"))
-    for sha in (_sha("c"), _sha("a")):
-        report = _collect(
-            _two_prs_sharing_a_commit(),
-            dispatch_receipts=[dispatch],
-            review_receipts=[receipt],
-            token_records=[
-                {"repo_id": REPO_ID, "pr_number": 999, "head_sha": sha, "weighted_tokens": 5}
-            ],
-        )
-        assert report["baseline_ready_for_trial"] is True
-        assert report["token_metrics"]["attributed_pr_count"] == 0
+    report = _collect(
+        _two_prs_sharing_a_commit(),
+        dispatch_receipts=[dispatch],
+        review_receipts=[receipt],
+        token_records=[{"repo_id": REPO_ID, "pr_number": 999, "weighted_tokens": 5}],
+    )
+    assert report["baseline_ready_for_trial"] is True
+    assert report["token_metrics"]["attributed_pr_count"] == 0
 
 
-def test_known_labs_match_the_routing_contract() -> None:
-    from elench.baseline import REVIEW_LABS
-
+def test_input_format_uses_the_same_words_as_the_collector() -> None:
+    words = {name: set(item.get("enum", ())) for name, item in INPUT_SCHEMA["$defs"].items()}
     contract = REPO_ROOT / "config" / "elench-routing-contract.schema.json"
-    schema = json.loads(contract.read_text(encoding="utf-8"))
-    assert REVIEW_LABS == set(schema["$defs"]["LabName"]["enum"])
+    routing = json.loads(contract.read_text(encoding="utf-8"))
+    assert words["Lab"] == set(routing["$defs"]["LabName"]["enum"])
+    assert words["Tier1Role"] == baseline.TIER1_REVIEW_ROLES
+    assert words["OtherRole"] == baseline.PRE_REVIEW_ROLES | baseline.NON_REVIEW_ROLES
+    assert baseline.BLOCKING_VERDICTS < words["Verdict"]
+    providers = set(INPUT_SCHEMA["$defs"]["TokenRecord"]["properties"]["provider"]["enum"])
+    assert baseline.EXPLICIT_NON_CODEX_PROVIDERS == providers - {"codex", "openai"}
 
 
-@pytest.mark.parametrize(
-    ("verdict", "blocks"),
-    [
-        ("Pass", False),
-        ("PASS WITH NOTES.", False),
-        ("pass-with-notes", False),
-        ("approved", False),
-        ("Changes requested.", True),
-        ("REQUEST CHANGES", True),
-        ("send-back-fix", True),
-    ],
-)
-def test_finished_verdicts_count_however_they_are_spelled(verdict: str, blocks: bool) -> None:
+@pytest.mark.parametrize("verdict", INPUT_SCHEMA["$defs"]["Verdict"]["enum"])
+def test_every_accepted_verdict_is_a_finished_review(verdict: str) -> None:
     times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
     prs = [_make_pr(401, *times, _sha("b"), commit_shas=[_sha("a"), _sha("b")])]
-    first, second = _make_review("d-1", _sha("a")), _make_review("d-2", _sha("b"))
+    first, second = _make_review("d-1", _sha("a")), _make_review("d-2", _sha("b"), 2)
     report = _collect(
         prs,
         dispatch_receipts=[first[0], second[0]],
@@ -600,7 +589,8 @@ def test_finished_verdicts_count_however_they_are_spelled(verdict: str, blocks: 
     )
     assert report["baseline_ready_for_trial"] is True
     assert report["review_metrics"]["total_review_attempts"] == 2
-    assert report["review_metrics"]["post_block_reviewed_commits"] == int(blocks)
+    passes = verdict in {"pass", "pass_with_notes", "approve", "approved"}
+    assert report["review_metrics"]["post_block_reviewed_commits"] == int(not passes)
 
 
 def test_trial_arm_goes_to_the_pr_the_run_names() -> None:
@@ -622,10 +612,22 @@ def test_trial_arm_goes_to_the_pr_the_run_names() -> None:
     # The number settles a shared commit. PR 401 has the review and 402 has none.
     assert arms(head_sha=_sha("c"), pr_number=401) == (1, 0, 1)
     assert arms(head_sha=_sha("c"), pr_number=402) == (1, 0, 0)
-    assert arms(pr_number=402) == (1, 0, 0)
-    # A number outside the window, unreadable, or contradicting the commit: no arm.
-    for number, sha in ((999, "a"), ("unclear", "a"), (402, "a")):
-        assert arms(head_sha=_sha(sha), pr_number=number) == (0, 0, 0)
+    assert arms(head_sha=_sha("b"), pr_number=402) == (1, 0, 0)
+    # A number that belongs to no PR in the window: no arm.
+    assert arms(head_sha=_sha("a"), pr_number=999) == (0, 0, 0)
+
+    # The named PR does not list the commit: no arm, and the report says so. Commit
+    # "d" is listed by no PR, as after a force push.
+    for sha in ("a", "d"):
+        run = {"head_sha": _sha(sha), "pr_number": 402, "pre_review_trial_arm": "treatment"}
+        report = _collect(
+            _two_prs_sharing_a_commit(),
+            dispatch_receipts=[author | run, dispatch],
+            review_receipts=[receipt],
+        )
+        assert report["blocking_reasons"] == ["conflicting_trial_run_pr_number"]
+        assert report["integrity_errors"] == 1
+        assert report["pre_review_ab_summary"]["treatment_arm"]["prs"] == 0
 
     # An arm on a shared commit without a number is unclear, and says so.
     for extra, reasons in (
@@ -683,13 +685,13 @@ def test_review_of_a_pr_outside_the_window_is_not_moved_into_it(merged_at: str |
     times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
     a, b, shared = _sha("a"), _sha("b"), _sha("c")
     inside = _make_pr(401, *times, b, commit_shas=[shared, a, b])
-    outside = _make_pr(300, "2026-12-16T00:00:00Z", merged_at, a, commit_shas=[shared, a])  # type: ignore[arg-type]
+    outside = _make_pr(300, "2026-12-16T00:00:00Z", merged_at, a, commit_shas=[shared, a])
     real = _make_review("d-real", b)
 
     for prs in ([inside, outside], [outside, inside]):
         # Unnamed records on a commit both PRs list are unclear, whoever is headed there.
         for sha in (a, shared):
-            other = _make_review("d-other", sha)
+            other = _make_review("d-other", sha, 2)
             report = _collect(
                 prs, dispatch_receipts=[real[0], other[0]], review_receipts=[real[1], other[1]]
             )
@@ -739,7 +741,7 @@ def test_a_repeated_id_blocks_wherever_its_copies_point() -> None:
     ]
     good, bad = _make_review("d-good", b), _make_review("d-bad", a)
     away = _make_review("d-bad", outside)
-    author = {"repo_id": REPO_ID, "dispatch_id": "o-1", "role": "author"}
+    author = {"repo_id": REPO_ID, "dispatch_id": "o-1", "role": "author", "head_sha": a}
     blocked = away[1] | {"verdict": "changes_requested"}
     for dispatches, receipts, reason in (
         # Both receipts sit on a commit that no PR in the window lists.
@@ -798,17 +800,43 @@ def test_a_review_cannot_name_a_known_pr_that_lacks_its_commit() -> None:
         assert report["baseline_ready_for_trial"] is False
 
 
-def test_round_numbers_order_reviews_that_have_no_times() -> None:
+def test_a_review_of_a_commit_no_pr_lists_is_reported_when_it_names_its_pr() -> None:
+    prs, dispatch, receipt = _reviewed_pr()
+    early = ("2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z")
+    prs.append(_make_pr(300, *early, _sha("e")))
+    # The blocked first round was on a commit that a force push removed from the PR.
+    old = _make_review("d-old", _sha("b"))
+    old[1]["verdict"] = "block"
+    dispatch, receipt = dispatch | {"round_index": 2}, receipt | {"round_index": 2}
+    for d_pr, r_pr, reasons in (
+        (401, None, ["conflicting_review_pr_number"]),
+        (None, 401, ["conflicting_review_pr_number"]),
+        (401, 300, ["conflicting_review_pr_number"]),
+        # These are about another PR, or could be: no number, or not in the window.
+        (None, None, []),
+        (300, None, []),
+        (999, 999, []),
+    ):
+        halves = [
+            half if number is None else half | {"pr_number": number}
+            for half, number in zip(old, (d_pr, r_pr))
+        ]
+        report = _collect(
+            prs, dispatch_receipts=[dispatch, halves[0]], review_receipts=[receipt, halves[1]]
+        )
+        assert report["blocking_reasons"] == reasons
+        assert report["baseline_ready_for_trial"] is not bool(reasons)
+        assert report["review_metrics"]["total_review_attempts"] == 1
+
+
+def test_round_numbers_order_the_reviews_of_a_pr() -> None:
     a, b = _sha("a"), _sha("b")
     times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
-    first, second = _make_review("d-1", b), _make_review("d-2", a)
+    first, second = _make_review("d-1", b, 1), _make_review("d-2", a, 2)
     report = _collect(
         [_make_pr(401, *times, b, commit_shas=[a, b])],
         dispatch_receipts=[second[0], first[0]],
-        review_receipts=[
-            second[1] | {"round_index": 2},
-            first[1] | {"round_index": 1, "verdict": "changes_requested"},
-        ],
+        review_receipts=[second[1], first[1] | {"verdict": "changes_requested"}],
     )
     # Commit order alone would put the pass on A before the block on B.
     assert report["review_metrics"]["post_block_reviewed_commits"] == 1
@@ -831,89 +859,30 @@ def test_no_copy_of_a_repeated_record_is_used() -> None:
         assert reports[0]["review_metrics"]["total_review_attempts"] == 0
 
 
-@pytest.mark.parametrize("listed", [None, [], [_sha("b")]])
-def test_both_commit_lists_of_a_pr_are_used(listed: list[str] | None) -> None:
-    prs = _two_prs_sharing_a_commit()
-    for pr in prs:
-        pr["commits"] = [{"oid": sha} for sha in pr["commit_shas"]]
-    prs[1]["commit_shas"] = listed
-    dispatch, receipt = _make_review("d-s", _sha("c"))
+def test_listed_commits_and_the_merge_commit_all_belong_to_a_pr() -> None:
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    a, b, c = _sha("a"), _sha("b"), _sha("c")
+    dispatch, receipt = _make_review("d-s", c)
 
-    # The commit is shared, so a review that names no PR belongs to neither.
-    report = _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
-    assert report["baseline_ready_for_trial"] is False
-    assert "ambiguous_shared_commit" in report["blocking_reasons"]
+    # PR 401 was merged as a commit that only PR 402 lists. Leaving out either
+    # source would give the review to one of the two PRs.
+    merged_there = _make_pr(401, *times, a, c)
+    listed_there = _make_pr(402, *times, b, commit_shas=[c, b])
+    for prs in ([merged_there, listed_there], [listed_there, merged_there]):
+        report = _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
+        assert report["baseline_ready_for_trial"] is False
+        assert "ambiguous_shared_commit" in report["blocking_reasons"]
+        assert report["review_metrics"]["total_review_attempts"] == 0
 
     # A blocking review of an earlier commit is not lost beside a passing one.
-    earlier = {**receipt, "verdict": "fail"}
-    d_head, r_head = _make_review("d-b", _sha("b"))
+    d_head, r_head = _make_review("d-b", b, 2)
     report = _collect(
-        prs[1:], dispatch_receipts=[dispatch, d_head], review_receipts=[earlier, r_head]
+        [listed_there],
+        dispatch_receipts=[dispatch, d_head],
+        review_receipts=[receipt | {"verdict": "fail"}, r_head],
     )
     assert report["review_metrics"]["total_review_attempts"] == 2
     assert report["review_metrics"]["post_block_reviewed_commits"] == 1
-
-
-@pytest.mark.parametrize("entry", [None, "", 7, {"commit": {"oid": _sha("c")}}])
-def test_a_listed_commit_without_a_readable_id_is_refused(entry: Any) -> None:
-    prs, dispatch, receipt = _reviewed_pr()
-    prs[0]["commits"] = [entry]
-    with pytest.raises(ValueError, match="PR #401 lists a commit without an ID"):
-        _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
-
-
-@pytest.mark.parametrize("half", [0, 1])
-@pytest.mark.parametrize("missing", [None, "", " "])
-def test_records_without_an_id_do_not_lend_each_other_a_pr(half: int, missing: Any) -> None:
-    prs = _two_prs_sharing_a_commit()
-    unnamed = {**_make_review("x", _sha("c"))[half], "dispatch_id": missing}
-    # Its number is for a PR outside this report, so alone it changes nothing.
-    unrelated = {**_make_review("x", _sha("f"))[half], "dispatch_id": missing, "pr_number": 999}
-    good_dispatch, good_receipt = _make_review("d-a", _sha("a"))
-
-    def collect(*extra: dict[str, Any]) -> dict[str, Any]:
-        halves: tuple[list[Any], list[Any]] = ([good_dispatch], [good_receipt])
-        halves[half].extend(extra)
-        return _collect(prs, dispatch_receipts=halves[0], review_receipts=halves[1])
-
-    assert collect(unrelated)["baseline_ready_for_trial"] is True
-    for extra in ([unnamed], [unnamed, unrelated], [unrelated, unnamed]):
-        report = collect(*extra)
-        assert report["baseline_ready_for_trial"] is False
-        assert report["blocking_reasons"] == ["ambiguous_shared_commit"]
-
-    # Its own PR number still places it, and the missing ID is then the error.
-    report = collect({**unnamed, "pr_number": 401}, unrelated)
-    assert report["blocking_reasons"] == [
-        "missing_review_receipt_dispatch_id" if half else "missing_dispatch_id"
-    ]
-
-
-def test_a_pr_from_another_repository_is_left_out() -> None:
-    prs, dispatch, receipt = _reviewed_pr()
-    records = {"dispatch_receipts": [dispatch], "review_receipts": [receipt]}
-    expected = _collect(prs, **records)
-    assert expected["baseline_ready_for_trial"] is True
-    assert _collect([{**prs[0], "repo_id": REPO_ID}], **records) == expected
-
-    # Same number and commit, but another repository: no duplicate, no shared commit.
-    foreign = {**prs[0], "repo_id": REPO_ID + 1}
-    other_number = {**foreign, "number": 402}
-    for order in ([foreign, other_number, *prs], [*prs, other_number, foreign]):
-        assert _collect(order, **records) == expected
-
-    # On its own it leaves nothing to report on, and it cannot make a review count.
-    report = _collect([foreign], **records)
-    assert report["merged_pr_count"] == 0
-    assert report["baseline_ready_for_trial"] is False
-
-
-@pytest.mark.parametrize("bad", [str(REPO_ID), True, 1.5, ""])
-def test_a_pr_with_an_unreadable_repo_id_is_refused(bad: Any) -> None:
-    prs, dispatch, receipt = _reviewed_pr()
-    prs[0]["repo_id"] = bad
-    with pytest.raises(ValueError, match="PR #401 has an invalid repo_id"):
-        _collect(prs, dispatch_receipts=[dispatch], review_receipts=[receipt])
 
 
 def test_pre_review_in_another_repository_does_not_taint_a_review_here() -> None:
@@ -924,12 +893,9 @@ def test_pre_review_in_another_repository_does_not_taint_a_review_here() -> None
     report = _collect(prs, dispatch_receipts=[dispatch, foreign], review_receipts=[receipt])
     assert report["baseline_ready_for_trial"] is True
 
-    # The claim still fails here, and when either half does not say where it ran.
-    nowhere = {k: v for k, v in receipt.items() if k != "repo_id"}
-    unplaced = {k: v for k, v in pre_review.items() if k != "repo_id"}
-    for run, claim in ((pre_review, receipt), (pre_review, nowhere), (unplaced, receipt)):
-        with pytest.raises(ValueError, match="pre_review_claimed_tier1"):
-            _collect(prs, dispatch_receipts=[run], review_receipts=[claim])
+    # The same claim about a pre-review here is refused outright.
+    with pytest.raises(ValueError, match="pre_review_claimed_tier1"):
+        _collect(prs, dispatch_receipts=[pre_review], review_receipts=[receipt])
 
 
 def test_escape_on_a_commit_two_prs_share_must_name_one() -> None:
@@ -956,7 +922,7 @@ def test_escape_on_a_commit_two_prs_share_must_name_one() -> None:
                 order,
                 dispatch_receipts=[dispatch],
                 review_receipts=[receipt],
-                escapes=[escape | {"pr_number": number}],
+                escapes=[escape | ({"pr_number": number} if number else {})],
             )
             for order in (prs, prs[::-1])
         ]
@@ -977,7 +943,7 @@ def test_escape_on_a_commit_two_prs_share_must_name_one() -> None:
 
     # A PR outside the window that lists the commit makes it just as unclear.
     earlier = _make_pr(
-        300, "2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", _sha("e"), commit_shas=[_sha("a")]
+        300, "2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", _sha("e"), commit_shas=[_sha("a"), _sha("e")]
     )
     for number, reason, count in (
         (None, "ambiguous_shared_commit", 0),
@@ -988,7 +954,11 @@ def test_escape_on_a_commit_two_prs_share_must_name_one() -> None:
             [earlier, *prs],
             dispatch_receipts=[dispatch | {"pr_number": 401}],
             review_receipts=[receipt],
-            escapes=[escape | {"merged_head_sha": _sha("a"), "pr_number": number}],
+            escapes=[
+                escape
+                | {"merged_head_sha": _sha("a")}
+                | ({"pr_number": number} if number else {})
+            ],
         )
         assert report["blocking_reasons"] == ([reason] if reason else [])
         assert report["escape_metrics"]["p0_p1_count"] == count
@@ -1003,16 +973,16 @@ def test_a_clean_report_is_the_same_for_any_input_order() -> None:
         _make_pr(300, "2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", _sha("e"), commit_shas=[_sha("e"), c]),
     ]
     dispatches, receipts = [], []
-    # Reviews without times: only the commit order can sort them, and the IDs disagree.
-    for name, sha, number, verdict in (
-        ("d-2", a, 401, "changes_requested"),
-        ("d-1", b, 401, "pass"),
-        ("d-3", a, 402, "fail"),
-        ("d-4", b, 402, "block"),
-        ("d-5", c, 402, "pass"),
-        ("d-6", c, 402, "changes_requested"),
+    # Only the round numbers put the reviews in order; the IDs disagree with them.
+    for name, sha, number, round_index, verdict in (
+        ("d-2", a, 401, 1, "changes_requested"),
+        ("d-1", b, 401, 2, "pass"),
+        ("d-3", a, 402, 1, "fail"),
+        ("d-4", b, 402, 2, "block"),
+        ("d-5", c, 402, 3, "pass"),
+        ("d-6", c, 402, 4, "changes_requested"),
     ):
-        dispatch, receipt = _make_review(name, sha)
+        dispatch, receipt = _make_review(name, sha, round_index)
         dispatches.append(dispatch | {"pr_number": number})
         receipts.append(receipt | {"verdict": verdict})
     dispatches.append({"repo_id": REPO_ID, "dispatch_id": "o-1", "role": "author", "head_sha": a})
@@ -1049,6 +1019,245 @@ def test_a_clean_report_is_the_same_for_any_input_order() -> None:
         assert _collect(**shuffled) == expected
 
 
+_DROP = object()
+
+
+def _valid_inputs() -> dict[str, list[dict[str, Any]]]:
+    prs, dispatch, receipt = _reviewed_pr()
+    return {
+        "prs": prs,
+        "dispatch_receipts": [dispatch],
+        "review_receipts": [receipt],
+        "escapes": [
+            {
+                "repo_id": REPO_ID,
+                "merged_head_sha": _sha("a"),
+                "severity": "P1",
+                "escape_kind": "hotfix",
+                "discovered_utc": "2026-12-20T00:00:00Z",
+            }
+        ],
+        "token_records": [{"repo_id": REPO_ID, "pr_number": 401, "weighted_tokens": 5}],
+    }
+
+
+def _collect_changed(kind: str, change: dict[str, Any]) -> dict[str, Any]:
+    inputs = _valid_inputs()
+    record = {**inputs[kind][0], **change}
+    inputs[kind][0] = {key: value for key, value in record.items() if value is not _DROP}
+    return _collect(**inputs)
+
+
+def test_the_unchanged_records_of_the_refusal_tests_are_accepted() -> None:
+    report = _collect(**_valid_inputs())
+    assert report["blocking_reasons"] == []
+    assert report["review_metrics"]["total_review_attempts"] == 1
+    assert report["escape_metrics"]["p0_p1_count"] == 1
+    assert report["token_metrics"]["attributed_pr_count"] == 1
+
+
+_NOT_A_SHA = [None, "", "UNKNOWN", "a" * 39, "a" * 41, "a" * 40 + "\n", "A" * 40, 7, [_sha("a")]]
+_NOT_A_NUMBER = [None, 0, -1, True, "401", 1.5, float("nan"), float("inf"), [401]]
+_NOT_A_TIME = [
+    None,
+    "",
+    "2026-12-19",
+    "2026-12-19T00:00:00",
+    "2026-12-19T00:00:00+00:00",
+    "2026-02-30T00:00:00Z",
+    "2026-12-19T24:00:00Z",
+    "2026-12-19T00:00:00Z\n",
+    1766102400,
+]
+_REFUSED: dict[tuple[str, str], list[Any]] = {
+    ("prs", "number"): [_DROP, *_NOT_A_NUMBER],
+    ("prs", "createdAt"): [_DROP, *_NOT_A_TIME],
+    ("prs", "mergedAt"): [_DROP, *_NOT_A_TIME],  # None: mergeCommit says it was merged
+    ("prs", "headRefOid"): [_DROP, *_NOT_A_SHA],
+    ("prs", "mergeCommit"): [_DROP, None, {}, _sha("a"), {"sha": _sha("a")}]
+    + [{"oid": bad} for bad in _NOT_A_SHA],
+    ("prs", "commits"): [_DROP, None, [], {}, [_sha("a")], [{}], [{"sha": _sha("a")}]]
+    + [[{"oid": _sha("a")}, {"oid": bad}] for bad in _NOT_A_SHA]
+    + [[{"oid": _sha("b")}]],  # the head commit is not listed
+    ("prs", "repo_id"): [None, REPO_ID, "unknown"],
+    ("prs", "pre_review_trial_arm"): [None, "", "Treatment", "unknown"],
+    ("prs", "merge_commit_sha"): [_sha("a")],
+    ("prs", "commit_shas"): [[_sha("a")]],
+    ("prs", "pr_number"): [401],
+    ("prs", "head_sha"): [_sha("a")],
+    ("prs", "merged_at"): ["2026-12-19T02:00:00Z"],
+    ("dispatch_receipts", "dispatch_id"): [_DROP, None, "", " ", "d 1", "d\n", 7],
+    ("dispatch_receipts", "repo_id"): [_DROP, *_NOT_A_NUMBER],
+    ("dispatch_receipts", "head_sha"): [_DROP, *_NOT_A_SHA],
+    ("dispatch_receipts", "role"): [_DROP, None, "", "Tier1_Review", "reviewer"],
+    ("dispatch_receipts", "round_index"): [_DROP, *_NOT_A_NUMBER],
+    ("dispatch_receipts", "pr_number"): [*_NOT_A_NUMBER, "unclear"],
+    ("dispatch_receipts", "counts_as_tier1_review"): [None, 1, "true"],
+    ("dispatch_receipts", "experimental"): [None, 1, "true"],
+    ("dispatch_receipts", "pre_review_trial_arm"): [None, "", "Control"],
+    ("dispatch_receipts", "policy_profile"): [None, "", 3, "Experiment-x", " experiment-x", "ok\n"],
+    ("dispatch_receipts", "resolved_route"): [None, "experiment-x", [], {}]
+    + [{"profile": "experiment-x"}, {"policy_profile": "Experiment-x"}],
+    ("dispatch_receipts", "attempt_id"): ["d-401"],
+    ("review_receipts", "dispatch_id"): [_DROP, None, "", 7],
+    ("review_receipts", "repo_id"): [_DROP, *_NOT_A_NUMBER],
+    ("review_receipts", "head_sha"): [_DROP, *_NOT_A_SHA],
+    ("review_receipts", "role"): [_DROP, None, "reviewer"],
+    ("review_receipts", "round_index"): [_DROP, *_NOT_A_NUMBER],
+    ("review_receipts", "pr_number"): [*_NOT_A_NUMBER, "unclear"],
+    ("review_receipts", "verdict"): [_DROP, None, "", "UNKNOWN", "PENDING", "cancelled", "Pass"]
+    + [True, ["pass"], {"word": "pass"}, "pass ", "pass\n", "pass with notes", "not a pass"],
+    ("review_receipts", "producer_lab"): [_DROP, None, "", "unknown", "Anthropic", ["anthropic"]],
+    ("review_receipts", "reviewer_lab"): [_DROP, None, "  ", "unknown", " openai", ["openai"]],
+    ("review_receipts", "attempt_id"): ["d-401"],
+    ("review_receipts", "reviewed_utc"): ["2026-12-19T01:00:00Z"],
+    ("escapes", "repo_id"): [_DROP, *_NOT_A_NUMBER],
+    ("escapes", "merged_head_sha"): [_DROP, *_NOT_A_SHA],
+    ("escapes", "pr_number"): _NOT_A_NUMBER,
+    ("escapes", "severity"): [_DROP, None, "P4", "p1", 1],
+    ("escapes", "escape_kind"): [_DROP, None, "Hotfix", "other"],
+    ("escapes", "discovered_utc"): [_DROP, *_NOT_A_TIME],
+    ("escapes", "head_sha"): [_sha("a")],
+    ("token_records", "repo_id"): [_DROP, *_NOT_A_NUMBER],
+    ("token_records", "pr_number"): [_DROP, *_NOT_A_NUMBER],
+    ("token_records", "head_sha"): [_sha("a"), None],  # one of the two, never both
+    ("token_records", "weighted_tokens"): [_DROP, -1, True, "5", 1e19]
+    + [float("nan"), float("inf")],
+    ("token_records", "provider"): [None, "Codex", "unknown"],
+    ("token_records", "codex_weighted_verified"): [None, 1, "true"],
+}
+
+
+@pytest.mark.parametrize(("kind", "field"), _REFUSED, ids="-".join)
+def test_a_record_outside_the_input_format_is_refused(kind: str, field: str) -> None:
+    place = "merged_prs" if kind == "prs" else kind
+    for value in _REFUSED[kind, field]:
+        try:
+            _collect_changed(kind, {field: value})
+        except ValueError as error:
+            message = str(error)
+        else:
+            pytest.fail(f"accepted {kind}.{field} = {value!r}")
+        assert message.startswith(f"{place}[0]"), (value, message)
+
+
+@pytest.mark.parametrize("name", INPUT_SCHEMA["$defs"])
+def test_the_input_format_has_no_open_records(name: str) -> None:
+    definition = INPUT_SCHEMA["$defs"][name]
+    if definition.get("type") == "object":
+        assert definition["additionalProperties"] is False
+    assert INPUT_SCHEMA["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("kind", ["prs", *list(_valid_inputs())[1:]])
+def test_an_unknown_field_is_refused_and_its_value_is_not_repeated(kind: str) -> None:
+    place = "merged_prs" if kind == "prs" else kind
+    with pytest.raises(ValueError) as caught:
+        _collect_changed(kind, {"note": "private text"})
+    assert str(caught.value).startswith(f"{place}[0]")
+    assert "'note'" in str(caught.value)
+    assert "private text" not in str(caught.value)
+    for record in (None, [], "text"):
+        inputs: dict[str, Any] = _valid_inputs()
+        inputs[kind].append(record)
+        with pytest.raises(ValueError, match=rf"^{place}\[1\]"):
+            _collect(**inputs)
+
+
+def test_a_bad_value_is_not_repeated_in_the_error() -> None:
+    with pytest.raises(ValueError) as caught:
+        _collect_changed("review_receipts", {"verdict": "private text"})
+    assert str(caught.value).startswith("review_receipts[0].verdict: ")
+    assert "private text" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "scorecard",
+    [{}, {"distinct_reviewed_heads": None}, {"distinct_reviewed_heads": -1}]
+    + [{"distinct_reviewed_heads": True}, {"distinct_reviewed_heads": 1, "window": "other"}],
+)
+def test_a_scorecard_outside_the_input_format_is_refused(scorecard: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="^r7_scorecard"):
+        _collect(**_valid_inputs(), r7_scorecard=scorecard)
+
+
+def test_a_merged_pr_and_its_merge_commit_come_together() -> None:
+    for change in ({"mergedAt": None}, {"mergeCommit": None}):
+        with pytest.raises(ValueError, match=r"^merged_prs\[0\]"):
+            _collect_changed("prs", change)
+    report = _collect_changed("prs", {"mergedAt": None, "mergeCommit": None})
+    assert report["merged_pr_count"] == 0
+
+
+def test_a_pr_exactly_as_github_lists_it_is_accepted() -> None:
+    commit = {
+        "authoredDate": "2026-12-19T00:00:00Z",
+        "authors": [{"login": "someone", "name": "Someone"}],
+        "committedDate": "2026-12-19T00:00:00Z",
+        "messageBody": "",
+        "messageHeadline": "synthetic",
+        "oid": _sha("a"),
+    }
+    report = _collect_changed("prs", {"commits": [commit], "headRefName": "fix/something"})
+    assert report["baseline_ready_for_trial"] is True
+
+
+def test_the_rounds_of_a_pr_must_make_sense() -> None:
+    times = ("2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z")
+    a, b = _sha("a"), _sha("b")
+    prs = [_make_pr(401, *times, b, commit_shas=[a, b])]
+    first, second = _make_review("d-1", a), _make_review("d-2", b)
+
+    # One round cannot review two commits: nobody can say which came first.
+    for step in (1, -1):
+        report = _collect(
+            prs,
+            dispatch_receipts=[first[0], second[0]][::step],
+            review_receipts=[first[1], second[1]][::step],
+        )
+        assert "conflicting_review_round" in report["blocking_reasons"]
+        assert report["baseline_ready_for_trial"] is False
+
+    # Two reviews of one commit may share a round.
+    again = _make_review("d-3", a)
+    report = _collect(
+        prs, dispatch_receipts=[first[0], again[0]], review_receipts=[first[1], again[1]]
+    )
+    assert report["blocking_reasons"] == []
+    assert report["review_metrics"]["total_review_attempts"] == 2
+
+    # The two halves of one review must name the same round.
+    report = _collect(
+        prs, dispatch_receipts=[first[0]], review_receipts=[first[1] | {"round_index": 2}]
+    )
+    assert "dispatch_receipt_key_mismatch" in report["blocking_reasons"]
+    assert report["review_metrics"]["total_review_attempts"] == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('[{"number": 1, "number": 2}]', "duplicate_json_key"),
+        ('{"merged_prs": []}', "merged-prs"),
+        ("null", "merged-prs"),
+        ("[NaN]", None),
+        ("[", None),
+    ],
+)
+def test_the_command_line_refuses_files_it_would_have_to_interpret(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, reason: str | None
+) -> None:
+    path = tmp_path / "merged-prs.json"
+    path.write_text(text, encoding="utf-8")
+    code = run_baseline_cli(
+        ["collect", "--cohort", str(T0_COHORT_PATH), "--merged-prs", str(path), "--json"]
+    )
+    captured = capsys.readouterr()
+    assert code != 0
+    assert captured.out == ""
+    assert reason is None or reason in captured.err, captured.err
+
+
 def test_retrospective_mode_guard_blocks_trial_readiness() -> None:
     pr1 = _make_pr(401, "2026-12-19T00:00:00Z", "2026-12-19T02:00:00Z", _sha("a"))
     report = collect_baseline(
@@ -1081,28 +1290,28 @@ def test_join1_repeat_reviews_post_block_commits_and_r7_undercount_delta() -> No
     ]
     dispatches = [
         # PR #401: 3 repeat reviews on the SAME head_sha (block, block, pass)
-        {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer"},
-        {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer"},
-        {"dispatch_id": "d3", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer"},
+        {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 1},
+        {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 2},
+        {"dispatch_id": "d3", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 3},
         # PR #402: c1 block -> c2 block -> c2 pass (repeat on c2) -> c3 pass (post-block)
-        {"dispatch_id": "d4", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_review"},
-        {"dispatch_id": "d5", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review"},
-        {"dispatch_id": "d6", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review"},
-        {"dispatch_id": "d7", "repo_id": REPO_ID, "head_sha": c3, "role": "tier1_review"},
+        {"dispatch_id": "d4", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_review", "round_index": 1},
+        {"dispatch_id": "d5", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review", "round_index": 2},
+        {"dispatch_id": "d6", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review", "round_index": 3},
+        {"dispatch_id": "d7", "repo_id": REPO_ID, "head_sha": c3, "role": "tier1_review", "round_index": 4},
         # Out-of-repo & out-of-cohort dispatches must be excluded by scope
-        {"dispatch_id": "d-other-repo", "repo_id": 999999, "head_sha": sha_401, "role": "tier1_reviewer"},
-        {"dispatch_id": "d-other-sha", "repo_id": REPO_ID, "head_sha": _sha("f"), "role": "tier1_reviewer"},
+        {"dispatch_id": "d-other-repo", "repo_id": 999999, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 1},
+        {"dispatch_id": "d-other-sha", "repo_id": REPO_ID, "head_sha": _sha("f"), "role": "tier1_reviewer", "round_index": 1},
     ]
     receipts = [
-        {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": sha_401, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai", "reviewed_utc": "2026-12-19T01:00:00Z"},
-        {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": sha_401, "verdict": "fail", "producer_lab": "anthropic", "reviewer_lab": "openai", "reviewed_utc": "2026-12-19T02:00:00Z"},
-        {"dispatch_id": "d3", "repo_id": REPO_ID, "head_sha": sha_401, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai", "reviewed_utc": "2026-12-19T03:00:00Z"},
-        {"dispatch_id": "d4", "repo_id": REPO_ID, "head_sha": c1, "verdict": "changes_requested", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T01:00:00Z"},
-        {"dispatch_id": "d5", "repo_id": REPO_ID, "head_sha": c2, "verdict": "block", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T02:00:00Z"},
-        {"dispatch_id": "d6", "repo_id": REPO_ID, "head_sha": c2, "verdict": "pass", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T03:00:00Z"},
-        {"dispatch_id": "d7", "repo_id": REPO_ID, "head_sha": c3, "verdict": "approve", "producer_lab": "google", "reviewer_lab": "anthropic", "reviewed_utc": "2026-12-20T04:00:00Z"},
-        {"dispatch_id": "d-other-repo", "repo_id": 999999, "head_sha": sha_401, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-        {"dispatch_id": "d-other-sha", "repo_id": REPO_ID, "head_sha": _sha("f"), "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 2, "verdict": "fail", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "d3", "repo_id": REPO_ID, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 3, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "d4", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_review", "round_index": 1, "verdict": "changes_requested", "producer_lab": "google", "reviewer_lab": "anthropic"},
+        {"dispatch_id": "d5", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review", "round_index": 2, "verdict": "block", "producer_lab": "google", "reviewer_lab": "anthropic"},
+        {"dispatch_id": "d6", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_review", "round_index": 3, "verdict": "pass", "producer_lab": "google", "reviewer_lab": "anthropic"},
+        {"dispatch_id": "d7", "repo_id": REPO_ID, "head_sha": c3, "role": "tier1_review", "round_index": 4, "verdict": "approve", "producer_lab": "google", "reviewer_lab": "anthropic"},
+        {"dispatch_id": "d-other-repo", "repo_id": 999999, "head_sha": sha_401, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "d-other-sha", "repo_id": REPO_ID, "head_sha": _sha("f"), "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
     ]
 
     # Without r7_scorecard: r7_undercount_delta falls back to repeat_review_attempts_on_same_head.
@@ -1156,12 +1365,12 @@ def test_join1_unmatched_dispatches_receipts_and_integrity_violations() -> None:
         window_end_utc=WIN_END,
         merged_prs=prs,
         dispatch_receipts=[
-            {"dispatch_id": "d-matched", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer"},
-            {"dispatch_id": "d-orphan", "repo_id": REPO_ID, "head_sha": sha_b, "role": "tier1_reviewer"},
+            {"dispatch_id": "d-matched", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer", "round_index": 1},
+            {"dispatch_id": "d-orphan", "repo_id": REPO_ID, "head_sha": sha_b, "role": "tier1_reviewer", "round_index": 1},
         ],
         review_receipts=[
-            {"dispatch_id": "d-matched", "repo_id": REPO_ID, "head_sha": sha_a, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-            {"dispatch_id": "r-orphan", "repo_id": REPO_ID, "head_sha": sha_b, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "d-matched", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "r-orphan", "repo_id": REPO_ID, "head_sha": sha_b, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
         ],
     )
     assert report_unmatched["review_metrics"]["total_review_attempts"] == 1
@@ -1177,10 +1386,10 @@ def test_join1_unmatched_dispatches_receipts_and_integrity_violations() -> None:
         window_end_utc=WIN_END,
         merged_prs=prs,
         dispatch_receipts=[
-            {"dispatch_id": "d-bad", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer"},
+            {"dispatch_id": "d-bad", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer", "round_index": 1},
         ],
         review_receipts=[
-            {"dispatch_id": "d-bad", "repo_id": REPO_ID, "head_sha": sha_b, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "d-bad", "repo_id": REPO_ID, "head_sha": sha_b, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
         ],
     )
     assert report_mismatch["integrity_errors"] == 1
@@ -1195,10 +1404,10 @@ def test_join1_unmatched_dispatches_receipts_and_integrity_violations() -> None:
         window_end_utc=WIN_END,
         merged_prs=prs,
         dispatch_receipts=[
-            {"dispatch_id": "d-same", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer"},
+            {"dispatch_id": "d-same", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer", "round_index": 1},
         ],
         review_receipts=[
-            {"dispatch_id": "d-same", "repo_id": REPO_ID, "head_sha": sha_a, "verdict": "pass", "producer_lab": "openai", "reviewer_lab": "openai"},
+            {"dispatch_id": "d-same", "repo_id": REPO_ID, "head_sha": sha_a, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "openai", "reviewer_lab": "openai"},
         ],
     )
     assert report_same_lab["integrity_errors"] == 1
@@ -1298,9 +1507,9 @@ def test_token_accounting_honest_unverified_codex_and_unknown_denominators() -> 
         window_end_utc=WIN_END,
         merged_prs=prs,
         token_records=[
-            {"pr_number": 401, "weighted_tokens": 1250.5, "codex_weighted_verified": True},
-            {"head_sha": _sha("b"), "provider": "codex", "weighted_tokens": 749.5, "codex_weighted_verified": False},
-            {"pr_number": 403, "weighted_tokens": None, "codex_weighted_verified": False},
+            {"repo_id": REPO_ID, "pr_number": 401, "weighted_tokens": 1250.5, "codex_weighted_verified": True},
+            {"repo_id": REPO_ID, "head_sha": _sha("b"), "provider": "codex", "weighted_tokens": 749.5, "codex_weighted_verified": False},
+            {"repo_id": REPO_ID, "pr_number": 403, "weighted_tokens": None, "codex_weighted_verified": False},
         ],
     )
     assert r_mixed["token_metrics"]["attributed_weighted_tokens"] == 2000.0
@@ -1317,8 +1526,8 @@ def test_token_accounting_honest_unverified_codex_and_unknown_denominators() -> 
         window_end_utc=WIN_END,
         merged_prs=prs,
         token_records=[
-            {"pr_number": 401, "weighted_tokens": 1000, "codex_weighted_verified": True},
-            {"head_sha": _sha("b"), "weighted_tokens": 2500, "codex_weighted_verified": True},
+            {"repo_id": REPO_ID, "pr_number": 401, "weighted_tokens": 1000, "codex_weighted_verified": True},
+            {"repo_id": REPO_ID, "head_sha": _sha("b"), "weighted_tokens": 2500, "codex_weighted_verified": True},
         ],
     )
     assert r_verified["token_metrics"]["attributed_weighted_tokens"] == 3500.0
@@ -1339,28 +1548,28 @@ def test_pre_review_ab_matched_pairs_and_fail_closed_tier1_claim() -> None:
     ]
     dispatches = [
         # Control PR #501: 2 Tier 1 attempts
-        {"dispatch_id": "t1-1a", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
-        {"dispatch_id": "t1-1b", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
+        {"dispatch_id": "t1-1a", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 1},
+        {"dispatch_id": "t1-1b", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 2},
         # Treatment PR #502: 2 uncounted pre-reviews + 1 Tier 1 attempt
         {"dispatch_id": "pre-2a", "repo_id": REPO_ID, "head_sha": s2, "role": "pre_review", "pre_review_trial_arm": "treatment", "prospective_match_id": "pair-001", "counts_as_tier1_review": False},
         {"dispatch_id": "pre-2b", "repo_id": REPO_ID, "head_sha": s2, "role": "pre_review", "pre_review_trial_arm": "treatment", "prospective_match_id": "pair-001", "counts_as_tier1_review": False},
-        {"dispatch_id": "t1-2", "repo_id": REPO_ID, "head_sha": s2, "role": "tier1_reviewer"},
+        {"dispatch_id": "t1-2", "repo_id": REPO_ID, "head_sha": s2, "role": "tier1_reviewer", "round_index": 1},
         # Control PR #503: 1 Tier 1 attempt
-        {"dispatch_id": "t1-3", "repo_id": REPO_ID, "head_sha": s3, "role": "tier1_reviewer"},
+        {"dispatch_id": "t1-3", "repo_id": REPO_ID, "head_sha": s3, "role": "tier1_reviewer", "round_index": 1},
         # Treatment PR #504: 1 pre-review + 1 Tier 1 attempt
         {"dispatch_id": "pre-4", "repo_id": REPO_ID, "head_sha": s4, "role": "pre_review", "counts_as_tier1_review": False},
-        {"dispatch_id": "t1-4", "repo_id": REPO_ID, "head_sha": s4, "role": "tier1_reviewer"},
+        {"dispatch_id": "t1-4", "repo_id": REPO_ID, "head_sha": s4, "role": "tier1_reviewer", "round_index": 1},
         # Unpaired Treatment PR #505: 1 pre-review + 1 Tier 1 attempt
         {"dispatch_id": "pre-5", "repo_id": REPO_ID, "head_sha": s5, "role": "pre_review", "counts_as_tier1_review": False},
-        {"dispatch_id": "t1-5", "repo_id": REPO_ID, "head_sha": s5, "role": "tier1_reviewer"},
+        {"dispatch_id": "t1-5", "repo_id": REPO_ID, "head_sha": s5, "role": "tier1_reviewer", "round_index": 1},
     ]
     receipts = [
-        {"dispatch_id": "t1-1a", "repo_id": REPO_ID, "head_sha": s1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-        {"dispatch_id": "t1-1b", "repo_id": REPO_ID, "head_sha": s1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-        {"dispatch_id": "t1-2", "repo_id": REPO_ID, "head_sha": s2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-        {"dispatch_id": "t1-3", "repo_id": REPO_ID, "head_sha": s3, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-        {"dispatch_id": "t1-4", "repo_id": REPO_ID, "head_sha": s4, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-        {"dispatch_id": "t1-5", "repo_id": REPO_ID, "head_sha": s5, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-1a", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-1b", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-2", "repo_id": REPO_ID, "head_sha": s2, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-3", "repo_id": REPO_ID, "head_sha": s3, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-4", "repo_id": REPO_ID, "head_sha": s4, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+        {"dispatch_id": "t1-5", "repo_id": REPO_ID, "head_sha": s5, "role": "tier1_reviewer", "round_index": 1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
     ]
     escapes = [
         {"repo_id": REPO_ID, "merged_head_sha": s1, "severity": "P1", "escape_kind": "hotfix", "discovered_utc": "2026-12-19T04:00:00Z"},
@@ -1435,6 +1644,8 @@ def test_pre_review_ab_matched_pairs_and_fail_closed_tier1_claim() -> None:
                     "dispatch_id": "pre-ok-d",
                     "repo_id": REPO_ID,
                     "head_sha": s2,
+                    "role": "tier1_reviewer",
+                    "round_index": 1,
                     "verdict": "pass",
                     "producer_lab": "anthropic",
                     "reviewer_lab": "google",
@@ -1512,22 +1723,22 @@ def test_run_baseline_cli_verify_t0_and_collect_json_markdown(
     dispatches_path = tmp_path / "dispatches.json"
     dispatches_path.write_text(
         json.dumps([
-            {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
-            {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer"},
+            {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 1},
+            {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 2},
         ]),
         encoding="utf-8",
     )
     receipts_path = tmp_path / "receipts.json"
     receipts_path.write_text(
         json.dumps([
-            {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": s1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-            {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": s1, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "d1", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "d2", "repo_id": REPO_ID, "head_sha": s1, "role": "tier1_reviewer", "round_index": 2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
         ]),
         encoding="utf-8",
     )
     tokens_path = tmp_path / "tokens.json"
     tokens_path.write_text(
-        json.dumps([{"pr_number": 601, "weighted_tokens": 4200, "codex_weighted_verified": True}]),
+        json.dumps([{"repo_id": REPO_ID, "pr_number": 601, "weighted_tokens": 4200, "codex_weighted_verified": True}]),
         encoding="utf-8",
     )
     r7_path = tmp_path / "r7.json"
@@ -1620,16 +1831,16 @@ def test_gh_commits_shape_multi_token_records_and_conflicting_arm_integrity() ->
         merged_prs=[pr_gh],
         dispatch_receipts=[
             {"dispatch_id": "sp-1", "repo_id": REPO_ID, "head_sha": c1, "role": "specialist", "pre_review_trial_arm": "control", "prospective_match_id": "m-701"},
-            {"dispatch_id": "r-1", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_reviewer"},
-            {"dispatch_id": "r-2", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_reviewer"},
+            {"dispatch_id": "r-1", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_reviewer", "round_index": 1},
+            {"dispatch_id": "r-2", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_reviewer", "round_index": 2},
         ],
         review_receipts=[
-            {"dispatch_id": "r-1", "repo_id": REPO_ID, "head_sha": c1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
-            {"dispatch_id": "r-2", "repo_id": REPO_ID, "head_sha": c2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "r-1", "repo_id": REPO_ID, "head_sha": c1, "role": "tier1_reviewer", "round_index": 1, "verdict": "block", "producer_lab": "anthropic", "reviewer_lab": "openai"},
+            {"dispatch_id": "r-2", "repo_id": REPO_ID, "head_sha": c2, "role": "tier1_reviewer", "round_index": 2, "verdict": "pass", "producer_lab": "anthropic", "reviewer_lab": "openai"},
         ],
         token_records=[
-            {"pr_number": 701, "weighted_tokens": 1200, "codex_weighted_verified": True},
-            {"head_sha": c2, "weighted_tokens": 800, "codex_weighted_verified": True},
+            {"repo_id": REPO_ID, "pr_number": 701, "weighted_tokens": 1200, "codex_weighted_verified": True},
+            {"repo_id": REPO_ID, "head_sha": c2, "weighted_tokens": 800, "codex_weighted_verified": True},
         ],
     )
     assert report["review_metrics"]["post_block_reviewed_commits"] == 1
