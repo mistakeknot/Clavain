@@ -21,6 +21,10 @@ cat > "$TMP_ROOT/bin/codex" <<'FAKE_CODEX'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then echo "codex-cli 0.177.1"; exit 0; fi
 echo codex >> "$FAKE_LOG"
+if [[ -n "${FAKE_CODEX_REFUSAL:-}" ]]; then
+  jq -cn --arg m "$FAKE_CODEX_REFUSAL" '{type:"turn.failed",error:{message:$m}}'
+  exit 1
+fi
 echo '{"type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"}}'
 FAKE_CODEX
 
@@ -61,6 +65,7 @@ export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0 CLAVAIN_RECHECK
 export CLAVAIN_ROUTING_POLICY="$ROOT/config/routing.yaml"
 printf '%s\n' '{"reasons":[],"rationale":"replayed Fable limit"}' > "$TMP_ROOT/routine.json"
 printf '%s\n' '{"reasons":[],"rationale":"replayed Fable limit","scope":"fable-limit"}' > "$TMP_ROOT/scoped.json"
+printf '%s\n' '{"reasons":[],"rationale":"replayed Fable limit","available_models":["claude-fable-5-2","claude-opus-5-6"]}' > "$TMP_ROOT/two-models.json"
 (cd "$TMP_ROOT/work" && ic init >/dev/null 2>&1) || true
 
 FIXTURES="$ROOT/tests/fixtures/claude-cli-errors"
@@ -93,10 +98,17 @@ done
 
 # Anything else is reported and stops after the one Fable launch.
 stops() { # what it is, Fable stream
-  run "$2" routine --role one-shot-author
-  [[ "$rc" != 0 && "$launches" == "claude-fable-5-2 high" ]] ||
-    fail "$1 must not start the fallback, got exit $rc, launches '$launches'"
+  local context
+  for context in routine two-models; do
+    run "$2" "$context" --role one-shot-author
+    [[ "$rc" != 0 && "$launches" == "claude-fable-5-2 high" ]] ||
+      fail "$1 must not start the fallback ($context), got exit $rc, launches '$launches'"
+  done
 }
+# With only these two models available, a limit still moves the work.
+run fable-limit two-models --role one-shot-author
+[[ "$rc" == 0 && "$launches" == "claude-fable-5-2 high,claude-opus-5-6 high" ]] ||
+  fail "a limit must move the work when only Fable and Opus 5.6 are available, got exit $rc, launches '$launches'"
 stops "a passing 429" throttled
 stops "an overloaded server" overloaded
 stops "a rejected login" login-rejected
@@ -175,6 +187,18 @@ unset FAKE_FABLE_STDERR
 fable_limit_review fable-limit
 [[ "$launches" == "claude-opus-5-6 high,codex" ]] ||
   fail "a limited Opus 5.6 review must move to Astra, got launches '$launches': $(tail -3 "$TMP_ROOT/err")"
-unset FAKE_FAILING_MODEL producer
+unset FAKE_FAILING_MODEL
+# For a Claude plan Astra reviews first. Its refusal stops the review; its limit
+# is what moves the review to Opus 5.6.
+producer=claude-opus-5-5
+export FAKE_CODEX_REFUSAL="This request was flagged for potentially high-risk cyber activity."
+fable_limit_review ""
+[[ "$rc" != 0 && "$launches" == "codex" ]] ||
+  fail "a review that Astra refused must stop, got exit $rc, launches '$launches'"
+unset FAKE_CODEX_REFUSAL
+fable_limit_review ""
+[[ "$rc" == 0 && "$launches" == "codex,claude-opus-5-6 high" ]] ||
+  fail "a limited Astra review must move to Opus 5.6 high, got exit $rc, launches '$launches': $(tail -3 "$TMP_ROOT/err")"
+unset producer
 
 echo "PASS: a replayed Fable limit runs the same work on Opus 5.6 at high"
