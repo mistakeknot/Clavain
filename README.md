@@ -5,8 +5,8 @@
 Turn a feature request into a reviewed code change with Clavain, a collection of guided workflows for coding agents.
 
 After installing, open your project in Claude Code and run
-`/clavain:sprint "add CSV export"`. Clavain helps clarify the request, writes a
-plan, builds and tests the feature, and gathers review findings for you to inspect.
+`/clavain:write-plan "add CSV export"`. Clavain writes a plan and gets it reviewed.
+Then run `/clavain:work` with that plan to build and test the feature.
 
 To check a project from a terminal or an agent, run the
 [workflow diagnostic](docs/workflow-doctor.md). It shows which checkout,
@@ -53,7 +53,7 @@ Restart Claude Code in your project directory. Verify the installation inside Cl
 /clavain:clavain-doctor
 ```
 
-Resolve any reported missing tools or companions before starting a sprint. Then run `/clavain:clavain-help` to confirm the command menu is available.
+Resolve any reported missing tools or companions before you start. Then run `/clavain:clavain-help` to confirm the command menu is available.
 [Installation troubleshooting](docs/troubleshooting.md) covers marketplace and
 stale plugin-cache errors.
 
@@ -68,38 +68,40 @@ commands**, not terminal commands. The `/clavain:` prefix makes the plugin expli
    /clavain:clavain-help
    ```
 
-2. Ask Clavain to plan and build one small feature:
+2. Ask Clavain to plan one small feature:
 
    ```text
-   /clavain:sprint "add CSV export"
+   /clavain:write-plan "add CSV export"
    ```
 
-   It clarifies requirements, structures the work, writes and reviews a plan,
-   implements it, runs tests, reviews quality, resolves findings, and records
-   lessons before the ship step. Answer its questions and inspect the artifacts
-   as it goes. Approval checkpoints and your repository's rules still apply.
+   It writes a plan with acceptance criteria and gets it reviewed. Read the plan
+   and ask for changes before you go on.
 
-3. Inspect the work's current state:
+3. Build the feature from the saved plan:
 
    ```text
-   /clavain:sprint-status
+   /clavain:work docs/plans/<your-plan>.md
    ```
 
-4. For a planning-only session, start with:
+   It asks for your approval, implements the plan, and runs your tests and
+   linter. It then commits and pushes, so start on a branch if you don't want the
+   change on your main branch. Your repository's rules still apply.
 
-   ```text
-   /clavain:brainstorm "how should CSV export work?"
-   ```
+If the idea still needs shaping, start with:
 
-A sprint can take longer than ten minutes; the aim here is to start one and
-understand its checkpoints. For a new repository, `/clavain:project-onboard`
-sets up tracking and documentation before your first sprint.
+```text
+/clavain:brainstorm "how should CSV export work?"
+```
+
+This can take longer than ten minutes; the aim here is to start and understand
+the checkpoints. For a new repository, `/clavain:project-onboard` sets up tracking
+and documentation first.
 
 ## Choose a workflow
 
 | You want to… | Start with |
 |---|---|
-| Build a feature through the full lifecycle | `/clavain:sprint` |
+| Build a feature from a plan | `/clavain:work` |
 | Test a design question with disposable code | `/clavain:prototype` (`/prototype`) |
 | Explore an idea before committing to it | `/clavain:brainstorm` |
 | Write an implementation plan | `/clavain:write-plan` |
