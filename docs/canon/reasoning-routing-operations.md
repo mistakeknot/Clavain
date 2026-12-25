@@ -203,12 +203,12 @@ has no distinct routed reviewer, and routing fails closed rather than admitting 
 same-model review. The agent then applies mk's adversarial orthogonal same-model
 Opus review by hand and declares it as such in the receipt and evidence; a routable
 seat for that review is still to be added. The same-lab degradation still
-applies where a distinct same-lab seat exists. Three plan-review paths qualify: a
+applies where a distinct same-lab seat exists. Two plan-review paths qualify: a
 Sol-authored plan whose Opus reviewer fails on capacity (the walk reaches Astra,
 another OpenAI model), and, since plan-review was put in
 `cross_lab_first`, a plan by Sonnet, or by Opus 5.6 or Fable 5.2, whose Astra
 reviewer fails on capacity (the walk reaches Opus 5.5, another Anthropic model).
-All are provisional capacity
+Both are provisional capacity
 substitutes and the same-lab one is declared as such.
 A pooled Codex lane whose own retries ran out (`exceeded retry limit, last
 status: 429`) now classifies as `rate_limited` rather than `terminal_error`. An
@@ -390,7 +390,7 @@ prints a loud stderr warning naming the sidecar and
 ### One-shot authoring
 
 Opus 5.6 (`claude-opus-5-6`) at high is first for `one-shot-author` (owner ruling
-2026-12-25, bead mk-6b3r5). No other seat selects it. Fable 5.2 was first until
+2026-12-25, bead mk-6b3r5). No other role reaches it. Fable 5.2 was first until
 then, chosen before Opus 5.6 existed. When a new frontier model comes out, ask the
 owner which goes first; a usage limit decides only when to switch.
 
