@@ -1,10 +1,10 @@
 {
-  "generated": "2026-12-23T07:13:42Z",
+  "generated": "2026-12-25T22:31:09Z",
   "counts": {
     "skills": 22,
     "agents": 4,
     "commands": 54,
-    "hooks": 23,
+    "hooks": 22,
     "mcp_servers": 0,
     "review": 1,
     "workflow": 3
