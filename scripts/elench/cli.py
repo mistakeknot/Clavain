@@ -341,14 +341,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--input", required=True, help="Path to review-eval input JSON.")
     p_rev.set_defaults(func=_cmd_review_eval)
 
-    # elench baseline (lazy delegation to Track A elench.baseline.run_baseline_cli)
-    subparsers.add_parser(
-        "baseline",
-        help="Prospective baseline collector commands (delegated to elench.baseline).",
-        add_help=False,
-        allow_abbrev=False,
-    )
-
     # elench funes (lazy delegation to interim Funes lesson registry & pre-reveal injector)
     subparsers.add_parser(
         "funes",
@@ -372,15 +364,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning POSIX exit code (0 success, 2 error)."""
     args_list = list(sys.argv[1:] if argv is None else argv)
 
-    # Seamless lazy delegation to Track A baseline, interim Funes, and Wave 4 launch subcommands.
-    if args_list and args_list[0] == "baseline":
-        try:
-            from .baseline import run_baseline_cli
-        except ImportError as exc:
-            print(f"error: baseline_module_unavailable: {exc}", file=sys.stderr)
-            return 2
-        return int(run_baseline_cli(args_list[1:]))
-
+    # Seamless lazy delegation to interim Funes and Wave 4 launch subcommands.
     if args_list and args_list[0] == "funes":
         try:
             from .funes import run_funes_cli
