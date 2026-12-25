@@ -96,6 +96,7 @@ class Meter:
         self.current = None
         self.total = dict.fromkeys(FIELDS, 0)
         self.result = None
+        self.refused = False
         self.error = ""
         self.sequence = 0
         self.initialized = False
@@ -120,6 +121,10 @@ class Meter:
     def event(self, event):
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
             raise ValueError("invalid provider event")
+        # Noted first, because an accounting error below stops the reading.
+        if (event["type"] == "system" and event.get("subtype") == "model_refusal_no_fallback"
+                or event["type"] == "result" and event.get("stop_reason") == "refusal"):
+            self.refused = True
         if event.get("session_id", self.session) != self.session:
             raise ValueError("provider session changed within invocation")
         parent = event.get("parent_tool_use_id")
@@ -258,7 +263,7 @@ class Meter:
 
 def run(args):
     from pool_receipt import PoolAttempt
-    invocation, session = str(uuid.uuid4()), str(uuid.uuid4())
+    invocation, session = str(uuid.uuid4()), args.session or str(uuid.uuid4())
     meter = Meter(args.model, args.dispatch, invocation, session, args.policy)
     pool = (PoolAttempt(args.pool_attempt, args.pool_receipt)
             if args.pool_receipt else None)
@@ -372,9 +377,12 @@ def run(args):
         if meter.result and isinstance(meter.result.get("result"), str):
             print(meter.result["result"])
         if status != "success":
+            refused = meter.refused and status in ("failed", "accounting_error")
             failure = os.environ.get("CLAVAIN_DISPATCH_FAILURE_FILE")
             if failure:
-                Path(failure).write_text("terminal_accounting\n")
+                Path(failure).write_text("content_filter_refused\n" if refused else "terminal_accounting\n")
+            if refused:
+                print("Claude safety refusal: the provider declined this request", file=sys.stderr)
             print("Claude accounting: " + status + (": " + meter.error if meter.error else ""),
                   file=sys.stderr)
         return backend_exit or (0 if status == "success" else 1)
@@ -387,12 +395,20 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--policy", required=True)
     parser.add_argument("--budget", type=int, default=0)
+    parser.add_argument("--session", default="", help="UUID for this claude session (default: a new one)")
     parser.add_argument("--pool-receipt")
     parser.add_argument("--pool-attempt")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.budget < 0 or not args.command or not args.dispatch or not args.model:
         parser.error("explicit dispatch/model, command and nonnegative budget required")
+    if args.session:
+        try:
+            canonical = str(uuid.UUID(args.session)) == args.session
+        except ValueError:
+            canonical = False
+        if not canonical:
+            parser.error("--session must be a lowercase UUID")
     if bool(args.pool_receipt) != bool(args.pool_attempt):
         parser.error("pool receipt destination and attempt must be supplied together")
     try:

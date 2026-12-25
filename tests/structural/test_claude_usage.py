@@ -40,7 +40,7 @@ def dispatch(tmp_path, stream, *, exit_code=0, stderr="", budget=10000, via=None
     fixture.write_text(json.dumps(stream))
     child = bin_dir / "claude"
     child.write_text("""#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 if '--version' in sys.argv:
     print('2.1.267 (Claude Code)'); sys.exit(0)
@@ -51,6 +51,8 @@ if os.environ.get('REVIEW_FIXTURE') == '1':
     assert not any(name.startswith('BB_THREAD_') or name == 'BB_PROJECT_ID' for name in os.environ)
     assert os.environ['BB_THREADING_FIXTURE'] == 'unrelated'
 session = sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'legacy'
+subprocess.run([os.environ['RECORD_CLAUDE_SESSION'], *sys.argv[1:]], check=True, stdout=subprocess.DEVNULL,
+               env={**os.environ, 'FAKE_ANSWER_TEXT': 'Reviewed.\\nVERDICT: PASS'})
 with open(os.environ['CALLS'], 'a') as f: f.write('called\\n')
 for event in json.loads(Path(os.environ['FIXTURE']).read_text()):
     text = event if isinstance(event, str) else json.dumps(event)
@@ -66,6 +68,8 @@ sys.exit(int(os.environ['PROVIDER_EXIT']))
            "FIXTURE": str(fixture), "CALLS": str(tmp_path / "calls"),
            "PROVIDER_EXIT": str(exit_code), "PROVIDER_STDERR": stderr,
            "PROVIDER_WAIT": "1" if cancel else "0",
+           "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+           "RECORD_CLAUDE_SESSION": str(ROOT / "tests/fixtures/claude-session/record.sh"),
            "CLAVAIN_REQUIRE_USAGE": "1", "CLAVAIN_BB_DIRECT_POOL": "0", "CLAVAIN_REVIEW_EVENTS": str(ledger),
            "CLAVAIN_TOKEN_BUDGET": str(budget), "CLAVAIN_DISPATCH_ID": "fixture-dispatch",
            "CLAVAIN_CONTEXT_GATEWAY_MODE": "off"}
@@ -471,6 +475,19 @@ def test_ephemeral_cache_breakdown_over_total_blocks_success(tmp_path):
     proc, _, records = dispatch(tmp_path, stream)
     assert proc.returncode != 0
     assert records[-1]["terminal"] and not records[-1]["complete"]
+
+
+@pytest.mark.parametrize("event", [
+    {"type": "system", "subtype": "model_refusal_no_fallback"},
+    {"type": "result", "stop_reason": "refusal", "is_error": True, "result": ""},
+])
+def test_a_refusal_is_noted_even_when_its_accounting_is_refused(meter, event):
+    assert not meter.refused
+    try:
+        meter.event(event)
+    except ValueError:
+        pass
+    assert meter.refused
 
 
 @pytest.mark.requires_ic

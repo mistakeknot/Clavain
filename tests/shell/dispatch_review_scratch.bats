@@ -213,15 +213,17 @@ scratch_dirs() { find "$T/scratchroot" -maxdepth 1 -name 'clavain-review-scratch
     cat > "$T/bin/claude" <<'SH'
 #!/usr/bin/env bash
 cat >/dev/null
-printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Findings: none\\n\\nVERDICT: PASS"}]}}\n{"type":"result","result":"Findings: none\\n\\nVERDICT: PASS"}\n'
+FAKE_ANSWER_TEXT=$'Findings: none\n\nVERDICT: PASS' bash "$RECORD_ANSWER" "$@"
+printf '{"type":"result","result":"Findings: none\\n\\nVERDICT: PASS"}\n'
 SH
     chmod +x "$T/bin/claude"
     local claude_route
     claude_route="$(jq -n --arg h "$POLICY_HASH" \
-        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-sol"}}')"
+        '{policy_hash:$h, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-6",model_identity:"claude-opus-5-6",reasoning_effort:"high"}}')"
+    export RECORD_ANSWER="$BATS_TEST_DIRNAME/../fixtures/claude-session/record.sh" CLAUDE_CONFIG_DIR="$T/claude-config"
     REVIEW_CODEX_TMPDIR=/dev/shm PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role cross-lab-review \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$claude_route" \
-        --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
+        --to claude --model claude-opus-5-6 --reasoning-effort high --resolved-route-json "$claude_route" \
+        --producer-identity gpt-6.2-sol "${RECEIPT_FLAGS[@]}" -C "$R" --prompt-file "$T/prompt.md" -o "$OUT"
     f="$T/reviews/o__r/7-$HEAD_SHA.json"
     [ -f "$f" ]
     [ "$(jq 'has("temp_root") and .temp_root != null' "$f")" = false ]

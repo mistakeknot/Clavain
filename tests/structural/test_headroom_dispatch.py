@@ -75,8 +75,11 @@ if '-o' in sys.argv: Path(sys.argv[sys.argv.index('-o')+1]).write_text('VERDICT:
 print('{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}')
 ''',
         'claude': '''#!/usr/bin/env python3
-import sys
+import os, subprocess, sys
 sys.stdin.read()
+# a review counts only with a session record of the model and effort that answered
+subprocess.run(['bash', os.environ['RECORD_CLAUDE_SESSION'], *sys.argv[1:]], check=True,
+               env={**os.environ, 'FAKE_ANSWER_TEXT': 'VERDICT: CLEAN'})
 print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: CLEAN"}')
 ''',
     }
@@ -104,6 +107,8 @@ print('{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: 
                    POOL_FIXTURE=json.dumps({'accounts': accounts}), POOL_CALLS=str(calls),
                    RECEIPTS=str(receipt), CLAVAIN_CONTEXT_GATEWAY_MODE='off',
                    CLAVAIN_BB_DIRECT_POOL='0', CLAVAIN_POOL_HEADROOM='0' if disabled else '1',
+                   CLAUDE_CONFIG_DIR=str(tmp_path/'claude'),
+                   RECORD_CLAUDE_SESSION=str(ROOT/'tests/fixtures/claude-session/record.sh'),
                    CLAVAIN_REQUIRE_USAGE='0', **(extra_env or {}))
         args = ['bash', str(ROOT/'scripts/dispatch.sh'), '--role', role, '--context-file', str(context),
                 '-C', str(work), '-o', str(tmp_path/'out')]

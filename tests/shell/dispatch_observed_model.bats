@@ -94,14 +94,20 @@ exec_of() { _role_audit_context "$1" "${2:-0}" "${3:-success}" | jq -c '.executi
     [ "$(jq -r .observed_reason <<< "$output")" = "no bb seat receipt for this attempt" ]
 }
 
-@test "started state, zaka transport and non-codex engines carry no observed-model claim" {
+@test "started state, zaka transport and other engines carry no observed-model claim" {
     rollout gpt-6.2-sol
     run exec_of started
     [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
     VIA=zaka run exec_of completed
     [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
-    ENGINE=claude run exec_of completed
+    ENGINE=kimi run exec_of completed
     [ "$(jq 'has("observed_model")' <<< "$output")" = false ]
+}
+
+@test "claude: a run without a session record is unknown, never the requested model" {
+    ENGINE=claude MODEL=claude-opus-5-6 run exec_of completed
+    [ "$(jq -r .observed_model <<< "$output")" = unknown ]
+    [ "$(jq -r .observed_model_matches_requested <<< "$output")" = null ]
 }
 
 @test "a hung observed-model helper is bounded and degrades to unknown" {

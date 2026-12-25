@@ -61,6 +61,7 @@ if [[ " ${FAKE_CLAUDE_QUOTA:-} " == *" $model "* ]]; then
   jq -cn --arg t "$text" '{type:"result",subtype:"success",is_error:true,result:$t}'
   exit 1
 fi
+FAKE_ANSWER_TEXT=$'VERDICT: PASS\nCRITERION: none' "$RECORD_CLAUDE_SESSION" "$@"
 jq -cn '{type:"result",subtype:"success",is_error:false,result:"VERDICT: PASS\nCRITERION: none"}'
 FAKE_CLAUDE
 chmod +x "$TMP_ROOT/bin/codex" "$TMP_ROOT/bin/claude"
@@ -68,6 +69,8 @@ chmod +x "$TMP_ROOT/bin/codex" "$TMP_ROOT/bin/claude"
 export PATH="$TMP_ROOT/bin:$PATH"
 export FAKE_CODEX_LOG="$TMP_ROOT/codex.log"
 export FAKE_CLAUDE_LOG="$TMP_ROOT/claude.log"
+export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude-config"
+export RECORD_CLAUDE_SESSION="$ROOT/tests/fixtures/claude-session/record.sh"
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off
 export CLAVAIN_BB_DIRECT_POOL=0
 export CLAVAIN_RECHECK_BEADS_DIR=""

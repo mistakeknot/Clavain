@@ -23,12 +23,14 @@ setup() {
     cat > "$T/bin/claude" <<'FAKE'
 #!/usr/bin/env bash
 cat > /dev/null
+FAKE_ANSWER_TEXT="${FAKE_BODY:-done}" bash "$RECORD_ANSWER" "$@"
 if [[ -n "${FAKE_SLEEP:-}" ]]; then echo $$ > "$FAKE_PIDFILE"; sleep "$FAKE_SLEEP" & wait $!; fi
 jq -cn --arg body "${FAKE_BODY:-done}" --argjson u "${FAKE_USAGE:-null}" '{type:"result",subtype:"success",is_error:false,result:$body} + (if $u then {usage:$u} else {} end)'
 exit "${FAKE_EXIT:-0}"
 FAKE
     chmod +x "$T/bin/ic" "$T/bin/claude"
     export PATH="$T/bin:$PATH"
+    export RECORD_ANSWER="$ROOT/tests/fixtures/claude-session/record.sh" CLAUDE_CONFIG_DIR="$T/claude-config"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
     unset CLAVAIN_BEAD_ID BB_THREAD_ID BB_ENVIRONMENT_ID BB_PROJECT_ID BB_CLI
@@ -41,7 +43,7 @@ governed() {
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$T/repo" \
+        --to claude --model claude-m1 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "$@"
 }
 
@@ -141,7 +143,7 @@ FAKE
     [ "$(jq -r .schema_version <<< "$r")" = 1 ]
     [ "$(jq -r .role <<< "$r")" = validation ]
     [ "$(jq -r .backend <<< "$r")" = claude ]
-    [ "$(jq -r .model <<< "$r")" = m1 ]
+    [ "$(jq -r .model <<< "$r")" = claude-m1 ]
     [ "$(jq -r .effort <<< "$r")" = high ]
     [ "$(jq -r .producer_identity <<< "$r")" = prod-model ]
     [ "$(jq -r .bead_id <<< "$r")" = mk-test ]
@@ -185,7 +187,7 @@ FAKE
 }
 
 @test "an ungoverned dispatch writes no receipt" {
-    run bash "$DISPATCH" --to claude --model m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
+    run bash "$DISPATCH" --to claude --model claude-m1 -C "$T/repo" --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -eq 0 ]
     [ ! -e "$T/state/receipts.jsonl" ]
 }

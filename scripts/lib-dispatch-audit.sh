@@ -19,7 +19,7 @@ _dispatch_capture_attribution() {
 
 # Wording that always stops the work. dispatch.sh also uses it to keep another
 # failure's text out of the saved reason.
-_REFUSAL_PATTERN='flagged for potentially high[- ]risk cyber activity'
+_REFUSAL_PATTERN='flagged for potentially high[- ]risk cyber activity|claude safety refusal|safeguards flagged this message'
 _ACCOUNT_DENIED_PATTERN='not available (to|for) (this|your) account|account[^[:alnum:]]+access'
 
 _classify_dispatch_failure() {
@@ -131,16 +131,24 @@ _dispatch_observed_model() {
   local state="$1" bb_receipt="${2:-null}"
   local findings_helper="${DISPATCH_SCRIPT_DIR:-}"
   # The requested model is not evidence of the model that ran. On a finished
-  # codex run record the observed one: from the bb seat receipt on the bb path,
-  # else from the session rollout named by the captured thread.started event.
+  # codex or claude run record the observed one: from the bb seat receipt on the
+  # bb path, else from the engine's own session record (the codex rollout the
+  # captured events name, or the claude transcript under the launch's session id).
+  # The finalizer judges a claude review on this evidence and keeps it here, so
+  # every receipt states the evidence the ruling was made on.
+  if [[ -n "${DISPATCH_OBSERVED_JSON:-}" && -n "${ATTEMPT_ID:-}" && "${DISPATCH_OBSERVED_ATTEMPT:-}" == "$ATTEMPT_ID" ]]; then
+    printf '%s\n' "$DISPATCH_OBSERVED_JSON"
+    return 0
+  fi
   local observed=null
-  if [[ "$ENGINE" == codex && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
+  if [[ ( "$ENGINE" == codex || "$ENGINE" == claude ) && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
     if [[ "${VIA:-}" == bb ]]; then
       # The installed BB emits no turn event attesting the model (bb-seat.py
       # leaves actual_model "unknown"), so this is "unknown" until BB does.
-      observed="$(jq -c --arg req "$MODEL" --arg attempt "$ATTEMPT_ID" 'if type == "object" and .attempt_id == $attempt and (.actual_model // "unknown") != "unknown" then
+      observed="$(jq -c --arg req "$MODEL" --arg req_effort "${REASONING_EFFORT:-}" --arg attempt "$ATTEMPT_ID" 'if type == "object" and .attempt_id == $attempt and (.actual_model // "unknown") != "unknown" then
           {observed_model:.actual_model,observed_effort:(.actual_effort // "unknown"),
-           observed_source:"bb-seat-receipt",observed_model_matches_requested:(.actual_model == $req)}
+           observed_source:"bb-seat-receipt",observed_model_matches_requested:(.actual_model == $req),
+           observed_effort_matches_requested:(if $req_effort == "" or (.actual_effort // "unknown") == "unknown" then null else .actual_effort == $req_effort end)}
         else {observed_model:"unknown",observed_effort:"unknown",observed_source:"unavailable",
               observed_reason:(if type == "object" and .attempt_id == $attempt then "bb seat receipt does not attest the model that ran" else "no bb seat receipt for this attempt" end),
               observed_model_matches_requested:null} end' <<< "$bb_receipt" 2>/dev/null || true)"
@@ -148,7 +156,13 @@ _dispatch_observed_model() {
       [[ -n "$findings_helper" ]] || findings_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
       # Bounded: evidence gathering may never stall or fail a finished dispatch.
       local -a bound=(); command -v timeout >/dev/null 2>&1 && bound=(timeout "${OBSERVED_MODEL_TIMEOUT:-30}")
-      observed="$("${bound[@]}" python3 "$findings_helper/codex-observed-model.py" "${PROVIDER_EVENTS:-/dev/null}" --requested-model "$MODEL" 2>/dev/null | head -c 8192 || true)"
+      local -a observe=(python3 "$findings_helper/codex-observed-model.py" "${PROVIDER_EVENTS:-/dev/null}" --requested-model "$MODEL")
+      if [[ "$ENGINE" == claude ]]; then
+        observe=(python3 "$findings_helper/claude-observed-model.py" --session "${DISPATCH_CLAUDE_SESSION:-}"
+          --result-file "${OUTPUT:-}" --requested-model "$MODEL" --requested-effort "${REASONING_EFFORT:-}")
+        [[ -z "${DISPATCH_CLAUDE_PROJECTS:-}" ]] || observe+=(--projects-dir "$DISPATCH_CLAUDE_PROJECTS")
+      fi
+      observed="$("${bound[@]}" "${observe[@]}" 2>/dev/null | head -c 8192 || true)"
     fi
     jq -e 'type == "object"' <<< "${observed:-}" >/dev/null 2>&1 || \
       observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"observed-model capture failed","observed_model_matches_requested":null}'
@@ -157,6 +171,19 @@ _dispatch_observed_model() {
     observed='{"observed_model":"unknown","observed_source":"unavailable","observed_reason":"no request-bound model evidence for this transport or state","observed_model_matches_requested":null}'
   fi
   printf '%s\n' "$observed"
+}
+
+# Is this the evidence of a claude review that may count? Both the answering
+# model and its effort must be proven equal to the ones selected; unknown,
+# mixed or different is not proof. Prints the reason when it is not.
+_claude_review_identity_problem() {
+  jq -r --arg model "${MODEL:-}" --arg effort "${REASONING_EFFORT:-}" '
+    def seen(list; one): ((list // [one // "unknown"]) | map(tostring) | join(", ")) as $s | if $s == "" then "unknown" else $s end;
+    if type != "object" then "no answering-model evidence"
+    elif .observed_model_matches_requested == true and .observed_effort_matches_requested == true then empty
+    else "selected \($model) at \(if $effort == "" then "no stated effort" else $effort end), answered by \(seen(.observed_models; .observed_model)) at \(seen(.observed_efforts; .observed_effort))"
+      + (if (.observed_reason // "") == "" then "" else ": \(.observed_reason)" end)
+    end' <<< "${1:-null}" 2>/dev/null || printf 'answering-model evidence is unreadable\n'
 }
 
 _role_audit_context() {
@@ -191,7 +218,7 @@ _role_audit_context() {
     jq -e 'type == "object"' <<< "$findings" >/dev/null 2>&1 || findings=null
   fi
   local observed=null
-  if [[ "$ENGINE" == codex && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
+  if [[ ( "$ENGINE" == codex || "$ENGINE" == claude ) && ( "$state" == completed || "$state" == failed ) && "${DISPATCH_RESULT_READY:-false}" == true && "${VIA:-exec}" != zaka ]]; then
     observed="$(_dispatch_observed_model "$state" "$bb_receipt")"
   fi
   head_after="$(git -C "${WORKDIR:-.}" rev-parse HEAD 2>/dev/null || true)"
@@ -351,7 +378,8 @@ _build_dispatch_run_receipt() {
   local exit_code="$1" ended_ts ctx_hash="" tokens_in="" tokens_out="" outcome=completed line
   local review_verdict_class=""
   # Never infer review failure from a provider exit code or a stale output.
-  if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}" ]]; then
+  # A review whose reviewer is unproven does not count, so it records no verdict.
+  if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && "${DISPATCH_REVIEWER_UNPROVEN:-}" != "${ATTEMPT_ID:-none}" && "${DISPATCH_RESULT_READY:-false}" == true && -f "${OUTPUT:-}" ]]; then
     case "${ROLE:-}" in
       cross-lab-review) review_verdict_class="$(verdict_strict_class "$OUTPUT")" ;;
       plan-review|validation) review_verdict_class="$(verdict_final_class "$OUTPUT")" ;;

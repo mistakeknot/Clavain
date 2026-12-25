@@ -215,6 +215,41 @@ model: it gets the identical single account-pool retry `quota_exhausted` gets,
 then walks to the profile's declared fallback (owner ruling 2026-09-25;
 `tests/routing/role-dispatch-test.sh`).
 
+A Claude review also has to show which model answered. Claude Code can answer
+with another model and still exit 0. So for `cross-lab-review`, `plan-review` and
+`validation`, dispatch turns off both of its automatic model switches (for a
+flagged request and for an unavailable model), empties the list of fallback
+models and sets the selected effort. It passes these with `--settings`, because
+the reviewed repository's own settings outrank the shell. A flagged review then
+stops as `content_filter_refused` and dispatch starts no fallback for it. These
+reviews may not start helper agents or skills.
+
+Only managed settings outrank `--settings`. If a managed settings file on the
+machine sets one of these differently or cannot be read, the review does not
+start. Dispatch does not see managed settings from a server or a device
+profile, or an effort cap in any settings file. The check below covers those: it
+refuses a review that another model or effort answered.
+
+Dispatch also chooses the session id and reads that session's record afterwards.
+Every answer in it must carry the selected model and effort. The result, if saved,
+must be the text of the last answer. If anything is missing, mixed or different,
+or the selection states no effort, the run receipt has no `verdict_class`. A run
+that exited 0 then exits nonzero as `reviewer_identity_unproven`, its verdict is
+an error, and dispatch starts no fallback for it. A run that had already failed
+keeps its own failure class and the fallback rules for that class. Do not count
+an unproven review and do not relaunch it to get around the check.
+
+The check covers the reviews that dispatch runs itself. A review sent with
+`--via bb` runs in BB, which reports neither the answering model nor its effort,
+so it is refused as unproven. One sent with `--via zaka` is not checked.
+
+The session record is a local file that Claude Code writes. The check catches a
+switched model or effort that the record shows. It does not detect a wrong or
+altered record, and it refuses an honest run whose record leaves out an effort.
+It covers role-based Claude launches. Codex launches record the observed model
+and effort but are not refused on them, Kimi launches record neither, and a
+`--tier` launch without a review role is not checked.
+
 Reviewer separation is not part of that degradation. It is enforced structurally,
 below the policy layer: a candidate whose canonical identity matches the producer
 is removed with reason `producer_model_conflict`, primary and fallbacks alike, and
