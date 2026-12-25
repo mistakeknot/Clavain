@@ -144,7 +144,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
 }
 @test "8 no tokens records no_tokens and never overwrites existing artifacts" {
     unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN
-    real_python="$(command -v python3)"
+    real_python="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<'FAKE'
 #!/bin/bash
 for a in "$@"; do [[ "$a" != *token-leak-scan.py ]] || { echo called >> "$T/scanner"; exit 99; }; done
@@ -336,7 +336,7 @@ FAKE
     [ "$status" = 2 ]; [[ "$output" == *outcome_unknown* ]]
 }
 @test "8 leak helper errors and missing helper fail closed through real wrapper" {
-    real_python="$(command -v python3)"
+    real_python="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<'FAKE'
 #!/bin/bash
 for a in "$@"; do
@@ -577,7 +577,7 @@ FAKE
 }
 @test "3 transport drift from direct to direct pooled is refused" {
     hold >/dev/null
-    real_python="$(command -v python3)"
+    real_python="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<'FAKE'
 #!/bin/bash
 case "${1:-}" in */bb-host.py|*/bb-pool-eligibility.py) exit 0 ;; esac

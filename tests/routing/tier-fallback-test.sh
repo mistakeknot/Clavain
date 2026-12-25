@@ -291,7 +291,7 @@ grep -q "bihl-decoy-model" "$DECOY_POLICY" || fail "N3: test setup — decoy rou
 # resolution) instead of failing dispatch outright. Shim python3 to fail
 # tier-fallback-chain.py's `import yaml` (exit 3) while still running real
 # python3 for everything else dispatch.sh needs.
-REAL_PYTHON3="$(command -v python3)"
+REAL_PYTHON3="$(python3 -c 'import sys; print(sys.executable)')"
 mkdir -p "$TMP_ROOT/bin-noyaml"
 cat > "$TMP_ROOT/bin-noyaml/python3" <<EOF
 #!/usr/bin/env bash
