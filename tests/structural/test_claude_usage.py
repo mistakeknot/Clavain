@@ -40,7 +40,7 @@ def dispatch(tmp_path, stream, *, exit_code=0, stderr="", budget=10000, via=None
     fixture.write_text(json.dumps(stream))
     child = bin_dir / "claude"
     child.write_text("""#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 if '--version' in sys.argv:
     print('2.1.267 (Claude Code)'); sys.exit(0)
@@ -51,6 +51,8 @@ if os.environ.get('REVIEW_FIXTURE') == '1':
     assert not any(name.startswith('BB_THREAD_') or name == 'BB_PROJECT_ID' for name in os.environ)
     assert os.environ['BB_THREADING_FIXTURE'] == 'unrelated'
 session = sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'legacy'
+subprocess.run([os.environ['RECORD_CLAUDE_SESSION'], *sys.argv[1:]], check=True, stdout=subprocess.DEVNULL,
+               env={**os.environ, 'FAKE_ANSWER_TEXT': 'Reviewed.\\nVERDICT: PASS'})
 with open(os.environ['CALLS'], 'a') as f: f.write('called\\n')
 for event in json.loads(Path(os.environ['FIXTURE']).read_text()):
     text = event if isinstance(event, str) else json.dumps(event)
@@ -66,6 +68,8 @@ sys.exit(int(os.environ['PROVIDER_EXIT']))
            "FIXTURE": str(fixture), "CALLS": str(tmp_path / "calls"),
            "PROVIDER_EXIT": str(exit_code), "PROVIDER_STDERR": stderr,
            "PROVIDER_WAIT": "1" if cancel else "0",
+           "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+           "RECORD_CLAUDE_SESSION": str(ROOT / "tests/fixtures/claude-session/record.sh"),
            "CLAVAIN_REQUIRE_USAGE": "1", "CLAVAIN_BB_DIRECT_POOL": "0", "CLAVAIN_REVIEW_EVENTS": str(ledger),
            "CLAVAIN_TOKEN_BUDGET": str(budget), "CLAVAIN_DISPATCH_ID": "fixture-dispatch",
            "CLAVAIN_CONTEXT_GATEWAY_MODE": "off"}
@@ -473,6 +477,19 @@ def test_ephemeral_cache_breakdown_over_total_blocks_success(tmp_path):
     assert records[-1]["terminal"] and not records[-1]["complete"]
 
 
+@pytest.mark.parametrize("event", [
+    {"type": "system", "subtype": "model_refusal_no_fallback"},
+    {"type": "result", "stop_reason": "refusal", "is_error": True, "result": ""},
+])
+def test_a_refusal_is_noted_even_when_its_accounting_is_refused(meter, event):
+    assert not meter.refused
+    try:
+        meter.event(event)
+    except ValueError:
+        pass
+    assert meter.refused
+
+
 @pytest.mark.requires_ic
 def test_failed_final_retains_observed_main_and_auxiliary_lower_bound(tmp_path):
     stream = events()
@@ -547,6 +564,29 @@ def test_cache_tokens_exhaust_budget(tmp_path):
     assert records[-1]["budget_tokens"] >= 60
     assert records[-1]["status"] == "budget_exhausted"
     assert not records[-1]["complete"]
+
+
+@pytest.mark.parametrize("budget,status", [(10000, "failed"), (69, "budget_exhausted")])
+@pytest.mark.requires_ic
+def test_a_refusal_that_spends_the_budget_is_still_named(tmp_path, budget, status):
+    stream = events()
+    stream[-1].update(is_error=True, stop_reason="refusal", result="")
+    proc, output, records = dispatch(tmp_path, stream, exit_code=1, budget=budget)
+    assert proc.returncode != 0
+    assert records[-1]["status"] == status and records[-1]["budget_tokens"] == 69
+    assert "safety filter refused this request (content_filter_refused)" in proc.stderr
+    assert "content_filter_refused" in Path(str(output) + ".verdict").read_text()
+    assert (tmp_path / "calls").read_text() == "called\n"
+
+
+@pytest.mark.requires_ic
+def test_a_spent_budget_is_not_called_a_refusal_when_claude_answered_after_one(tmp_path):
+    stream = events()
+    stream.insert(1, dict(type="system", subtype="model_refusal_no_fallback", session_id="$SESSION"))
+    proc, output, records = dispatch(tmp_path, stream, budget=69)
+    assert proc.returncode != 0
+    assert records[-1]["status"] == "budget_exhausted"
+    assert "content_filter_refused" not in proc.stderr + Path(str(output) + ".verdict").read_text()
 
 
 @pytest.mark.parametrize("complete", [True, False])

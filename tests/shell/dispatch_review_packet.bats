@@ -69,7 +69,8 @@ else
 fi
 SH
     chmod +x "$IC_BIN_DIR/ic"
-    export IC_LOG="$T/ic.log"
+    export IC_LOG="$T/ic.log" CLAUDE_CONFIG_DIR="$T/claude-config"
+    export RECORD_CLAUDE_SESSION="$REPO_ROOT/tests/fixtures/claude-session/record.sh"
     export PATH="$IC_BIN_DIR:$PATH"
     : > "$IC_LOG"
 }
@@ -99,6 +100,10 @@ EOF
     chmod +x "$T/bin/python3"
     export PATH="$T/bin:$PATH"
 }
+
+# Leaves the session record that proves which model answered a claude review.
+RECORD_SESSION='"$RECORD_CLAUDE_SESSION" "$@"
+echo '"'"'{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: PASS"}'"'"
 
 fake_backend() {
     # $1 = binary name (claude|codex), $2 = exit code, $3 = extra shell run first
@@ -142,11 +147,11 @@ EOF
 
     local route_json
     route_json="$(jq -n --arg policy "$REAL_POLICY_HASH" \
-        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
+        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-6",model_identity:"claude-opus-5-6",reasoning_effort:"high"}}')"
 
-    fake_backend claude 0
+    fake_backend claude 0 "$RECORD_SESSION"
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$route_json" \
+        --to claude --model claude-opus-5-6 --reasoning-effort high --resolved-route-json "$route_json" \
         --review-packet "$PACKET" -C "$T/repo"
     [ "$status" -eq 0 ]
     cat "$T"/claude.stdin.* > "$T/claude_stdin.captured" 2>/dev/null
@@ -174,13 +179,13 @@ EOF
     install_fake_ic
     install_builder_spy
     fake_backend codex 1 'echo "429 rate limited" >&2'
-    fake_backend claude 0
+    fake_backend claude 0 "$RECORD_SESSION"
 
     IC_ROUTE_DISPATCH_JSON="$T/route-dispatch.json"
     jq -n --arg policy "$REAL_POLICY_HASH" \
         '{policy_hash:$policy,
           profile_ref:"primary", profile:{backend:"codex",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"},
-          fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}]}' \
+          fallback_chain:[{profile_ref:"fallback",profile:{backend:"claude",model:"claude-opus-5-6",model_identity:"claude-opus-5-6",reasoning_effort:"high"}}]}' \
         > "$IC_ROUTE_DISPATCH_JSON"
     export IC_ROUTE_DISPATCH_JSON
 
@@ -286,15 +291,16 @@ EOF
 @test "review roles without packet flags retain their existing argv and prompt behavior" {
     install_fake_ic
     printf 'unchanged prompt\n' > "$T/prompt.md"
-    fake_backend claude 0
+    export CLAUDE_CONFIG_DIR="$T/claude-config"
+    fake_backend claude 0 "$RECORD_SESSION"
     local route_json
     route_json="$(jq -n --arg policy "$REAL_POLICY_HASH" \
-        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"claude",model:"gpt-6.2-astra",model_identity:"gpt-6.2-astra"}}')"
+        '{policy_hash:$policy, profile_ref:"primary", profile:{backend:"claude",model:"claude-opus-5-6",model_identity:"claude-opus-5-6",reasoning_effort:"high"}}')"
     # Real (non-dry) run: a role-resolved dispatch wraps PROMPT in a multi-KB
     # reasoning contract, so a dry-run's truncated preview can't be trusted to
     # surface a marker placed at the end of the assembled prompt.
     PATH="$T/bin:$PATH" run bash "$DISPATCH" --role-resolved --role validation \
-        --to claude --model gpt-6.2-astra --resolved-route-json "$route_json" \
+        --to claude --model claude-opus-5-6 --reasoning-effort high --resolved-route-json "$route_json" \
         --plan "$T/repo/f.txt" --prompt-file "$T/prompt.md" -C "$T/repo"
     [ "$status" -eq 0 ]
     claude_argv="$(cat "$T"/claude.argv.* 2>/dev/null)"

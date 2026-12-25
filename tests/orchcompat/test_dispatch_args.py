@@ -15,6 +15,7 @@ test_role_resolution.py).
 import json
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -48,7 +49,12 @@ def test_claude_seat_runs_claude_with_resolved_profile(rig):
     assert r.returncode == 0, r.stderr
     (call,) = rig.calls()
     assert call["cli"] == "claude"
-    assert call["argv"] == [
+    argv = call["argv"]
+    if o.dispatch_feature("observed-receipt"):
+        # A fresh session id per launch, so the run's own record can be found.
+        argv, (flag, session) = argv[:-2], argv[-2:]
+        assert flag == "--session-id" and str(uuid.UUID(session)) == session
+    assert argv == [
         "--effort", "high", "--model", "claude-sonnet-5-5", "--permission-mode", "dontAsk",
         "--allowedTools", "Bash,Edit,Write,NotebookEdit", "--setting-sources", "project,local",
         "-p", "--output-format", "stream-json", "--verbose"]
@@ -138,7 +144,7 @@ CORE_RECEIPT = {
 # history of the checkout (o.dispatch_feature), never from the receipt itself.
 OBSERVED_RECEIPT = {
     "observed_model": "unknown", "observed_source": "unavailable",
-    "observed_reason": "no request-bound model evidence for this transport or state",
+    "observed_reason": "0 session records found for this run",
     "observed_model_matches_requested": None,
     "usage_status": "unavailable",
     "usage_note": "no claude result usage in provider events",

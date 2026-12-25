@@ -111,9 +111,12 @@ cat > "$work/bin/claude" <<'FIXTURE'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$CONTRACT_ARGS"
 cat > "$CONTRACT_PROMPT"
-echo 'VERDICT: CLEAN'
+FAKE_ANSWER_TEXT="VERDICT: CLEAN" "$RECORD_CLAUDE_SESSION" "$@"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"VERDICT: CLEAN"}'
 FIXTURE
 chmod +x "$work/bin/claude"
+export CLAUDE_CONFIG_DIR="$work/claude-config"
+export RECORD_CLAUDE_SESSION="$ROOT/tests/fixtures/claude-session/record.sh"
 (cd "$work" && ic init >/dev/null)
 PATH="$work/bin:$PATH" CONTRACT_PROMPT="$work/child-prompt.md" CONTRACT_ARGS="$work/child-args.txt" \
   CLAVAIN_CONTEXT_GATEWAY_MODE=off bash "$ROOT/scripts/dispatch.sh" --role plan-review \

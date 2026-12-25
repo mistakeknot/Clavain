@@ -34,6 +34,7 @@ cat > /dev/null
 } > "$FAKE_ENV_LOG"
 body="${BODY:-clean answer}"
 [[ "${LEAK:-}" != *out* ]] || body="answer with ${ANTHROPIC_AUTH_TOKEN} inside"
+FAKE_ANSWER_TEXT="$body" bash "$RECORD_ANSWER" "$@"
 [[ "${LEAK:-}" != *err* ]] || echo "auth detail ${ANTHROPIC_AUTH_TOKEN}" >&2
 [[ "${LEAK:-}" != *event* ]] || jq -cn --arg t "${ANTHROPIC_AUTH_TOKEN}" '{type:"system",note:$t}'
 if [[ -n "${SLOW:-}" ]]; then : > "$SLOW"; sleep 3; fi
@@ -70,6 +71,7 @@ FAKE
 FAKE
     chmod +x "$T"/bin/*
     export PATH="$T/bin:$PATH"
+    export RECORD_ANSWER="$ROOT/tests/fixtures/claude-session/record.sh" CLAUDE_CONFIG_DIR="$T/claude-config"
     export FAKE_ENV_LOG="$T/env.log" HOOK_LOG="$T/hook.log"
     export CLAVAIN_CONTEXT_GATEWAY_MODE=off CLAVAIN_BB_DIRECT_POOL=0
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/state/receipts.jsonl"
@@ -87,7 +89,7 @@ _governed() {
     "$1" "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$T/repo" \
+        --to claude --model claude-m1 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md" "${@:2}"
 }
 
@@ -488,7 +490,7 @@ W
     run bash "$MOCK_DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         --resolved-profile-json '{"profile_ref":"p1"}' --producer-identity prod-model \
-        --to claude --via bb --model m1 --reasoning-effort high -C "$T/repo" \
+        --to claude --via bb --model claude-m1 --reasoning-effort high -C "$T/repo" \
         --prompt-file "$T/prompt.md" -o "$T/out.md"
     [ "$status" -ne 0 ]
     ! grep -qF "$DUMMY" "$T/out.md" "$T/out.md.receipt.json"
@@ -840,7 +842,7 @@ SPY
 @test "ordinary --role validation preserves physical-only TMPDIR guard across re-entry and refuses direct token TMPDIR before helpers" {
     mkdir -p "$T/spy"
     cat > "$T/route.json" <<JSON
-{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"m1","reasoning_effort":"high"},"fallback_chain":[]}
+{"policy_hash":"$POLICY_HASH","selected_profile":"p1","profile_ref":"p1","profile":{"profile_ref":"p1","backend":"claude","model":"claude-m1","reasoning_effort":"high"},"fallback_chain":[]}
 JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
@@ -965,7 +967,7 @@ SPY
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" \
         --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$1/repo" \
+        --to claude --model claude-m1 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-ok.md"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" -eq 0 ]
@@ -976,7 +978,7 @@ SPY
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" \
         --resolved-profile-json '\''{"profile_ref":"p1"}'\'' --producer-identity prod-model \
-        --to claude --model m1 --reasoning-effort high -C "$1/repo" \
+        --to claude --model claude-m1 --reasoning-effort high -C "$1/repo" \
         --prompt-file "$1/prompt.md" -o "$1/out-dash-hit.md"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" -ne 0 ]

@@ -19,7 +19,8 @@ setup() {
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/receipts.jsonl" XDG_STATE_HOME="$T/state"
     unset CLAVAIN_BEAD_ID CLAVAIN_REQUIRE_USAGE CLAVAIN_REVIEW_EVENTS CLAVAIN_ROUTING_POLICY
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CODEX_POOL_AUTH_TOKEN CODEX_OPENAI_BASE_URL
-    export FIXTURE_DIR="$T"
+    export FIXTURE_DIR="$T" CLAUDE_CONFIG_DIR="$T/claude-config"
+    export RECORD_CLAUDE_SESSION="$ROOT/tests/fixtures/claude-session/record.sh"
     export FIXTURE_HOST_ID="$(jq -r '.allowed_host_ids[0]' "$ROOT/config/bb-integration.json")"
     printf '%s\n' thr_fixture "$T/caller" fixture-context proj_fixture unrelated > "$T/caller-env"
     cat > "$T/bin/record-fixture-env" <<'SH'
@@ -41,6 +42,7 @@ SH
     cat > "$T/bin/claude" <<'SH'
 #!/bin/sh
 record-fixture-env > "$FIXTURE_DIR/child"
+"$RECORD_CLAUDE_SESSION" "$@"
 printf '%s\n' '{"type":"result","is_error":false,"result":"VERDICT: PASS"}'
 SH
     cat > "$T/bin/codex" <<'SH'
@@ -113,7 +115,11 @@ SH
 }
 
 dispatch_resolved() {
-    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" --model fixture \
+    # A claude review counts only when its session proves the selected model
+    # and effort, so these name both.
+    local -a selected=(--model fixture)
+    [[ "$2" != claude ]] || selected=(--model claude-opus-5-6 --reasoning-effort high)
+    bash "$DISPATCH" --role "$1" --role-resolved --to "$2" "${selected[@]}" \
         --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" \
         -C "$T/repo" -o "$T/out" "${@:3}"
 }
