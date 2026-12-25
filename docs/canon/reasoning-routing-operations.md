@@ -18,7 +18,7 @@ The user's 2026-09-10 ruling makes Opus the capacity substitute for a frontier
 seat, including independent plan review. That substitution lives in
 the packaged default policy rather than in a per-caller snapshot. Since
 2026-09-25 Opus 5.5 (`claude-opus-5-5`) has replaced both Fable 5.1 and Opus 5
-in every seat: it is the only Claude entry in `reasoning.frontier_models`, the
+in every default Opus seat: it is the
 `plan-review` primary and the `planning` primary (`planning-opus`);
 `deep-opus`,
 `routine-sonnet`, `scout-sonnet` and `release-sonnet` are the last entries of the
@@ -370,6 +370,43 @@ When no tracker resolves, dispatch files nothing, still writes the sidecar, and
 prints a loud stderr warning naming the sidecar and
 `CLAVAIN_RECHECK_BEADS_DIR`. The receipt carries
 `recheck_bead` (the filed bead's id, or `null` when nothing was filed).
+
+### When Fable reaches a usage limit
+
+Opus 5.6 (`claude-opus-5-6`) at high takes over the same work (bead mk-6b3r5).
+It has two routes, and no other seat selects it.
+
+- **One-shot authoring is automatic.** `one-shot-author` is the only default role
+  that runs Fable. When the Claude CLI reports a Fable usage limit, the ordinary
+  `scripts/dispatch.sh --role one-shot-author` launch records the failed Fable
+  attempt and retries on `one-shot-opus`, with no flag, profile or saved receipt.
+  A run with `CLAVAIN_REQUIRE_USAGE=1` or `--submit-held` never retries on another
+  seat. A measured run ends as an accounting error, because the CLI's limit
+  message carries no model or tokens; the limit text is in its raw event stream.
+- **A plan review that was running on Fable outside this policy is opt-in.** No
+  default review seat runs Fable, so there is nothing to fall back from. After
+  the limit, run the review with `--role plan-review --policy-profile fable-limit`,
+  the plan author's `--producer-identity`, and a decision context containing
+  `"scope": "fable-limit"`. Without that scope the profile is refused.
+
+A timeout, a passing 429, an overloaded server or a bare nonzero exit stops and is
+reported, and so do the three failures that never walk (above). Dispatch's other
+availability failures, such as a missing model, still move on to the next declared
+seat; the receipt records them under their own failure class.
+
+Three facts decide whether a review is independent, and none stands in for
+another:
+
+- **Requested identity** is the model dispatch asked for. Reviewer selection uses
+  it with the `--producer-identity` the caller gives: another lab goes first for
+  Claude-authored work, and the producer's own model is never selected. An
+  Opus 5.5 review of Opus 5.6 work is a provisional same-lab substitute.
+- **Observed identity** is the model and effort that answered. A Claude review
+  counts only when its session shows the selected ones (above).
+- **Producer identity** is what the caller states. Dispatch cannot check it, so
+  take it from the receipt of the model that answered, not the one requested. On
+  other Claude runs, authoring included, the receipt records the answering model
+  when the session shows it, but nothing is refused.
 
 ### Execution headroom forecasts
 

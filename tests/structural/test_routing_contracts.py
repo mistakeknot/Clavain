@@ -69,6 +69,7 @@ SLOT_EXPECTED_LAB = {
     "anthropic_frontier": "anthropic",
     "anthropic_fast": "anthropic",
     "anthropic_oneshot": "anthropic",
+    "anthropic_oneshot_fallback": "anthropic",
 }
 
 # Slot-based role -> ordered (tier, backend, raw_model_slot, reasoning_effort) snapshot.
@@ -128,7 +129,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     ],
     "one-shot-author": [
         ("one-shot-fable", "claude", "anthropic_oneshot", "high"),
-        ("one-shot-opus", "claude", "anthropic_frontier", "high"),
+        ("one-shot-opus", "claude", "anthropic_oneshot_fallback", "high"),
         ("one-shot-astra", "codex", "openai_frontier", "high"),
     ],
     "plan-review": [
