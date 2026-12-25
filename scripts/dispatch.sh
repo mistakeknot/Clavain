@@ -922,6 +922,28 @@ _codex_prompt_needs_stdin() {
   (( ${#PROMPT} >= 131072 ))
 }
 
+_claude_review_role() {
+  [[ "${ROLE:-}" == plan-review || "${ROLE:-}" == validation || "${ROLE:-}" == cross-lab-review ]]
+}
+
+# Give this claude launch its own session id, so that its session record can be
+# found afterwards. A review also runs with Claude Code's automatic switch to
+# another model turned off, both for a flagged request and for an unavailable
+# model, and without the variable that would override the selected effort.
+_claude_own_session() {
+  DISPATCH_CLAUDE_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
+    # python3 claude_usage.py <options> -- claude <options>
+    RUN_CMD=("${RUN_CMD[@]:0:2}" --session "$DISPATCH_CLAUDE_SESSION" "${RUN_CMD[@]:2}")
+  else
+    RUN_CMD+=(--session-id "$DISPATCH_CLAUDE_SESSION")
+  fi
+  if _claude_review_role; then
+    RUN_CMD=(env -u CLAUDE_CODE_EFFORT_LEVEL CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1
+      CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 "${RUN_CMD[@]}")
+  fi
+}
+
 _hold_launch() {
   if [[ "$CODEX_PROMPT_STDIN" == true ]]; then
     # Feed only the final prompt, without a here-string's extra newline.
@@ -5453,15 +5475,17 @@ elif [[ "$ENGINE" == "claude" ]]; then
   # _seat_snapshot): a run that changes it is an error verdict, not a ruling.
   if [[ "$CLAUDE_UNSAFE" != true ]]; then
     CMD+=(--allowedTools "Bash,Read,Glob,Grep")
-    if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
-      CMD+=(--disallowedTools "Edit,Write,NotebookEdit,Agent,Task,Skill")
-    else
-      CMD+=(--disallowedTools "Edit,Write,NotebookEdit")
-    fi
+    _claude_denied="Edit,Write,NotebookEdit"
   else
     CMD+=(--allowedTools "Bash,Edit,Write,NotebookEdit")
-    [[ "${CLAVAIN_REQUIRE_USAGE:-0}" != 1 ]] || CMD+=(--disallowedTools "Agent,Task,Skill")
+    _claude_denied=""
   fi
+  # A measured run cannot account for helpers, and a review must be the selected
+  # reviewer's own work: a helper may run on another model.
+  if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]] || _claude_review_role; then
+    _claude_denied+="${_claude_denied:+,}Agent,Task,Skill"
+  fi
+  [[ -z "$_claude_denied" ]] || CMD+=(--disallowedTools "$_claude_denied")
   fi
   # The plan named by --plan usually lives outside -C (a scratchpad); without
   # --add-dir the seat cannot read it under dontAsk and has nothing to replay.
@@ -7693,6 +7717,31 @@ _finalize_dispatch_result() {
   if [[ -n "$CODEX_CAPTURE_FAILURE" && -n "$OUTPUT" ]]; then
     _write_error_verdict "$OUTPUT" error "$failure_class"
   fi
+  # A provider can answer with another model or effort than the one asked for.
+  # A review counts only for the reviewer that was selected, so a finished
+  # claude review whose answering model or effort is unknown, mixed or different
+  # does not count. A run that succeeded becomes an error and stops here: another
+  # launch is the caller's decision. A run that failed keeps its own failure, so
+  # an approved fallback still applies, but its receipt carries no verdict.
+  if [[ "${ENGINE:-}" == claude ]]; then
+    local observed_bb=null identity_problem=""
+    if [[ "${VIA:-}" == bb && -f "${OUTPUT}.receipt.json" ]]; then
+      observed_bb="$(jq -c --arg attempt "$ATTEMPT_ID" 'select(.attempt_id == $attempt)' "${OUTPUT}.receipt.json" 2>/dev/null || true)"
+    fi
+    DISPATCH_OBSERVED_JSON=""
+    DISPATCH_OBSERVED_JSON="$(_dispatch_observed_model completed "${observed_bb:-null}")" || DISPATCH_OBSERVED_JSON=""
+    DISPATCH_OBSERVED_ATTEMPT="$ATTEMPT_ID"
+    if _claude_review_role; then
+      identity_problem="$(_claude_review_identity_problem "$DISPATCH_OBSERVED_JSON")"
+      [[ -z "$identity_problem" ]] || DISPATCH_REVIEWER_UNPROVEN="$ATTEMPT_ID"
+      if [[ -n "$identity_problem" && "$exit_code" == 0 ]]; then
+        exit_code=1
+        failure_class=reviewer_identity_unproven
+        _write_error_verdict "$OUTPUT" error "$failure_class: $identity_problem"
+        echo "Warning: dispatch: this review does not count, $identity_problem — verdict is an error" >&2
+      fi
+    fi
+  fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
   else
@@ -7811,6 +7860,7 @@ elif [[ "$ENGINE" == "kimi" || "$ENGINE" == "claude" ]]; then
   fi
   # mk-1w54d: start the child without secret-named variables, except the ones
   # the engine authenticates with (the dispatch shell keeps its own).
+  [[ "$ENGINE" != claude ]] || _claude_own_session || exit 1
   _seat_env_collect "$ENGINE"
   if [[ ${#SEAT_ENV_UNSET[@]} -gt 0 ]]; then
     RUN_CMD=(env "${SEAT_ENV_UNSET[@]}" "${RUN_CMD[@]}")

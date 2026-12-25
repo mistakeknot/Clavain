@@ -131,7 +131,8 @@ else:
                           "-o", str(tmp_path/"out"), "fixture"], env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        return p.wait(timeout=8 if (env_override or {}).get('BB_ELIGIBILITY_DELAY') else 5)
+        # Only a guard against a hang: the delayed probe alone takes about 6 seconds.
+        return p.wait(timeout=30 if (env_override or {}).get('BB_ELIGIBILITY_DELAY') else 5)
     finally:
         p.kill()
         p.wait()

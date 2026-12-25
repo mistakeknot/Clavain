@@ -215,6 +215,30 @@ model: it gets the identical single account-pool retry `quota_exhausted` gets,
 then walks to the profile's declared fallback (owner ruling 2026-09-25;
 `tests/routing/role-dispatch-test.sh`).
 
+A Claude review also has to show which model answered. Claude Code can answer
+with another model and still exit 0. So for `cross-lab-review`, `plan-review` and
+`validation`, dispatch turns off both of its automatic model switches (for a
+flagged request and for an unavailable model) and clears
+`CLAUDE_CODE_EFFORT_LEVEL`, which would override the selected effort. A flagged
+review then stops with a refusal; another model does not answer it. These
+reviews may not start helper agents or skills.
+
+Dispatch also chooses the session id and reads that session's record afterwards.
+Every answer in it must carry the selected model and effort. The result, if saved,
+must be the text of the last answer. If anything is missing, mixed or different,
+or the selection states no effort, the run receipt has no `verdict_class`. A run
+that exited 0 then exits nonzero as `reviewer_identity_unproven`, its verdict is
+an error, and dispatch starts no fallback for it. A run that had already failed
+keeps its own failure class and the fallback rules for that class. Do not count
+an unproven review and do not relaunch it to get around the check.
+
+The session record is a local file that Claude Code writes. The check catches a
+switched model or effort that the record shows. It does not detect a wrong or
+altered record, and it refuses an honest run whose record leaves out an effort.
+It covers role-based Claude launches. Codex launches record the observed model
+and effort but are not refused on them, Kimi launches record neither, and a
+`--tier` launch without a review role is not checked.
+
 Reviewer separation is not part of that degradation. It is enforced structurally,
 below the policy layer: a candidate whose canonical identity matches the producer
 is removed with reason `producer_model_conflict`, primary and fallbacks alike, and

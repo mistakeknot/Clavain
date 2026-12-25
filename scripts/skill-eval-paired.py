@@ -245,8 +245,10 @@ def read_receipt_identity(receipt_file: Path, role: str) -> str:
             if (isinstance(rec, dict) and rec.get("role") == role
                     and rec.get("outcome") == "completed" and rec.get("exit_code") == 0):
                 value = rec.get("observed_model")
-                if not isinstance(value, str) or value.strip().lower() in ("", "unknown"):
-                    # a completed receipt with no usable identity is never skipped
+                if (not isinstance(value, str) or value.strip().lower() in ("", "unknown")
+                        or rec.get("observed_reason")):
+                    # a completed receipt with no usable identity is never skipped; a
+                    # reason means the records did not fully support the named model
                     raise RuntimeError("a completed dispatch receipt has no observed model")
                 models.add(value.strip())
     if len(models) != 1:

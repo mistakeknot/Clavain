@@ -299,7 +299,8 @@ def test_verdict_line_matches_dispatch_contract_text():
         assert sep._VERDICT_LINE_RE.fullmatch(word)
 
 
-@pytest.mark.parametrize("bad", [{"observed_model": ""}, {"observed_model": "unknown"}, {"observed_model": None}, "missing"])
+@pytest.mark.parametrize("bad", [{"observed_model": ""}, {"observed_model": "unknown"}, {"observed_model": None},
+                                 {"observed_reason": "the result is blank"}, "missing"])
 def test_known_receipt_next_to_bad_one_fails_closed(tmp_path, bad):
     other = _rec()
     if bad == "missing":

@@ -258,7 +258,7 @@ class Meter:
 
 def run(args):
     from pool_receipt import PoolAttempt
-    invocation, session = str(uuid.uuid4()), str(uuid.uuid4())
+    invocation, session = str(uuid.uuid4()), args.session or str(uuid.uuid4())
     meter = Meter(args.model, args.dispatch, invocation, session, args.policy)
     pool = (PoolAttempt(args.pool_attempt, args.pool_receipt)
             if args.pool_receipt else None)
@@ -387,12 +387,20 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--policy", required=True)
     parser.add_argument("--budget", type=int, default=0)
+    parser.add_argument("--session", default="", help="UUID for this claude session (default: a new one)")
     parser.add_argument("--pool-receipt")
     parser.add_argument("--pool-attempt")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.budget < 0 or not args.command or not args.dispatch or not args.model:
         parser.error("explicit dispatch/model, command and nonnegative budget required")
+    if args.session:
+        try:
+            canonical = str(uuid.UUID(args.session)) == args.session
+        except ValueError:
+            canonical = False
+        if not canonical:
+            parser.error("--session must be a lowercase UUID")
     if bool(args.pool_receipt) != bool(args.pool_attempt):
         parser.error("pool receipt destination and attempt must be supplied together")
     try:

@@ -18,6 +18,7 @@ if [[ "${1:-}" == --help ]]; then echo --tools; exit; fi
 printf 'launch\n' >> "$T/count"
 cat > "$T/received"
 stat -c %d:%i . > "$T/cwd"
+FAKE_ANSWER_TEXT="${FAKE_BODY:-done}" "$RECORD_CLAUDE_SESSION" "$@"
 jq -cn --arg body "${FAKE_BODY:-done}" '{type:"result",subtype:"success",is_error:false,result:$body}' 
 FAKE
     printf '#!/bin/bash\nexit 99\n' > "$T/bin/codex"
@@ -25,6 +26,7 @@ FAKE
     chmod +x "$T/bin/"*
     export T PATH="$T/bin:$PATH" CLAVAIN_BB_DIRECT_POOL=0 CLAVAIN_CONTEXT_GATEWAY_MODE=off
     export CLAVAIN_DISPATCH_RECEIPT_FILE="$T/receipts"
+    export CLAUDE_CONFIG_DIR="$T/claude-config" RECORD_CLAUDE_SESSION="$ROOT/tests/fixtures/claude-session/record.sh"
     POLICY_HASH="$(sha256sum "$ROOT/config/routing.yaml" | cut -d' ' -f1)"
 }
 teardown() { [[ -z "${golden:-}" ]] || rm -f "$golden"; rm -rf "$T"; }
@@ -35,7 +37,7 @@ invoke() {
     [[ "$selected" == kimi ]] || effort_args=(--reasoning-effort high)
     bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-      --producer-identity gpt-test --to claude --model m1 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
+      --producer-identity gpt-test --to claude --model claude-opus-5-6 "${effort_args[@]}" -C "$T/repo" -o "$T/out" "$@"
 }
 hold() { invoke --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" "$@"; }
 submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)" "$@"; }
@@ -134,7 +136,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
     run bash -c 'cd "$1" && CDPATH=. ANTHROPIC_AUTH_TOKEN=dummy-token-0000 bash "$2" \
         --role validation --role-resolved --resolved-profile-ref p1 \
         --resolved-route-json "{\"policy_hash\":\"$3\"}" --resolved-profile-json '\''{"profile_ref":"p1"}'\'' \
-        --producer-identity gpt-test --to claude --model m1 --reasoning-effort high \
+        --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high \
         -C "$1/repo" -o "$1/out" --prompt-file "$1/prompt" --hold-prompt "rel-holds/p"' \
         _ "$T" "$DISPATCH" "$POLICY_HASH"
     [ "$status" = 3 ]; [ ! -e "$T/rel-holds/p" ]; [ ! -e "$T/rel-holds/p.manifest.json" ]; [ ! -e "$T/rel-holds/p.state" ]
@@ -326,7 +328,7 @@ FAKE
     setsid bash "$DISPATCH" \
       --role validation --role-resolved --resolved-profile-ref p1 \
       --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-      --producer-identity gpt-test --to claude --model m1 --reasoning-effort high -C "$T/repo" -o "$T/out" \
+      --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high -C "$T/repo" -o "$T/out" \
       --submit-held "$T/holds/p" --held-manifest-sha256 "$digest" >"$T/killed" 2>&1 & pid=$!
     for _ in $(seq 1 100); do [ -e "$T/ready" ] && break; sleep .1; done
     [ -e "$T/ready" ]
@@ -460,7 +462,7 @@ FAKE
     without_cd() {
         bash "$DISPATCH" --role validation --role-resolved --resolved-profile-ref p1 \
           --resolved-route-json "{\"policy_hash\":\"$POLICY_HASH\"}" --resolved-profile-json '{"profile_ref":"p1"}' \
-          --producer-identity gpt-test --to claude --model m1 --reasoning-effort high -o "$T/out" "$@"
+          --producer-identity gpt-test --to claude --model claude-opus-5-6 --reasoning-effort high -o "$T/out" "$@"
     }
     ( cd "$T/repo" && without_cd --prompt-file "$T/prompt" --hold-prompt "$T/holds/p" ) >/dev/null
     digest="$(sha256sum "$T/holds/p.manifest.json" | cut -d' ' -f1)"
@@ -510,7 +512,9 @@ for name in sys.argv[3:4] if sys.argv[2] == 'claude' else sys.argv[3:]:
     text = path.read_bytes()
     assert text.count(instruction) == 1
     path.write_bytes(text.replace(instruction, b'', 1))
-# Normalize only the intentional read-tool expansion in Claude's argv.
+# Normalize only the intentional read-tool expansion in Claude's argv, the
+# helper denial that keeps a review the selected model's own work, and the
+# session id that lets dispatch find the session record afterwards.
 if sys.argv[2] == 'claude':
     path = pathlib.Path(sys.argv[4])
     args = path.read_bytes().split(b'\0')
@@ -518,6 +522,12 @@ if sys.argv[2] == 'claude':
     index = args.index(b'--allowedTools') + 1
     assert args[index] == b'Bash,Read,Glob,Grep'
     args[index] = b'Bash'
+    assert args.count(b'--disallowedTools') == 1
+    index = args.index(b'--disallowedTools') + 1
+    assert args[index] == b'Edit,Write,NotebookEdit,Agent,Task,Skill'
+    args[index] = b'Edit,Write,NotebookEdit'
+    assert args[-3] == b'--session-id' and len(args[-2]) == 36 and args[-1] == b''
+    del args[-3:-1]
     path.write_bytes(b'\0'.join(args))
 PY
         tail -1 "$T/receipts" > "$T/new-receipt"

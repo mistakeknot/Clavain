@@ -111,6 +111,7 @@ if [[ " ${FAKE_CLAUDE_QUOTA:-} " == *" $model "* ]]; then
   jq -cn --arg t "$text" '{type:"result",subtype:"success",is_error:true,result:$t}'
   exit 1
 fi
+FAKE_ANSWER_TEXT="${FAKE_CLAUDE_ANSWER:-VERDICT: CLEAN}" "$RECORD_CLAUDE_SESSION" "$@"
 jq -cn --arg t "${FAKE_CLAUDE_ANSWER:-VERDICT: CLEAN}" '{type:"result",subtype:"success",is_error:false,result:$t}'
 FAKE_CLAUDE
 
@@ -174,6 +175,9 @@ export FAKE_CODEX_PROMPT_LOG="$TMP_ROOT/codex-prompt.log"
 export FAKE_BD_LOG="$TMP_ROOT/bd.log"
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off
 export CLAVAIN_BB_DIRECT_POOL=0
+# A review counts only with a session record of the model and effort it ran at.
+export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude-config"
+export RECORD_CLAUDE_SESSION="$ROOT/tests/fixtures/claude-session/record.sh"
 export CLAVAIN_ROUTING_POLICY="${PLAN_REVIEW_TEST_POLICY:-$ROOT/config/routing.yaml}"
 (cd "$TMP_ROOT/work" && ic init >/dev/null 2>&1) || true
 
