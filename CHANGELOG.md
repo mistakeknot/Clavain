@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.6.352
+
+### Changed
+
+- Stop and report the reason when a provider refuses a prompt on safety grounds, a login has expired or an account is denied access. A role, tier or `--to auto` launch used to hand the same prompt to the next model. Known gap: some runs that report a usage limit and a refusal or denial together still move on (PR #363).
+- Count a Claude `cross-lab-review`, `plan-review` or `validation` started through `scripts/dispatch.sh` only if Claude's own session record shows that the selected model and effort answered. Claude Code's automatic model switches are turned off for these reviews, and they can't start helper agents or skills. If a managed settings file overrides this or can't be read, the review doesn't start (PR #365).
+- In T3 Code threads, run governed work through `delegate_task` instead of `scripts/dispatch.sh`, which would start on a separate login (PR #369).
+- Start newcomers with `/clavain:write-plan` and `/clavain:work` in the README instead of `/clavain:sprint` (PR #375).
+
+### Fixed
+
+- Count one review launch once when a session runs the review-launch guard twice, from the plugin and from its own settings. A live review without a request ID used to use up both of its rounds. Review limits are unchanged. Both copies of the guard must run this version (PR #374).
+- Use Pollard's current names in `/clavain:clavain-review`, `/clavain:distill`, `/clavain:work`, `/clavain:clavain-help` and the routing table. `/clavain:clavain-review` now reads the report files that Pollard writes (PR #370).
+- Wait for background jobs before removing a worktree in the `land` skill (PR #361).
+
+### Removed
+
+- Remove the `elench baseline` command. It now exits with "invalid choice" (PR #373).
+
 ## 0.6.351
 
 ### Added
