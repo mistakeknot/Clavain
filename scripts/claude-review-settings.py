@@ -3,11 +3,11 @@
 
 Claude Code applies --settings over the user, project and local settings files
 and over the shell, so a reviewed repository cannot turn automatic model
-switching back on or change the effort. Only managed settings rank higher: when
-a managed file on this machine sets one of these differently, print the reason
-and exit 1. Settings a server or MDM delivers are not visible here; for those,
-the session record still has to show the model and effort (see
-claude-observed-model.py).
+switching back on or set another effort. It can still cap the effort with
+maxEffortLevel. Only managed settings rank higher: when a managed file on this
+machine sets one of these differently, print the reason and exit 1. Settings a
+server or MDM delivers are not visible here. For those and for a cap, the session
+record still has to show the model and effort (see claude-observed-model.py).
 """
 import argparse, json, pathlib, sys
 
@@ -17,7 +17,8 @@ def managed_files(root):
     for folder in MANAGED:
         base = pathlib.Path(root) / folder
         yield from (p for p in [base / 'managed-settings.json'] if p.exists())
-        yield from sorted((base / 'managed-settings.d').glob('*.json'))
+        # Claude Code skips hidden files here, so they change nothing.
+        yield from sorted(p for p in (base / 'managed-settings.d').glob('*.json') if p.name[0] != '.')
 
 def conflicts(path, wanted):
     """The settings in one managed file that would replace the wanted ones."""

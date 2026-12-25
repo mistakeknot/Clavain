@@ -340,6 +340,11 @@ SH
         run python3 "$helper" --effort high --managed-root "$root"
         [ "$status" -eq 1 ] || { echo "$bad: $output"; false; }
         [[ "$output" == *"managed-settings.d/10.json"*"review not started"* ]] || { echo "$bad: $output"; false; }
+        # Claude Code skips the same file when it is hidden, so it is no conflict.
+        mv "$root/etc/claude-code/managed-settings.d/10.json" "$root/etc/claude-code/managed-settings.d/.10.json"
+        run python3 "$helper" --effort high --managed-root "$root"
+        [ "$status" -eq 0 ] || { echo "hidden $bad: $output"; false; }
+        rm "$root/etc/claude-code/managed-settings.d/.10.json"
     done
 }
 
@@ -398,7 +403,18 @@ SH
             [ "$(launches)" -eq 1 ]
             # A measured role run never starts another candidate, so it says less.
             [[ "$measured" = 1 || "$output" == *"'content_filter_refused'; fallback suppressed"* ]] || { echo "measured=$measured text=$text $output"; false; }
+            [[ "$output" == *"safety filter refused this request (content_filter_refused)"* ]] || { echo "measured=$measured text=$text $output"; false; }
             grep -q content_filter_refused "$T/out.md.verdict" || { cat "$T/out.md.verdict"; false; }
+            # Without -o there is no verdict file, so stderr has to name it.
+            for role in plan-review validation; do
+                rm -f "$T/launches"
+                [ "$measured" = 0 ] || export CLAVAIN_REVIEW_EVENTS="$T/usage-$RANDOM.jsonl"
+                run bash "$DISPATCH" --role "$role" \
+                    --producer-identity gpt-6.3-astra -C "$T/repo" "Review this."
+                [ "$status" -ne 0 ]
+                [ "$(launches)" -eq 1 ]
+                [[ "$output" == *"safety filter refused this request (content_filter_refused)"* ]] || { echo "no -o: $role measured=$measured text=$text $output"; false; }
+            done
             unset CLAVAIN_REQUIRE_USAGE CLAVAIN_TOKEN_BUDGET CLAVAIN_REVIEW_EVENTS
         done
     done

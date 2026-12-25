@@ -7758,6 +7758,11 @@ _finalize_dispatch_result() {
       fi
     fi
   fi
+  # The mirrored provider text is redacted and a run without -o has no verdict
+  # file, so name a refusal here in fixed words.
+  if [[ "$exit_code" != 0 && "$failure_class" == content_filter_refused ]]; then
+    echo "Error: dispatch: the provider's safety filter refused this request (content_filter_refused)" >&2
+  fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true
   else

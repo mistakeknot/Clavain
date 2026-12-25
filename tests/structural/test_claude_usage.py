@@ -566,6 +566,29 @@ def test_cache_tokens_exhaust_budget(tmp_path):
     assert not records[-1]["complete"]
 
 
+@pytest.mark.parametrize("budget,status", [(10000, "failed"), (69, "budget_exhausted")])
+@pytest.mark.requires_ic
+def test_a_refusal_that_spends_the_budget_is_still_named(tmp_path, budget, status):
+    stream = events()
+    stream[-1].update(is_error=True, stop_reason="refusal", result="")
+    proc, output, records = dispatch(tmp_path, stream, exit_code=1, budget=budget)
+    assert proc.returncode != 0
+    assert records[-1]["status"] == status and records[-1]["budget_tokens"] == 69
+    assert "safety filter refused this request (content_filter_refused)" in proc.stderr
+    assert "content_filter_refused" in Path(str(output) + ".verdict").read_text()
+    assert (tmp_path / "calls").read_text() == "called\n"
+
+
+@pytest.mark.requires_ic
+def test_a_spent_budget_is_not_called_a_refusal_when_claude_answered_after_one(tmp_path):
+    stream = events()
+    stream.insert(1, dict(type="system", subtype="model_refusal_no_fallback", session_id="$SESSION"))
+    proc, output, records = dispatch(tmp_path, stream, budget=69)
+    assert proc.returncode != 0
+    assert records[-1]["status"] == "budget_exhausted"
+    assert "content_filter_refused" not in proc.stderr + Path(str(output) + ".verdict").read_text()
+
+
 @pytest.mark.parametrize("complete", [True, False])
 @pytest.mark.requires_ic
 def test_uncapped_claude_retains_usage_and_completeness_gate(tmp_path, complete):

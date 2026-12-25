@@ -221,12 +221,15 @@ with another model and still exit 0. So for `cross-lab-review`, `plan-review` an
 flagged request and for an unavailable model), empties the list of fallback
 models and sets the selected effort. It passes these with `--settings`, because
 the reviewed repository's own settings outrank the shell. A flagged review then
-stops as `content_filter_refused` and dispatch starts no fallback for it. These
-reviews may not start helper agents or skills.
+stops and dispatch starts no fallback for it. Dispatch names
+`content_filter_refused` on stderr, and in the verdict file if the run has one,
+even when the review also spent its token budget. These reviews may not start
+helper agents or skills.
 
 Only managed settings outrank `--settings`. If a managed settings file on the
 machine sets one of these differently or cannot be read, the review does not
-start. Dispatch does not see managed settings from a server or a device
+start. Hidden files in `managed-settings.d` do not count, because Claude Code
+skips them. Dispatch does not see managed settings from a server or a device
 profile, or an effort cap in any settings file. The check below covers those: it
 refuses a review that another model or effort answered.
 

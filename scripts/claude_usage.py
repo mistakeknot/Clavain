@@ -377,7 +377,11 @@ def run(args):
         if meter.result and isinstance(meter.result.get("result"), str):
             print(meter.result["result"])
         if status != "success":
-            refused = meter.refused and status in ("failed", "accounting_error")
+            # A refusal keeps its name whatever else ended the run, such as a spent
+            # budget, unless Claude asked again and then finished an answer.
+            answered = (meter.result is not None and not meter.result["is_error"]
+                        and meter.result.get("stop_reason") != "refusal")
+            refused = meter.refused and not answered
             failure = os.environ.get("CLAVAIN_DISPATCH_FAILURE_FILE")
             if failure:
                 Path(failure).write_text("content_filter_refused\n" if refused else "terminal_accounting\n")
