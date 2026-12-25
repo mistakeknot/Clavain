@@ -198,7 +198,7 @@ _governed() {
 @test "the token value never reaches any child command line" {
     export PATH="$T/spy:$PATH"
     mkdir -p "$T/spy"
-    real_py="$(command -v python3)"
+    real_py="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/spy/python3" <<SPY
 #!/usr/bin/env bash
 printf '%s\\0' "\$@" >> "$T/argv.log"
@@ -749,7 +749,7 @@ review_setup() {
     mkdir -p "$T/spy" "$T/fail-$DUMMY" "$outside_tmp/phys-$DUMMY"
     ln -s "$outside_tmp/phys-$DUMMY" "$T/sym_secret_out"
     local real_py real_mktemp real_dirname
-    real_py="$(command -v python3)"
+    real_py="$(python3 -c 'import sys; print(sys.executable)')"
     real_mktemp="$(command -v mktemp)"
     real_dirname="$(command -v dirname)"
     local pair name bin
@@ -856,7 +856,7 @@ IC
     chmod +x "$T/bin/ic"
 
     local real_py real_mktemp real_dirname real_grep
-    real_py="$(command -v python3)"
+    real_py="$(python3 -c 'import sys; print(sys.executable)')"
     real_mktemp="$(command -v mktemp)"
     real_dirname="$(command -v dirname)"
     real_grep="$(command -v grep)"

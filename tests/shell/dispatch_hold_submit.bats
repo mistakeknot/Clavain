@@ -146,7 +146,7 @@ submit() { invoke --submit-held "$T/holds/p" --held-manifest-sha256 "$(sha256sum
 }
 @test "8 no tokens records no_tokens and never overwrites existing artifacts" {
     unset ANTHROPIC_AUTH_TOKEN CODEX_POOL_AUTH_TOKEN
-    real_python="$(command -v python3)"
+    real_python="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<'FAKE'
 #!/bin/bash
 for a in "$@"; do [[ "$a" != *token-leak-scan.py ]] || { echo called >> "$T/scanner"; exit 99; }; done
@@ -338,7 +338,7 @@ FAKE
     [ "$status" = 2 ]; [[ "$output" == *outcome_unknown* ]]
 }
 @test "8 leak helper errors and missing helper fail closed through real wrapper" {
-    real_python="$(command -v python3)"
+    real_python="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<'FAKE'
 #!/bin/bash
 for a in "$@"; do
@@ -504,7 +504,7 @@ FAKE
         # Review prompts intentionally gain this paragraph; all other bytes
         # must still match the pinned ordinary-dispatch baseline.
         python3 - "$ROOT/scripts/review-role-preamble.md" "$engine" "$T/new-prompt" "$T/new-argv" <<'PY'
-import pathlib, sys
+import json, pathlib, sys
 instruction = pathlib.Path(sys.argv[1]).read_bytes().rstrip(b'\n') + b'\n\n'
 # Codex also carries the prompt in argv; Claude receives it on stdin.
 for name in sys.argv[3:4] if sys.argv[2] == 'claude' else sys.argv[3:]:
@@ -513,8 +513,9 @@ for name in sys.argv[3:4] if sys.argv[2] == 'claude' else sys.argv[3:]:
     assert text.count(instruction) == 1
     path.write_bytes(text.replace(instruction, b'', 1))
 # Normalize only the intentional read-tool expansion in Claude's argv, the
-# helper denial that keeps a review the selected model's own work, and the
-# session id that lets dispatch find the session record afterwards.
+# helper denial that keeps a review the selected model's own work, the session
+# id that lets dispatch find the session record afterwards, and the settings
+# that keep Claude on the selected model and effort.
 if sys.argv[2] == 'claude':
     path = pathlib.Path(sys.argv[4])
     args = path.read_bytes().split(b'\0')
@@ -526,8 +527,17 @@ if sys.argv[2] == 'claude':
     index = args.index(b'--disallowedTools') + 1
     assert args[index] == b'Edit,Write,NotebookEdit,Agent,Task,Skill'
     args[index] = b'Edit,Write,NotebookEdit'
-    assert args[-3] == b'--session-id' and len(args[-2]) == 36 and args[-1] == b''
-    del args[-3:-1]
+    assert args.count(b'--session-id') == args.count(b'--settings') == 1
+    index = args.index(b'--session-id')
+    assert len(args[index + 1]) == 36
+    del args[index:index + 2]
+    index = args.index(b'--settings')
+    assert json.loads(args[index + 1]) == {
+        'env': {'CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK': '1',
+                'CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK': '1',
+                'CLAUDE_CODE_EFFORT_LEVEL': 'high'},
+        'fallbackModel': []}
+    del args[index:index + 2]
     path.write_bytes(b'\0'.join(args))
 PY
         tail -1 "$T/receipts" > "$T/new-receipt"
@@ -587,7 +597,7 @@ FAKE
 }
 @test "3 transport drift from direct to direct pooled is refused" {
     hold >/dev/null
-    real_python="$(command -v python3)"
+    real_python="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<'FAKE'
 #!/bin/bash
 case "${1:-}" in */bb-host.py|*/bb-pool-eligibility.py) exit 0 ;; esac

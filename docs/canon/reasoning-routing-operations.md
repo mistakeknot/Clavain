@@ -218,10 +218,20 @@ then walks to the profile's declared fallback (owner ruling 2026-09-25;
 A Claude review also has to show which model answered. Claude Code can answer
 with another model and still exit 0. So for `cross-lab-review`, `plan-review` and
 `validation`, dispatch turns off both of its automatic model switches (for a
-flagged request and for an unavailable model) and clears
-`CLAUDE_CODE_EFFORT_LEVEL`, which would override the selected effort. A flagged
-review then stops with a refusal; another model does not answer it. These
-reviews may not start helper agents or skills.
+flagged request and for an unavailable model), empties the list of fallback
+models and sets the selected effort. It passes these with `--settings`, because
+the reviewed repository's own settings outrank the shell. A flagged review then
+stops and dispatch starts no fallback for it. Dispatch names
+`content_filter_refused` on stderr, and in the verdict file if the run has one,
+even when the review also spent its token budget. These reviews may not start
+helper agents or skills.
+
+Only managed settings outrank `--settings`. If a managed settings file on the
+machine sets one of these differently or cannot be read, the review does not
+start. Hidden files in `managed-settings.d` do not count, because Claude Code
+skips them. Dispatch does not see managed settings from a server or a device
+profile, or an effort cap in any settings file. The check below covers those: it
+refuses a review that another model or effort answered.
 
 Dispatch also chooses the session id and reads that session's record afterwards.
 Every answer in it must carry the selected model and effort. The result, if saved,
@@ -231,6 +241,10 @@ that exited 0 then exits nonzero as `reviewer_identity_unproven`, its verdict is
 an error, and dispatch starts no fallback for it. A run that had already failed
 keeps its own failure class and the fallback rules for that class. Do not count
 an unproven review and do not relaunch it to get around the check.
+
+The check covers the reviews that dispatch runs itself. A review sent with
+`--via bb` runs in BB, which reports neither the answering model nor its effort,
+so it is refused as unproven. One sent with `--via zaka` is not checked.
 
 The session record is a local file that Claude Code writes. The check catches a
 switched model or effort that the record shows. It does not detect a wrong or

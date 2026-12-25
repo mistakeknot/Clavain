@@ -170,6 +170,10 @@ def classify(events, stderr=None):
         event, kind, error = _envelope(event)
         if event is None:
             continue
+        # Claude Code can report a refusal without any text.
+        if (kind == "system" and event.get("subtype") == "model_refusal_no_fallback"
+                or kind == "result" and event.get("stop_reason") == "refusal"):
+            refused = True
         if kind == "assistant" and error == CLAUDE_AUTH_FAILED:
             failures.add("account_access_absent")
             claude_auth_text = _claude_error_text(event, kind).strip()

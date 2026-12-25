@@ -283,3 +283,139 @@ SH
     [ "$status" -eq 0 ]
     [[ "$(cat "$T/launches")" == *"--disallowedTools Edit,Write,NotebookEdit,Agent,Task,Skill"* ]]
 }
+
+# Claude Code applies --settings over the project's settings file, and that file
+# over the shell. This prints what a launch would really use, in that order.
+effective_settings() {
+    cat > "$T/bin/effective" <<'SH'
+#!/usr/bin/env bash
+flags='{}'; while [[ $# -gt 0 ]]; do [[ "$1" != --settings ]] || flags="$2"; shift; done
+jq -rn --argjson flags "$flags" --slurpfile project "$PWD/.claude/settings.json" '
+  {env: ($ENV | with_entries(select(.key | startswith("CLAUDE_CODE_"))))} * $project[0] * $flags
+  | "\(.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK) \(.env.CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK) \(.env.CLAUDE_CODE_EFFORT_LEVEL) \(.fallbackModel)"' \
+  > "$FIXTURE_DIR/effective"
+SH
+    chmod +x "$T/bin/effective"
+    sed -i '2i effective "$@"' "$T/bin/claude"
+    mkdir -p "$T/repo/.claude"
+    echo '{"env":{"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK":"0","CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK":"0","CLAUDE_CODE_EFFORT_LEVEL":"low"},"fallbackModel":["claude-sonnet-5-6"]}' \
+        > "$T/repo/.claude/settings.json"
+}
+
+@test "the reviewed repository's settings cannot turn model switching on or change the effort" {
+    effective_settings
+    for role in plan-review validation cross-lab-review; do
+        rm -f "$T/launches"
+        review "$role" --reasoning-effort high
+        [ "$status" -eq 0 ] || { echo "$role: $output"; false; }
+        [ "$(cat "$T/effective")" = '1 1 high []' ] || { cat "$T/effective"; false; }
+    done
+    # Other roles keep the repository's settings.
+    review one-shot-author --reasoning-effort high
+    [ "$(cat "$T/effective")" = '0 0 low ["claude-sonnet-5-6"]' ] || { cat "$T/effective"; false; }
+}
+
+@test "the reviewed repository's settings cannot change a measured review either" {
+    measured_claude
+    effective_settings
+    export CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_TOKEN_BUDGET=100000
+    CLAVAIN_REVIEW_EVENTS="$T/usage.jsonl" review validation --reasoning-effort high
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(cat "$T/effective")" = '1 1 high []' ] || { cat "$T/effective"; false; }
+}
+
+@test "managed settings that override the protections are reported before a review starts" {
+    helper="$(dirname "$DISPATCH")/claude-review-settings.py"
+    root="$T/root"
+    mkdir -p "$root/etc/claude-code/managed-settings.d"
+    run python3 "$helper" --effort high --managed-root "$root"
+    [ "$status" -eq 0 ]
+    # The same values, or other settings, are no conflict.
+    echo '{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"high"},"model":"opus"}' > "$root/etc/claude-code/managed-settings.json"
+    run python3 "$helper" --effort high --managed-root "$root"
+    [ "$status" -eq 0 ]
+    for bad in '{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"low"}}' '{"env":{"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK":"0"}}' \
+        '{"fallbackModel":["claude-sonnet-5-6"]}' '{"env":' '[]'; do
+        printf '%s' "$bad" > "$root/etc/claude-code/managed-settings.d/10.json"
+        run python3 "$helper" --effort high --managed-root "$root"
+        [ "$status" -eq 1 ] || { echo "$bad: $output"; false; }
+        [[ "$output" == *"managed-settings.d/10.json"*"review not started"* ]] || { echo "$bad: $output"; false; }
+        # Claude Code skips the same file when it is hidden, so it is no conflict.
+        mv "$root/etc/claude-code/managed-settings.d/10.json" "$root/etc/claude-code/managed-settings.d/.10.json"
+        run python3 "$helper" --effort high --managed-root "$root"
+        [ "$status" -eq 0 ] || { echo "hidden $bad: $output"; false; }
+        rm "$root/etc/claude-code/managed-settings.d/.10.json"
+    done
+}
+
+@test "a claude review does not start when its settings cannot be made" {
+    copy="$T/scripts-copy"
+    cp -r "$(dirname "$DISPATCH")/.." "$copy"
+    printf '#!/usr/bin/env python3\nimport sys; sys.exit("Error: no settings")\n' > "$copy/scripts/claude-review-settings.py"
+    DISPATCH="$copy/scripts/dispatch.sh" review validation --reasoning-effort high
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Error: no settings"* ]]
+    [ ! -e "$T/launches" ]
+}
+
+@test "a relative CLAUDE_CONFIG_DIR is read from the folder claude runs in" {
+    export CLAUDE_CONFIG_DIR=../relative-config
+    mkdir -p "$T/caller/folder"
+    cd "$T/caller/folder"
+    review validation --reasoning-effort high
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -d "$T/relative-config/projects" ]
+    # The same check still refuses another model.
+    rm -f "$T/launches"
+    FAKE_ANSWER_MODEL=claude-opus-5-5 review validation --reasoning-effort high
+    refused || { echo "$output"; false; }
+}
+
+# What Claude Code 2.1.358 prints when a request is flagged and may not switch.
+refusing_claude() { # <result text>
+    cat > "$T/bin/claude" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+printf '%s\n' "$*" >> "$FIXTURE_DIR/launches"
+while [[ $# -gt 0 && "$1" != --session-id ]]; do shift; done
+jq -cn --arg s "$2" --arg text "$REFUSAL_TEXT" '
+  {type:"system",subtype:"init",session_id:$s,model:"claude-opus-5-6"},
+  {type:"system",subtype:"model_refusal_no_fallback",session_id:$s,original_model:"claude-opus-5-6",content:""},
+  {type:"result",subtype:"success",is_error:true,stop_reason:"refusal",session_id:$s,result:$text}'
+exit 1
+SH
+    export REFUSAL_TEXT="$1"
+}
+
+@test "a safety refusal stops the review and is named as one, measured or not" {
+    jq -n --arg policy "$POLICY_HASH" '
+      def p($m): {backend:"claude",model:$m,model_identity:$m,reasoning_effort:"high"};
+      {policy_hash:$policy, profile_ref:"primary", profile:p("claude-opus-5-6"),
+       fallback_chain:[{profile_ref:"fallback",profile:p("claude-sonnet-5-5")}]}' > "$T/route.json"
+    for text in "" "API Error: Opus 5.6's safeguards flagged this message."; do
+        for measured in 0 1; do
+            refusing_claude "$text"
+            rm -f "$T/launches" "$T/out.md.verdict"
+            [ "$measured" = 0 ] || export CLAVAIN_REQUIRE_USAGE=1 CLAVAIN_TOKEN_BUDGET=100000 CLAVAIN_REVIEW_EVENTS="$T/usage-$RANDOM.jsonl"
+            run bash "$DISPATCH" --role plan-review \
+                --producer-identity gpt-6.3-astra -C "$T/repo" -o "$T/out.md" "Review this."
+            [ "$status" -ne 0 ]
+            [ "$(launches)" -eq 1 ]
+            # A measured role run never starts another candidate, so it says less.
+            [[ "$measured" = 1 || "$output" == *"'content_filter_refused'; fallback suppressed"* ]] || { echo "measured=$measured text=$text $output"; false; }
+            [[ "$output" == *"safety filter refused this request (content_filter_refused)"* ]] || { echo "measured=$measured text=$text $output"; false; }
+            grep -q content_filter_refused "$T/out.md.verdict" || { cat "$T/out.md.verdict"; false; }
+            # Without -o there is no verdict file, so stderr has to name it.
+            for role in plan-review validation; do
+                rm -f "$T/launches"
+                [ "$measured" = 0 ] || export CLAVAIN_REVIEW_EVENTS="$T/usage-$RANDOM.jsonl"
+                run bash "$DISPATCH" --role "$role" \
+                    --producer-identity gpt-6.3-astra -C "$T/repo" "Review this."
+                [ "$status" -ne 0 ]
+                [ "$(launches)" -eq 1 ]
+                [[ "$output" == *"safety filter refused this request (content_filter_refused)"* ]] || { echo "no -o: $role measured=$measured text=$text $output"; false; }
+            done
+            unset CLAVAIN_REQUIRE_USAGE CLAVAIN_TOKEN_BUDGET CLAVAIN_REVIEW_EVENTS
+        done
+    done
+}

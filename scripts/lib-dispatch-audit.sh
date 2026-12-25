@@ -19,7 +19,7 @@ _dispatch_capture_attribution() {
 
 # Wording that always stops the work. dispatch.sh also uses it to keep another
 # failure's text out of the saved reason.
-_REFUSAL_PATTERN='flagged for potentially high[- ]risk cyber activity'
+_REFUSAL_PATTERN='flagged for potentially high[- ]risk cyber activity|claude safety refusal|safeguards flagged this message'
 _ACCOUNT_DENIED_PATTERN='not available (to|for) (this|your) account|account[^[:alnum:]]+access'
 
 _classify_dispatch_failure() {
@@ -160,6 +160,7 @@ _dispatch_observed_model() {
       if [[ "$ENGINE" == claude ]]; then
         observe=(python3 "$findings_helper/claude-observed-model.py" --session "${DISPATCH_CLAUDE_SESSION:-}"
           --result-file "${OUTPUT:-}" --requested-model "$MODEL" --requested-effort "${REASONING_EFFORT:-}")
+        [[ -z "${DISPATCH_CLAUDE_PROJECTS:-}" ]] || observe+=(--projects-dir "$DISPATCH_CLAUDE_PROJECTS")
       fi
       observed="$("${bound[@]}" "${observe[@]}" 2>/dev/null | head -c 8192 || true)"
     fi

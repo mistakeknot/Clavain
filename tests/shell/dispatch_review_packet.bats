@@ -86,7 +86,7 @@ build_packet() {
 install_builder_spy() {
     BUILD_COUNT_FILE="$T/build-count"
     : > "$BUILD_COUNT_FILE"
-    REAL_PYTHON3="$(command -v python3)"
+    REAL_PYTHON3="$(python3 -c 'import sys; print(sys.executable)')"
     cat > "$T/bin/python3" <<EOF
 #!/usr/bin/env bash
 for a in "\$@"; do

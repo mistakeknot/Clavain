@@ -7,7 +7,7 @@ setup() {
     mkdir -p "$T/bin"
     export PROBE_COUNT="$T/count" PROBE_SCENARIO=success
     export PROBE_OPEN_COUNT="$T/open-count"
-    export REAL_PYTHON="$(command -v python3)" PROBE_FIXTURE="$ROOT/tests/fixtures/pool-probe.py"
+    export REAL_PYTHON="$(python3 -c 'import sys; print(sys.executable)')" PROBE_FIXTURE="$ROOT/tests/fixtures/pool-probe.py"
     cat > "$T/bin/python3" <<'SH'
 #!/usr/bin/env bash
 case "$1" in

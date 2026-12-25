@@ -96,6 +96,7 @@ class Meter:
         self.current = None
         self.total = dict.fromkeys(FIELDS, 0)
         self.result = None
+        self.refused = False
         self.error = ""
         self.sequence = 0
         self.initialized = False
@@ -120,6 +121,10 @@ class Meter:
     def event(self, event):
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
             raise ValueError("invalid provider event")
+        # Noted first, because an accounting error below stops the reading.
+        if (event["type"] == "system" and event.get("subtype") == "model_refusal_no_fallback"
+                or event["type"] == "result" and event.get("stop_reason") == "refusal"):
+            self.refused = True
         if event.get("session_id", self.session) != self.session:
             raise ValueError("provider session changed within invocation")
         parent = event.get("parent_tool_use_id")
@@ -372,9 +377,16 @@ def run(args):
         if meter.result and isinstance(meter.result.get("result"), str):
             print(meter.result["result"])
         if status != "success":
+            # A refusal keeps its name whatever else ended the run, such as a spent
+            # budget, unless Claude asked again and then finished an answer.
+            answered = (meter.result is not None and not meter.result["is_error"]
+                        and meter.result.get("stop_reason") != "refusal")
+            refused = meter.refused and not answered
             failure = os.environ.get("CLAVAIN_DISPATCH_FAILURE_FILE")
             if failure:
-                Path(failure).write_text("terminal_accounting\n")
+                Path(failure).write_text("content_filter_refused\n" if refused else "terminal_accounting\n")
+            if refused:
+                print("Claude safety refusal: the provider declined this request", file=sys.stderr)
             print("Claude accounting: " + status + (": " + meter.error if meter.error else ""),
                   file=sys.stderr)
         return backend_exit or (0 if status == "success" else 1)

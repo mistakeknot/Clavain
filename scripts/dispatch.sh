@@ -929,9 +929,17 @@ _claude_review_role() {
 # Give this claude launch its own session id, so that its session record can be
 # found afterwards. A review also runs with Claude Code's automatic switch to
 # another model turned off, both for a flagged request and for an unavailable
-# model, and without the variable that would override the selected effort.
+# model, with no configured fallback models, and at the selected effort. These go
+# in --settings because the reviewed repository's own settings outrank the shell.
 _claude_own_session() {
+  local review_settings run_dir
   DISPATCH_CLAUDE_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  # Claude reads a relative CLAUDE_CONFIG_DIR from the folder it runs in.
+  DISPATCH_CLAUDE_PROJECTS=""
+  if [[ -n "${CLAUDE_CONFIG_DIR:-}" && "$CLAUDE_CONFIG_DIR" != /* ]]; then
+    run_dir="$(cd "${RUN_DIR:-.}" && pwd -P)" || return 1
+    DISPATCH_CLAUDE_PROJECTS="$run_dir/$CLAUDE_CONFIG_DIR/projects"
+  fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 ]]; then
     # python3 claude_usage.py <options> -- claude <options>
     RUN_CMD=("${RUN_CMD[@]:0:2}" --session "$DISPATCH_CLAUDE_SESSION" "${RUN_CMD[@]:2}")
@@ -939,6 +947,8 @@ _claude_own_session() {
     RUN_CMD+=(--session-id "$DISPATCH_CLAUDE_SESSION")
   fi
   if _claude_review_role; then
+    review_settings="$(python3 "$DISPATCH_SCRIPT_DIR/claude-review-settings.py" --effort "${REASONING_EFFORT:-}")" || return 1
+    RUN_CMD+=(--settings "$review_settings")
     RUN_CMD=(env -u CLAUDE_CODE_EFFORT_LEVEL CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1
       CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 "${RUN_CMD[@]}")
   fi
@@ -7679,7 +7689,13 @@ _finalize_dispatch_result() {
     fi
   fi
   if [[ "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "$exit_code" != 0 ]]; then
-    failure_class=terminal_accounting
+    # A refusal is named as one even when the accounting is incomplete.
+    if [[ "$(_classify_dispatch_failure "$STDERR_FILE" "$exit_code")" == content_filter_refused ]]; then
+      failure_class=content_filter_refused
+      [[ -z "$OUTPUT" ]] || _write_error_verdict "$OUTPUT" error "$failure_class (provider refusal)"
+    else
+      failure_class=terminal_accounting
+    fi
   elif [[ -z "$failure_class" ]]; then
     failure_class="$(_classify_dispatch_failure "$STDERR_FILE" "$exit_code")"
     # Replace an earlier verdict that names a 429 or another error instead.
@@ -7741,6 +7757,11 @@ _finalize_dispatch_result() {
         echo "Warning: dispatch: this review does not count, $identity_problem — verdict is an error" >&2
       fi
     fi
+  fi
+  # The mirrored provider text is redacted and a run without -o has no verdict
+  # file, so name a refusal here in fixed words.
+  if [[ "$exit_code" != 0 && "$failure_class" == content_filter_refused ]]; then
+    echo "Error: dispatch: the provider's safety filter refused this request (content_filter_refused)" >&2
   fi
   if [[ "$exit_code" == "0" ]]; then
     : > "${CLAVAIN_DISPATCH_FAILURE_FILE:-/dev/null}" 2>/dev/null || true

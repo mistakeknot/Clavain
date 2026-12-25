@@ -813,6 +813,18 @@ def test_a_refusal_is_never_hidden_by_another_failure(events):
     assert provider_errors.classify(events) == "content_filter_refused"
 
 
+@pytest.mark.parametrize("event", [
+    {"type": "system", "subtype": "model_refusal_no_fallback", "content": ""},
+    {"type": "result", "subtype": "success", "is_error": True, "stop_reason": "refusal", "result": ""},
+])
+def test_a_claude_refusal_without_text_is_a_refusal(event):
+    closing = {"type": "result", "subtype": "success", "is_error": True, "result": ""}
+    assert provider_errors.classify([event, closing], "") == "content_filter_refused"
+    # An unrelated limit beside it does not hide it.
+    assert provider_errors.classify([event, closing], "usage limit reached") == "content_filter_refused"
+    assert provider_errors.classify([closing], "") != "content_filter_refused"
+
+
 DENIED = "Account access denied."
 
 
