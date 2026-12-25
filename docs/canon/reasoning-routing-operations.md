@@ -18,7 +18,7 @@ The user's 2026-09-10 ruling makes Opus the capacity substitute for a frontier
 seat, including independent plan review. That substitution lives in
 the packaged default policy rather than in a per-caller snapshot. Since
 2026-09-25 Opus 5.5 (`claude-opus-5-5`) has replaced both Fable 5.1 and Opus 5
-in every default Opus seat: it is the
+in every seat except one-shot authoring ([below](#one-shot-authoring)): it is the
 `plan-review` primary and the `planning` primary (`planning-opus`);
 `deep-opus`,
 `routine-sonnet`, `scout-sonnet` and `release-sonnet` are the last entries of the
@@ -195,18 +195,20 @@ error event as `quota_exhausted`; a `rate_limit` without it stays terminal.
 directions, and the case where every non-producer seat is out still blocks.
 
 **Opus 5.5 replaces Fable 5.1.** the owner ruled on 2026-09-25 that Opus 5.5
-outperforms Fable 5.1 and takes every Fable and Opus 5 seat. Fable is removed from
-routing entirely. `plan-review` now has two frontier seats, Opus 5.5 then Astra,
-so each reviews the other's plans. An Opus-authored plan with Astra out therefore
+outperforms Fable 5.1 and takes every Fable and Opus 5 seat. Fable was removed from
+routing entirely; Fable 5.2 later returned for [one-shots](#one-shot-authoring) only.
+`plan-review` now has two frontier seats, Opus 5.5 then Astra,
+so each reviews the other's plans. An Opus 5.5-authored plan with Astra out therefore
 has no distinct routed reviewer, and routing fails closed rather than admitting a
 same-model review. The agent then applies mk's adversarial orthogonal same-model
 Opus review by hand and declares it as such in the receipt and evidence; a routable
 seat for that review is still to be added. The same-lab degradation still
-applies where a distinct same-lab seat exists. Two plan-review paths qualify: a
+applies where a distinct same-lab seat exists. Three plan-review paths qualify: a
 Sol-authored plan whose Opus reviewer fails on capacity (the walk reaches Astra,
 another OpenAI model), and, since plan-review was put in
-`cross_lab_first`, a Sonnet-authored plan whose Astra reviewer fails on capacity
-(the walk reaches Opus, another Anthropic model). Both are provisional capacity
+`cross_lab_first`, a plan by Sonnet, or by Opus 5.6 or Fable 5.2, whose Astra
+reviewer fails on capacity (the walk reaches Opus 5.5, another Anthropic model).
+All are provisional capacity
 substitutes and the same-lab one is declared as such.
 A pooled Codex lane whose own retries ran out (`exceeded retry limit, last
 status: 429`) now classifies as `rate_limited` rather than `terminal_error`. An
@@ -385,23 +387,20 @@ prints a loud stderr warning naming the sidecar and
 `CLAVAIN_RECHECK_BEADS_DIR`. The receipt carries
 `recheck_bead` (the filed bead's id, or `null` when nothing was filed).
 
-### When Fable reaches a usage limit
+### One-shot authoring
 
-Opus 5.6 (`claude-opus-5-6`) at high takes over the same work (bead mk-6b3r5).
-It has two routes, and no other seat selects it.
+Opus 5.6 (`claude-opus-5-6`) at high is first for `one-shot-author` (owner ruling
+2026-12-25, bead mk-6b3r5). No other seat selects it. Fable 5.2 was first until
+then, chosen before Opus 5.6 existed. When a new frontier model comes out, ask the
+owner which goes first; a usage limit decides only when to switch.
 
-- **One-shot authoring is automatic.** `one-shot-author` is the only default role
-  that runs Fable. When the Claude CLI reports a Fable usage limit, the ordinary
-  `scripts/dispatch.sh --role one-shot-author` launch records the failed Fable
-  attempt and retries on `one-shot-opus`, with no flag, profile or saved receipt.
-  A run with `CLAVAIN_REQUIRE_USAGE=1` or `--submit-held` never retries on another
+- **When Opus 5.6 is unavailable,** Astra takes the same work. The receipt records
+  the failed Opus attempt and the reason.
+- **Fable runs only when a caller names it,** with `--tier one-shot-fable`. If it
+  reaches a usage limit, the work moves to Opus 5.6, then Astra.
+- A run with `CLAVAIN_REQUIRE_USAGE=1` or `--submit-held` never retries on another
   seat. A measured run ends as an accounting error, because the CLI's limit
   message carries no model or tokens; the limit text is in its raw event stream.
-- **A plan review that was running on Fable outside this policy is opt-in.** No
-  default review seat runs Fable, so there is nothing to fall back from. After
-  the limit, run the review with `--role plan-review --policy-profile fable-limit`,
-  the plan author's `--producer-identity`, and a decision context containing
-  `"scope": "fable-limit"`. Without that scope the profile is refused.
 
 A timeout, a passing 429, an overloaded server or a bare nonzero exit stops and is
 reported, and so do the three failures that never walk (above). Dispatch's other

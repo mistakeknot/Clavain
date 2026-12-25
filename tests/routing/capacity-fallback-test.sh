@@ -76,7 +76,7 @@ check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.1
 # ---------------------------------------------------------------------------
 # 2. mk-3b8z: Opus 5.5 replaced Fable 5.1 and Opus 5 in every seat.
 #    No Fable 5.1 or Opus 5 seat is selectable. Every Claude Opus seat is 5.5
-#    except the two that stand in for Fable when it reaches a usage limit.
+#    except the one-shot author, which runs Opus 5.6 (mk-6b3r5).
 #    An Opus-authored plan has Astra as its only routed reviewer; with Astra out,
 #    routing fails CLOSED rather than admitting the producer (the agent then
 #    applies mk's declared adversarial same-model Opus review by hand, mk-2e1e).
@@ -96,8 +96,8 @@ bad = ({"claude-fable-5-1", "claude-opus-5", "fable"} & (models | frontier | pha
 tiers = dispatch.get("tiers") or {}
 opus = {n: catalog.resolve_slot(t["model"]) for n, t in tiers.items() if t.get("model")}
 opus = {n: m for n, m in opus.items() if m.startswith("claude-opus")}
-limit = {n for n, m in opus.items() if m == "claude-opus-5-6"}
-bad = bad or limit != {"one-shot-opus", "review-opus-fable-limit"}
+newer = {n for n, m in opus.items() if m == "claude-opus-5-6"}
+bad = bad or newer != {"one-shot-opus"}
 sys.exit(1 if bad or set(opus.values()) != {"claude-opus-5-5", "claude-opus-5-6"} or "claude-opus-5-5" not in frontier else 0)
 PY
 

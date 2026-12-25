@@ -126,16 +126,14 @@ reasoning:
   # another model, routing fails closed and the agent applies mk's adversarial
   # orthogonal same-model Opus review by hand, declared as such (routable seat
   # tracked in mk-2e1e).
-  # anthropic_oneshot (claude-fable-5-2, Fable 5.2) is listed for the
-  # one-shot-author seat only (bead mk-f0z9d). Eligibility is not selection: no
-  # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
-  # every other seat stays as it was. Fable-authored work is reviewed by another
-  # lab through cross_lab_first (see the note above `cross_lab_first`).
-  # anthropic_oneshot_fallback (claude-opus-5-6, Opus 5.6) takes over when Fable
-  # reaches a usage limit (bead mk-6b3r5): one-shot-opus automatically, and, in
-  # role dispatch, review-opus-fable-limit only through the opt-in `fable-limit`
-  # profile. No other seat selects it, so Opus 5.5 keeps every default Opus seat.
-  frontier_models: [openai_frontier, anthropic_frontier, anthropic_oneshot, anthropic_oneshot_fallback]
+  # anthropic_oneshot_opus (claude-opus-5-6, Opus 5.6) is listed for the
+  # one-shot-author seat only (bead mk-6b3r5). anthropic_oneshot
+  # (claude-fable-5-2, Fable 5.2) had that seat before (bead mk-f0z9d) and now
+  # runs only when a caller names its tier. Eligibility is not selection: no
+  # other role's chain names either seat, so Opus 5.5 keeps plan-review and every
+  # other Opus seat. Their work is reviewed by another lab through
+  # cross_lab_first (see the note above `cross_lab_first`).
+  frontier_models: [openai_frontier, anthropic_frontier, anthropic_oneshot, anthropic_oneshot_opus]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
   strikes: 2
@@ -183,17 +181,6 @@ reasoning:
       scope: mk-d0h1j.1
       roles:
         cross-lab-review: exp-mk-d0h1j.1-sol-medium
-    # Opt-in for a plan review that was running on Fable outside this policy when
-    # Fable reached a usage limit (bead mk-6b3r5). No default review seat uses
-    # Fable, so nothing selects this automatically: the caller passes
-    # --policy-profile fable-limit and a context with `"scope": "fable-limit"`.
-    # cross_lab_first and producer_model_conflict apply as to review-opus, and
-    # dispatch counts the review only when Opus 5.6 at high is proven to have
-    # answered.
-    fable-limit:
-      scope: fable-limit
-      roles:
-        plan-review: review-opus-fable-limit
     ci-campaign-pilot:
       scope: mk-ag2s
       roles:
@@ -311,7 +298,7 @@ dispatch:
     anthropic_frontier: claude-opus-5-5
     anthropic_fast: claude-sonnet-5-5
     anthropic_oneshot: claude-fable-5-2
-    anthropic_oneshot_fallback: claude-opus-5-6
+    anthropic_oneshot_opus: claude-opus-5-6
     # Legacy short aliases preserved for existing CLI callers (--producer-identity, kimi).
     opus: claude-opus-5-5
     # mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 replaces Sonnet 5 in every seat.
@@ -333,9 +320,9 @@ dispatch:
     plan-review: review-opus
     escalation: planning-opus
     # bead mk-f0z9d: a one-shot (a prototype, app or isolated module built end to
-    # end by one session) is authored by the latest frontier model, currently
-    # Fable 5.2. Author seat only; it grants no review, validation or planning.
-    one-shot-author: one-shot-fable
+    # end by one session) is authored by the latest and best frontier model,
+    # Opus 5.6 since bead mk-6b3r5. Author seat only; it grants no review, validation or planning.
+    one-shot-author: one-shot-opus
     main-integrator: main-astra
     scout: scout-sol
     # Execution roles default to GPT-6.1 Sol at high effort, with Sonnet 5.5 at
@@ -513,24 +500,30 @@ dispatch:
       # this seat never ran at), same mandatory escalation/48h-revert terms as
       # planning-astra above.
       fallbacks: [review-astra]
-    # Governed role dispatch reaches this only through the opt-in `fable-limit`
-    # profile (bead mk-6b3r5). A bare `--tier` call can name it, like any tier.
-    review-opus-fable-limit:
-      role: plan-review
-      backend: claude
-      model: anthropic_oneshot_fallback
-      reasoning_effort: high
-      service_tier: standard
-      fallbacks: [review-astra]
-      description: Plan review moved off Fable by a usage limit, Opus 5.6 at high
-    # bead mk-f0z9d: one-shot author seats. Fable 5.2 first; Opus 5.6 (bead
-    # mk-6b3r5, was Opus 5.5) and then Astra only when the Fable lane is out
-    # (capacity, not a capability call).
+    # One-shot author seats. Opus 5.6 first (owner ruling 2026-12-25, bead
+    # mk-6b3r5); Astra only when the Opus lane is out (capacity, not a capability
+    # call). one-shot-fable was first before (bead mk-f0z9d): no role reaches it,
+    # and it stays selectable with `--tier one-shot-fable`.
     # The reviewer of a one-shot is never selected from this chain: the review
     # roles pick the producer's other lab first (cross_lab_first), and
     # producer_model_conflict removes a seat that matches the producer model.
     # high, not medium: a one-shot is built in a single session, so the seat
     # starts at the effort the effort floors would raise it to anyway.
+    one-shot-opus:
+      role: one-shot-author
+      backend: claude
+      model: anthropic_oneshot_opus
+      reasoning_effort: high
+      service_tier: standard
+      fallbacks: [one-shot-astra]
+      description: One-shot author, the latest and best frontier model
+    one-shot-astra:
+      role: one-shot-author
+      backend: codex
+      model: openai_frontier
+      reasoning_effort: high
+      service_tier: standard
+      description: One-shot author fallback when the Opus lane is out of usage
     one-shot-fable:
       role: one-shot-author
       backend: claude
@@ -538,22 +531,7 @@ dispatch:
       reasoning_effort: high
       service_tier: standard
       fallbacks: [one-shot-opus, one-shot-astra]
-      description: One-shot author, the latest frontier model (bead mk-f0z9d)
-    one-shot-opus:
-      role: one-shot-author
-      backend: claude
-      model: anthropic_oneshot_fallback
-      reasoning_effort: high
-      service_tier: standard
-      fallbacks: [one-shot-astra]
-      description: One-shot author fallback when the Fable lane is out of usage
-    one-shot-astra:
-      role: one-shot-author
-      backend: codex
-      model: openai_frontier
-      reasoning_effort: high
-      service_tier: standard
-      description: One-shot author fallback when the Claude lane is out of usage
+      description: One-shot author on Fable 5.2, only when a caller names this tier
     pilot-opus:
       role: main-integrator
       backend: main
