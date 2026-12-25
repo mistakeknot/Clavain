@@ -224,8 +224,10 @@ FAKE
     run invoke --prompt-file "$T/prompt"
     [ "$status" = 0 ]
     [ "$(jq -r .final_prompt_sha256 "$T/receipts")" = "$(sha256sum "$T/received" | cut -d' ' -f1)" ]
-    jq -e '.schema_version==1 and .context_gateway_invoked==true and .tool_isolation.tool_free==false' "$T/receipts"
+    jq -e '.schema_version==1 and .context_gateway_mode=="off" and .context_gateway_invoked==false and .tool_isolation.tool_free==false' "$T/receipts"
     CLAVAIN_CONTEXT_GATEWAY_BIN="$T/missing" run invoke --prompt-file "$T/prompt"
+    [ "$status" = 0 ]
+    CLAVAIN_CONTEXT_GATEWAY_MODE=auto CLAVAIN_CONTEXT_GATEWAY_BIN="$T/missing" run invoke --prompt-file "$T/prompt"
     [ "$status" = 127 ]
 }
 fake_engines() {

@@ -28,11 +28,6 @@
   },
   "hooks": [
     {
-      "event": "UserPromptSubmit",
-      "command": "${KIMI_PLUGIN_ROOT}/hooks/context-gateway.sh",
-      "timeout": 30
-    },
-    {
       "event": "SessionStart",
       "matcher": "startup|resume",
       "command": "${KIMI_PLUGIN_ROOT}/hooks/session-start.sh",

@@ -300,7 +300,7 @@ SEAT_SNAPSHOT_BEFORE=""
 IMAGES=()
 EXTRA_ARGS=()
 PHASE=""
-CONTEXT_GATEWAY_MODE="${CLAVAIN_CONTEXT_GATEWAY_MODE:-auto}"
+CONTEXT_GATEWAY_MODE="${CLAVAIN_CONTEXT_GATEWAY_MODE:-off}"
 BB_ROLE_SANDBOX_ALLOWLIST=(
   "cross-lab-review:read-only"
   "plan-review:read-only"
@@ -1928,7 +1928,7 @@ Options:
                                 Frontier-required work uses its canonical route.
   --kimi-unsafe                 Use the unrestricted kimi -p form (trusted input only)
   --context-gateway <MODE>      tldrs context policy: off | auto | required
-                                  (default: CLAVAIN_CONTEXT_GATEWAY_MODE or auto)
+                                  (default: CLAVAIN_CONTEXT_GATEWAY_MODE or off)
   --elench-decision <FILE>      Opt-in verified elench.routing_decision.v1 JSON file.
                                   With --role, fails closed unless the resolved role profile matches
                                   the bound provider/model/effort; budgets are advisory in receipts.
@@ -4471,7 +4471,7 @@ _apply_context_gateway() {
 # already hashed and bound to a receipt; the context gateway's enrichment/
 # compaction (or command-substitution newline stripping) would silently expand
 # or alter those bytes, defeating verification. Never route them through it.
-if [[ -z "$SUBMIT_HELD" && !( -n "$HOLD_PROMPT" && "$CONTEXT_GATEWAY_MODE" == off ) && "$REVIEW_PACKET_MODE" != true && -z "$NEON_SCAN_RECEIPT" && ( "$ENGINE" != "auto" || "$VIA" == "zaka" ) ]]; then
+if [[ "$CONTEXT_GATEWAY_MODE" != off && -z "$SUBMIT_HELD" && "$REVIEW_PACKET_MODE" != true && -z "$NEON_SCAN_RECEIPT" && ( "$ENGINE" != "auto" || "$VIA" == "zaka" ) ]]; then
   _apply_context_gateway
 fi
 

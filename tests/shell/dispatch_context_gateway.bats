@@ -26,18 +26,31 @@ printf '<!-- clavain-context-gateway:v1 -->\n<tldrs-context>\nPACKET-%s\n</tldrs
 EOF
     chmod +x "$GATEWAY_STUB"
     export CLAVAIN_CONTEXT_GATEWAY_BIN="$GATEWAY_STUB"
+    export CLAVAIN_CONTEXT_GATEWAY_MODE=auto
     export CLAVAIN_GATEWAY_TEST_LOG="$GATEWAY_LOG"
 }
 
 teardown() {
     rm -rf "$TMPDIR_T"
     unset CLAVAIN_CONTEXT_GATEWAY_BIN
+    unset CLAVAIN_CONTEXT_GATEWAY_MODE
     unset CLAVAIN_GATEWAY_TEST_LOG
     unset CLAVAIN_GATEWAY_TEST_FAIL
 }
 
 assert_one_gateway_call() {
     [ "$(wc -l < "$GATEWAY_LOG" | tr -d ' ')" -eq 1 ]
+}
+
+@test "gateway: off by default, so the prompt is sent as written" {
+    unset CLAVAIN_CONTEXT_GATEWAY_MODE
+    run bash "$DISPATCH_SCRIPT" --dry-run -C "$TMPDIR_T" \
+        "Refactor the authentication implementation and update its tests."
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Refactor the authentication implementation"* ]]
+    [[ "$output" != *"PACKET-"* ]]
+    [ ! -s "$GATEWAY_LOG" ]
 }
 
 @test "gateway: codex dry-run injects one codex-profile packet" {

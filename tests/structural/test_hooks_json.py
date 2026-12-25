@@ -1,5 +1,6 @@
 """Tests for hooks/hooks.json configuration."""
 
+import json
 import re
 
 
@@ -20,7 +21,6 @@ EXPECTED_EVENT_TYPES = {
     "PostToolUse",
     "Stop",
     "SessionEnd",
-    "UserPromptSubmit",
 }
 
 
@@ -94,16 +94,11 @@ def test_hooks_json_matchers_valid(hooks_json):
                     )
 
 
-def test_user_prompt_submit_has_one_bounded_context_gateway(hooks_json):
-    hooks = [
-        hook
-        for group in hooks_json["hooks"]["UserPromptSubmit"]
-        for hook in group.get("hooks", [])
-        if "context-gateway.sh" in hook.get("command", "")
-    ]
-    assert len(hooks) == 1
-    assert hooks[0]["type"] == "command"
-    assert 0 < hooks[0]["timeout"] <= 30
+def test_nothing_runs_before_a_prompt_is_answered(hooks_json, project_root):
+    """The context gateway held prompts for up to 15 seconds; no host may register it."""
+    assert "UserPromptSubmit" not in hooks_json["hooks"]
+    kimi = json.loads((project_root / "kimi.plugin.json").read_text())
+    assert "UserPromptSubmit" not in {hook["event"] for hook in kimi["hooks"]}
 
 
 def test_session_start_interserve_injection(project_root):
