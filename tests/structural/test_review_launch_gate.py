@@ -178,6 +178,69 @@ def test_missing_request_id_is_never_treated_as_a_retry(tmp_path):
     assert launch(tmp_path, cls="prototype", request=None) is not None
 
 
+def copies(tmp_path, args, calls):
+    """Run this hook at the same moment for each (session, tool call) in calls. Returns how many refused."""
+    running = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment(tmp_path)) for _ in calls]
+    for process, (session, call) in zip(running, calls):
+        process.stdin.write(json.dumps({"tool_name": "mcp__t3-code__delegate_task", "tool_input": args,
+                                        "session_id": session, "tool_use_id": call}))
+        process.stdin.close()
+    outputs = [process.stdout.read() for process in running]
+    assert [process.wait(timeout=30) for process in running] == [0] * len(running)
+    return sum(bool(out.strip()) for out in outputs)
+
+
+SAME = [("s", "toolu_1")] * 2  # a session can have this hook twice: from the plugin and from its own settings
+
+
+@pytest.mark.parametrize("cls", ["prototype", "live", "protected"])
+@pytest.mark.parametrize("request_id", [None, "req-1"])
+def test_one_launch_seen_by_two_copies_counts_once(tmp_path, cls, request_id):
+    assert copies(tmp_path, arguments(cls=cls, request=request_id), SAME) == 0
+    assert len(records(tmp_path)) == 1
+
+
+def test_the_fix_check_of_an_unnamed_live_review_is_still_available(tmp_path):
+    assert copies(tmp_path, arguments(request=None), SAME) == 0
+    assert copies(tmp_path, arguments(round=2, request=None), [("s", "toolu_2")] * 2) == 0
+    assert copies(tmp_path, arguments(round=2, request=None), [("s", "toolu_3")] * 2) == 2
+    assert len(records(tmp_path)) == 2
+
+
+def test_two_copies_spend_one_choice_and_one_replacement(tmp_path):
+    assert copies(tmp_path, arguments(cls="prototype", request=None), SAME) == 0
+    again = arguments(cls="prototype", request=None, extra="replaces=@1")
+    assert copies(tmp_path, again, [("s", "toolu_2")] * 2) == 0
+    assert copies(tmp_path, again, [("s", "toolu_3")] * 2) == 2
+    chosen = arguments(cls="prototype", round=2, request=None, extra='approved="mk, card 7"')
+    assert copies(tmp_path, chosen, [("s", "toolu_4")] * 2) == 0
+    assert copies(tmp_path, chosen, [("s", "toolu_5")] * 2) == 2
+    assert len(records(tmp_path)) == 3
+
+
+@pytest.mark.parametrize("calls", [
+    [("s", "toolu_1"), ("s", "toolu_2")], [("s", "toolu_1"), ("other", "toolu_1")],
+    [("s", None), ("s", None)], [(None, "toolu_1"), (None, "toolu_1")], [("s", ""), ("s", "")], [("s", 1), ("s", 1)]])
+def test_only_the_same_call_of_the_same_session_counts_once(tmp_path, calls):
+    assert copies(tmp_path, arguments(cls="prototype", request=None), calls) == 1
+    assert len(records(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("other", [dict(cls="live"), dict(round=2), dict(extra='replaces=@1'), dict(request="req-2")])
+def test_another_launch_under_the_same_call_is_counted(tmp_path, other):
+    first = dict(cls="protected", request=None)
+    assert copies(tmp_path, arguments(**first), SAME[:1]) == 0
+    copies(tmp_path, arguments(**{**first, **other}), SAME[:1])
+    assert len(records(tmp_path)) == 2
+
+
+def test_a_damaged_call_field_refuses(tmp_path):
+    assert launch(tmp_path) is None
+    path = tmp_path / "reviews" / "delegate-launches" / "test-1@1.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "tool_call": 1}))
+    assert "test-1@1.json" in launch(tmp_path, request="req-2")
+
+
 def test_each_recorded_choice_buys_one_round(tmp_path):
     assert launch(tmp_path, cls="prototype") is None
     more = dict(cls="prototype", round=2, extra='approved="mk chose in card 7"')

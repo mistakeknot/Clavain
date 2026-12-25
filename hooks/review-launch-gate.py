@@ -12,7 +12,11 @@
 Counting and limits live in scripts/review-round-limit.py. A launch that belongs to
 an experiment registered with scripts/review-experiment.py needs no such line and
 is recorded apart from reviews. Any error on a review call refuses it.
+
+A session can run this hook twice for one launch, from the plugin and from its own
+settings. Both copies see the same tool call, so that launch is counted once.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -158,12 +162,20 @@ def review_call(payload):
     return antigravity, None
 
 
-def admit(args):
+def tool_call(payload):
+    """The same value in every copy of this hook that sees this call, or None when the host does not name its calls."""
+    ids = [payload.get("session_id"), payload.get("tool_use_id")]
+    if not all(isinstance(value, str) and value for value in ids):
+        return None
+    return hashlib.sha256(json.dumps(ids).encode("utf-8")).hexdigest()
+
+
+def admit(args, call=None):
     fields = parse_header(args.get("task"))
     if fields is None:
         experiments = load_script("review_experiment", "review-experiment.py")
         try:
-            if experiments.admit(args.get("task"), args.get("clientRequestId"), experiments.default_folder()):
+            if experiments.admit(args.get("task"), args.get("clientRequestId"), experiments.default_folder(), call):
                 return None
         except experiments.ExperimentRefused as refusal:
             return str(refusal)
@@ -177,7 +189,7 @@ def admit(args):
         limiter.admit_launch(fields["bead"], ledger, reviews, stage=fields.get("stage", "code"),
                              review_class=fields["class"], declared_round=int(fields["round"]),
                              client_request_id=request if isinstance(request, str) and request else None,
-                             replaces=fields.get("replaces"), approved=fields.get("approved"))
+                             replaces=fields.get("replaces"), approved=fields.get("approved"), tool_call=call)
     except limiter.LaunchRefused as refusal:
         return str(refusal)
     return None
@@ -194,7 +206,7 @@ def main():
         reason = forbidden_model_reason(args)
         if reason is None and args.get("role") == "review":
             try:
-                review_reason = admit(args)
+                review_reason = admit(args, tool_call(payload))
             except Exception as error:
                 # Name the failure only: receipts may contain private data.
                 review_reason = f"cannot check the review-round limit ({type(error).__name__})."

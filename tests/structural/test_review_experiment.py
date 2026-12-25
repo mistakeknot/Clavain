@@ -57,12 +57,12 @@ def register(tmp_path, env, name="trial-1", tasks=None, answer="", **changes):
     return at_terminal([str(TOOL), "register", str(path)], env, answer)
 
 
-def launch(env, task=TASK, request="req-1", antigravity=False, **more):
+def launch(env, task=TASK, request="req-1", antigravity=False, host=(), **more):
     args = dict(role="review", task=task, clientRequestId=request, **more)
     if request is None:
         del args["clientRequestId"]
     payload = ({"toolCall": {"name": "call_mcp_tool", "args": {"ToolName": "delegate_task", "Arguments": args}}}
-               if antigravity else {"tool_name": "mcp__t3-code__delegate_task", "tool_input": args})
+               if antigravity else {"tool_name": "mcp__t3-code__delegate_task", "tool_input": args, **dict(host)})
     result = subprocess.run([str(HOOK)], input=json.dumps(payload), env=env, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     if antigravity:
@@ -124,6 +124,26 @@ def test_a_registered_launch_works_once(tmp_path, env):
     assert launch(env) is None
     assert "already used req-1" in launch(env)
     assert len(recorded(tmp_path)) == 1
+
+
+def test_two_copies_of_the_hook_see_one_launch(tmp_path, env):
+    register(tmp_path, env, tasks={"req-1": TASK})
+    first = dict(session_id="s", tool_use_id="toolu_1")
+    assert launch(env, host=first) is None
+    assert launch(env, host=first) is None
+    assert len(recorded(tmp_path)) == 1
+    for other in (dict(session_id="s", tool_use_id="toolu_2"), dict(session_id="t", tool_use_id="toolu_1"), {}):
+        assert "already used req-1" in launch(env, host=other)
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"tool_call": null}'])
+def test_a_record_that_does_not_name_the_call_refuses_the_second_copy(tmp_path, env, text):
+    register(tmp_path, env, tasks={"req-1": TASK})
+    call = dict(session_id="s", tool_use_id="toolu_1")
+    assert launch(env, host=call) is None
+    [path] = (tmp_path / "experiments" / "launches").glob("*.json")
+    path.write_text(text)
+    assert "already used req-1" in launch(env, host=call)
 
 
 def test_simultaneous_launches_of_one_id_admit_one(tmp_path, env):

@@ -17,6 +17,12 @@ class=prototype|live|protected` line; the second prototype review and the third
 live review of a bead are refused. Protected work has no launch limit, but three
 failed rounds still stop every class.
 
+A session can run this hook twice for one launch: once from the plugin and once from
+its own settings. On Claude Code both copies see the same session and tool call, so
+the launch counts once, with or without a request ID. The record keeps a hash of the
+two. On a host that does not name its tool calls, a launch without a request ID still
+counts once per copy.
+
 An experiment that asks reviewers to review practice changes has its launches
 registered first, by request ID and exact task text. A person runs
 `scripts/review-experiment.py register MANIFEST.json` in their own terminal and

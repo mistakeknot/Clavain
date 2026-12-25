@@ -187,11 +187,12 @@ def register(manifest, folder):
     return row
 
 
-def admit(task, request, folder):
+def admit(task, request, folder, tool_call=None):
     """Use up a registered launch and return True; False when nothing registers this request ID.
 
     Each request ID works once. T3 treats a repeated ID as the same run only within
-    one session, and the hook cannot see which session is asking.
+    one session, and the hook cannot see which session is asking. A second copy of
+    the hook that sees the same tool_call is not a second launch.
     """
     if not isinstance(task, str) or not isinstance(request, str) or is_review(task):
         return False
@@ -202,15 +203,28 @@ def admit(task, request, folder):
         raise ExperimentRefused(f"the task text does not match what experiment {row['experiment']} registered for {request}.")
     records = folder / "launches"
     make_folder(records)
+    record = records / f"{hashlib.sha256(request.encode('utf-8')).hexdigest()}.json"
     try:
-        write_new(records / f"{hashlib.sha256(request.encode('utf-8')).hexdigest()}.json",
+        write_new(record,
                   encode(dict(kind="experiment-launch", experiment=row["experiment"], bead=row["bead"],
                               client_request_id=request, task_sha256=row["launches"][request],
-                              experimental=True, gate_review_eligible=False, admitted_at=int(time.time()))))
+                              experimental=True, gate_review_eligible=False, admitted_at=int(time.time()),
+                              tool_call=tool_call)))
     except FileExistsError:
+        if tool_call and recorded_call(record) == tool_call:
+            return True
         raise ExperimentRefused(f"experiment {row['experiment']} already used {request}. Check whether that launch "
                                 "started before asking for a replacement.") from None
     return True
+
+
+def recorded_call(path):
+    """The tool call that a launch record names, or None when it can't be read."""
+    try:
+        row = json.loads(read_file(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return row.get("tool_call") if isinstance(row, dict) else None
 
 
 def default_folder():
