@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import types
 from typing import Any
 
 import jsonschema
@@ -845,20 +844,10 @@ def test_cli_review_eval_accept_limits_and_halt_safety_refusal(tmp_path: Path):
     assert run_cli("review-eval", "--input", str(in_bad)).returncode == 2
 
 
-def test_cli_baseline_lazy_delegation(monkeypatch: pytest.MonkeyPatch):
-    captured: list[list[str]] = []
-    fake_mod = types.ModuleType("elench.baseline")
-
-    def fake_run_baseline_cli(remaining_args: list[str]) -> int:
-        captured.append(list(remaining_args))
-        return 0
-
-    fake_mod.run_baseline_cli = fake_run_baseline_cli  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "elench.baseline", fake_mod)
-
-    rc = cli_main(["baseline", "collect", "--window-days", "7", "--dry-run"])
-    assert rc == 0
-    assert captured == [["collect", "--window-days", "7", "--dry-run"]]
+def test_cli_refuses_removed_baseline_command():
+    result = run_cli("baseline", "collect")
+    assert result.returncode == 2
+    assert "invalid choice: 'baseline'" in result.stderr
 
 
 def test_engine_rev2_gates_confinement_holds_pin_and_markdown_hold():
