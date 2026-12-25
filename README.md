@@ -105,7 +105,6 @@ and documentation first.
 | Test a design question with disposable code | `/clavain:prototype` (`/prototype`) |
 | Explore an idea before committing to it | `/clavain:brainstorm` |
 | Write an implementation plan | `/clavain:write-plan` |
-| Review a document or repository | `/pollard:flux-drive` |
 | Check your setup | `/clavain:clavain-doctor` |
 
 The [workflow guide](docs/workflow-guide.md) explains the lifecycle, review,
