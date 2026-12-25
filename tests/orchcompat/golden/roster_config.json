@@ -25,6 +25,11 @@
    "opus",
    "Claude Opus 5.5"
   ],
+  "claude-opus-5-6": [
+   "anthropic",
+   "opus",
+   "Claude Opus 5.6"
+  ],
   "claude-sonnet-5": [
    "anthropic",
    "sonnet",
@@ -340,6 +345,11 @@
    "claude-opus-5-5",
    "claude-opus-5-5-medium"
   ],
+  "claude-opus-5-6@high": [
+   "exact",
+   "claude-opus-5-6",
+   "claude-opus-5-6-high"
+  ],
   "claude-opus-5@high": [
    "exact",
    "claude-opus-5",
@@ -512,6 +522,7 @@
   "claude-fable-5-2@high",
   "claude-opus-5-5@high",
   "claude-opus-5-5@medium",
+  "claude-opus-5-6@high",
   "claude-opus-5@high",
   "claude-sonnet-5-5@high",
   "claude-sonnet-5-5@medium",

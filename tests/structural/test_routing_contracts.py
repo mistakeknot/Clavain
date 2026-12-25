@@ -8,7 +8,7 @@ invariant tests that run automatically in structural CI:
   2. Review roles (validation, cross-lab-review, plan-review) never select the
      producer model and reach another frontier lab whenever available.
   3. Every effort floor is satisfied or fails closed with an explicit allowlist
-     (including verifying claude-fable-5-2 keeps one-shot-author on floored work).
+     (including verifying claude-opus-5-6 keeps one-shot-author on floored work).
   4. All role/profile/fallback references exist; model_aliases and legacy
      fallback maps are acyclic; only the declared validation capacity ring loops.
   5. Every referenced model has a complete catalog entry in dispatch.models,
@@ -69,6 +69,7 @@ SLOT_EXPECTED_LAB = {
     "anthropic_frontier": "anthropic",
     "anthropic_fast": "anthropic",
     "anthropic_oneshot": "anthropic",
+    "anthropic_oneshot_opus": "anthropic",
 }
 
 # Slot-based role -> ordered (tier, backend, raw_model_slot, reasoning_effort) snapshot.
@@ -127,8 +128,7 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("main-session-astra", "codex", "openai_frontier", "medium"),
     ],
     "one-shot-author": [
-        ("one-shot-fable", "claude", "anthropic_oneshot", "high"),
-        ("one-shot-opus", "claude", "anthropic_frontier", "high"),
+        ("one-shot-opus", "claude", "anthropic_oneshot_opus", "high"),
         ("one-shot-astra", "codex", "openai_frontier", "high"),
     ],
     "plan-review": [
@@ -391,17 +391,17 @@ def test_invariant_3_effort_floors_and_fable_oneshot_retention(routing_cfg, cata
         f"missing={sorted(ALLOWED_UNREPRESENTABLE_FLOOR_SEATS - observed_unrepresentable)}"
     )
 
-    # Explicitly verify Fable keeps one-shot-author primary seat on every floored reason.
-    fable_tier = tiers[roles["one-shot-author"]]
-    fable_model = catalog.resolve_slot(fable_tier["model"])
-    assert fable_model == "claude-fable-5-2"
-    assert "high" in catalog.efforts(fable_model)
+    # Explicitly verify Opus 5.6 keeps one-shot-author primary seat on every floored reason.
+    oneshot_tier = tiers[roles["one-shot-author"]]
+    oneshot_model = catalog.resolve_slot(oneshot_tier["model"])
+    assert oneshot_model == "claude-opus-5-6"
+    assert "high" in catalog.efforts(oneshot_model)
     for reason, floor in floors.items():
         final_effort, err = _apply_catalog_floor(
-            catalog, fable_tier["backend"], fable_model, fable_tier["reasoning_effort"], floor
+            catalog, oneshot_tier["backend"], oneshot_model, oneshot_tier["reasoning_effort"], floor
         )
         assert err is None and final_effort == "high", (
-            f"one-shot-author ({fable_model}) must satisfy floor {reason}={floor}"
+            f"one-shot-author ({oneshot_model}) must satisfy floor {reason}={floor}"
         )
 
 
