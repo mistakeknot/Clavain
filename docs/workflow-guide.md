@@ -2,28 +2,25 @@
 
 ## Workflow
 
-For simple requests, `/sprint add user export feature` orchestrates the full lifecycle: brainstorm, plan, review the plan with multiple subagents, implement, review the implementation, resolve issues, and run quality gates. The human focuses on the usual suspects: product strategy, user pain points, and finding new [leverage points](https://donellameadows.org/archives/leverage-points-places-to-intervene-in-a-system/).
+Start with a plan, then build from it:
 
-For **new projects** (or existing projects you want to bring into the ecosystem), start with `/project-onboard`: it introspects the repo, asks a few questions, then sets up beads tracking, CLAUDE.md/AGENTS.md, docs structure, observability, and seeds initial content via interpath. After that, `/sprint` handles the development lifecycle.
+1. `/clavain:write-plan add user export feature` writes a plan with acceptance criteria and gets it reviewed. Read the plan and ask for changes before you go on.
+2. `/clavain:work docs/plans/<your-plan>.md` asks for your approval, implements the plan, and runs your tests and linter. It then commits and pushes, so start on a branch if you don't want the change on your main branch.
 
-For more complex endeavors, each piece works standalone. The following review of the `/sprint` lifecycle provides a brief explanation of all the different parts of Clavain:
+You focus on the usual suspects: product strategy, user pain points, and finding new [leverage points](https://donellameadows.org/archives/leverage-points-places-to-intervene-in-a-system/).
 
-### The `/sprint` lifecycle
+For **new projects** (or existing projects you want to bring into the ecosystem), start with `/project-onboard`: it introspects the repo, asks a few questions, then sets up beads tracking, CLAUDE.md/AGENTS.md, docs structure, observability, and seeds initial content via interpath. After that, use the two steps above.
 
-The current [sprint command](../commands/sprint.md) defines ten phases:
-brainstorm → strategy → write plan → plan review → execute → test → quality
-gates → resolve → reflect → ship. It runs these in order and stops at approval
-checkpoints or failures. Each phase writes artifacts that later phases can inspect.
+### Before and after the two steps
 
-The original lifecycle description used standalone commands to explain the same
-work: `/brainstorm` articulates requirements and user journeys; `/strategy`
-structures a PRD and tracking beads; `/write-plan` produces an implementation
-plan; `/work` executes it; `/interflux:flux-drive` reviews relevant artifacts;
-`/clavain:clavain-review` reviews code; `/resolve` handles findings; and
-`/quality-gates` checks readiness before shipping. Optional interserve mode
-routes implementation to Codex instead of local execution. See the current
-command definition for the exact sequence rather than treating this list as a
-second sprint algorithm.
+Each of these works on its own:
+
+- `/brainstorm` works out requirements and approaches when the idea still needs shaping. It hands over to `/write-plan`.
+- `/strategy` structures a PRD and tracking beads for larger work.
+- `/resolve` handles review findings.
+- `/interpeer` gets a second opinion from another model.
+
+Both steps write files that you can inspect, and stop at approval checkpoints and failures. Optional interserve mode sends implementation to Codex instead of running it locally. The command files are the exact definition: [write-plan](../commands/write-plan.md) and [work](../commands/work.md).
 
 ### Auto-proceed authorization
 
@@ -36,7 +33,7 @@ mkdir -p ~/.clavain
 cp /path/to/Clavain/config/policy.yaml.example ~/.clavain/policy.yaml
 ```
 
-**Run a sprint as usual.** `/clavain:sprint` persists vetting signals (`vetted_at`, `vetted_sha`, `tests_passed`, `sprint_or_work_flow`) as bead labels after tests and after quality gates pass. At ship time the gate wrappers read those signals and proceed automatically when the policy's `requires` block is satisfied.
+**Run `/clavain:work` as usual.** When `CLAVAIN_BEAD_ID` is set, it persists vetting signals (`vetted_at`, `vetted_sha`, `tests_passed`, `sprint_or_work_flow`) as bead labels after your tests and linter pass. At ship time the gate wrappers read those signals and proceed automatically when the policy's `requires` block is satisfied.
 
 **Inspect decisions:**
 
@@ -86,21 +83,9 @@ The private key is never committed. In the Sylveste topology it remains on the c
 
 Trust claim is **tamper-evident-post-write**, not tamper-proof: an attacker who can invoke the gate CLI with the key readable can forge signatures. Detection works against direct-SQL mutations, backup tampering, and history-rewrite attempts by anyone who cannot invoke the CLI. Full model: `canon/authz-signing-trust-model.md`. Payload spec: `canon/authz-signing-payload.md`.
 
-### Reviewing things with `/flux-drive`
-
-`/flux-drive`, named after the [Flux Review](https://read.fluxcollective.org/), is the most versatile standalone command. You can point it at a file, a plan, or an entire repo and it determines which reviewer agents are relevant for the given context. It selects from three categories of review agents:
-
-- **Project Agents**: Per-project `fd-*.md` agents that live in your repo and know your specific codebase (bootstrapped via Codex when interserve mode is active)
-- **Plugin Agents**: Built-in reviewer agents that auto-detect project docs: when CLAUDE.md/AGENTS.md exist, they provide codebase-aware analysis; otherwise they fall back to general best practices
-- **Cross-AI (Oracle)**: model-diverse perspective on complex decisions
-
-It only launches what's relevant. A simple markdown doc might get 2 agents; a full repo review might get 8. The agents run in parallel in the background, and you get a synthesized report with findings prioritized by severity. Over time, flux-drive builds a knowledge layer from review findings: patterns discovered in one review are injected as context into future reviews.
-
-When Oracle is part of the review, `flux-drive` chains into the **interpeer stack**: comparing what Claude-based agents found against what the Oracle lane found, flagging disagreements, and optionally escalating critical decisions to a full multi-model council.
-
 ### Cross-Agent review with `/interpeer`
 
-Different models and agents genuinely see different things, and the disagreements between them are often more valuable than what either finds alone. Cross-agent review with `/interpeer` is especially valuable after a `flux-drive` run.
+Different models and agents genuinely see different things, and the disagreements between them are often more valuable than what either finds alone. Cross-agent review with `/interpeer` is especially valuable after a first review.
 
 The `/interpeer` stack escalates in depth:
 
