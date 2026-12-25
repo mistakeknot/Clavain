@@ -315,7 +315,7 @@ def launch_records(folder, bead):
             if not (isinstance(row, dict) and row.get("kind") == "delegate-launch" and row.get("bead") == bead
                     and row.get("stage") in ("code", "plan")
                     and all(row.get(f) is None or isinstance(row[f], str)
-                            for f in ("client_request_id", "approved", "replaces"))):
+                            for f in ("client_request_id", "approved", "replaces", "tool_call"))):
                 raise ValueError
         except (OSError, ValueError, RecursionError):
             raise LaunchRefused(f"unreadable launch record {path}; repair or remove it.") from None
@@ -336,11 +336,12 @@ def recorded_keep(rounds):
 
 
 def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
-                 client_request_id=None, replaces=None, approved=None):
+                 client_request_id=None, replaces=None, approved=None, tool_call=None):
     """Record one delegate_task review launch, or raise LaunchRefused.
 
     Class, round, approved and replaces are what the caller declares. They are
-    recorded, not verified.
+    recorded, not verified. tool_call comes from the host: two copies of the hook
+    that see one launch pass the same value, and only the first records it.
     """
     if client_request_id and re.fullmatch(r"@[0-9]+", client_request_id):
         raise LaunchRefused(f"clientRequestId {client_request_id} is reserved: @<n> names a review "
@@ -361,6 +362,10 @@ def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
         hint = f" Reviews launched without a request ID: replaces={', '.join(unnamed)}." if unnamed else ""
         # T3 returns the first run for a repeated request ID, so no new seat starts.
         if client_request_id and any(row.get("client_request_id") == client_request_id for row in same):
+            return
+        declared = {"class": review_class, "client_request_id": client_request_id, "replaces": replaces,
+                    "declared_round": declared_round, "tool_call": tool_call}
+        if tool_call and any(all(row.get(key) == value for key, value in declared.items()) for row in same):
             return
         if len(failures) >= 3:
             raise LaunchRefused(
@@ -390,7 +395,7 @@ def admit_launch(bead, ledger, reviews, *, stage, review_class, declared_round,
         number = max((n for n, _ in numbered), default=0) + 1
         record = dict(kind="delegate-launch", bead=bead, stage=stage, **{"class": review_class},
                       client_request_id=client_request_id, approved=spent, replaces=replaces,
-                      declared_round=declared_round)
+                      declared_round=declared_round, tool_call=tool_call)
         # Never leave a partial .json: check() would read it as damaged history.
         path = folder / f"{bead}@{number}.json"
         partial = folder / f"{bead}@{number}.json.tmp"
