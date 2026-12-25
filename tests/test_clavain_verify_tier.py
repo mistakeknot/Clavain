@@ -422,6 +422,76 @@ class DiffTests(unittest.TestCase):
                 base = head
                 self.assert_high(data, name, human=True)
 
+    def test_listed_non_enforcers_can_be_edited_or_removed(self):
+        listed = sorted(verify._NOT_ENFORCERS)
+        self.assertEqual(len(listed), 23)
+        base = self.commit(dict.fromkeys(listed, "before"))
+        # Adding them is still for a human, so a retired name cannot be reused.
+        self.assert_high(self.classify(base), *listed, human=True)
+        for name in listed:
+            with self.subTest(name=name):
+                edited = self.commit({name: "after"})
+                self.assert_high(self.classify(edited, base), name)
+                base = self.commit({name: None})
+                self.assert_high(self.classify(base, edited), name)
+                self.assertFalse((self.repo / name).exists())
+
+    def test_listed_non_enforcer_mode_change(self):
+        name = "scripts/wayfind.py"
+        base = self.commit({name: "x"})
+        self.git("update-index", "--chmod=+x", name)
+        self.assert_high(self.classify(self.commit_index(), base), name)
+
+    def test_near_misses_of_listed_non_enforcers_are_human_owned(self):
+        names = (
+            "scripts/elench/new.py", "scripts/elench/sub/cli.py", "scripts/elench.py",
+            "scripts/clavain_selector/quota_new.py", "scripts/clavain_selector/flags.py",
+            "scripts/skill-eval-new.py", "scripts/clavain-doctor.py", "scripts/wayfind",
+            "other/scripts/wayfind.py", "scripts/Wayfind.py", "scripts/token-leak-scan.py",
+        )
+        base = self.commit(dict.fromkeys(names, "before"))
+        for name in names:
+            with self.subTest(name=name):
+                head = self.commit({name: "after"})
+                self.assert_high(self.classify(head, base), name, human=True)
+                base = head
+
+    def test_listed_non_enforcer_does_not_cover_other_files(self):
+        listed, guard = "scripts/wayfind.py", "scripts/dispatch.sh"
+        base = self.commit({listed: "a", guard: "guard"})
+        head = self.commit({listed: "b", guard: "changed"})
+        self.assert_high(self.classify(head, base), listed, guard, human=True)
+        # Moving a guard onto a listed name, or a listed file onto a guard.
+        for source, target in ((guard, listed), (listed, guard)):
+            with self.subTest(source=source):
+                self.git("mv", "-f", source, target)
+                moved = self.commit_index()
+                self.assert_high(self.classify(moved, head), listed, guard, human=True)
+                self.git("reset", "-q", "--hard", head)
+
+    def test_listed_non_enforcer_and_symlinks(self):
+        listed, guard = "scripts/wayfind.py", "scripts/dispatch.sh"
+        base = self.commit({listed: "a", guard: "guard"})
+        path = self.repo / listed
+        path.unlink()
+        path.symlink_to("dispatch.sh")
+        link = self.commit({})
+        self.assert_high(self.classify(link, base), listed, human=True)
+        path.unlink()
+        path.symlink_to("other.sh")
+        self.assert_high(self.classify(self.commit({}), link), listed, human=True)
+        # The link itself is refused, even when the tree cannot be read.
+        for status, old, new in (("M", "120000", "120000"), ("D", "120000", "000000")):
+            self.assertFalse(verify._not_enforcer(
+                verify._Change(listed, status, old, new, "1" * 40, "2" * 40)))
+        path.unlink()
+        self.assert_high(self.classify(self.commit({listed: "a"}), link), listed, human=True)
+        # A guard that is a link to a listed file makes that file a guard too.
+        (self.repo / guard).unlink()
+        (self.repo / guard).symlink_to("wayfind.py")
+        linked = self.commit({})
+        self.assert_high(self.classify(self.commit({listed: "b"}), linked), listed, human=True)
+
     def test_instruction_and_ci_directories_even_under_tests(self):
         names = [f"tests/{folder}/note.md" for folder in (
             ".claude", ".codex", ".gemini", ".t3", "skills", "rules", "hooks",

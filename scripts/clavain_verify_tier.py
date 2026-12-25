@@ -246,6 +246,46 @@ def _class_b_path(path):
     return parts[0] in _FIXTURE_ROOTS and name.endswith(_FIXTURE_SUFFIXES)
 
 
+# Changes to these files need the usual review, but not a human merge. Nothing
+# that launches, reviews, approves or merges work relies on them by default.
+# Keep exact paths: a file nobody listed must still reach a human.
+_NOT_ENFORCERS = frozenset((
+    "scripts/clavain-doctor.sh",
+    "scripts/clavain_selector/quota_authority.py",
+    "scripts/clavain_selector/quota_io.py",
+    "scripts/clavain_selector/quota_picker.py",
+    "scripts/clavain_selector/quota_router.py",
+    "scripts/clavain_selector/quota_router_mcp.py",
+    "scripts/clavain_selector/quota_snapshot.py",
+    "scripts/clavain_selector/quota_state.py",
+    "scripts/clavain_selector/quota_switch.py",
+    "scripts/clavain_selector/quota_telemetry.py",
+    "scripts/elench-route.py",
+    "scripts/elench/__init__.py",
+    "scripts/elench/__main__.py",
+    "scripts/elench/adapters.py",
+    "scripts/elench/baseline.py",
+    "scripts/elench/cli.py",
+    "scripts/elench/engine.py",
+    "scripts/elench/funes.py",
+    "scripts/elench/launch.py",
+    "scripts/eval-skill-routing.py",
+    "scripts/skill-eval-paired.py",
+    "scripts/skill-eval.py",
+    "scripts/wayfind.py",
+))
+
+
+def _not_enforcer(change):
+    """True for an edit to, or removal of, a listed file that stays a regular file.
+
+    Additions and symlinks do not qualify, so a listed name cannot be reused
+    to bring in or point at something else.
+    """
+    return (change.path in _NOT_ENFORCERS and change.status in ("M", "D")
+            and {change.old_mode, change.new_mode} <= {"000000", "100644", "100755"})
+
+
 def _boundary(path):
     """Return (mandatory rule, human-owned) before applying any exceptions."""
     folded = path.casefold()
@@ -482,7 +522,10 @@ def _classify(repo, changes, report):
     reasons = report["reasons"]
     report["files_inspected"] = len(changes)
     # Retain direct human boundaries even if a tree or instruction blob is missing.
-    boundaries = {c.path: _boundary(c.path) for c in changes}
+    boundaries = {}
+    for change in changes:
+        rule, human = _boundary(change.path)
+        boundaries[change.path] = rule, human and not _not_enforcer(change)
     report["human_enforcer_change"] = any(human for _, human in boundaries.values())
     cache = {}
     protections = [_tree_protections(repo, report[key], cache)
