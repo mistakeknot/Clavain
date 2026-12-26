@@ -258,7 +258,7 @@ _assert_only_retired_links_moved() {
 _path_without_jq() {
     local dir="$TEST_DIR/no-jq" program
     mkdir -p "$dir"
-    for program in bash env cat grep sed awk sort find readlink dirname basename mktemp mkdir mv rm ln date tr head wc uname git; do
+    for program in bash env cat grep sed awk sort find readlink dirname basename mktemp mkdir mv rm ln date tr head wc uname git realpath id; do
         ln -sf "$(command -v "$program")" "$dir/$program"
     done
     echo "$dir"
@@ -342,6 +342,67 @@ _path_without_jq() {
 
     [ "$status" -eq 0 ]
     [ ! -L "$SKILLS_DIR/interdoc" ]
+}
+
+_own_files_named_like_companion_skills() {
+    printf 'mine\n' > "$SKILLS_DIR/mcp-cli"
+    mkdir -p "$TEST_DIR/own/tool" "$SKILLS_DIR/doc-watch" "$TEST_DIR/legacy"
+    ln -s "$TEST_DIR/own/tool" "$SKILLS_DIR/tool-time"
+    printf 'mine\n' > "$TEST_DIR/legacy/interdoc"
+    ln -s "$CLONE_ROOT/interdoc/skills/interdoc" "$SKILLS_DIR/interdoc"
+}
+
+_assert_own_files_kept() {
+    [ "$(cat "$SKILLS_DIR/mcp-cli")" = mine ]
+    [ -d "$SKILLS_DIR/doc-watch" ]
+    [ "$(readlink "$SKILLS_DIR/tool-time")" = "$TEST_DIR/own/tool" ]
+    [ "$(cat "$TEST_DIR/legacy/interdoc")" = mine ]
+    [ ! -L "$SKILLS_DIR/interdoc" ]
+}
+
+_uninstall_default() {
+    run --separate-stderr "$SCRIPT_UNDER_TEST" uninstall \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --legacy-skills-dir "$TEST_DIR/legacy"
+}
+
+@test "install keeps a backup of a link that it replaces" {
+    _write_agent_rig alpha
+    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
+    ln -s "$TEST_DIR/own/alpha" "$SKILLS_DIR/alpha-skill"
+    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" --clone-root "$CLONE_ROOT" --skills-dir "$SKILLS_DIR" --no-prompts
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$SKILLS_DIR/alpha-skill")" = "$CLONE_ROOT/alpha/skills/alpha-skill" ]
+    [ "$(find "$CLAVAIN_BACKUP_ROOT" -type l -name alpha-skill -exec readlink {} +)" = "$TEST_DIR/own/alpha" ]
+}
+
+@test "uninstall keeps own files that have the name of a companion skill" {
+    _write_agent_rig interdoc interdev interwatch tool-time
+    _own_files_named_like_companion_skills
+    _uninstall_default
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Kept, not made by this installer: $SKILLS_DIR/mcp-cli"* ]]
+    _assert_own_files_kept
+}
+
+@test "uninstall without jq keeps own files that have the name of a companion skill" {
+    _write_agent_rig interdoc
+    _own_files_named_like_companion_skills
+    PATH="$(_path_without_jq)" _uninstall_default
+    [ "$status" -eq 0 ]
+    _assert_own_files_kept
+}
+
+@test "an empty companion list file is an error" {
+    : > "$SOURCE_DIR/agent-rig.json"
+    _link_retired_companions
+    _uninstall_default
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"Cannot read the companion list"* ]]
+    [ -L "$SKILLS_DIR/interpeer" ]
 }
 
 @test "an unreadable companion list is an error, not an empty install" {

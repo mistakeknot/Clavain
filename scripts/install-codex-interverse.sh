@@ -179,7 +179,9 @@ interverse_recommended_plugins() {
       | split("@")[0]
     '
     local selected
-    if ! selected="$(jq -r --arg profile "$INTERVERSE_PROFILE" "$query" "$rig" | sort -u)"; then
+    # -e: an empty file is no answer, and jq alone would accept it.
+    if ! jq -e '.plugins | type == "object"' "$rig" >/dev/null 2>&1 \
+      || ! selected="$(jq -r --arg profile "$INTERVERSE_PROFILE" "$query" "$rig" | sort -u)"; then
       echo "Cannot read the companion list from $rig" >&2
       return 1
     fi
@@ -767,7 +769,7 @@ safe_link() {
     if [[ "$current" == "$target" ]]; then
       return 0
     fi
-    rm -f "$link_path"
+    backup_move_path "$link_path"
   elif [[ -e "$link_path" ]]; then
     if on_msys; then
       # A previous MSYS copy-fallback install; refresh the copy in place so
@@ -781,6 +783,10 @@ safe_link() {
 
   ln -s "$target" "$link_path"
   return 0
+}
+
+is_link_to() {
+  [[ -L "$1" && "$(readlink "$1")" == "$2" ]]
 }
 
 cleanup_legacy_link() {
@@ -826,7 +832,7 @@ cleanup_retired_companion_links() {
     fi
     # Only the exact link the installer made. Someone's own alias stays.
     link="$SKILLS_DIR/$link_name"
-    [[ -L "$link" && "$(readlink "$link")" == "$CLONE_ROOT/$plugin/$skill_rel" ]] || continue
+    is_link_to "$link" "$CLONE_ROOT/$plugin/$skill_rel" || continue
     backup_move_path "$link"
     echo "Removed skill link of retired companion $plugin: $link"
   done < <(retired_skill_links)
@@ -1534,9 +1540,16 @@ case "$ACTION" in
         continue
       fi
       seen["$link_name"]=1
-      rm -f "$SKILLS_DIR/$link_name" || local_failed=1
-      cleanup_legacy_link "$link_name"
-      echo "Removed skill link: $SKILLS_DIR/$link_name"
+      # Remove only links that this installer made: same name, exact target.
+      # Someone's own file, folder or link with the same name stays.
+      for path in "$SKILLS_DIR/$link_name" "$LEGACY_SKILLS_DIR/$link_name"; do
+        if is_link_to "$path" "$CLONE_ROOT/$plugin/$skill_rel"; then
+          rm -f "$path" || local_failed=1
+          echo "Removed skill link: $path"
+        elif [[ -e "$path" || -L "$path" ]]; then
+          echo "Kept, not made by this installer: $path"
+        fi
+      done
     done < <(skill_specs)
     remove_interverse_prompts || local_failed=1
 
