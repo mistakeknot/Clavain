@@ -80,15 +80,46 @@ def test_child_refuses_an_inherited_binding(child, name, value, tmp_path):
     assert "inherited an Elench binding" in run.stderr
 
 
-def test_outer_launch_ignores_and_clears_a_stale_binding(tmp_path):
-    # --help exits before any launch; the variables must be gone from the environment by then.
-    env = {**os.environ, "HOME": str(tmp_path), "CLAVAIN_ELENCH_PARENT_DIGEST": "a" * 64}
+INHERITED = {
+    "CLAVAIN_ELENCH_PARENT_DIGEST": "a" * 64,
+    "CLAVAIN_ELENCH_PARENT_LANE": "primary",
+    "CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT": "/tmp/r.json",
+}
+
+
+def _dispatch_with_inherited_binding(tmp_path, *args):
+    env = {**os.environ, **INHERITED, "HOME": str(tmp_path)}
     env.pop("CLAVAIN_AUTO_DISPATCH", None)
-    run = subprocess.run(["bash", "-x", str(ROOT / "scripts/dispatch.sh"), "--help"],
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    return subprocess.run(["bash", str(ROOT / "scripts/dispatch.sh"), "--dry-run", "-C", str(tmp_path), *args],
+                          env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_child_option_after_a_swallowed_separator_is_still_refused(tmp_path):
+    run = _dispatch_with_inherited_binding(tmp_path, "--name", "--", "--role-resolved", "hello")
+    assert run.returncode == 2, run.stderr
+    assert "inherited an Elench binding" in run.stderr
+
+
+@pytest.mark.parametrize("args", [["hello"], ["--name", "--role-resolved", "hello"], ["hello", "--role-resolved"]])
+def test_outer_launch_ignores_a_stale_binding(args, tmp_path):
+    run = _dispatch_with_inherited_binding(tmp_path, *args)
+    assert run.returncode == 0, run.stderr
+    assert "inherited an Elench binding" not in run.stderr
+
+
+def test_a_stale_binding_never_reaches_the_launched_process(tmp_path):
+    env = {**os.environ, **INHERITED, "HOME": str(tmp_path)}
+    # Run only the lines that read and clear the variables, then list what a launched process would get.
+    source = (ROOT / "scripts/dispatch.sh").read_text(encoding="utf-8")
+    start = source.index('INHERITED_ELENCH_BINDING="')
+    end = source.index("\n\n", start)
+    run = subprocess.run(["bash", "-c", source[start:end] + '\nenv; echo "saved=$INHERITED_ELENCH_BINDING"'],
                          env=env, capture_output=True, text=True, timeout=60)
     assert run.returncode == 0
-    assert "unset CLAVAIN_ELENCH_PARENT_DIGEST" in run.stderr
-    assert "removed_launch_flag" not in run.stdout
+    assert "CLAVAIN_ELENCH_PARENT_" not in run.stdout
+    for value in INHERITED.values():
+        assert value in run.stdout.split("saved=", 1)[1]
 
 
 @pytest.fixture
