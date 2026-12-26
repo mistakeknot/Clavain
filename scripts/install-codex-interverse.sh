@@ -52,7 +52,6 @@ interdev
 interdoc
 internext
 interphase
-pollard
 tool-time
 EOF
       ;;
