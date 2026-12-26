@@ -33,7 +33,7 @@ git push  # only for the commit-and-push option
 ```
 
 - **Merge locally:** find the checkout on base with `git worktree list --porcelain`; if none, or it is dirty, stop and ask. There: `git pull --ff-only`, merge, re-run tests on the merged result; on failure keep branch and worktree. Beads stay open until base is pushed. Branch deletion waits for Step 5.7.
-- **Push and open PR:** `git push -u origin <branch>`, `gh pr create`; register with a PR watcher (such as Sonnerie) if installed, and run one pass of `references/pr-follow-up.md` per update. Keep branch, worktree and beads open until merge; Steps 5.5–5.6 do not apply.
+- **Push and open PR:** `git push -u origin <branch>`, `gh pr create`; in a T3 Code thread call `watch_pull_request`, then run one pass of `references/pr-follow-up.md` per update. Keep branch, worktree and beads open until merge; Steps 5.5–5.6 do not apply.
 - **Discard:** show the commits and worktree that will be lost; proceed only after the user types `discard`.
 
 ### Step 5.5: Post-Push Canary & Landed Artifact
@@ -64,7 +64,7 @@ If notable learnings: run `/clavain:compound` or update memory files.
 Own the change to a merge-ready PR, then stop. Never merge, enable auto-merge, force-push, delete a branch, touch tags/releases, push the default branch or bypass a hook. Ask humans only via a decision card. Public repo: check `gh repo view --json isPrivate` (unknown counts as public); no ruling IDs, card keys, private paths, hostnames or secrets in any posted text.
 
 1. Verify: Shared Verification Gate Steps 1–3 on a work branch; commit logically.
-2. Open the PR ready (not draft), body from `/describe-pr`, then `sonnerie register owner/repo#N`.
+2. Open the PR ready (not draft), body from `/describe-pr`, then in a T3 Code thread call `watch_pull_request`.
 3. Cross-lab review via packaged `dispatch.sh --role cross-lab-review -s read-only` with `--producer-identity <authoring model, from its receipt>` and `--repo --repo-id --pr --head --base`; re-reviews follow `clavain:code-review-discipline` (previous findings verbatim, fix diff, ADDRESSED/NOT ADDRESSED per finding); prompt ends "Verdict: PASS|PASS WITH NOTES|FAIL". Record every round (head, model, verdict); never drop a BLOCK. A disproven premise escalates at once; two failures request escalation and no new autonomous round once a Critical or Important finding survived a fix; three failed rounds cap, escalate before a fourth; inside `clavain:executing-plans` (Native or Subagent-Driven) final review its stricter limit (one fix round, one scoped re-review, then a human blocker) governs; one confirming review allowed; no commit just to refresh a receipt after a BLOCK. Operational failures are not verdicts.
 4. CI: fix with new commits, then re-verify and re-review at the final head. Merge-ready = green checks + passing receipt at current head and base.
 5. Footer: rounds, reviewer model, per-round verdicts, final verdict, final head SHA; a BLOCK is stated.

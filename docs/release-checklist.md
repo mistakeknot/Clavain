@@ -23,8 +23,20 @@ release owner; this list covers what happens after publish.
 
 2. **Skills link.** Codex and other hosts may read Clavain's skills through
    `~/.agents/skills/clavain`. `claude plugin update` doesn't touch that link.
-   Where it points into a versioned plugin folder, point it at the new
-   version's `skills` folder, and note the old target for the undo.
+   Only a link into a versioned plugin folder needs a change. Leave an ordinary
+   folder, or a link into a source checkout, alone.
+
+   ```bash
+   link=~/.agents/skills/clavain
+   readlink "$link"                       # note this old target for the undo
+   ln -s <installPath>/skills "$link.new"
+   python3 -c 'import os,sys; os.replace(*sys.argv[1:])' "$link.new" "$link"
+   readlink "$link"
+   ```
+
+   The `python3` line replaces the link in one step, on Linux and macOS. To undo,
+   repeat the last three commands with the old target. If the link was never
+   moved, leave it alone.
 
 3. **Mac peer (advisory).** Offer mk a Mac pull script, a fast-forward pull of
    dotfiles plus the plugin refresh, for the Mac peer. It is an offer only; the

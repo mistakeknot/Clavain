@@ -129,20 +129,27 @@ def test_kimi_installer_wires_and_diagnoses_context_gateway(project_root: Path) 
     assert "context_gateway_packet_schema" in installer
 
 
-@pytest.mark.parametrize("still_registered", [False, True])
+@pytest.mark.parametrize("fault", [None, "prompt-hook", "no-hooks", "empty-hooks"])
 def test_kimi_doctor_accepts_a_plugin_without_a_prompt_hook(
-    project_root: Path, tmp_path: Path, still_registered: bool
+    project_root: Path, tmp_path: Path, fault: str | None
 ) -> None:
-    """The plugin route: the installed manifest owns the hooks, and none may run before a prompt."""
+    """The plugin route: the installed manifest owns the hooks, and none may run before a prompt.
+
+    A manifest without any hooks is broken, not free of the old one.
+    """
     home = tmp_path / "home" / ".kimi-code"
     plugin = home / "plugins" / "managed" / "clavain"
     plugin.mkdir(parents=True)
     for name in ("hooks", "scripts"):
         (plugin / name).symlink_to(project_root / name)
     manifest = json.loads((project_root / "kimi.plugin.json").read_text())
-    if still_registered:
+    if fault == "prompt-hook":
         command = "${KIMI_PLUGIN_ROOT}/hooks/context-gateway.sh"
         manifest["hooks"].insert(0, {"event": "UserPromptSubmit", "command": command})
+    elif fault == "no-hooks":
+        del manifest["hooks"]
+    elif fault == "empty-hooks":
+        manifest["hooks"] = []
     (plugin / "kimi.plugin.json").write_text(json.dumps(manifest))
     entry = {"id": "clavain", "enabled": True, "root": str(plugin)}
     (home / "plugins" / "installed.json").write_text(json.dumps({"plugins": [entry]}))
@@ -156,9 +163,9 @@ def test_kimi_doctor_accepts_a_plugin_without_a_prompt_hook(
         timeout=60,
     )
     report = json.loads(result.stdout)
-    assert report["checks"]["managed_plugin_current"] is not still_registered
+    assert report["checks"]["managed_plugin_current"] is (fault is None)
     assert report["checks"]["context_gateway_hook_present"] is False
-    assert any("context gateway before prompts" in i for i in report["issues"]) is still_registered
+    assert any("context gateway before prompts" in i for i in report["issues"]) is (fault is not None)
 
 
 def test_codex_installer_wires_and_diagnoses_context_gateway(project_root: Path) -> None:

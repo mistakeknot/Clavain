@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+### Changed
+
+- The `land` skill no longer mentions Sonnerie, which is retired. In a T3 Code thread it uses `watch_pull_request`.
+- Kimi's health check reports an installed plugin whose list of hooks is missing or empty.
+- The release checklist shows how to move the skills link in one step, and when to leave it alone.
+
 ## 0.6.353
 
 ### Changed
 
 - Clavain no longer looks up code context before each prompt. That step, the context gateway, could hold up a prompt for up to 15 seconds. The dispatcher doesn't run it by default either. Set `CLAVAIN_CONTEXT_GATEWAY_MODE` to `auto` or `required` to switch it on for the dispatcher and for hooks still in your own settings. This doesn't bring back the step before prompts in Claude or in the Kimi plugin, because their hook is gone (PR #378).
   - Codex: if your hooks file runs `context-gateway.sh` from an older source checkout, the step stays on until you update that checkout or remove the line.
-  - Kimi: the health check no longer expects the hook. After the update, it reports an installed Kimi plugin that still has it as out of date.
+  - Kimi: if the installer wrote the hooks into Kimi's own configuration file, they name the checkout they came from. With an older checkout the step stays on until you update it or remove the hook. The health check no longer expects the hook in the plugin. After the update, it reports an installed Kimi plugin that still has it as out of date.
 - Start with `/clavain:write-plan` and `/clavain:work` in the workflow guide and the README (PR #377).
 
 ## 0.6.352

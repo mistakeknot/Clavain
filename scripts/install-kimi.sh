@@ -738,17 +738,18 @@ doctor() {
       && [[ -n "$source_version" ]] \
       && [[ "$installed_version" == "$source_version" ]] \
       && jq -e '
-        [.hooks[]?
+        (.hooks | type == "array" and length > 0)
+        and ([.hooks[]
          | select(.event == "UserPromptSubmit")
          | select((.command // "") | contains("context-gateway.sh"))]
-        | length == 0
+        | length == 0)
       ' "$installed_manifest" >/dev/null 2>&1 \
       && [[ -x "$installed_plugin_root/hooks/context-gateway.sh" ]] \
       && [[ -x "$installed_plugin_root/scripts/context-gateway.py" ]]; then
       # The plugin no longer runs the gateway before a prompt, so its hook stays absent here.
       managed_plugin_current="true"
     else
-      issues+=("installed Kimi Clavain plugin is stale, incomplete or still runs the context gateway before prompts: $installed_plugin_root")
+      issues+=("installed Kimi Clavain plugin is stale, incomplete, has no hooks or still runs the context gateway before prompts: $installed_plugin_root")
       status=1
     fi
   else

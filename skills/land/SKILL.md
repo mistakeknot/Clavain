@@ -41,7 +41,7 @@ Run Steps 1–3, then Steps 4–6. Shell scripts: [verification-and-worktree.md]
 - **Step 5 (Execute):** Stage specific files (never `git add .`), commit with `Co-Authored-By: Claude <noreply@anthropic.com>`:
   - *Commit and push:* `git push`. (`Commit locally` leaves beads open until pushed.)
   - *Merge locally:* in the clean `<base>` checkout, `git pull --ff-only`, `git merge <branch>`, re-run full tests; on failure stop and keep branch/worktree. Beads stay open until `<base>` is pushed.
-  - *Push and open PR:* `git push -u origin <branch>`, `gh pr create`; register with a PR watcher (e.g. Sonnerie) if installed and run [pr-follow-up.md](references/pr-follow-up.md) per update. Keep branch, worktree, and beads open until merge (skip Steps 5.5–5.6).
+  - *Push and open PR:* `git push -u origin <branch>`, `gh pr create`; in a T3 Code thread call `watch_pull_request`, then run [pr-follow-up.md](references/pr-follow-up.md) per update. Keep branch, worktree, and beads open until merge (skip Steps 5.5–5.6).
   - *Discard:* show commits + worktree path; require typed `discard`, clean worktree (Step 5.7), then `git branch -D <branch>`.
 - **Step 5.5 (Post-Push Canary & Landed Artifact):** After a base-branch push succeeds (skip for PR, kept branch, local commit, or discard), register the landed artifact first, then run `sprint_canary_check` when `CLAVAIN_BEAD_ID` is set (`CLAVAIN_SKIP_CANARY=true` overrides; on failure warn, emit `quality_failure` to Interspect, do NOT close beads):
   ```bash
@@ -84,7 +84,7 @@ Own the change to a merge-ready PR, then stop. Full commands, caps, and footer s
 
 **Process:**
 1. **Verify:** Run Shared Verification Gate (Steps 1–3) on a work branch; commit logically.
-2. **Open PR ready:** Push branch, open PR **not draft** (`gh pr create`, body via `/describe-pr`), then `sonnerie register owner/repo#N` (PR precedes review because receipts key to PR number + head SHA).
+2. **Open PR ready:** Push branch, open PR **not draft** (`gh pr create`, body via `/describe-pr`), then in a T3 Code thread call `watch_pull_request` (PR precedes review because receipts key to PR number + head SHA).
 3. **Cross-lab review loop:** Run `dispatch.sh --role cross-lab-review -s read-only --producer-identity <authoring model, from receipt>` with `--repo --repo-id --pr --head --base`. Prompt ends `Verdict: PASS|PASS WITH NOTES|FAIL`; receipts normalize `FAIL` to **BLOCK**. Record every round (never drop a BLOCK). Fix findings with new commits and re-review under `clavain:code-review-discipline` (prior findings verbatim, `ADDRESSED`/`NOT ADDRESSED`; fresh PASS never closes an unaddressed finding). Escalate immediately on disproven premise, after two failures (stop if Critical/Important survives a fix), or before a 4th failed round (inside `clavain:executing-plans` final review: 1 fix round + 1 scoped re-review). Operational failures are not verdicts.
 4. **CI & Footer:** Watch checks, fix with new commits, re-verify and re-review at final head (merge-ready = green checks + passing receipt at current head/base). Set `/describe-pr` review footer (rounds, model, per-round verdicts including any BLOCK, final verdict, final head SHA).
 5. **Escalate and stop:** Send PR URL, merge effect, review evidence, standing-class coverage, and any instruction/hook/settings/credentials/CI touches to the escalation channel, then stop.

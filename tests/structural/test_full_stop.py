@@ -28,7 +28,7 @@ def test_full_stop_states_hard_limits_and_loop(project_root):
             "auto-merge",
             "force-push",
             "not draft",
-            "sonnerie register",
+            "watch_pull_request",
             "cross-lab-review",
             "block",
             "decision card",
@@ -37,6 +37,13 @@ def test_full_stop_states_hard_limits_and_loop(project_root):
             "code-review-discipline",
         ):
             assert needle in text, (relative, needle)
+
+
+def test_land_does_not_name_the_retired_pr_watcher(project_root):
+    pages = sorted((project_root / "skills/land").rglob("*.md"))
+    assert pages
+    named = [str(page.relative_to(project_root)) for page in pages if "sonnerie" in page.read_text(encoding="utf-8").lower()]
+    assert named == []
 
 
 def test_describe_pr_has_review_footer(project_root):
