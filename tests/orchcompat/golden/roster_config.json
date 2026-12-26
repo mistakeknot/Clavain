@@ -129,7 +129,7 @@
  "fleet_agents": {
   "agent-native-reviewer": [
    "review",
-   "intercraft",
+   "pollard",
    [
     "agent-native-reviewer"
    ],
@@ -313,7 +313,7 @@
   ],
   "synthesize-research": [
    "synthesis",
-   "intersynth",
+   "pollard",
    [
     "synthesis"
    ],
@@ -321,7 +321,7 @@
   ],
   "synthesize-review": [
    "synthesis",
-   "intersynth",
+   "pollard",
    [
     "synthesis"
    ],

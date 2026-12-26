@@ -1923,28 +1923,28 @@ _dispatch_check_ic_capabilities() {
   return 0
 }
 
-# mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 is capped at xhigh. Anthropic
+# Sonnet 5.5 and 5.6 are never run at max (mk-hpwq). Anthropic
 # reports that at max its review subagents time out or make out-of-scope
-# edits, so max is refused for the model and for the `sonnet` alias, which
-# resolves to it. With no --model the host default applies, which may be
-# Sonnet 5.5, so max also needs an explicit non-Sonnet model.
-_claude_sonnet55_effort_cap() {
+# edits with Sonnet 5.5, so max is refused for both models and for the `sonnet`
+# alias, whichever of them it resolves to. With no --model the host default
+# applies, which may be Sonnet, so max also needs an explicit non-Sonnet model.
+_claude_sonnet_effort_cap() {
   [[ "$2" == max ]] || return 0
   local raw="$1" lower="" norm="" resolved=""
   case "$raw" in
     "")
-      echo "Error: effort 'max' requires an explicit --model; the host default may be Claude Sonnet 5.5, capped at xhigh (mk-hpwq)" >&2
+      echo "Error: effort 'max' requires an explicit --model; the host default may be Claude Sonnet, capped at xhigh (mk-hpwq)" >&2
       return 1 ;;
   esac
   lower="${raw,,}"
   norm="${lower#anthropic/}"
   norm="${norm#claude:}"
   norm="${norm%%\[*}"
-  # Concrete model ID cap (mk-hpwq): refuse Claude Sonnet 5.5 at max even if
+  # Concrete model ID cap (mk-hpwq): refuse these models at max even if
   # anthropic_fast moves to a newer model or a legacy policy has no slots.
   case "$norm" in
-    claude-sonnet-5-5*) # mk-hpwq
-      echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+    claude-sonnet-5-5*|claude-sonnet-5-6*) # mk-hpwq
+      echo "Error: Claude Sonnet is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
       return 1 ;;
   esac
   resolved="$(_dispatch_resolve_model_slot "$norm" 2>/dev/null || true)"
@@ -1954,17 +1954,17 @@ _claude_sonnet55_effort_cap() {
     resolved="${resolved#claude:}"
     resolved="${resolved%%\[*}"
     case "$resolved" in
-      claude-sonnet-5-5*) # mk-hpwq
-        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+      claude-sonnet-5-5*|claude-sonnet-5-6*) # mk-hpwq
+        echo "Error: Claude Sonnet is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
         return 1 ;;
     esac
   fi
-  # Fail closed when sonnet/anthropic_fast cannot be resolved away from Sonnet 5.5
+  # Fail closed when sonnet/anthropic_fast cannot be resolved away from these models
   # (e.g. pre-catalog policy file or environment without python3).
   if [[ -z "$resolved" || "$resolved" == "$norm" ]]; then
     case "$norm" in
       sonnet|anthropic_fast)
-        echo "Error: Claude Sonnet 5.5 is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
+        echo "Error: Claude Sonnet is capped at xhigh; effort 'max' is refused (mk-hpwq)" >&2
         return 1 ;;
     esac
   fi
@@ -4387,7 +4387,7 @@ if [[ "$VIA" == "zaka" ]]; then
   fi
   if [[ "$ZAKA_AGENT" == "claude-code" && -n "$REASONING_EFFORT" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) ZAKA_SPAWN+=(--agent-arg=--effort --agent-arg="$REASONING_EFFORT") ;; *) echo "Error: unsupported Claude effort" >&2; exit 1 ;; esac
-    _claude_sonnet55_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
+    _claude_sonnet_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
   if [[ "$ZAKA_AGENT" != codex && -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: service tier unsupported by this host adapter" >&2; exit 1
@@ -5159,7 +5159,7 @@ elif [[ "$ENGINE" == "claude" ]]; then
   CMD=(claude)
   if [[ -n "$REASONING_EFFORT" ]]; then
     case "$REASONING_EFFORT" in low|medium|high|xhigh|max) CMD+=(--effort "$REASONING_EFFORT") ;; *) echo "Error: Claude does not support reasoning effort '$REASONING_EFFORT'" >&2; exit 1 ;; esac
-    _claude_sonnet55_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
+    _claude_sonnet_effort_cap "$MODEL" "$REASONING_EFFORT" || exit 1
   fi
   if [[ -n "$SERVICE_TIER" && "$SERVICE_TIER" != standard ]]; then
     echo "Error: Claude service tier '$SERVICE_TIER' is unsupported by this adapter" >&2; exit 1

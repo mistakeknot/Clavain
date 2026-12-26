@@ -8,12 +8,11 @@ these routes do not restrict automatic selection of any other unique capability.
 
 | Need | Skill capability to resolve in the installed catalog |
 |------|---------------------------------------------------|
-| Unfamiliar multi-file code | `tldrs-agent-workflow` |
 | Previous agent decisions | `alwe` |
-| Research across sources & scoped briefs | `pollard:pollard-brief`, `interdeep:deep-research`, or an installed research skill whose depth matches the request |
+| Research across sources & scoped briefs | `pollard:pollard-brief`, `pollard:aleph-research`, or an installed research skill whose depth matches the request |
 | Documentation health & drift | `interwatch:aleph-docs` |
 | Solved-problem documentation | `clavain:engineering-docs` |
-| Roadmap or PRD | `interpath:artifact-gen` |
+| Vision, PRD, or roadmap for a project | `clavain:project-onboard` (Phase 5) |
 | Migration safety | `clavain:data-migration-expert` |
 | Review findings | `clavain:pr-comment-resolver` |
 | Deep review | `pollard:aleph-flux` (`pollard:flux-engine`, `pollard:flux-review-engine`, `pollard:flux-melange-engine` when host requires direct engine routing) |

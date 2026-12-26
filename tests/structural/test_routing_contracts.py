@@ -817,6 +817,7 @@ def test_sonnet_55_effort_cap_persists_when_slot_moves_or_legacy_policy(tmp_path
         assert model_catalog.is_effort_capped("claude-sonnet-5-5", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("anthropic/claude-sonnet-5-5[1m]", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("claude-sonnet-5-5", "xhigh", policy_path=policy) is False
+        assert model_catalog.is_effort_capped("claude-sonnet-5-6", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("claude-opus-5-5", "max", policy_path=policy) is False
     assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is False
     assert model_catalog.is_effort_capped("sonnet", "max", policy_path=legacy_policy) is True

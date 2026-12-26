@@ -18,19 +18,19 @@ version: 1
 domains:
   coordination:
     description: "Multi-agent coordination, file locking, message passing"
-    plugins: [interlock, intermux, intercom]
+    plugins: [clavain, intermux, intercom]
   analytics:
     description: "Token tracking, cost analysis, benchmarking"
     plugins: [interstat, tool-time, interbench]
   quality:
     description: "Code review, quality gates, verification"
-    plugins: [pollard, intercheck]
+    plugins: [pollard, clavain]
   docs:
-    description: "Documentation lifecycle, drift detection, artifact generation"
-    plugins: [interwatch, interdoc, interpath]
+    description: "Documentation lifecycle, drift detection"
+    plugins: [interwatch, interdoc]
   discovery:
-    description: "Code search, semantic retrieval, context extraction"
-    plugins: [intersearch, tldr-swinton, intermap]
+    description: "Semantic search over code and past sessions"
+    plugins: [intersearch]
   phase-control:
     description: "Sprint lifecycle, phase gates, bead tracking"
     plugins: [interphase, clavain]
@@ -39,26 +39,20 @@ domains:
     plugins: [intersight]
   research:
     description: "Cross-AI peer review, external web search"
-    plugins: [interpeer]
+    plugins: [pollard]
 
 curation_groups:
   sprint-core:
     plugins: [clavain, interphase, pollard, interstat]
     context: "Sprint lifecycle — clavain orchestrates, interphase gates, pollard reviews, interstat measures"
   coordination-stack:
-    plugins: [interlock, intermux, interpath]
-    context: "Multi-agent file coordination — resolve paths, reserve files, monitor agents"
+    plugins: [clavain, intermux]
+    context: "Multi-agent file coordination — ic coordination reserves files, intermux monitors agents"
   doc-lifecycle:
-    plugins: [interwatch, interdoc, interpath]
-    context: "Document maintenance — detect drift, generate artifacts, manage AGENTS.md"
-  discovery-stack:
-    plugins: [intersearch, tldr-swinton, intermap]
-    context: "Code investigation — semantic search, file extraction, codebase mapping"
+    plugins: [interwatch, interdoc]
+    context: "Document maintenance — detect drift, manage AGENTS.md"
 
 sequencing_hints:
-  - first: interpath
-    then: interlock
-    hint: "Resolve file paths before reserving them for editing"
   - first: pollard
     then: clavain
     hint: "flux-drive review runs on plan files before sprint execution"
@@ -66,9 +60,6 @@ sequencing_hints:
     then: clavain
     hint: "set-bead-context registers token attribution before sprint work"
   - first: pollard
-    then: intersynth
-    hint: "review agents must complete before synthesis agent runs"
-  - first: intersynth
     then: interspect
     hint: "synthesize verdicts before recording evidence"
   - first: interspect
@@ -79,18 +70,9 @@ sequencing_hints:
     hint: "read interphase sprint state before route dispatch decision"
 
 disambiguation_hints:
-  - plugins: [interpath, interdoc]
+  - plugins: [interwatch, interdoc]
     domain: docs
-    hint: "interpath generates artifacts (roadmaps, changelogs); interdoc manages AGENTS.md"
-  - plugins: [interwatch, intercheck]
-    domain: quality
-    hint: "interwatch detects doc drift; intercheck runs code quality verification"
-  - plugins: [intersearch, tldr-swinton]
-    domain: discovery
-    hint: "intersearch queries cached embeddings; tldr-swinton extracts live file structure"
-  - plugins: [interlock, intermux]
+    hint: "interwatch detects doc drift; interdoc writes AGENTS.md"
+  - plugins: [clavain, intermux]
     domain: coordination
-    hint: "interlock reserves files for editing; intermux monitors active agent sessions"
-  - plugins: [pollard, interpeer]
-    domain: quality
-    hint: "pollard uses Claude-native fd-* agents; interpeer uses cross-AI review"
+    hint: "ic coordination reserves files for editing; intermux monitors active agent sessions"

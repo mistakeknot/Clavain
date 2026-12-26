@@ -50,14 +50,31 @@ for role in $roles; do
   done
 done
 
-# 3. Dispatch: max is refused for Sonnet 5.5 (mk-hpwq permanent cap); high/xhigh accepted.
+# 3. Dispatch: max is refused for both Sonnets and the alias (mk-hpwq); 5.5 runs at high and xhigh.
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off
-if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-5 --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
-  fail "dispatch accepted claude-sonnet-5-5 at max"
-fi
-grep -q "capped at xhigh" "$WORK/max.out" || fail "dispatch refused claude-sonnet-5-5 at max for the wrong reason: $(cat "$WORK/max.out")"
+for model in claude-sonnet-5-5 claude-sonnet-5-6 'anthropic/claude-sonnet-5-6[1m]' sonnet; do
+  if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
+    fail "dispatch accepted $model at max"
+  fi
+  grep -q "capped at xhigh" "$WORK/max.out" || fail "dispatch refused $model at max for the wrong reason: $(cat "$WORK/max.out")"
+done
 bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-5 --reasoning-effort high "x" >/dev/null 2>&1 \
   || fail "dispatch refused claude-sonnet-5-5 at high"
+# The aliases stay capped while they mean Sonnet 5.6, also through --tier fast.
+python3 - "$POLICY" "$WORK/moved.yaml" <<'PY' || fail "could not move the Sonnet aliases"
+import re, sys
+text = open(sys.argv[1]).read()
+moved, count = re.subn(r"^(    (?:sonnet|anthropic_fast): )claude-sonnet-5-\d$", r"\1claude-sonnet-5-6", text, flags=re.M)
+assert count == 2, count
+open(sys.argv[2], "w").write(moved)
+PY
+for args in "--model sonnet" "--model anthropic_fast" "--tier fast"; do
+  # shellcheck disable=SC2086
+  if CLAVAIN_ROUTING_POLICY="$WORK/moved.yaml" bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude $args --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
+    fail "dispatch accepted $args at max once the alias means Sonnet 5.6"
+  fi
+  grep -q "capped at xhigh" "$WORK/max.out" || fail "dispatch refused $args at max for the wrong reason: $(cat "$WORK/max.out")"
+done
 # No --model: the host default may be Sonnet 5.5, so max is refused; xhigh runs.
 if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
   fail "dispatch accepted the host default model at max"
@@ -67,4 +84,4 @@ bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-5
 bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-opus-5-6 --reasoning-effort max "x" >/dev/null 2>&1 \
   || fail "the Sonnet 5.5 cap leaked onto Opus 5.6"
 
-echo "PASS: Sonnet 5.6 is capped at medium and Sonnet 5.5 stays capped at xhigh"
+echo "PASS: Sonnet 5.6 is capped at medium by the policy, and no Sonnet runs at max"

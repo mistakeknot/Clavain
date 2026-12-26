@@ -7,8 +7,8 @@ Core principle: Understand -> Protect -> Change -> Verify -> Simplify.
 ## Workflow
 
 1. Define explicit refactor goal and blast radius.
-2. Run duplication scan (`tldr-swinton:finding-duplicate-functions`) and `fd-architecture`.
-3. Ensure protection: coverage check + characterization tests; use `test-driven-development`.
+2. Search for functions that do the same job under another name, and run `fd-architecture`.
+3. Ensure protection: coverage check + characterization tests; use `clavain:aleph-tdd`.
 4. Establish green baseline before any structural edits.
 5. Plan staged batches with `writing-plans`.
 6. For each batch: change -> run affected tests -> run `fd-quality` -> commit.

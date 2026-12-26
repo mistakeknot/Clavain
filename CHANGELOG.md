@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Refuse effort `max` for Claude Sonnet 5.6 too, by name and through the `sonnet` alias. Sonnet 5.5 already had this limit.
+
 ## 0.6.353
 
 ### Changed

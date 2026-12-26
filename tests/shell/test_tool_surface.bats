@@ -36,8 +36,8 @@ setup() {
 @test "tool-surface --json domains contain expected plugin names" {
     run "$CLI" tool-surface --json
     [ "$status" -eq 0 ]
-    # coordination domain should contain interlock
-    echo "$output" | jq -e '.domains.coordination.plugins | index("interlock")'
+    # coordination domain should contain clavain
+    echo "$output" | jq -e '.domains.coordination.plugins | index("clavain")'
     # quality domain should contain pollard
     echo "$output" | jq -e '.domains.quality.plugins | index("pollard")'
 }

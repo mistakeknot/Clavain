@@ -2,7 +2,7 @@
 
 ## Release Workflow
 
-- Run `scripts/bump-version.sh <version>` (or `/interpub:release <version>` in Claude Code) for any released changes.
+- Run `scripts/bump-version.sh <version>` for any released changes.
 - The bump updates these files atomically:
   - `.claude-plugin/plugin.json`
   - `infra/marketplace/.claude-plugin/marketplace.json`
