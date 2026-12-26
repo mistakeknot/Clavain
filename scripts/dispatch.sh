@@ -332,258 +332,28 @@ HELD_LEAK_SCAN=""; CAPACITY_SUBSTITUTE_SOURCE="current_route"
 HELD_SKIPPED_CANDIDATES="${CLAVAIN_HELD_SKIPPED_CANDIDATES:-[]}"
 HELD_CAPACITY_FAILURE_CLASS="${CLAVAIN_HELD_CAPACITY_FAILURE_CLASS:-}"
 
-# Opt-in Elench cryptographic launch binding (zero overhead when unset).
-ELENCH_DECISION=""; ELENCH_DECISION_SET=false
-ELENCH_DIGEST=""; ELENCH_POLICY=""
-ELENCH_LANE="primary"; ELENCH_LANE_SET=false
-ELENCH_SHADOW_FUNES=""; ELENCH_CONFINEMENT=""; ELENCH_FILES_SHA256=""; NEON_SCAN_RECEIPT=""
-ELENCH_BOUND_JSON=""; ELENCH_BOUND_TIME_BUDGET_S=""; ELENCH_BOUND_TOKEN_BUDGET=""
-ELENCH_LAUNCH_LOG_TARGET=""
-ELENCH_PARENT_DIGEST="${CLAVAIN_ELENCH_PARENT_DIGEST:-}"
-ELENCH_PARENT_LANE="${CLAVAIN_ELENCH_PARENT_LANE:-}"
-ELENCH_PARENT_SCAN_RECEIPT="${CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT:-}"
+# An older parent may still hand down an Elench binding that this version cannot
+# check. Save it, and never pass it on; a child launch refuses it once its options are parsed.
+INHERITED_ELENCH_BINDING="${CLAVAIN_ELENCH_PARENT_DIGEST:-}${CLAVAIN_ELENCH_PARENT_LANE:-}${CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT:-}"
 unset CLAVAIN_ELENCH_PARENT_DIGEST CLAVAIN_ELENCH_PARENT_LANE CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT
-declare -A ELENCH_FLAG_COUNTS=()
 
-_elench_mark_flag() {
-  local f="$1"
-  ELENCH_FLAG_COUNTS[$f]=$(( ${ELENCH_FLAG_COUNTS[$f]:-0} + 1 ))
-  if (( ELENCH_FLAG_COUNTS[$f] > 1 )); then
-    echo "Error: elench_duplicate_flag: duplicate '$f' flag is prohibited" >&2
-    exit 2
-  fi
-}
-
-_elench_is_flag_token() {
-  case "${1:-}" in
-    --elench-*|--neon-scan-receipt|--neon-scan-receipt=*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-_elench_verify_and_bind() {
-  local arg=""
-  # Enforce parent-to-child binding continuity across --role-resolved / --to auto re-execs
-  # so a child can never run unbound or drop a parent scan receipt.
-  if [[ -n "$ELENCH_PARENT_DIGEST" || -n "$ELENCH_PARENT_LANE" || -n "$ELENCH_PARENT_SCAN_RECEIPT" ]]; then
-    if [[ "$ROLE_RESOLVED" == true || "${CLAVAIN_AUTO_DISPATCH:-}" == 1 ]]; then
-      if [[ "$ELENCH_DECISION_SET" != true || "$ELENCH_DIGEST" != "$ELENCH_PARENT_DIGEST" || "$ELENCH_LANE" != "$ELENCH_PARENT_LANE" ]]; then
-        echo "Error: elench_parent_binding_dropped: child lost parent Elench binding" >&2
-        exit 2
-      fi
-      if [[ -n "$ELENCH_PARENT_SCAN_RECEIPT" && "$NEON_SCAN_RECEIPT" != "$ELENCH_PARENT_SCAN_RECEIPT" ]]; then
-        echo "Error: scanner_stop:elench_parent_scan_receipt_dropped: child lost parent --neon-scan-receipt" >&2
-        exit 3
-      fi
-    fi
-  fi
-  # Refuse misplaced Elench flags in leftover positionals (after prompt or '--')
-  # or in any non-Elench '--flag=--elench-*' / '--flag=--neon-scan-receipt*' form.
-  # Space-separated option swallowing is refused centrally in require_arg().
+# The Elench launch options were removed. Refuse them wherever they appear, before
+# anything is launched, so a caller never believes a dropped check still ran.
+# --neon-scan-receipt only ever worked together with --elench-decision.
+_refuse_removed_launch_flags() {
+  local arg value
   for arg in "$@"; do
-    if _elench_is_flag_token "$arg"; then
-      echo "Error: elench_misplaced_flag: '$arg' must precede the prompt and cannot follow '--'" >&2
-      exit 2
+    value="$arg"
+    if [[ "$arg" == -*=* ]]; then
+      case "$arg" in --elench-*|--neon-scan-receipt=*) ;; *) value="${arg#*=}" ;; esac
     fi
-  done
-  for arg in "${ORIGINAL_ARGS[@]+"${ORIGINAL_ARGS[@]}"}"; do
-    if [[ "$arg" == -*=* ]] && ! _elench_is_flag_token "$arg" && _elench_is_flag_token "${arg#*=}"; then
-      echo "Error: elench_misplaced_flag: '${arg#*=}' cannot be consumed as value in '$arg'" >&2
-      exit 2
-    fi
-  done
-
-  local positional_prompt="${1:-}"
-  if [[ "$ELENCH_DECISION_SET" != true ]]; then
-    if [[ -n "$ELENCH_DIGEST$ELENCH_POLICY$ELENCH_SHADOW_FUNES$ELENCH_CONFINEMENT$ELENCH_FILES_SHA256$NEON_SCAN_RECEIPT" || "$ELENCH_LANE_SET" == true ]]; then
-      echo "Error: --elench-digest/--elench-policy/--elench-lane/--elench-shadow-funes/--elench-confinement/--elench-files-sha256/--neon-scan-receipt require --elench-decision" >&2
-      exit 2
-    fi
-    return 0
-  fi
-  if [[ -z "$ELENCH_DECISION" ]]; then
-    echo "Error: --elench-decision requires a non-empty file path" >&2
-    exit 2
-  fi
-  if [[ -z "$ELENCH_DIGEST" ]]; then
-    echo "Error: --elench-decision requires --elench-digest <64-hex-sha256>" >&2
-    exit 2
-  fi
-  if [[ -n "$TIER" ]]; then
-    echo "Error: --elench-decision cannot be combined with --tier" >&2
-    exit 2
-  fi
-  if [[ -n "$VIA" ]]; then
-    echo "Error: elench_via_unsupported: --elench-decision cannot be combined with --via '$VIA'" >&2
-    exit 2
-  fi
-  if [[ -n "$NEON_SCAN_RECEIPT" && "$CONTEXT_GATEWAY_MODE" == required ]]; then
-    echo "Error: scanner_stop: --neon-scan-receipt cannot be combined with --context-gateway required" >&2
-    exit 3
-  fi
-  # Strict passthrough allowlist for codex exec: block config/profile/provider/feature/attached overrides.
-  local ei=0 ea=""
-  while (( ei < ${#EXTRA_ARGS[@]} )); do
-    ea="${EXTRA_ARGS[$ei]}"
-    case "$ea" in
-      --json|--skip-git-repo-check|--add-dir=*|--output-schema=*|--color=*)
-        ei=$(( ei + 1 ))
-        ;;
-      --add-dir|--output-schema|--color)
-        ei=$(( ei + 2 ))
-        ;;
-      *)
-        echo "Error: elench_passthrough_forbidden: '$ea' cannot be combined with --elench-decision" >&2
+    case "$value" in
+      --elench-*|--neon-scan-receipt|--neon-scan-receipt=*)
+        echo "Error: removed_launch_flag: '${value%%=*}' is no longer supported; nothing was launched" >&2
         exit 2
         ;;
     esac
   done
-  case "$ROLE" in
-    cross-lab-review|plan-review|validation)
-      if [[ "$ELENCH_LANE" == "shadow" || -n "$ELENCH_SHADOW_FUNES" ]]; then
-        echo "Error: blinding_violation: counted review role '$ROLE' cannot use shadow lane or --elench-shadow-funes" >&2
-        exit 2
-      fi
-      ;;
-  esac
-
-  local policy_path="${ELENCH_POLICY:-$DISPATCH_SCRIPT_DIR/../config/fleet-policy.yaml}"
-  local prompt_sha=""
-  if [[ -n "$NEON_SCAN_RECEIPT" && -z "$PROMPT_FILE" && -n "$positional_prompt" ]]; then
-    prompt_sha="$(printf '%s' "$positional_prompt" | sha256sum | awk '{print $1}')"
-  fi
-  local -a verify_cmd=(
-    python3 -IB "$DISPATCH_SCRIPT_DIR/elench-route.py" launch verify
-    --decision "$ELENCH_DECISION"
-    --digest "$ELENCH_DIGEST"
-    --policy "$policy_path"
-    --lane "$ELENCH_LANE"
-  )
-  [[ -z "$ELENCH_SHADOW_FUNES" ]] || verify_cmd+=(--shadow-funes "$ELENCH_SHADOW_FUNES")
-  [[ -z "$ELENCH_CONFINEMENT" ]] || verify_cmd+=(--confinement "$ELENCH_CONFINEMENT")
-  [[ -z "$NEON_SCAN_RECEIPT" ]] || verify_cmd+=(--neon-scan-receipt "$NEON_SCAN_RECEIPT")
-  [[ -z "$NEON_SCAN_RECEIPT" || -z "$PROMPT_FILE" ]] || verify_cmd+=(--prompt-file "$PROMPT_FILE")
-  [[ -z "$prompt_sha" ]] || verify_cmd+=(--prompt-sha256 "$prompt_sha")
-  [[ -z "$ELENCH_FILES_SHA256" ]] || verify_cmd+=(--files-sha256 "$ELENCH_FILES_SHA256")
-  [[ -z "$MODEL" ]] || verify_cmd+=(--explicit-model "$MODEL")
-  [[ -z "$REASONING_EFFORT" ]] || verify_cmd+=(--explicit-effort "$REASONING_EFFORT")
-  [[ -z "$ROLE" ]] || verify_cmd+=(--explicit-role "$ROLE")
-  if [[ "$ENGINE_SET" == true && "$ENGINE" != "auto" ]]; then
-    verify_cmd+=(--dispatch-engine "$ENGINE")
-  fi
-  # Enforce native dispatch.sh engine compatibility when executing directly (or in role-resolved child).
-  if [[ -z "$ROLE" || "$ROLE_RESOLVED" == true ]]; then
-    verify_cmd+=(--require-dispatch-engine)
-  fi
-
-  local bound_out="" rc=0
-  bound_out="$(PYTHONDONTWRITEBYTECODE=1 "${verify_cmd[@]}")" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    exit "$rc"
-  fi
-  ELENCH_BOUND_JSON="$bound_out"
-
-  local -a parsed_lines=()
-  mapfile -t parsed_lines < <(PYTHONDONTWRITEBYTECODE=1 python3 -IB - "$ELENCH_BOUND_JSON" <<'PY'
-import json, sys
-b = json.loads(sys.argv[1])
-for key in ("bound_model_id", "bound_effort", "resolved_dispatch_engine", "time_budget_seconds", "token_budget_max"):
-    val = b.get(key)
-    print("" if val is None else val)
-PY
-  ) || exit 2
-  [[ ${#parsed_lines[@]} -eq 5 ]] || exit 2
-  local bound_model="${parsed_lines[0]}"
-  local bound_effort="${parsed_lines[1]}"
-  local bound_engine="${parsed_lines[2]}"
-  local bound_time="${parsed_lines[3]}"
-  local bound_tokens="${parsed_lines[4]}"
-  ELENCH_BOUND_TIME_BUDGET_S="$bound_time"
-  ELENCH_BOUND_TOKEN_BUDGET="$bound_tokens"
-  ELENCH_LAUNCH_LOG_TARGET="${CLAVAIN_ELENCH_LAUNCH_LOG:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/clavain/elench-launches.jsonl}"
-
-  # Bind execution controls on direct and --role-resolved launches without breaking outer --role validation.
-  if [[ -z "$ROLE" || "$ROLE_RESOLVED" == true ]]; then
-    [[ -n "$MODEL" ]] || MODEL="$bound_model"
-    [[ -n "$REASONING_EFFORT" ]] || REASONING_EFFORT="$bound_effort"
-    if [[ "$ENGINE_SET" != true || "$ENGINE" == "auto" ]]; then
-      ENGINE="$bound_engine"
-    fi
-  fi
-}
-
-# Re-verify the final assembled prompt bytes against --neon-scan-receipt after
-# template/doc assembly so unscanned additions fail closed with scanner_stop (exit 3).
-_elench_verify_final_prompt() {
-  [[ -n "$ELENCH_BOUND_JSON" && -n "$NEON_SCAN_RECEIPT" ]] || return 0
-  local final_prompt_sha=""
-  final_prompt_sha="$(printf '%s' "$PROMPT" | sha256sum | awk '{print $1}')"
-  local policy_path="${ELENCH_POLICY:-$DISPATCH_SCRIPT_DIR/../config/fleet-policy.yaml}"
-  local -a recheck_cmd=(
-    python3 -IB "$DISPATCH_SCRIPT_DIR/elench-route.py" launch verify
-    --decision "$ELENCH_DECISION"
-    --digest "$ELENCH_DIGEST"
-    --policy "$policy_path"
-    --lane "$ELENCH_LANE"
-    --neon-scan-receipt "$NEON_SCAN_RECEIPT"
-    --prompt-sha256 "$final_prompt_sha"
-  )
-  [[ -z "$ELENCH_SHADOW_FUNES" ]] || recheck_cmd+=(--shadow-funes "$ELENCH_SHADOW_FUNES")
-  [[ -z "$ELENCH_CONFINEMENT" ]] || recheck_cmd+=(--confinement "$ELENCH_CONFINEMENT")
-  [[ -z "$ELENCH_FILES_SHA256" ]] || recheck_cmd+=(--files-sha256 "$ELENCH_FILES_SHA256")
-  [[ -z "$MODEL" ]] || recheck_cmd+=(--explicit-model "$MODEL")
-  [[ -z "$REASONING_EFFORT" ]] || recheck_cmd+=(--explicit-effort "$REASONING_EFFORT")
-  [[ -z "$ROLE" ]] || recheck_cmd+=(--explicit-role "$ROLE")
-  if [[ -n "$ENGINE" && "$ENGINE" != "auto" ]]; then
-    recheck_cmd+=(--dispatch-engine "$ENGINE")
-  fi
-  recheck_cmd+=(--require-dispatch-engine)
-  local rc=0
-  PYTHONDONTWRITEBYTECODE=1 "${recheck_cmd[@]}" >/dev/null || rc=$?
-  [[ "$rc" -eq 0 ]] || exit "$rc"
-}
-
-_elench_emit_launch_receipt() {
-  local exit_code="$1" now_ts elapsed_s=0 obs_json="" obs_model="unknown" obs_effort="unknown"
-  local tokens_in="" tokens_out="" obs_tokens="" head_sha="${ROUND_HEAD:-${REVIEW_HEAD:-${RR_HEAD:-}}}"
-  now_ts="$(date +%s)"
-  if [[ -n "${STARTED_TS:-}" && "$now_ts" -ge "$STARTED_TS" ]]; then
-    elapsed_s=$(( now_ts - STARTED_TS ))
-  fi
-  if declare -F _dispatch_observed_model >/dev/null 2>&1; then
-    local state="completed"
-    [[ "$exit_code" == 0 ]] || state="failed"
-    obs_json="$(_dispatch_observed_model "$state" "null" 2>/dev/null || true)"
-    if [[ -n "$obs_json" ]]; then
-      obs_model="$(jq -r '.observed_model // "unknown"' <<< "$obs_json" 2>/dev/null || echo "unknown")"
-      obs_effort="$(jq -r '.observed_effort // "unknown"' <<< "$obs_json" 2>/dev/null || echo "unknown")"
-    fi
-  fi
-  if [[ -z "${CODEX_CAPTURE_FAILURE:-}" && -n "${SUMMARY_FILE:-}" && -f "$SUMMARY_FILE" ]]; then
-    tokens_in="$(sed -n 's/^Tokens: \([0-9][0-9]*\) in \/ \([0-9][0-9]*\) out.*/\1/p' "$SUMMARY_FILE" | head -1)"
-    tokens_out="$(sed -n 's/^Tokens: \([0-9][0-9]*\) in \/ \([0-9][0-9]*\) out.*/\2/p' "$SUMMARY_FILE" | head -1)"
-    if [[ "$tokens_in" =~ ^[0-9]+$ && "$tokens_out" =~ ^[0-9]+$ ]]; then
-      obs_tokens=$(( tokens_in + tokens_out ))
-    fi
-  fi
-  local -a rcpt_cmd=(
-    python3 -IB "$DISPATCH_SCRIPT_DIR/elench-route.py" launch receipt
-    --binding-json "$ELENCH_BOUND_JSON"
-    --log "$ELENCH_LAUNCH_LOG_TARGET"
-    --exit-code "$exit_code"
-    --elapsed-s "$elapsed_s"
-    --observed-model "$obs_model"
-    --observed-effort "$obs_effort"
-  )
-  [[ -z "$obs_tokens" ]] || rcpt_cmd+=(--observed-tokens "$obs_tokens")
-  [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]] || rcpt_cmd+=(--head-sha "$head_sha")
-  [[ ! "${RR_REPO_ID:-}" =~ ^[1-9][0-9]*$ ]] || rcpt_cmd+=(--repo-id "$RR_REPO_ID")
-  [[ ! "${RR_PR:-}" =~ ^[1-9][0-9]*$ ]] || rcpt_cmd+=(--pr-number "$RR_PR")
-
-  if PYTHONDONTWRITEBYTECODE=1 "${rcpt_cmd[@]}" >/dev/null; then
-    return 0
-  fi
-  return 4
 }
 
 _hold_refuse() { echo "hold refused: $*" >&2; exit 2; }
@@ -1627,9 +1397,6 @@ _token_leak_scan_all() {
   if [[ -n "${CLAVAIN_DISPATCH_FAILURE_FILE:-}" ]]; then
     _token_leak_scan_isolated_file "$CLAVAIN_DISPATCH_FAILURE_FILE"
   fi
-  if [[ -n "${ELENCH_BOUND_JSON:-}" && -n "${ELENCH_LAUNCH_LOG_TARGET:-}" && ( -e "$ELENCH_LAUNCH_LOG_TARGET" || -L "$ELENCH_LAUNCH_LOG_TARGET" ) ]]; then
-    _token_leak_scan_isolated_file "$ELENCH_LAUNCH_LOG_TARGET"
-  fi
 }
 
 # Returns 1 when the run must fail (a hit, or a file that could not be
@@ -1723,14 +1490,6 @@ _dispatch_cleanup_state() {
     else
       HELD_STATE="completed:$_rc"
       _hold_complete_state "$HELD_STATE" || _rc=75
-    fi
-  fi
-  # Emit Elench launch receipt before the dispatch run receipt so a receipt write
-  # failure (exit 4) is reflected consistently in both the run receipt and exit code.
-  if [[ -n "${ELENCH_BOUND_JSON:-}" && "${DRY_RUN:-false}" != true && "${RUN_RECEIPT_ARMED:-false}" == true ]]; then
-    if ! _elench_emit_launch_receipt "$_rc"; then
-      echo "Error: dispatch: failed to persist Elench launch receipt at ${ELENCH_LAUNCH_LOG_TARGET}" >&2
-      [[ "$_rc" != 0 ]] || _rc=4
     fi
   fi
   # Governed per-run receipt, best-effort. A signal before the write only sets
@@ -1929,22 +1688,6 @@ Options:
   --kimi-unsafe                 Use the unrestricted kimi -p form (trusted input only)
   --context-gateway <MODE>      tldrs context policy: off | auto | required
                                   (default: CLAVAIN_CONTEXT_GATEWAY_MODE or off)
-  --elench-decision <FILE>      Opt-in verified elench.routing_decision.v1 JSON file.
-                                  With --role, fails closed unless the resolved role profile matches
-                                  the bound provider/model/effort; budgets are advisory in receipts.
-                                  Incompatible with --via and --tier.
-                                  Passthrough allowlist: --json, --skip-git-repo-check, --add-dir,
-                                  --output-schema, --color (refuses config/profile/provider flags)
-  --elench-digest <SHA256>      Required 64-hex decision_digest_sha256 pinned by caller
-  --elench-policy <FILE>        Optional policy YAML path (default: config/fleet-policy.yaml)
-  --elench-lane <LANE>          Elench lane: primary (default) | shadow | tier1_review
-  --elench-shadow-funes <FILE>  Optional funes.lesson_injection.v1 JSON (shadow lane only)
-  --elench-confinement <CLASS>  Confinement class (required for Neon scanner_stop checks)
-  --elench-files-sha256 <SHA>   Optional 64-hex files digest bound to --neon-scan-receipt
-  --neon-scan-receipt <FILE>    Optional NeonInputScanReceipt JSON verified against the exact
-                                  final assembled prompt bytes (fails closed with exit 3 if
-                                  template/docs/plan/role-contract/gateway alters the prompt;
-                                  dispatch.sh itself has no native Neon engine)
   --help                        Show this help
 
 Examples:
@@ -1964,10 +1707,6 @@ require_arg() {
   if [[ $# -lt 2 || -z "${2:-}" ]]; then
     echo "Error: $1 requires a value" >&2
     exit 1
-  fi
-  if _elench_is_flag_token "$2"; then
-    echo "Error: elench_misplaced_flag: '$2' cannot be consumed as value of '$1'" >&2
-    exit 2
   fi
 }
 
@@ -2120,6 +1859,7 @@ resolve_tier_model_kimi() {
 # TIER_PASSTHROUGH are populated inside the main option parser below so option
 # values are never misinterpreted as flags to strip across self-exec boundaries.
 ORIGINAL_ARGS=("$@")
+_refuse_removed_launch_flags "$@"
 PASSTHROUGH=()
 ROLE_PASSTHROUGH=()
 TIER_PASSTHROUGH=()
@@ -2629,19 +2369,10 @@ _dispatch_role_profile() {
       capacity_substitute="$(jq -c .capacity_substitute_json <<< "$HELD_MANIFEST_JSON")"
       HELD_SKIPPED_CANDIDATES="$(jq -c .skipped_candidates <<< "$HELD_MANIFEST_JSON")"
     fi
-    local parent_elench_digest="" parent_elench_lane="" parent_elench_scan=""
-    if [[ "$ELENCH_DECISION_SET" == true ]]; then
-      parent_elench_digest="$ELENCH_DIGEST"
-      parent_elench_lane="$ELENCH_LANE"
-      parent_elench_scan="$NEON_SCAN_RECEIPT"
-    fi
     resolved_args=(
       env "CLAVAIN_HELD_CAPACITY_FAILURE_CLASS=$capacity_failure_class" "CLAVAIN_HELD_SKIPPED_CANDIDATES=$HELD_SKIPPED_CANDIDATES" "CLAVAIN_BEAD_ID=$CLAVAIN_BEAD_ID" "CLAVAIN_BEAD_SOURCE=$CLAVAIN_BEAD_SOURCE"
       CLAVAIN_BEAD_CONTEXT_RESOLVED=1
       "DISPATCH_BEAD_ID_CALLER_EXPORTED=$DISPATCH_BEAD_ID_CALLER_EXPORTED"
-      "CLAVAIN_ELENCH_PARENT_DIGEST=$parent_elench_digest"
-      "CLAVAIN_ELENCH_PARENT_LANE=$parent_elench_lane"
-      "CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT=$parent_elench_scan"
       bash "${BASH_SOURCE[0]}"
       --role-resolved
       --role "$role"
@@ -3483,29 +3214,6 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
-    --elench-decision|--elench-digest|--elench-policy|--elench-lane|--elench-shadow-funes|--elench-confinement|--elench-files-sha256|--neon-scan-receipt)
-      require_arg "$1" "${2:-}"
-      _elench_mark_flag "$1"
-      case "$1" in
-        --elench-decision) ELENCH_DECISION="$2"; ELENCH_DECISION_SET=true ;;
-        --elench-digest) ELENCH_DIGEST="$2" ;;
-        --elench-policy) ELENCH_POLICY="$2" ;;
-        --elench-lane) ELENCH_LANE="$2"; ELENCH_LANE_SET=true ;;
-        --elench-shadow-funes) ELENCH_SHADOW_FUNES="$2" ;;
-        --elench-confinement) ELENCH_CONFINEMENT="$2" ;;
-        --elench-files-sha256) ELENCH_FILES_SHA256="$2" ;;
-        --neon-scan-receipt) NEON_SCAN_RECEIPT="$2" ;;
-      esac
-      shift 2
-      ;;
-    --elench-decision=*) _elench_mark_flag "--elench-decision"; ELENCH_DECISION="${1#*=}"; ELENCH_DECISION_SET=true; shift ;;
-    --elench-digest=*) _elench_mark_flag "--elench-digest"; ELENCH_DIGEST="${1#*=}"; shift ;;
-    --elench-policy=*) _elench_mark_flag "--elench-policy"; ELENCH_POLICY="${1#*=}"; shift ;;
-    --elench-lane=*) _elench_mark_flag "--elench-lane"; ELENCH_LANE="${1#*=}"; ELENCH_LANE_SET=true; shift ;;
-    --elench-shadow-funes=*) _elench_mark_flag "--elench-shadow-funes"; ELENCH_SHADOW_FUNES="${1#*=}"; shift ;;
-    --elench-confinement=*) _elench_mark_flag "--elench-confinement"; ELENCH_CONFINEMENT="${1#*=}"; shift ;;
-    --elench-files-sha256=*) _elench_mark_flag "--elench-files-sha256"; ELENCH_FILES_SHA256="${1#*=}"; shift ;;
-    --neon-scan-receipt=*) _elench_mark_flag "--neon-scan-receipt"; NEON_SCAN_RECEIPT="${1#*=}"; shift ;;
     --dry-run)
       DRY_RUN=true
       shift
@@ -3613,7 +3321,10 @@ if [[ "$NEON_CODE_SLICE" == true ]]; then
   fi
 fi
 
-_elench_verify_and_bind "$@"
+if [[ -n "$INHERITED_ELENCH_BINDING" && ( "$ROLE_RESOLVED" == true || "${CLAVAIN_AUTO_DISPATCH:-}" == 1 ) ]]; then
+  echo "Error: removed_launch_flag: this child inherited an Elench binding, which is no longer supported; nothing was launched" >&2
+  exit 2
+fi
 _hold_entry "${1:-}"
 
 # Replayed resolved decisions are a separate governed entry point. Derive the
@@ -4188,7 +3899,7 @@ if [[ -n "$PROMPT_FILE" ]]; then
     echo "Error: Prompt file not found: $PROMPT_FILE" >&2
     exit 1
   fi
-  if [[ -n "$HOLD_PROMPT" || -n "$NEON_SCAN_RECEIPT" ]]; then
+  if [[ -n "$HOLD_PROMPT" ]]; then
     PROMPT="$(cat "$PROMPT_FILE"; printf x)"; PROMPT="${PROMPT%x}"
   else
     PROMPT="$(cat "$PROMPT_FILE")"
@@ -4467,11 +4178,11 @@ _apply_context_gateway() {
   return "$gateway_status"
 }
 
-# A verified review packet or scanned Neon prompt carries exact evidence bytes
+# A verified review packet carries exact evidence bytes
 # already hashed and bound to a receipt; the context gateway's enrichment/
 # compaction (or command-substitution newline stripping) would silently expand
 # or alter those bytes, defeating verification. Never route them through it.
-if [[ "$CONTEXT_GATEWAY_MODE" != off && -z "$SUBMIT_HELD" && "$REVIEW_PACKET_MODE" != true && -z "$NEON_SCAN_RECEIPT" && ( "$ENGINE" != "auto" || "$VIA" == "zaka" ) ]]; then
+if [[ "$CONTEXT_GATEWAY_MODE" != off && -z "$SUBMIT_HELD" && "$REVIEW_PACKET_MODE" != true && ( "$ENGINE" != "auto" || "$VIA" == "zaka" ) ]]; then
   _apply_context_gateway
 fi
 
@@ -4850,19 +4561,8 @@ if [[ "$ENGINE" == "auto" ]]; then
   fi
   rc=1
   chosen=""
-  auto_elench_digest=""
-  auto_elench_lane=""
-  auto_elench_scan=""
-  if [[ "$ELENCH_DECISION_SET" == true ]]; then
-    auto_elench_digest="$ELENCH_DIGEST"
-    auto_elench_lane="$ELENCH_LANE"
-    auto_elench_scan="$NEON_SCAN_RECEIPT"
-  fi
   for backend in "${filtered_order[@]}"; do
     if CLAVAIN_AUTO_DISPATCH=1 \
-       CLAVAIN_ELENCH_PARENT_DIGEST="$auto_elench_digest" \
-       CLAVAIN_ELENCH_PARENT_LANE="$auto_elench_lane" \
-       CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT="$auto_elench_scan" \
        _run_candidate_with_policy bash "${BASH_SOURCE[0]}" --to "$backend" "${PASSTHROUGH[@]}"; then
       rc=0
       chosen="$backend"
@@ -5717,10 +5417,6 @@ with tempfile.TemporaryDirectory(dir=p) as d:
     # tools use shared memory; host mount bookkeeping stays in the host temp root.
   fi
 
-  if [[ -n "$ELENCH_BOUND_JSON" && "$PROMPT" == -* ]]; then
-    echo "Error: elench_option_like_prompt_forbidden: bound launch refuses prompt starting with '-'" >&2
-    exit 2
-  fi
   if _codex_prompt_needs_stdin; then
     CODEX_PROMPT_STDIN=true
     CMD+=(-)
@@ -5748,15 +5444,11 @@ if [[ "$ENGINE" == codex && "${CLAVAIN_REQUIRE_USAGE:-0}" == 1 && "${DISPATCH_TR
     --budget "${CLAVAIN_TOKEN_BUDGET:-0}" -- "${CMD[@]}")
 fi
 
-_elench_verify_final_prompt
 _dispatch_capture_attribution
 _hold_boundary
 
 # Dry run: print command and exit
 if [[ "$DRY_RUN" == true ]]; then
-  if [[ -n "$ELENCH_BOUND_JSON" ]]; then
-    echo "# Elench bound: decision=${ELENCH_DIGEST:0:12} lane=$ELENCH_LANE model=${MODEL:-<default>} effort=${REASONING_EFFORT:-<default>} time_budget_s=${ELENCH_BOUND_TIME_BUDGET_S:-0} token_budget=${ELENCH_BOUND_TOKEN_BUDGET:-0} relaxes_tier1_review=false" >&2
-  fi
   if [[ "$VIA" == bb ]]; then
     printf 'BB execution seat: role=%s backend=%s model=%s effort=%s checkout=%s\n' "$ROLE" "$ENGINE" "$MODEL" "$REASONING_EFFORT" "${WORKDIR:-.}"
     exit 0

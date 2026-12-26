@@ -173,7 +173,6 @@ MODEL_LITERAL_ALLOWLIST = frozenset({
     "config/quota/pick-v1.json",          # Byte-identical Intercore golden contract fixture (SHA-256 pinned in quota_picker.py); not an independent model routing table
     "config/roster-families.yaml",        # Historical model-to-family attribution map
     "config/roster-slugs.yaml",           # Benchmark snapshot row & waiver registry
-    "config/elench-calibration-state.json",  # Sealed pilot calibration state record
     "scripts/clavain_review_gate.py",     # Human-owned Hard Invariant #7 enforcer
     "scripts/lib-fleet.sh",               # Legacy 4.x interstat DB query mapping
     "scripts/routing-check.py",           # Legacy retired-model denylist defaults
@@ -501,19 +500,12 @@ def test_invariant_5_complete_catalog_and_slot_lab_alignment(routing_cfg, catalo
         info = catalog.model_info(fm)
         assert info is not None and info["status"] == "active", f"frontier model {fm!r} not active in catalog"
 
-    # Active Python consumers agree with the catalog (readiness, review runner, Elench).
+    # Active Python consumers agree with the catalog (readiness, review runner).
     spec = importlib.util.spec_from_file_location("readiness", ROOT / "scripts/readiness.py")
     readiness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(readiness)
     assert readiness.MODELS["codex"] == catalog.resolve_slot("openai_frontier")
     assert readiness.MODELS["claude"] == catalog.resolve_slot("anthropic_frontier")
-
-    from elench.engine import MODEL_REGISTRY as elench_registry
-    for mid, espec in elench_registry.items():
-        info = catalog.model_info(mid)
-        assert info is not None and info["status"] == "active"
-        assert espec["lab"] == info["lab"]
-        assert espec["provider"] == info["backend"]
 
 
 def test_invariant_5b_active_codex_frontier_models_declare_min_cli(routing_cfg, catalog):
