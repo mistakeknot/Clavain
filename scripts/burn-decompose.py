@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import collections
+from collections.abc import Sequence
 import datetime as dt
 import importlib.util
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 _SPEC = importlib.util.spec_from_file_location("_burn_report", Path(__file__).resolve().parent / "burn-report.py")
@@ -56,7 +58,51 @@ def transcript_files(root: Path, unreadable: list[str]):
 
 
 
-def responses(root: Path, since: dt.datetime, until: dt.datetime):
+class RootError(Exception):
+    pass
+
+
+def short_path(root: Path) -> str:
+    try:
+        rel = root.relative_to(Path.home())
+        return "~" if not rel.parts else f"~/{rel}"
+    except ValueError:
+        return str(root)
+
+
+def resolve_roots(roots: Path | str | Sequence[Path | str]) -> list[Path]:
+    """Validate every transcript directory, drop same-target doubles, reject nested overlap."""
+    raw = [Path(os.path.expanduser(str(roots)))] if isinstance(roots, (Path, str)) else [
+        Path(os.path.expanduser(str(r))) for r in roots
+    ]
+    if not raw:
+        raise RootError("no transcript directory configured")
+    kept: list[tuple[Path, Path]] = []
+    for root in raw:
+        try:
+            st = os.stat(root)
+        except (FileNotFoundError, NotADirectoryError) as err:
+            raise RootError(f"no transcript directory at {root}") from err
+        except OSError as err:
+            raise RootError(f"unreadable transcript directory {root}: {err}") from err
+        if not stat.S_ISDIR(st.st_mode):
+            raise RootError(f"no transcript directory at {root}")
+        try:
+            os.listdir(root)
+            os.stat(os.path.join(str(root), "."))
+        except OSError as err:
+            raise RootError(f"unreadable transcript directory {root}: {err}") from err
+        real = Path(os.path.realpath(root))
+        if any(real == kept_real for _, kept_real in kept):
+            continue
+        for kept_root, kept_real in kept:
+            if real.is_relative_to(kept_real) or kept_real.is_relative_to(real):
+                raise RootError(f"overlapping transcript directories: {kept_root} and {root}")
+        kept.append((root, real))
+    return [root for root, _ in kept]
+
+
+def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, until: dt.datetime):
     """(one row per API response in the window, oldest first; the last call before the
     window in each transcript; transcripts that could not be read).
 
@@ -65,12 +111,20 @@ def responses(root: Path, since: dt.datetime, until: dt.datetime):
     A transcript that disappears between listing and reading is skipped; any other
     read error is reported, so a caller can refuse to call the window quiet.
     """
+    active = resolve_roots(roots)
     seen: dict[tuple, dict] = {}
     before: dict[Path, dt.datetime] = {}
     unreadable: list[str] = []
-    for path in transcript_files(root, unreadable):
+    seen_files: set[tuple[int, int]] = set()
+    files = [(i, root, path) for i, root in enumerate(active) for path in transcript_files(root, unreadable)]
+    for root_index, root, path in files:
         try:
-            if dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc) < since:
+            st = path.stat()
+            file_key = (st.st_dev, st.st_ino)
+            if file_key in seen_files:
+                continue
+            seen_files.add(file_key)
+            if dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc) < since:
                 continue
             handle = path.open(errors="ignore")
         except FileNotFoundError:
@@ -103,7 +157,8 @@ def responses(root: Path, since: dt.datetime, until: dt.datetime):
                     row = seen.get(key)
                     if row is None:
                         row = seen[key] = {
-                            "path": path, "time": moment, "model": model if isinstance(model, str) and model else "unknown",
+                            "path": path, "root": root, "root_index": root_index, "time": moment,
+                            "model": model if isinstance(model, str) and model else "unknown",
                             "sub": "subagents" in path.relative_to(root).parts,
                             "usage": dict.fromkeys(WEIGHTS, 0), "ttl_5m": 0, "ttl_1h": 0,
                         }
@@ -131,8 +186,9 @@ def short_model(model: str) -> str:
     return model.removeprefix("claude-")
 
 
-def decompose(root: Path, since: dt.datetime, until: dt.datetime, top: int = 20) -> dict:
-    rows, before, unreadable = responses(root, since, until)
+def decompose(roots: Path | str | Sequence[Path | str], since: dt.datetime, until: dt.datetime, top: int = 20) -> dict:
+    active_roots = resolve_roots(roots)
+    rows, before, unreadable = responses(active_roots, since, until)
     total = 0.0
     by_role = collections.Counter()
     classes = collections.Counter()
@@ -142,11 +198,16 @@ def decompose(root: Path, since: dt.datetime, until: dt.datetime, top: int = 20)
     by_hour = collections.Counter()
     lineages = collections.defaultdict(collections.Counter)
     sessions = collections.defaultdict(set)
+    root_calls = [0] * len(active_roots)
+    root_weighted = [0.0] * len(active_roots)
     last_call: dict[Path, dt.datetime] = dict(before)
     main = main_opus = large = 0.0
     for row in rows:
         usage, w = row["usage"], weighted(row["usage"])
         total += w
+        idx = row["root_index"]
+        root_calls[idx] += 1
+        root_weighted[idx] += w
         role = "sub" if row["sub"] else "main"
         by_role[f"{short_model(row['model'])} {role}"] += w
         models[row["model"]] += 1
@@ -173,14 +234,15 @@ def decompose(root: Path, since: dt.datetime, until: dt.datetime, top: int = 20)
         context[br.context_bucket(usage)] += w
         if size >= LARGE_CONTEXT:
             large += w
-        group = lineages[br.lineage(row["path"], root)]
+        lineage_name = br.lineage(row["path"], row["root"])
+        group = lineages[lineage_name]
         group["weighted"] += w
         group["calls"] += 1
         group["opus"] += w if "opus" in row["model"] else 0
         group["sub"] += w if row["sub"] else 0
         group["large"] += w if size >= LARGE_CONTEXT else 0
         group["context"] += size
-        sessions[br.lineage(row["path"], root)].add(row["path"])
+        sessions[lineage_name].add(row["path"])
     hours = max((until - since).total_seconds() / 3600, 1e-9)
     share = lambda part, whole: round(part / whole, 4) if whole else 0.0
     return {
@@ -193,6 +255,15 @@ def decompose(root: Path, since: dt.datetime, until: dt.datetime, top: int = 20)
         "per_hour": round(total / hours),
         "main_opus_share": share(main_opus, main),
         "large_context_share": share(large, total),
+        "by_root": [
+            {
+                "label": short_path(root),
+                "root": str(root),
+                "calls": root_calls[i],
+                "weighted": round(root_weighted[i]),
+            }
+            for i, root in enumerate(active_roots)
+        ],
         "by_model_role": {k: round(v) for k, v in by_role.most_common()},
         "by_class": {k: round(v) for k, v in classes.most_common()},
         "cache_write_ttl_tokens": {"5m": ttl["5m"], "1h": ttl["1h"]},
@@ -222,6 +293,8 @@ def render(data: dict) -> str:
         f"Weighted burn {data['since']} to {data['until']}: {M(total)} over {data['calls']} calls, {M(data['per_hour'])}/h",
         f"Opus share of main sessions {100 * data['main_opus_share']:.0f}%; above 100k context {100 * data['large_context_share']:.0f}%",
         f"Cache-write TTL tokens: 5m {M(data['cache_write_ttl_tokens']['5m'])}, 1h {M(data['cache_write_ttl_tokens']['1h'])}",
+        *(["Folders: " + ", ".join(f"{r['label']} {r['calls']} calls {M(r['weighted'])}" for r in data["by_root"])]
+          if data.get("by_root") else []),
         "", "By model and role:", *(f"  {M(v):>7} {P(v):>4}  {k}" for k, v in data["by_model_role"].items()),
         "", "By class:", *(f"  {M(v):>7} {P(v):>4}  {k}" for k, v in data["by_class"].items()),
         "", "By context size:", *(f"  {M(v):>7} {P(v):>4}  {k}" for k, v in data["by_context"].items()),
@@ -237,7 +310,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--since", help="window start, ISO 8601 (default: until minus 5h)")
     parser.add_argument("--until", help="window end, ISO 8601 (default: now)")
-    parser.add_argument("--root", type=Path, default=Path(os.path.expanduser("~/.claude/projects")))
+    parser.add_argument("--root", "--claude-root", action="append", type=Path, dest="roots",
+                        help="Claude projects directory (may be given more than once; default: ~/.claude/projects)")
     parser.add_argument("--top", type=int, default=20, help="lineages to list")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -248,9 +322,12 @@ def main(argv=None) -> int:
         parser.error(str(err))
     if since >= until:
         parser.error("--since must be before --until")
-    if not args.root.is_dir():
-        parser.error(f"no transcript directory at {args.root}")
-    data = decompose(args.root, since, until, args.top)
+    roots = args.roots or [Path(os.path.expanduser("~/.claude/projects"))]
+    try:
+        data = decompose(roots, since, until, args.top)
+    except RootError as err:
+        print(f"burn-decompose: {err}", file=sys.stderr)
+        return 2
     print(json.dumps(data, indent=2) if args.json else render(data))
     for problem in data["unreadable"]:
         print(f"unreadable transcript: {problem}", file=sys.stderr)

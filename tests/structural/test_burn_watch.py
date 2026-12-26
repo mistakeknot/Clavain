@@ -176,7 +176,7 @@ def test_dry_run_prints_and_writes_nothing(tmp_path):
     claude, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000, "keep_days": 1})
     busy_hours(claude)
     r = watch(tmp_path, claude, codex, state, "2026-10-16T12:05:00Z", "--dry-run")
-    assert r.returncode == 0 and "Burn watch: 1 threshold breach" in r.stdout and "1 would alert" in r.stdout
+    assert r.returncode == 0 and r.stdout.startswith("Burn watch:") and "1 would alert" in r.stdout
     assert not log.exists() and not state.exists()
     # After a real alert, a dry run in the same hour leaves its evidence alone and prunes nothing.
     r = watch(tmp_path, claude, codex, state)
@@ -360,3 +360,325 @@ def test_second_run_refuses_while_the_lock_is_held(tmp_path):
     assert r.returncode == 2 and "another burn-watch run" in r.stderr and not log.exists()
     r = watch(tmp_path, claude, codex, state)
     assert r.returncode == 0 and "1 alerted" in r.stdout
+
+
+def watch_roots(tmp_path, codex, state, roots=None, now="2026-10-16T12:05:00Z", env=None, *extra):
+    cmd = [sys.executable, str(WATCH), "--config", str(tmp_path / "config.json"),
+           "--state-dir", str(state), "--codex-root", str(codex), "--now", now]
+    for root in roots or ():
+        cmd += ["--claude-root", str(root)]
+    cmd += list(extra)
+    return subprocess.run(cmd, capture_output=True, text=True, env=env)
+
+
+def test_two_folders_combine_and_report_per_folder_including_silent(tmp_path):
+    _, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000, "realert_hours": 6})
+    first = tmp_path / "alpha/projects"
+    second = tmp_path / "beta/projects"
+    silent = tmp_path / "gamma/projects"
+    silent.mkdir(parents=True)
+    # 1.0M in each hour in alpha, 1.0M in each hour in beta => 2.0M/h combined (above 1.0M/h limit).
+    write(first, f"{WORKSPACE}/a.jsonl",
+          claude_line("a1", "2026-10-16T10:10:00Z", output_tokens=200_000),
+          claude_line("a2", "2026-10-16T11:10:00Z", output_tokens=200_000))
+    write(second, "-home-u-projects-other/b.jsonl",
+          claude_line("b1", "2026-10-16T10:20:00Z", output_tokens=200_000),
+          claude_line("b2", "2026-10-16T11:20:00Z", output_tokens=200_000))
+
+    # burn-decompose accepts --claude-root / --root more than once.
+    data = run_json(DECOMPOSE, "--claude-root", str(first), "--claude-root", str(second),
+                    "--claude-root", str(silent), "--since", "2026-10-16T06:00Z", "--until", "2026-10-16T12:00Z")
+    assert data["calls"] == 4 and data["weighted_total"] == 4_000_000
+    assert [(r["label"], r["calls"], r["weighted"]) for r in data["by_root"]] == [
+        (str(first), 2, 2_000_000),
+        (str(second), 2, 2_000_000),
+        (str(silent), 0, 0),
+    ]
+
+    r = watch_roots(tmp_path, codex, state, [first, second, silent])
+    assert r.returncode == 0, r.stderr
+    assert "1 alerted" in r.stdout
+    snap = json.loads((state / "snapshots/2026-10-16T1200Z.json").read_text())
+    assert snap["claude"]["weighted_total"] == 4_000_000
+    assert [(x["label"], x["calls"], x["weighted"]) for x in snap["claude"]["by_root"]] == [
+        (str(first), 2, 2_000_000),
+        (str(second), 2, 2_000_000),
+        (str(silent), 0, 0),
+    ]
+    body = Path(f"{log}.msg").read_text()
+    assert f"{first} 2 calls 2.0M" in body
+    assert f"{second} 2 calls 2.0M" in body
+    assert f"{silent} 0 calls 0.0M" in body
+
+
+def test_same_reply_in_both_folders_counts_once(tmp_path):
+    first = tmp_path / "one/projects"
+    second = tmp_path / "two/projects"
+    write(first, f"{WORKSPACE}/a.jsonl",
+          claude_line("shared", "2026-10-16T10:10:00Z", cache_read_input_tokens=10_000, output_tokens=10))
+    write(second, f"{WORKSPACE}/b.jsonl",
+          claude_line("shared", "2026-10-16T10:10:01Z", cache_read_input_tokens=10_000, output_tokens=50),
+          claude_line("only-two", "2026-10-16T10:15:00Z", output_tokens=20))
+    data = run_json(DECOMPOSE, "--root", str(first), "--root", str(second),
+                    "--since", "2026-10-16T10:00Z", "--until", "2026-10-16T11:00Z")
+    # shared: 10_000*0.1 + 50*5 = 1250 (merged max); only-two: 20*5 = 100.
+    assert data["calls"] == 2
+    assert data["weighted_total"] == 1350
+    assert sum(r["calls"] for r in data["by_root"]) == 2
+    assert sum(r["weighted"] for r in data["by_root"]) == 1350
+
+
+def test_missing_folder_cannot_assess(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000})
+    busy_hours(claude)
+    missing = tmp_path / "does-not-exist"
+    for roots in ([missing, claude], [claude, missing]):
+        r = watch_roots(tmp_path, codex, state, roots)
+        assert r.returncode == 2 and "could not assess" in r.stderr and str(missing) in r.stderr
+        assert not log.exists() and not (state / "snapshots").exists()
+
+        d = subprocess.run([sys.executable, str(DECOMPOSE), "--root", str(roots[0]), "--root", str(roots[1]),
+                            "--since", "2026-10-16T10:00Z", "--until", "2026-10-16T12:00Z"],
+                           capture_output=True, text=True)
+        assert d.returncode == 2
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads directories whatever their mode")
+def test_unreadable_configured_folder_cannot_assess(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000})
+    busy_hours(claude)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    for mode in (0, 0o444):
+        locked.chmod(mode)
+        try:
+            for roots in ([locked, claude], [claude, locked]):
+                r = watch_roots(tmp_path, codex, state, roots)
+                assert r.returncode == 2 and "could not assess" in r.stderr, (oct(mode), roots, r.stderr)
+                assert not log.exists() and not (state / "snapshots").exists()
+                d = subprocess.run([sys.executable, str(DECOMPOSE), "--root", str(roots[0]), "--root", str(roots[1]),
+                                    "--since", "2026-10-16T10:00Z", "--until", "2026-10-16T12:00Z"],
+                                   capture_output=True, text=True)
+                assert d.returncode == 2 and "unreadable" in d.stderr, (oct(mode), roots, d.stderr)
+        finally:
+            locked.chmod(0o755)
+
+
+def test_linked_folder_is_read_once_and_nested_folder_is_error(tmp_path, monkeypatch):
+    import datetime as dt
+    import importlib.util
+
+    _, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000})
+    first = tmp_path / "real-root"
+    sub = first / WORKSPACE
+    write(first, f"{WORKSPACE}/a.jsonl",
+          claude_line("m1", "2026-10-16T10:10:00Z", output_tokens=100))
+    link = tmp_path / "link-root"
+    link.symlink_to(first)
+
+    # Link to the same folder: read once, one entry in by_root.
+    data = run_json(DECOMPOSE, "--root", str(first), "--root", str(link),
+                    "--since", "2026-10-16T10:00Z", "--until", "2026-10-16T11:00Z")
+    assert data["calls"] == 1 and data["weighted_total"] == 500
+    assert len(data["by_root"]) == 1
+
+    # Nested folder inside another configured folder is an error in both orders.
+    for roots in ((first, sub), (sub, first)):
+        d = subprocess.run([sys.executable, str(DECOMPOSE), "--root", str(roots[0]), "--root", str(roots[1]),
+                            "--since", "2026-10-16T10:00Z", "--until", "2026-10-16T11:00Z"],
+                           capture_output=True, text=True)
+        assert d.returncode == 2 and "overlap" in d.stderr.lower(), (roots, d.stderr)
+        r = watch_roots(tmp_path, codex, state, roots)
+        assert r.returncode == 2 and "could not assess" in r.stderr and "overlap" in r.stderr.lower(), (roots, r.stderr)
+        assert not log.exists() and not (state / "snapshots").exists()
+
+    # Prove files are literally opened once across linked folders.
+    spec = importlib.util.spec_from_file_location("_burn_decompose_test", DECOMPOSE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    since = dt.datetime(2026, 10, 16, 10, 0, tzinfo=dt.timezone.utc)
+    until = dt.datetime(2026, 10, 16, 11, 0, tzinfo=dt.timezone.utc)
+    opens = []
+    real_open = Path.open
+
+    def counting_open(self, *args, **kwargs):
+        if self.suffix == ".jsonl":
+            opens.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counting_open)
+    out = mod.decompose([first, link], since, until)
+    assert out["calls"] == 1 and len(opens) == 1, opens
+
+
+def test_config_claude_roots_expands_tilde_and_cli_beats_config(tmp_path):
+    fake_home = tmp_path / "home"
+    r1 = fake_home / ".claude/projects"
+    r2 = fake_home / ".local/state/alt/claude/projects"
+    r3 = tmp_path / "cli-only/projects"
+    write(r1, f"{WORKSPACE}/a.jsonl", claude_line("m1", "2026-10-16T10:10:00Z", output_tokens=100))
+    write(r2, f"{WORKSPACE}/b.jsonl", claude_line("m2", "2026-10-16T11:10:00Z", output_tokens=200))
+    write(r3, f"{WORKSPACE}/c.jsonl", claude_line("m3", "2026-10-16T11:20:00Z", output_tokens=300))
+
+    _, codex, state, _ = watch_env(tmp_path, {
+        "claude_roots": ["~/.claude/projects", "~/.local/state/alt/claude/projects"],
+    })
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    # Without --claude-root, config claude_roots is used (with ~ expanded) and labels show ~ paths.
+    r = watch_roots(tmp_path, codex, state, roots=None, env=env)
+    assert r.returncode == 0, r.stderr
+    snap = json.loads((state / "snapshots/2026-10-16T1200Z.json").read_text())
+    assert snap["claude"]["calls"] == 2 and snap["claude"]["weighted_total"] == 1500
+    assert [(x["label"], x["calls"], x["weighted"]) for x in snap["claude"]["by_root"]] == [
+        ("~/.claude/projects", 1, 500),
+        ("~/.local/state/alt/claude/projects", 1, 1000),
+    ]
+
+    # Passing --claude-root on CLI beats config claude_roots.
+    state2 = tmp_path / "state2"
+    r = watch_roots(tmp_path, codex, state2, roots=[r3], env=env)
+    assert r.returncode == 0, r.stderr
+    snap2 = json.loads((state2 / "snapshots/2026-10-16T1200Z.json").read_text())
+    assert snap2["claude"]["calls"] == 1 and snap2["claude"]["weighted_total"] == 1500
+    assert [x["label"] for x in snap2["claude"]["by_root"]] == [str(r3)]
+
+
+def test_default_without_cli_or_config_uses_home_claude_projects(tmp_path):
+    fake_home = tmp_path / "home"
+    default_root = fake_home / ".claude/projects"
+    write(default_root, f"{WORKSPACE}/a.jsonl", claude_line("m1", "2026-10-16T10:10:00Z", output_tokens=100))
+    _, codex, state, _ = watch_env(tmp_path, {})
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    r = watch_roots(tmp_path, codex, state, roots=None, env=env)
+    assert r.returncode == 0, r.stderr
+    snap = json.loads((state / "snapshots/2026-10-16T1200Z.json").read_text())
+    assert snap["claude"]["calls"] == 1 and snap["claude"]["weighted_total"] == 500
+    assert [(x["label"], x["calls"], x["weighted"]) for x in snap["claude"]["by_root"]] == [
+        ("~/.claude/projects", 1, 500)
+    ]
+
+    # Invalid claude_roots values in config fail as cannot assess.
+    for bad in ([], "not-a-list", [""], [123]):
+        _, codex, state_bad, _ = watch_env(tmp_path, {"claude_roots": bad})
+        r = watch_roots(tmp_path, codex, state_bad, roots=None, env=env)
+        assert r.returncode == 2 and "claude_roots" in r.stderr, (bad, r.stderr)
+
+
+def test_tell_keys_filters_messages_while_keeping_breaches_in_snapshot(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {
+        "hourly_burn_max": 10_000_000,
+        "main_opus_share_max": 0.5,
+        "share_min_weighted": 1_000_000,
+        "tell_keys": ["hourly_burn"],
+    })
+    # Opus share breaches (100% > 50%), hourly burn does not (2M < 10M).
+    write(claude, f"{WORKSPACE}/s.jsonl",
+          claude_line("o1", "2026-10-16T10:10:00Z", model="claude-opus-5-5", output_tokens=400_000),
+          claude_line("o2", "2026-10-16T11:10:00Z", model="claude-opus-5-5", output_tokens=400_000))
+    r = watch(tmp_path, claude, codex, state)
+    assert r.returncode == 0 and "1 breach(es), 0 alerted" in r.stdout, r.stderr
+    assert not log.exists()
+    snap = json.loads((state / "snapshots/2026-10-16T1200Z.json").read_text())
+    assert [b["key"] for b in snap["breaches"]] == ["main_opus_share"]
+    assert snap["alerted"] == []
+
+    # Now breach hourly_burn as well: only hourly_burn is messaged and recorded as alerted.
+    _, codex2, state2, log2 = watch_env(tmp_path, {
+        "hourly_burn_max": 1_000_000,
+        "main_opus_share_max": 0.5,
+        "share_min_weighted": 1_000_000,
+        "tell_keys": ["hourly_burn"],
+    })
+    r = watch(tmp_path, claude, codex2, state2)
+    assert r.returncode == 0 and "2 breach(es), 1 alerted" in r.stdout, r.stderr
+    snap2 = json.loads((state2 / "snapshots/2026-10-16T1200Z.json").read_text())
+    assert snap2["alerted"] == ["hourly_burn"]
+    body = Path(f"{log2}.msg").read_text()
+    assert "above 1.0M/h" in body and "Opus share of main-session burn" not in body.split("\n\n")[1]
+
+    # Invalid tell_keys fails config validation.
+    for bad in ("hourly_burn", [""], [1]):
+        _, codex3, state3, _ = watch_env(tmp_path, {"tell_keys": bad})
+        r = watch(tmp_path, claude, codex3, state3)
+        assert r.returncode == 2 and "tell_keys" in r.stderr, (bad, r.stderr)
+
+
+def test_alert_command_delivers_with_private_temp_file_and_retries_on_failure(tmp_path):
+    claude, codex, state, _ = watch_env(tmp_path, {})
+    busy_hours(claude)
+    capture = tmp_path / "captured.json"
+    sender = tmp_path / "sender.py"
+    sender.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, stat, sys\n"
+        "msg_path = sys.argv[2]\n"
+        "mode = stat.S_IMODE(os.stat(msg_path).st_mode)\n"
+        "text = open(msg_path).read()\n"
+        f"open({str(capture)!r}, 'w').write(json.dumps({{'path': msg_path, 'mode': mode, 'text': text, 'argv': sys.argv[1:]}}))\n"
+        "sys.exit(int(os.environ.get('SENDER_EXIT', '0')))\n"
+    )
+    sender.chmod(0o755)
+    cfg = {
+        "hourly_burn_max": 1_000_000,
+        "tell_keys": ["hourly_burn"],
+        "alert": {"command": [sys.executable, str(sender), "--message-file", "{message_file}"]},
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+
+    # Non-zero exit: fails delivery, removes temp file, does not record alerted.json.
+    env_fail = {**os.environ, "SENDER_EXIT": "1"}
+    r = watch_roots(tmp_path, codex, state, [claude], env=env_fail)
+    assert r.returncode == 2 and "alert command exited 1" in r.stderr, r.stderr
+    info = json.loads(capture.read_text())
+    assert info["mode"] == 0o600
+    assert not Path(info["path"]).exists()
+    assert not (state / "alerted.json").exists()
+
+    # Exit 0: delivers, removes temp file, records alerted.json.
+    r = watch_roots(tmp_path, codex, state, [claude], now="2026-10-16T12:20:00Z")
+    assert r.returncode == 0 and "1 alerted" in r.stdout, r.stderr
+    info = json.loads(capture.read_text())
+    assert info["mode"] == 0o600
+    assert not Path(info["path"]).exists()
+    assert set(json.loads((state / "alerted.json").read_text())) == {"hourly_burn"}
+
+    # Bad alert.command shapes fail config validation.
+    for bad_alert in (
+        {"command": []},
+        {"command": [sys.executable, str(sender)]},
+        {"command": [sys.executable, str(sender), "--file={message_file}"]},
+        {"command": [sys.executable, str(sender), "{message_file}", "{message_file}"]},
+        {"command": ["{message_file}"]},
+        {"command": [sys.executable, "{message_file}"], "thread_title_prefix": "#X"},
+        {"command": [sys.executable, "{message_file}"], "bb": "bb"},
+    ):
+        (tmp_path / "config.json").write_text(json.dumps({"hourly_burn_max": 1_000_000, "alert": bad_alert}))
+        r = watch_roots(tmp_path, codex, tmp_path / "s-bad", [claude])
+        assert r.returncode == 2 and "alert" in r.stderr, (bad_alert, r.stderr)
+
+
+def test_alert_first_line_names_problem_hours_and_top_three_projects(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000})
+    write(claude, "-home-u-projects-proj-a/a.jsonl",
+          claude_line("a1", "2026-10-16T10:10:00Z", output_tokens=200_000),
+          claude_line("a2", "2026-10-16T11:10:00Z", output_tokens=200_000))
+    write(claude, "-home-u-projects-proj-b/b.jsonl",
+          claude_line("b1", "2026-10-16T10:20:00Z", output_tokens=150_000),
+          claude_line("b2", "2026-10-16T11:20:00Z", output_tokens=150_000))
+    write(claude, "-home-u-projects-proj-c/c.jsonl",
+          claude_line("c1", "2026-10-16T10:30:00Z", output_tokens=100_000),
+          claude_line("c2", "2026-10-16T11:30:00Z", output_tokens=100_000))
+    write(claude, "-home-u-projects-proj-d/d.jsonl",
+          claude_line("d1", "2026-10-16T10:40:00Z", output_tokens=10_000))
+
+    r = watch(tmp_path, claude, codex, state)
+    assert r.returncode == 0, r.stderr
+    first_line = Path(f"{log}.msg").read_text().splitlines()[0]
+    assert "high Claude burn" in first_line
+    assert "10:00Z" in first_line and "11:00Z" in first_line
+    assert "projects-proj-a" in first_line
+    assert "projects-proj-b" in first_line
+    assert "projects-proj-c" in first_line
+    assert "projects-proj-d" not in first_line

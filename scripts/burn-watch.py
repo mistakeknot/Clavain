@@ -45,13 +45,14 @@ HERE = Path(__file__).resolve().parent
 KNOWN_KEYS = {
     "window_hours", "hourly_burn_max", "consecutive_hours", "main_opus_share_max",
     "large_context_share_max", "share_min_weighted", "retired_models", "audit_command",
-    "realert_hours", "keep_days", "alert",
+    "realert_hours", "keep_days", "alert", "claude_roots", "tell_keys",
 }
 DEFAULTS = {"window_hours": 6, "consecutive_hours": 2, "share_min_weighted": 5_000_000,
             "realert_hours": 6, "keep_days": 30, "retired_models": []}
-ALERT_KEYS = {"thread_title_prefix", "bb"}
-# Thresholds and the audit, each off when left out or set to null.
-OPTIONAL_KEYS = {"hourly_burn_max", "main_opus_share_max", "large_context_share_max", "audit_command", "alert"}
+ALERT_KEYS = {"thread_title_prefix", "bb", "command"}
+# Optional settings (off/default when left out or set to null).
+OPTIONAL_KEYS = {"hourly_burn_max", "main_opus_share_max", "large_context_share_max",
+                 "audit_command", "alert", "claude_roots", "tell_keys"}
 # A stored alert time this far ahead of now means the clock moved; the breach is
 # treated as never alerted rather than silenced until the clock catches up.
 CLOCK_SKEW = dt.timedelta(minutes=5)
@@ -108,6 +109,8 @@ def check_config(config: dict) -> list[str]:
     strings = lambda v: isinstance(v, list) and all(isinstance(x, str) and x for x in v)
     need("retired_models", strings, "a list of non-empty strings")
     need("audit_command", lambda v: strings(v) and v, "a non-empty list of non-empty strings")
+    need("claude_roots", lambda v: strings(v) and v, "a non-empty list of non-empty strings")
+    need("tell_keys", strings, "a list of non-empty strings")
     alert = config.get("alert")
     if alert is not None:
         if not isinstance(alert, dict):
@@ -115,9 +118,16 @@ def check_config(config: dict) -> list[str]:
         else:
             if set(alert) - ALERT_KEYS:
                 problems.append("alert has unknown keys: " + ", ".join(sorted(set(alert) - ALERT_KEYS)))
-            for key in ALERT_KEYS:
-                if key in alert and not (isinstance(alert[key], str) and alert[key]):
-                    problems.append(f"alert.{key} must be a non-empty string")
+            if "command" in alert:
+                if "thread_title_prefix" in alert or "bb" in alert:
+                    problems.append("alert cannot combine command with thread_title_prefix or bb")
+                cmd = alert["command"]
+                if not (strings(cmd) and cmd and cmd[0] != "{message_file}" and cmd.count("{message_file}") == 1):
+                    problems.append("alert.command must be a non-empty list of non-empty strings with one '{message_file}' argument")
+            else:
+                for key in ("thread_title_prefix", "bb"):
+                    if key in alert and not (isinstance(alert[key], str) and alert[key]):
+                        problems.append(f"alert.{key} must be a non-empty string")
     if not problems and config["consecutive_hours"] > config["window_hours"]:
         problems.append("consecutive_hours must not exceed window_hours")
     return problems
@@ -229,11 +239,29 @@ def resolve_thread(bb: str, prefix: str) -> str:
     return matches[0]
 
 
-def send(config: dict, message_file: Path) -> str:
+def send(config: dict, text: str, message_file: Path) -> str | None:
     alert = config.get("alert") or {}
+    if "command" in alert:
+        handle = tempfile.NamedTemporaryFile("w", prefix="burn-watch-msg-", suffix=".md", delete=False)
+        tmp_path = handle.name
+        try:
+            os.chmod(tmp_path, 0o600)
+            with handle:
+                handle.write(text)
+            argv = [tmp_path if part == "{message_file}" else part for part in alert["command"]]
+            try:
+                done = subprocess.run(argv, capture_output=True, text=True, timeout=90)
+            except (OSError, subprocess.TimeoutExpired) as err:
+                raise CannotAssess(f"alert command failed to run: {err}") from err
+            if done.returncode != 0:
+                detail = (done.stderr.strip() or done.stdout.strip())[:300]
+                raise CannotAssess(f"alert command exited {done.returncode}: {detail}")
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+        return None
     prefix = alert.get("thread_title_prefix")
     if not prefix:
-        raise CannotAssess("breach found but config has no alert.thread_title_prefix")
+        raise CannotAssess("breach found but config has no alert.thread_title_prefix or alert.command")
     bb = alert.get("bb") or os.environ.get("BB_CLI") or "bb"
     thread = resolve_thread(bb, prefix)
     try:
@@ -246,11 +274,40 @@ def send(config: dict, message_file: Path) -> str:
     return thread
 
 
+def _breach_label(key: str) -> str:
+    labels = {
+        "hourly_burn": "high Claude burn",
+        "main_opus_share": "high Opus main-session share",
+        "large_context_share": "high >100k context share",
+        "audit": "spawn-routing audit findings",
+    }
+    if key.startswith("retired:"):
+        return f"retired model {key.split(':', 1)[1]} used"
+    return labels.get(key, key)
+
+
+def _headline(breaches: list[dict], claude: dict) -> str:
+    what = ", ".join(_breach_label(b["key"]) for b in breaches)
+    since, until = claude["since"], claude["until"]
+    hours = f"{since[11:16]}Z..{until[11:16]}Z" if since[:10] == until[:10] else f"{since[:16]}Z..{until[:16]}Z"
+    for b in breaches:
+        if b["key"] == "hourly_burn" and ": " in b["text"]:
+            parts = [item.split()[0] for item in b["text"].split(": ", 1)[1].rstrip(".").split(", ") if item.split()]
+            if parts:
+                hours = ", ".join(parts)
+            break
+    top = ", ".join(f"{g['lineage']} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:3]) or "none"
+    return f"Burn watch: {what} in {hours}; top projects: {top}."
+
+
 def message(breaches: list[dict], claude: dict, codex: dict | None, snapshot: Path) -> str:
-    lines = [f"Burn watch: {len(breaches)} threshold breach(es), window {claude['since']} to {claude['until']}.", ""]
+    lines = [_headline(breaches, claude), ""]
     lines += [f"- {b['text']}" for b in breaches]
     lines += ["", f"Claude: {claude['weighted_total'] / 1e6:.1f}M weighted, {claude['per_hour'] / 1e6:.1f}M/h; "
               f"Opus share of main {100 * claude['main_opus_share']:.0f}%; above 100k context {100 * claude['large_context_share']:.0f}%."]
+    if claude.get("by_root"):
+        lines.append("Claude folders: " + ", ".join(
+            f"{r['label']} {r['calls']} calls {r['weighted'] / 1e6:.1f}M" for r in claude["by_root"]))
     if claude["by_lineage"]:
         lines.append("Top lineages: " + ", ".join(
             f"{g['lineage']} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:5]))
@@ -272,15 +329,23 @@ def prune(directory: Path, now: dt.datetime, keep_days: float) -> None:
             path.unlink(missing_ok=True)
 
 
+def resolve_claude_roots(args, config: dict) -> list[Path]:
+    if args.claude_roots:
+        return [Path(os.path.expanduser(str(p))) for p in args.claude_roots]
+    configured = config.get("claude_roots")
+    if configured:
+        return [Path(os.path.expanduser(p)) for p in configured]
+    return [Path(os.path.expanduser("~/.claude/projects"))]
+
+
 def run(args) -> int:
     now = (args.now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     config = read_config(args.config)
     until = now.replace(minute=0, second=0, microsecond=0)
     since = until - dt.timedelta(hours=config["window_hours"])
-    if not args.claude_root.is_dir():
-        raise CannotAssess(f"no Claude transcript directory at {args.claude_root}")
+    claude_roots = resolve_claude_roots(args, config)
     if args.dry_run:
-        return assess(args, config, now, since, until)
+        return assess(args, config, claude_roots, now, since, until)
     try:
         args.state_dir.mkdir(parents=True, exist_ok=True)
         with open(args.state_dir / "lock", "w") as lock:
@@ -288,15 +353,19 @@ def run(args) -> int:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as err:
                 raise CannotAssess(f"another burn-watch run holds {args.state_dir / 'lock'}") from err
-            return assess(args, config, now, since, until)
+            return assess(args, config, claude_roots, now, since, until)
     except OSError as err:
         raise CannotAssess(f"state directory {args.state_dir}: {err}") from err
 
 
-def assess(args, config: dict, now: dt.datetime, since: dt.datetime, until: dt.datetime) -> int:
+def assess(args, config: dict, claude_roots: list[Path], now: dt.datetime, since: dt.datetime, until: dt.datetime) -> int:
     """Read the window, check thresholds, and unless this is a dry run alert and record.
     Outside a dry run the caller holds the state-directory lock."""
-    claude = load("burn-decompose").decompose(args.claude_root, since, until, top=10)
+    bd = load("burn-decompose")
+    try:
+        claude = bd.decompose(claude_roots, since, until, top=10)
+    except bd.RootError as err:
+        raise CannotAssess(str(err)) from err
     codex = load("codex-burn").report(args.codex_root, since, until, top=10) if args.codex_root.is_dir() else None
     unreadable = claude["unreadable"] + (codex["unreadable"] if codex else [])
     if unreadable:
@@ -305,14 +374,16 @@ def assess(args, config: dict, now: dt.datetime, since: dt.datetime, until: dt.d
     state_path = args.state_dir / "alerted.json"
     state = read_state(state_path)
     fresh = due(breaches, state, now, config["realert_hours"])
+    tell_keys = config.get("tell_keys")
+    to_tell = fresh if tell_keys is None else [b for b in fresh if b["key"] in tell_keys]
     snapshots = args.state_dir / "snapshots"
     snapshot = snapshots / f"{until:%Y-%m-%dT%H%MZ}.json"
 
     if args.dry_run:
-        if fresh:
-            print(message(fresh, claude, codex, snapshot), end="")
+        if to_tell:
+            print(message(to_tell, claude, codex, snapshot), end="")
         print(f"burn-watch {stamp(since)}..{stamp(until)} (dry run, nothing written or sent): "
-              f"Claude {claude['per_hour'] / 1e6:.1f}M/h, {len(breaches)} breach(es), {len(fresh)} would alert")
+              f"Claude {claude['per_hour'] / 1e6:.1f}M/h, {len(breaches)} breach(es), {len(to_tell)} would alert")
         return 0
 
     snapshots.mkdir(parents=True, exist_ok=True)
@@ -320,19 +391,20 @@ def assess(args, config: dict, now: dt.datetime, since: dt.datetime, until: dt.d
               "claude": claude, "codex": codex, "breaches": breaches,
               "alerted": [], "alert_thread": None}
     error = None
-    if fresh:
+    if to_tell:
+        text = message(to_tell, claude, codex, snapshot)
         alert_file = snapshots / f"{until:%Y-%m-%dT%H%MZ}-alert-{now:%H%M%S}.md"
-        write_atomic(alert_file, message(fresh, claude, codex, snapshot))
+        write_atomic(alert_file, text)
         record["alert_file"] = str(alert_file)
         try:
-            record["alert_thread"] = send(config, alert_file)
+            record["alert_thread"] = send(config, text, alert_file)
         except CannotAssess as err:
             error = str(err)
             record["alert_error"] = error
         else:
-            record["alerted"] = [b["key"] for b in fresh]
+            record["alerted"] = [b["key"] for b in to_tell]
             stored = {key: moment.isoformat() for key, moment in state.items()}
-            stored.update({b["key"]: now.isoformat() for b in fresh})
+            stored.update({b["key"]: now.isoformat() for b in to_tell})
             write_atomic(state_path, json.dumps(stored, indent=2) + "\n")
     write_atomic(snapshot, json.dumps(record, indent=2) + "\n")
     prune(snapshots, now, config["keep_days"])
@@ -348,7 +420,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, default=Path(os.path.expanduser("~/.config/burn-watch/config.json")))
     parser.add_argument("--state-dir", type=Path, default=Path(os.path.expanduser("~/.local/state/burn-watch")))
-    parser.add_argument("--claude-root", type=Path, default=Path(os.path.expanduser("~/.claude/projects")))
+    parser.add_argument("--claude-root", action="append", type=Path, dest="claude_roots",
+                        help="Claude projects directory (may be given more than once; overrides config claude_roots)")
     parser.add_argument("--codex-root", type=Path, default=Path(os.path.expanduser("~/.codex/sessions")))
     parser.add_argument("--now", type=lambda v: dt.datetime.fromisoformat(v.replace("Z", "+00:00")),
                         help="pretend the run happens at this ISO 8601 time (tests)")
