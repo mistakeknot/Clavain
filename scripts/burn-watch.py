@@ -37,6 +37,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ KNOWN_KEYS = {
 }
 DEFAULTS = {"window_hours": 6, "consecutive_hours": 2, "share_min_weighted": 5_000_000,
             "realert_hours": 6, "keep_days": 30, "retired_models": []}
-ALERT_KEYS = {"thread_title_prefix", "bb", "command"}
+ALERT_KEYS = {"thread_title_prefix", "bb", "command", "confirm"}
 # Optional settings (off/default when left out or set to null).
 OPTIONAL_KEYS = {"hourly_burn_max", "main_opus_share_max", "large_context_share_max",
                  "audit_command", "alert", "claude_roots", "tell_keys"}
@@ -124,7 +125,11 @@ def check_config(config: dict) -> list[str]:
                 cmd = alert["command"]
                 if not (strings(cmd) and cmd and cmd[0] != "{message_file}" and cmd.count("{message_file}") == 1):
                     problems.append("alert.command must be a non-empty list of non-empty strings with one '{message_file}' argument")
+                if "confirm" in alert and not (isinstance(alert["confirm"], str) and alert["confirm"]):
+                    problems.append("alert.confirm must be a non-empty string")
             else:
+                if "confirm" in alert:
+                    problems.append("alert.confirm needs alert.command")
                 for key in ("thread_title_prefix", "bb"):
                     if key in alert and not (isinstance(alert[key], str) and alert[key]):
                         problems.append(f"alert.{key} must be a non-empty string")
@@ -239,6 +244,10 @@ def resolve_thread(bb: str, prefix: str) -> str:
     return matches[0]
 
 
+class Unconfirmed(Exception):
+    """The alert command took the message but did not say that it arrived."""
+
+
 def send(config: dict, text: str, message_file: Path) -> str | None:
     alert = config.get("alert") or {}
     if "command" in alert:
@@ -256,6 +265,9 @@ def send(config: dict, text: str, message_file: Path) -> str | None:
             if done.returncode != 0:
                 detail = (done.stderr.strip() or done.stdout.strip())[:300]
                 raise CannotAssess(f"alert command exited {done.returncode}: {detail}")
+            said = done.stdout + "\n" + done.stderr
+            if alert.get("confirm") and alert["confirm"] not in said:
+                raise Unconfirmed(f"alert command did not confirm delivery: {said.strip()[:300]}")
         finally:
             Path(tmp_path).unlink(missing_ok=True)
         return None
@@ -296,8 +308,8 @@ def _headline(breaches: list[dict], claude: dict) -> str:
             if parts:
                 hours = ", ".join(parts)
             break
-    top = ", ".join(f"{g['lineage']} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:3]) or "none"
-    return f"Burn watch: {what} in {hours}; top projects: {top}."
+    top = ", ".join(f"{re.sub(r'[^A-Za-z0-9._-]+', '?', g['lineage'])[:60]} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:3]) or "none"
+    return f"Burn watch: {what} in {hours}. Top projects from {since[11:16]}Z to {until[11:16]}Z: {top}."
 
 
 def message(breaches: list[dict], claude: dict, codex: dict | None, snapshot: Path) -> str:
@@ -396,12 +408,16 @@ def assess(args, config: dict, claude_roots: list[Path], now: dt.datetime, since
         alert_file = snapshots / f"{until:%Y-%m-%dT%H%MZ}-alert-{now:%H%M%S}.md"
         write_atomic(alert_file, text)
         record["alert_file"] = str(alert_file)
+        told = True
         try:
             record["alert_thread"] = send(config, text, alert_file)
+        except Unconfirmed as err:
+            # It may arrive later or have arrived: fail the run, but don't send it twice.
+            error = record["alert_error"] = str(err)
         except CannotAssess as err:
-            error = str(err)
-            record["alert_error"] = error
-        else:
+            error = record["alert_error"] = str(err)
+            told = False
+        if told:
             record["alerted"] = [b["key"] for b in to_tell]
             stored = {key: moment.isoformat() for key, moment in state.items()}
             stored.update({b["key"]: now.isoformat() for b in to_tell})

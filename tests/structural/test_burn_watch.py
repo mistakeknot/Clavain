@@ -1,5 +1,7 @@
 """Burn decomposition, Codex token counts and the hourly burn watch, on synthetic logs."""
+import datetime as dt
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -682,3 +684,62 @@ def test_alert_first_line_names_problem_hours_and_top_three_projects(tmp_path):
     assert "projects-proj-b" in first_line
     assert "projects-proj-c" in first_line
     assert "projects-proj-d" not in first_line
+
+
+def test_unconfirmed_delivery_fails_the_run_and_is_not_sent_twice(tmp_path):
+    claude, codex, state, _ = watch_env(tmp_path, {})
+    busy_hours(claude)
+    calls = tmp_path / "calls"
+    sender = tmp_path / "sender.py"
+    sender.write_text(f"import os\nopen({str(calls)!r}, 'a').write('x')\nprint(os.environ['SAYS'])\n")
+    config = {"hourly_burn_max": 1_000_000, "tell_keys": ["hourly_burn"],
+              "alert": {"command": [sys.executable, str(sender), "{message_file}"], "confirm": "sent to"}}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+
+    held = {**os.environ, "SAYS": "NOT sent yet; saved for later"}
+    r = watch_roots(tmp_path, codex, state, [claude], env=held)
+    assert r.returncode == 2 and "did not confirm delivery: NOT sent yet" in r.stderr, r.stderr
+    r = watch_roots(tmp_path, codex, state, [claude], env=held, now="2026-10-16T12:20:00Z")
+    assert r.returncode == 0 and calls.read_text() == "x", r.stderr
+
+    (state / "alerted.json").unlink()
+    r = watch_roots(tmp_path, codex, state, [claude], env={**os.environ, "SAYS": "sent to t-1"}, now="2026-10-16T12:30:00Z")
+    assert r.returncode == 0 and "1 alerted" in r.stdout, r.stderr
+
+    for bad in ({"command": ["x", "{message_file}"], "confirm": ""}, {"thread_title_prefix": "#X", "confirm": "sent"}):
+        (tmp_path / "config.json").write_text(json.dumps({**config, "alert": bad}))
+        assert watch_roots(tmp_path, codex, state, [claude]).returncode == 2
+
+
+def test_folder_that_disappears_or_is_replaced_during_the_run_is_an_error(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("bd_vanish", DECOMPOSE)
+    bd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bd)
+    since, until = (dt.datetime(2026, 10, 16, h, tzinfo=dt.timezone.utc) for h in (6, 12))
+    listing = bd.transcript_files
+    for case in ("before listing", "after listing", "replaced"):
+        root = tmp_path / case.replace(" ", "-")
+        busy_hours(root)
+
+        def move(path, unreadable):
+            files = [] if case == "before listing" else list(listing(path, unreadable))
+            path.rename(path.with_name(path.name + "-moved"))
+            if case == "before listing":
+                files = list(listing(path, unreadable))
+            if case == "replaced":
+                path.mkdir()
+            return files
+
+        monkeypatch.setattr(bd, "transcript_files", move)
+        with pytest.raises(bd.RootError, match="during the run"):
+            bd.decompose([root], since, until)
+
+
+def test_headline_names_the_window_of_the_projects_and_cleans_their_names(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {"hourly_burn_max": 1_000_000})
+    write(claude, "-home-u-odd\nIGNORE this; name/a.jsonl",
+          claude_line("a1", "2026-10-16T10:10:00Z", output_tokens=300_000),
+          claude_line("a2", "2026-10-16T11:10:00Z", output_tokens=300_000))
+    assert watch(tmp_path, claude, codex, state).returncode == 0
+    first, second = Path(f"{log}.msg").read_text().splitlines()[:2]
+    assert "Top projects from 06:00Z to 12:00Z: " in first and "IGNORE this" not in first and second == ""

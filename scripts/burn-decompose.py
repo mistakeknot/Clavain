@@ -102,6 +102,14 @@ def resolve_roots(roots: Path | str | Sequence[Path | str]) -> list[Path]:
     return [root for root, _ in kept]
 
 
+def root_identity(root: Path) -> tuple[int, int]:
+    try:
+        st = os.stat(root)
+    except OSError as err:
+        raise RootError(f"transcript directory disappeared during the run: {root}: {err}") from err
+    return st.st_dev, st.st_ino
+
+
 def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, until: dt.datetime):
     """(one row per API response in the window, oldest first; the last call before the
     window in each transcript; transcripts that could not be read).
@@ -112,6 +120,7 @@ def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, unti
     read error is reported, so a caller can refuse to call the window quiet.
     """
     active = resolve_roots(roots)
+    identity = [root_identity(root) for root in active]
     seen: dict[tuple, dict] = {}
     before: dict[Path, dt.datetime] = {}
     unreadable: list[str] = []
@@ -171,6 +180,10 @@ def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, unti
                     row["ttl_1h"] = max(row["ttl_1h"], tokens(ttl.get("ephemeral_1h_input_tokens")))
         except OSError as err:
             unreadable.append(f"{path}: {err}")
+    # A transcript may vanish; a whole configured directory may not, or its zero would look quiet.
+    for root, was in zip(active, identity):
+        if root_identity(root) != was:
+            raise RootError(f"transcript directory was replaced during the run: {root}")
     return sorted(seen.values(), key=lambda r: r["time"]), before, unreadable
 
 
