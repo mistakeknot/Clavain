@@ -8,7 +8,7 @@ Unified finish and handoff workflow across three modes:
 ## Shared Verification Gate (`trunk-land` & `pr-full-stop`)
 
 1. **Verify Tests:** Check sprint `test-pass-sha` artifact against `HEAD`; otherwise run project test suite. **If tests fail: STOP.** Fix first.
-2. **Verify Plan Compliance:** If a plan document exists: check all checkboxes, resolve TODOs, load `verification-before-completion` skill. If no plan: skip.
+2. **Verify Plan Compliance:** If a plan document exists: check all checkboxes, resolve TODOs, load `clavain:aleph-verify`. If no plan: skip.
 3. **Evidence Checklist:**
    - [ ] Tests pass; plan checkpoints complete; no unresolved TODOs in changed files; no debug artifacts (`console.log`, `fmt.Println`); logical commit units; deploy verification plan (if deploy-relevant).
    - [ ] Shipped-surface sweep (if readers/users see the change): no pipeline vocabulary on reader surfaces; every interaction the copy names exists (affordance parity); each viewer mode matches that viewer's capabilities (audience parity); one CTA per action per view; controls on different scopes look different; status copy spatially true. Judge as the fresh reader, not the builder.

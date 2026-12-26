@@ -37,8 +37,8 @@ Have these ready **before** running the installer:
   in its module. Use the module requirement when choosing a Go toolchain.
 - Git and a project you can work in.
 
-**Required companions:** `context7` (library documentation) and `explanatory-output-style` (explanations in agent output). **Recommended companions:** `interphase` (phase tracking), `pollard` (review),
-`intertest` (testing discipline), and `interpeer` (second opinions). The full installer handles companions; plugin-only installation requires setup. See the [companion reference](docs/component-reference.md#the-agent-rig) for the
+**Required companions:** `context7` (library documentation) and `explanatory-output-style` (explanations in agent output). **Recommended companions:** `interphase` (phase tracking) and `pollard`
+(review and second opinions). The full installer handles companions; plugin-only installation requires setup. See the [companion reference](docs/component-reference.md#the-agent-rig) for the
 larger ecosystem and conflicts.
 
 Run in your terminal:

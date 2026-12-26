@@ -92,11 +92,11 @@ Read [references/independent-ci-onboarding.md](references/independent-ci-onboard
 From Q4 (key goals) and `docs/canon/personas.md`:
 
 1. Write brainstorm doc to `docs/brainstorms/`
-2. `/interpath:vision` (reads MISSION.md + personas + brainstorm)
-3. `/interpath:prd` (reads brainstorm + vision + personas)
-4. `/interpath:roadmap`
-5. `/interpath:cuj` (one per critical user-facing flow from PRD — required for user-facing projects, skip for pure libraries/infra)
-6. Create initial beads (epic + features from PRD)
+2. Write `docs/<project>-vision.md` (from MISSION.md + personas + brainstorm)
+3. Write `docs/PRD.md` (from brainstorm + vision + personas; unknowns go under open questions)
+4. `/cujgel:discover` for user-facing projects (with the user; otherwise create a bead for it). Skip for pure libraries/infra
+5. Create initial beads (epic + features from PRD)
+6. Write `docs/roadmap.md` from those beads, with bead IDs
 7. Create follow-up beads (idempotent — skip if duplicate title exists):
    - `Deep persona interview (JTBD per persona)` — task, P3
    - `Migrate MISSION/PHILOSOPHY/CONVENTIONS into docs/canon/` — task, P4

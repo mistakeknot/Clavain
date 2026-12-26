@@ -19,7 +19,7 @@ producer-first rollout, companion compatibility, and real first-turn evidence.
 
 ## Worktree Coordination
 
-- Codex sandboxes and Sylveste worktrees follow the [worktree-first coordination contract](../../../docs/guide-worktree-first-coordination.md): native worktrees isolate edits, interlock coordinates shared trees, and isolation is **per nested repo** (a root worktree materializes almost no nested plugins). Codex install paths targeting nested repos must operate on that repo's checkout, not a root worktree.
+- Codex sandboxes and Sylveste worktrees follow the [worktree-first coordination contract](../../../docs/guide-worktree-first-coordination.md): native worktrees isolate edits, `ic coordination` reservations cover shared trees, and isolation is **per nested repo** (a root worktree materializes almost no nested plugins). Codex install paths targeting nested repos must operate on that repo's checkout, not a root worktree.
 
 ## Interserve Dispatch
 
@@ -82,7 +82,7 @@ Extracted subsystems that Clavain delegates to via namespace routing.
 | **interphase** | interagency-marketplace | Phase tracking, gates, and work discovery. lib-phase.sh, lib-gates.sh, lib-discovery.sh. Clavain shims delegate to interphase when installed. |
 | **interspect** | interagency-marketplace | Agent profiler — evidence collection, classification, routing overrides, canary monitoring. |
 | **interline** | interagency-marketplace | Statusline renderer. Shows dispatch state, bead context, workflow phase, interserve mode. |
-| **interwatch** | interagency-marketplace | Doc freshness monitoring. Auto-discovers watchable docs, detects drift via 14 signals, dispatches to interpath/interdoc for refresh. Triggered by `auto-stop-actions.sh` when signal weight >= 3. |
+| **interwatch** | interagency-marketplace | Doc freshness monitoring. Auto-discovers watchable docs, detects drift via 14 signals, dispatches to interdoc for refresh. Triggered by `auto-stop-actions.sh` when signal weight >= 3. |
 
 ### Recommended
 
@@ -95,7 +95,6 @@ These enhance the rig significantly but aren't hard dependencies.
 | **interdoc** | interagency-marketplace | AGENTS.md generation for any repo. |
 | **tool-time** | interagency-marketplace | Tool usage analytics across sessions. |
 | **security-guidance** | claude-plugins-official | Security warning hooks on file edits. Complements fd-safety agent. |
-| **tldr-swinton** | interagency-marketplace | Token-efficient code reconnaissance before broad reads and refactors. |
 
 ### Infrastructure (language servers)
 
@@ -114,8 +113,6 @@ Enable based on which languages you work with.
 |--------|------------|
 | **supabase** | Working with Supabase backends |
 | **vercel** | Deploying to Vercel |
-| **tldrs** + **tldr-swinton** | Hitting context limits, want token-efficient exploration |
-| **tuivision** | Building or testing terminal UI apps |
 
 ### Conflicts — Disabled by Clavain
 

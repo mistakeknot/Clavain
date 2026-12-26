@@ -31,7 +31,6 @@ capability_vocabulary:
   - multi_agent_synthesis
   - multi_perspective
   - phase_tracking
-  - roadmap_generation
   - test_discipline
   - verdict_aggregation
   - verification
@@ -370,10 +369,10 @@ agents:
     cold_start_tokens: 400
     tags: []
 
-  # ─── Intercraft Agents (1) ────────────────────────────────────────
+  # ─── Pollard Agent-Native Review (1) ────────────────────────────────────────
 
   agent-native-reviewer:
-    source: intercraft
+    source: pollard
     category: review
     capability_level: 1  # L1: analysis only, no mutations
     description: "Reviews code for agent-native parity — ensures any user action can also be performed by an agent"
@@ -383,7 +382,7 @@ agents:
       - agent-native-reviewer
     runtime:
       mode: subagent
-      subagent_type: "intercraft:review:agent-native-reviewer"
+      subagent_type: "pollard:agent-native-reviewer"
     models:
       preferred: sonnet
       supported: [haiku, sonnet, opus]
@@ -391,10 +390,10 @@ agents:
     cold_start_tokens: 800
     tags: [technical]
 
-  # ─── Intersynth Agents (2) ────────────────────────────────────────
+  # ─── Pollard Synthesis Agents (2) ────────────────────────────────────────
 
   synthesize-review:
-    source: intersynth
+    source: pollard
     category: synthesis
     capability_level: 1  # L1: analysis only, no mutations
     description: "Aggregates multi-agent review output — deduplicates findings, writes verdict JSON, produces summary report"
@@ -405,7 +404,7 @@ agents:
       - synthesis
     runtime:
       mode: subagent
-      subagent_type: "intersynth:synthesize-review"
+      subagent_type: "pollard:synthesize-review"
     models:
       preferred: haiku
       supported: [haiku, sonnet]
@@ -414,7 +413,7 @@ agents:
     tags: []
 
   synthesize-research:
-    source: intersynth
+    source: pollard
     category: synthesis
     capability_level: 1  # L1: analysis only, no mutations
     description: "Merges multi-agent research findings with source attribution, ranks sources, produces compact answer"
@@ -424,7 +423,7 @@ agents:
       - synthesis
     runtime:
       mode: subagent
-      subagent_type: "intersynth:synthesize-research"
+      subagent_type: "pollard:synthesize-research"
     models:
       preferred: haiku
       supported: [haiku, sonnet]

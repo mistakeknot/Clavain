@@ -26,7 +26,7 @@ If verification is not confirmed at `HEAD`, use `trunk-land`, never `quick-ship`
 ## Shared Verification Gate (`trunk-land` & `pr-full-stop`)
 
 1. **Verify Tests:** Skip only if sprint artifact `test-pass-sha` matches `HEAD` ([snippet](references/verification-and-worktree.md#artifact-cached-test-skip-step-1)). Otherwise run full test suite (`go test ./...` / `npm test` / `pytest` / `cargo test`). **On failure: stop and fix.**
-2. **Verify Plan Compliance:** Check checkboxes, unresolved TODOs, and agreed scope; invoke `verification-before-completion` if a plan exists.
+2. **Verify Plan Compliance:** Check checkboxes, unresolved TODOs, and agreed scope; invoke `clavain:aleph-verify` if a plan exists.
 3. **Evidence Checklist:**
    - [ ] Tests pass; plan checkpoints complete; no unresolved TODOs or debug artifacts (`console.log`, `fmt.Println`); logical commits; deploy verification plan if deploy-relevant (consider `fd-safety`).
    - [ ] **Shipped-surface sweep** (user/reader-visible changes): judge as a *fresh reader* — no pipeline vocabulary, affordance parity, audience parity, one CTA per action/view, scope-distinct controls, spatially true status ([rubric](references/verification-and-worktree.md#shipped-surface-sweep-step-3)).

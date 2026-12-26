@@ -49,11 +49,8 @@ bash ~/.codex/clavain/scripts/install-codex-interverse.sh install --profile all
 Available profile packs are `default`, `review`, `docs`, `research`, `ops`, `observability`, `plugin-dev`, `design`, `mcp`, and `all`.
 
 Default linked skills include:
-- `interpeer`
-- `systematic-debugging`, `test-driven-development`, `verification-before-completion` (intertest)
 - `interdoc`
 - `tool-time` (Codex skill variant)
-- `tldrs-agent-workflow`
 
 Optional `review` profile skills include:
 - `flux-engine` (pollard engine used by `/flux-drive` and `/flux-research`)
@@ -63,8 +60,6 @@ It also generates Interverse command wrappers for the selected profile in `~/.co
 - `/prompts:pollard-flux-drive`
 - `/prompts:pollard-flux-research`
 - `/prompts:pollard-flux-review`
-- `/prompts:interpath-roadmap`
-- `/prompts:interlock-interlock-status`
 
 During ecosystem install, Clavain wrappers are adapter-rewritten so references like `/pollard:flux-drive` become Codex-safe `/prompts:pollard-flux-drive`.
 Companion prompts get the same elicitation adapter normalization.
