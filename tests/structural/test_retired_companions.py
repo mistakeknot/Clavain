@@ -78,8 +78,8 @@ def test_installer_fallback_matches_the_rig(profile: str) -> None:
 
 
 def test_installer_lists_no_retired_companion() -> None:
-    for name in ("interverse_plugins_fallback", "skill_specs_overrides"):
-        assert not set(re.split(r"[\s|]+", _function(INSTALLER, name))) & RETIRED
+    # skill_specs_overrides keeps their link names: a rig from an older version may still select them.
+    assert not set(_function(INSTALLER, "interverse_plugins_fallback").split()) & RETIRED
     updates = (ROOT / "scripts" / "check-install-updates.sh").read_text().split()
     assert "interdoc" in updates and not set(updates) & RETIRED
 

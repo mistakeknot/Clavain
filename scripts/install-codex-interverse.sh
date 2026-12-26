@@ -185,10 +185,20 @@ skill_specs_overrides() {
   cat <<'EOF'
 interdoc|skills/interdoc|interdoc
 interphase|skills/beads-workflow|beads-workflow
+interpath|skills/artifact-gen|artifact-gen
 interwatch|skills/doc-watch|doc-watch
+interlock|skills/coordination-protocol|coordination-protocol
+interlock|skills/conflict-recovery|conflict-recovery
+intercheck|skills/quality|quality
+tldr-swinton|.codex/skills/tldrs-agent-workflow|tldrs-agent-workflow
 tool-time|skills/tool-time-codex|tool-time
+intercraft|skills/agent-native-architecture|agent-native-architecture
 interdev|skills/mcp-cli|mcp-cli
 interdev|skills/working-with-claude-code|working-with-claude-code
+intertest|skills/systematic-debugging|systematic-debugging
+intertest|skills/test-driven-development|test-driven-development
+intertest|skills/verification-before-completion|verification-before-completion
+interpeer|skills/interpeer|interpeer
 internext|skills/next-work|next-work
 EOF
 }
