@@ -45,10 +45,10 @@ When work is genuinely blocked or paused, record a structured hold on the bead r
 
 When multiple agents may edit the same repository:
 
-1. **Check & Reserve narrowly before editing:** `ic coordination check`, then `reserve --owner=<your ID> --scope=<absolute checkout path> --pattern=src/main.py --exclusive --ttl=900 --reason="..."`. **Pattern: relative to the checkout root, no `./`, no absolute path**; other spellings of the same file don't conflict.
+1. **Check & Reserve narrowly before editing:** `ic coordination check`, then `reserve --owner=<your ID> --scope="$(git rev-parse --show-toplevel)" --pattern=src/main.py --exclusive --ttl=900 --reason="..."`. **Pattern: relative to the checkout root, no `./`, no absolute path**; other spellings of the same file or scope don't conflict.
 2. **Release immediately after commit:** `ic coordination release <id>` right after committing.
 3. **Conflict recovery ladder (when another agent holds a file — do NOT edit the file while conflicted):**
-   1. **Inspect** (`ic coordination list --scope=<s> --active --json`): check holder, reason, and `expires_at`.
+   1. **Inspect** (`ic coordination list --active --json`, same scope): check holder, reason, and `expires_at`.
    2. **Work elsewhere** on unreserved files if possible.
    3. **Ask the holder** to release it, with your reason, if you can reach their thread or session.
    4. **Wait for short expiry** if `< 5 min` remains (stale reservations auto-expire).

@@ -97,6 +97,18 @@ def test_text_agents_follow_names_no_retired_companion() -> None:
     assert not hits
 
 
+def test_reservation_texts_name_one_scope_and_pattern() -> None:
+    # ic compares scope and pattern as text: a second spelling is a second reservation.
+    folder = ROOT / "skills/aleph-beads"
+    for name in ("SKILL.md", "SKILL-compact.md", "references/file-coordination.md"):
+        text = (folder / name).read_text()
+        assert "git rev-parse --show-toplevel" in text, name
+        assert "--pattern=src/main.py" in text and "--exclusive" in text and "--ttl=900" in text, name
+        assert "--owner=" in text, name
+        for scope in re.findall(r"--scope[= ](\S+)", text):
+            assert scope.startswith(('"$(git', '"$repo"', "<repo>")), (name, scope)
+
+
 def test_pointer_check_catches_planted_names() -> None:
     for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow", "use TUI Vision", "run `/interpath:cuj` for each flow",
                  "- Use `test-driven-development` skill", "load `verification-before-completion`",

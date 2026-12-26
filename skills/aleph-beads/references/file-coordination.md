@@ -17,7 +17,7 @@ ic coordination release --owner="$me" --scope="$repo"     # all of yours in this
 
 **Write each path one way, or it protects nothing.** `ic` compares the text: `src/main.py`, `./src/main.py` and `/full/path/src/main.py` count as three different files, and three agents can hold all of them at once.
 - **Pattern:** relative to the checkout's root, as `git ls-files` prints it. No leading `./`, no absolute path.
-- **Scope:** the absolute path of the checkout, the same for everyone working there.
+- **Scope:** exactly what `git rev-parse --show-toplevel` prints. `.`, a trailing slash or a path through a link counts as another checkout.
 - **Owner:** one ID per agent, never shared.
 - **Folders:** `src/*` covers only the files directly in `src/`. `**` is not recursive, so reserve each file or folder level that you will edit.
 - **Time limit:** always give `--ttl`. Without it, a reservation never expires.
