@@ -20,7 +20,7 @@ Dispatch an independent reviewer (`pollard` review agents, or a cross-lab review
 
 **When mandatory:** After major feature; before merge to main. (Subagent-driven development runs its own per-task review loop; see Integration.)
 **When optional:** When stuck; before refactoring; after fixing complex bug.
-**If another program reads or writes it:** when the change touches a path, file name, hook input or message that another program uses, name that program and test the change once against it, or against a message captured from its current version, before you ask for review. A made-up example doesn't count. Put the output in the brief.
+**If another program reads or writes it:** when the change touches a path, file name, hook input or message that another program uses, name that program and test the change once against it, or against a message captured from its current version, before you ask for review. A made-up example doesn't count. Put the output in the brief. Only read: change nothing live, and keep private output out of a public pull request. If you can't reach the program, say so in the brief.
 **Before review of risky surfaces:** when the change touches instruction files, hooks, settings, CI workflows or release scripts, run `/clavain:blast-radius` on it first and give the reviewer its writeup and the one fact it proved by running code.
 
 ### How to Request
