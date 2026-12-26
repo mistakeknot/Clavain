@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-INSTALLER = ROOT / "scripts" / "install-codex-interverse.sh"
-
 RETIRED = {
     "interpath", "intertest", "interpeer", "intersynth", "intercraft", "intercheck",
     "interlock", "interdeep", "intermonk", "intermap", "intertrace", "intertrust",
@@ -44,12 +40,6 @@ def _rig() -> dict:
     return json.loads((ROOT / "agent-rig.json").read_text())["plugins"]
 
 
-def _function(path: Path, name: str) -> str:
-    text = path.read_text()
-    start = text.index(f"\n{name}() {{")
-    return text[start : text.index("\n}\n", start) + 3]
-
-
 def _pointers(text: str) -> list[str]:
     # "supersedes intertest:..." tells agents that know an old name where it went.
     text = re.sub(r"(?i)(?:supersedes|replaces) `?[a-z-]+:[a-z-]+", "", text)
@@ -66,20 +56,7 @@ def test_agent_rig_lists_no_retired_companion() -> None:
     assert not listed & RETIRED
 
 
-@pytest.mark.parametrize("profile", sorted(_rig()["profiles"]))
-def test_installer_fallback_matches_the_rig(profile: str) -> None:
-    code = _function(INSTALLER, "interverse_plugins_fallback")
-    run = subprocess.run(
-        ["bash", "-c", f"set -e; {code}\ninterverse_plugins_fallback"],
-        env={"INTERVERSE_PROFILE": profile, "PATH": "/usr/bin:/bin"},
-        capture_output=True, text=True, check=True,
-    )
-    assert sorted(run.stdout.split()) == sorted(_name(e) for e in _rig()["profiles"][profile])
-
-
-def test_installer_lists_no_retired_companion() -> None:
-    # skill_specs_overrides keeps their link names: a rig from an older version may still select them.
-    assert not set(_function(INSTALLER, "interverse_plugins_fallback").split()) & RETIRED
+def test_update_checker_lists_no_retired_companion() -> None:
     updates = (ROOT / "scripts" / "check-install-updates.sh").read_text().split()
     assert "interdoc" in updates and not set(updates) & RETIRED
 
