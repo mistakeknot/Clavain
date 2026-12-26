@@ -14,12 +14,9 @@ set -euo pipefail
 
 # --- Windows (Git Bash / MSYS) portability -----------------------------------
 # Native Windows jq emits CRLF line endings; unwrapped `jq -r | read` loops
-# then carry a trailing \r into values ("interdoc\r" -> invalid clone paths).
+# then carry a trailing \r into values ("intercheck\r" -> invalid clone paths).
 # Wrapping jq once here makes every call site safe, including future ones.
-# Only wrap a jq that exists: otherwise `command -v jq` would find the function.
-if type -P jq >/dev/null; then
-  jq() { command jq "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
-fi
+jq() { command jq "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
 
 # MSYS `ln -s` degrades to a recursive copy unless Windows Developer Mode is
 # enabled. Installers refresh such copies in place; doctors report them as
@@ -115,7 +112,6 @@ EOF
       ;;
     all|recommended)
       cat <<'EOF'
-clavain
 interdoc
 pollard
 interphase
@@ -123,27 +119,16 @@ interline
 interwatch
 tool-time
 interdev
-internext
-intermem
-interspect
-interpulse
 interknow
 interplug
+interpulse
+interrank
 interscribe
 intersight
 interskill
-interrank
-interhelm
-interlab
-intercut
-cujgel
-interlore
-intervox
-interstat
-intersearch
-intermux
-interleave
-interlearn
+internext
+intermem
+interspect
 EOF
       ;;
     *)
@@ -179,12 +164,7 @@ interverse_recommended_plugins() {
       | split("@")[0]
     '
     local selected
-    # -e: an empty file is no answer, and jq alone would accept it.
-    if ! jq -e '.plugins | type == "object"' "$rig" >/dev/null 2>&1 \
-      || ! selected="$(jq -r --arg profile "$INTERVERSE_PROFILE" "$query" "$rig" | sort -u)"; then
-      echo "Cannot read the companion list from $rig" >&2
-      return 1
-    fi
+    selected="$(jq -r --arg profile "$INTERVERSE_PROFILE" "$query" "$rig" | sort -u)"
     if [[ -n "$selected" ]]; then
       printf '%s\n' "$selected"
       return
@@ -769,7 +749,7 @@ safe_link() {
     if [[ "$current" == "$target" ]]; then
       return 0
     fi
-    backup_move_path "$link_path"
+    rm -f "$link_path"
   elif [[ -e "$link_path" ]]; then
     if on_msys; then
       # A previous MSYS copy-fallback install; refresh the copy in place so
@@ -785,10 +765,6 @@ safe_link() {
   return 0
 }
 
-is_link_to() {
-  [[ -L "$1" && "$(readlink "$1")" == "$2" ]]
-}
-
 cleanup_legacy_link() {
   local link_name="$1"
   local legacy_path="$LEGACY_SKILLS_DIR/$link_name"
@@ -797,45 +773,20 @@ cleanup_legacy_link() {
   fi
 }
 
-# Skill links this installer made for companions that are no longer installed.
-# They would otherwise stay behind: install only adds links and uninstall only
-# knows current companions. Format: companion|path in its clone|link name.
-retired_skill_links() {
-  cat <<'EOF'
-interpath|skills/artifact-gen|artifact-gen
-interpath|skills/aleph-artifacts|aleph-artifacts
-interlock|skills/coordination-protocol|coordination-protocol
-interlock|skills/conflict-recovery|conflict-recovery
-intercheck|skills/status|status
-intercheck|skills/quality|quality
-intercraft|skills/agent-native-architecture|agent-native-architecture
-interdeep|skills/deep-research|deep-research
-intermap|skills|intermap
-intermonk|skills/dialectic|dialectic
-interpeer|skills/interpeer|interpeer
-interpeer|skills/interpeer|interpeer-engine
-intertest|skills/systematic-debugging|systematic-debugging
-intertest|skills/test-driven-development|test-driven-development
-intertest|skills/verification-before-completion|verification-before-completion
-intertrace|skills/intertrace|intertrace
-tldr-swinton|.codex/skills/tldrs-agent-workflow|tldrs-agent-workflow
-tuivision|skills/tui-test|tui-test
-EOF
-}
+cleanup_intercheck_legacy_status_link() {
+  local legacy_link="$SKILLS_DIR/status"
+  local expected_target="$CLONE_ROOT/intercheck/skills/status"
+  local raw_target=""
+  local resolved_target=""
 
-cleanup_retired_companion_links() {
-  local plugin skill_rel link_name link
-  while IFS='|' read -r plugin skill_rel link_name; do
-    # A rig that lists the companion anywhere, in any profile, keeps its links.
-    if grep -qsF "\"$plugin@interagency-marketplace\"" "$SOURCE_DIR/agent-rig.json"; then
-      continue
-    fi
-    # Only the exact link the installer made. Someone's own alias stays.
-    link="$SKILLS_DIR/$link_name"
-    is_link_to "$link" "$CLONE_ROOT/$plugin/$skill_rel" || continue
-    backup_move_path "$link"
-    echo "Removed skill link of retired companion $plugin: $link"
-  done < <(retired_skill_links)
+  [[ -L "$legacy_link" ]] || return 0
+
+  raw_target="$(readlink "$legacy_link" 2>/dev/null || true)"
+  resolved_target="$(readlink -f "$legacy_link" 2>/dev/null || true)"
+  if [[ "$raw_target" == "$expected_target" || "$resolved_target" == "$expected_target" ]]; then
+    backup_move_path "$legacy_link"
+    echo "Removed legacy intercheck skill link: $legacy_link"
+  fi
 }
 
 cleanup_legacy_predecessors() {
@@ -903,7 +854,7 @@ cleanup_legacy_predecessors() {
     fi
   fi
 
-  cleanup_retired_companion_links
+  cleanup_intercheck_legacy_status_link
 }
 
 ensure_repo() {
@@ -1473,15 +1424,8 @@ if ! is_clavain_root "$SOURCE_DIR"; then
   exit 1
 fi
 
-# Stop before anything changes if the companions can't be determined.
-interverse_recommended_plugins >/dev/null || exit 1
-
 case "$ACTION" in
   install|update)
-    if ! command -v jq >/dev/null 2>&1; then
-      echo "jq is required to install: Clavain merges Codex hooks with it. Nothing was changed." >&2
-      exit 1
-    fi
     cleanup_legacy_predecessors
     clavain_install
     if install_companions; then
@@ -1532,7 +1476,7 @@ case "$ACTION" in
     ;;
   uninstall)
     local_failed=0
-    cleanup_retired_companion_links || local_failed=1
+    cleanup_intercheck_legacy_status_link || local_failed=1
     declare -A seen=()
     while IFS='|' read -r plugin skill_rel link_name; do
       [[ -n "$link_name" ]] || continue
@@ -1540,16 +1484,9 @@ case "$ACTION" in
         continue
       fi
       seen["$link_name"]=1
-      # Remove only links that this installer made: same name, exact target.
-      # Someone's own file, folder or link with the same name stays.
-      for path in "$SKILLS_DIR/$link_name" "$LEGACY_SKILLS_DIR/$link_name"; do
-        if is_link_to "$path" "$CLONE_ROOT/$plugin/$skill_rel"; then
-          rm -f "$path" || local_failed=1
-          echo "Removed skill link: $path"
-        elif [[ -e "$path" || -L "$path" ]]; then
-          echo "Kept, not made by this installer: $path"
-        fi
-      done
+      rm -f "$SKILLS_DIR/$link_name" || local_failed=1
+      cleanup_legacy_link "$link_name"
+      echo "Removed skill link: $SKILLS_DIR/$link_name"
     done < <(skill_specs)
     remove_interverse_prompts || local_failed=1
 

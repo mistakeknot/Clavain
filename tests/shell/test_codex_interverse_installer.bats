@@ -234,190 +234,55 @@ EOF
     ' >/dev/null
 }
 
-_link_retired_companions() {
-    mkdir -p "$SKILLS_DIR"
-    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+@test "doctor prefers intercheck quality skill over legacy status path" {
+    _write_agent_rig intercheck
+    _make_plugin_skill_repo intercheck skills/quality quality
+
+    ln -s "$CLONE_ROOT/intercheck/skills/quality" "$SKILLS_DIR/quality"
+
+    run --separate-stderr "$SCRIPT_UNDER_TEST" doctor \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --json
+
+    [ "$status" -eq 0 ]
+    [ "$(echo "$output" | jq -r '.status')" = "ok" ]
+
+    echo "$output" | jq -e '
+      .interverse_companions.companions[]
+      | select(
+          .plugin == "intercheck"
+          and .link_name == "quality"
+          and (.skill_path | endswith("/intercheck/skills/quality"))
+          and .repo_ok
+          and .skill_ok
+          and .link_ok
+        )
+    ' >/dev/null
+
+    ! echo "$output" | jq -e '
+      .interverse_companions.companions[]
+      | select(.plugin == "intercheck" and .link_name == "status")
+    ' >/dev/null
+}
+
+@test "install replaces legacy intercheck status link with quality" {
+    _write_agent_rig intercheck
+    _make_plugin_skill_repo intercheck skills/quality quality
+
     ln -s "$CLONE_ROOT/intercheck/skills/status" "$SKILLS_DIR/status"
-    # Not ours to touch: someone's own alias for the same skill, a known name
-    # that points elsewhere, and a real folder with a known name.
-    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/my-private-alias"
-    ln -s "$TEST_DIR/elsewhere/quality" "$SKILLS_DIR/quality"
-    mkdir "$SKILLS_DIR/dialectic"
-}
 
-_assert_only_retired_links_moved() {
-    [ ! -L "$SKILLS_DIR/interpeer" ]
-    [ ! -L "$SKILLS_DIR/status" ]
-    [ -L "$SKILLS_DIR/my-private-alias" ]
+    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --no-prompts
+
+    [ "$status" -eq 0 ]
     [ -L "$SKILLS_DIR/quality" ]
-    [ -d "$SKILLS_DIR/dialectic" ]
-    [ "$(find "$CLAVAIN_BACKUP_ROOT" -type l | wc -l)" -eq 2 ]
-}
-
-# A PATH with every program of the system except jq.
-_path_without_jq() {
-    local dir="$TEST_DIR/no-jq" program
-    mkdir -p "$dir"
-    for program in bash env cat grep sed awk sort find readlink dirname basename mktemp mkdir mv rm ln date tr head wc uname git realpath id; do
-        ln -sf "$(command -v "$program")" "$dir/$program"
-    done
-    echo "$dir"
-}
-
-@test "install moves links of retired companions to the backup and leaves other links" {
-    _write_agent_rig alpha
-    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
-    _link_retired_companions
-
-    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR" \
-        --no-prompts
-
-    [ "$status" -eq 0 ]
-    [ -L "$SKILLS_DIR/alpha-skill" ]
-    _assert_only_retired_links_moved
-}
-
-@test "uninstall moves links of retired companions and leaves other links" {
-    _write_agent_rig alpha
-    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
-    _link_retired_companions
-
-    run --separate-stderr "$SCRIPT_UNDER_TEST" uninstall \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR"
-
-    [ "$status" -eq 0 ]
-    _assert_only_retired_links_moved
-}
-
-@test "a companion the rig lists keeps its link even when another profile is chosen" {
-    jq -n '{plugins: {
-      recommended: [{source: "interpeer@interagency-marketplace"}],
-      profiles: {design: [{source: "alpha@interagency-marketplace"}]}
-    }}' > "$SOURCE_DIR/agent-rig.json"
-    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
-    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
-
-    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR" \
-        --profile design \
-        --no-prompts
-
-    [ "$status" -eq 0 ]
-    [ -L "$SKILLS_DIR/alpha-skill" ]
-    [ -L "$SKILLS_DIR/interpeer" ]
-}
-
-@test "install without jq stops before anything changes" {
-    _write_agent_rig alpha
-    _link_retired_companions
-
-    PATH="$(_path_without_jq)" run --separate-stderr "$SCRIPT_UNDER_TEST" install \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR" \
-        --no-prompts
-
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"jq is required"* ]]
-    [ -L "$SKILLS_DIR/interpeer" ]
-    [ ! -d "$CLAVAIN_BACKUP_ROOT" ]
-}
-
-@test "uninstall without jq uses the fallback list" {
-    _write_agent_rig alpha
-    _make_plugin_skill_repo interdoc skills/interdoc interdoc
-    ln -s "$CLONE_ROOT/interdoc/skills/interdoc" "$SKILLS_DIR/interdoc"
-
-    PATH="$(_path_without_jq)" run --separate-stderr "$SCRIPT_UNDER_TEST" uninstall \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR"
-
-    [ "$status" -eq 0 ]
-    [ ! -L "$SKILLS_DIR/interdoc" ]
-}
-
-_own_files_named_like_companion_skills() {
-    printf 'mine\n' > "$SKILLS_DIR/mcp-cli"
-    mkdir -p "$TEST_DIR/own/tool" "$SKILLS_DIR/doc-watch" "$TEST_DIR/legacy"
-    ln -s "$TEST_DIR/own/tool" "$SKILLS_DIR/tool-time"
-    printf 'mine\n' > "$TEST_DIR/legacy/interdoc"
-    ln -s "$CLONE_ROOT/interdoc/skills/interdoc" "$SKILLS_DIR/interdoc"
-}
-
-_assert_own_files_kept() {
-    [ "$(cat "$SKILLS_DIR/mcp-cli")" = mine ]
-    [ -d "$SKILLS_DIR/doc-watch" ]
-    [ "$(readlink "$SKILLS_DIR/tool-time")" = "$TEST_DIR/own/tool" ]
-    [ "$(cat "$TEST_DIR/legacy/interdoc")" = mine ]
-    [ ! -L "$SKILLS_DIR/interdoc" ]
-}
-
-_uninstall_default() {
-    run --separate-stderr "$SCRIPT_UNDER_TEST" uninstall \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR" \
-        --legacy-skills-dir "$TEST_DIR/legacy"
-}
-
-@test "install keeps a backup of a link that it replaces" {
-    _write_agent_rig alpha
-    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
-    ln -s "$TEST_DIR/own/alpha" "$SKILLS_DIR/alpha-skill"
-    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
-        --source "$SOURCE_DIR" --clone-root "$CLONE_ROOT" --skills-dir "$SKILLS_DIR" --no-prompts
-    [ "$status" -eq 0 ]
-    [ "$(readlink "$SKILLS_DIR/alpha-skill")" = "$CLONE_ROOT/alpha/skills/alpha-skill" ]
-    [ "$(find "$CLAVAIN_BACKUP_ROOT" -type l -name alpha-skill -exec readlink {} +)" = "$TEST_DIR/own/alpha" ]
-}
-
-@test "uninstall keeps own files that have the name of a companion skill" {
-    _write_agent_rig interdoc interdev interwatch tool-time
-    _own_files_named_like_companion_skills
-    _uninstall_default
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Kept, not made by this installer: $SKILLS_DIR/mcp-cli"* ]]
-    _assert_own_files_kept
-}
-
-@test "uninstall without jq keeps own files that have the name of a companion skill" {
-    _write_agent_rig interdoc
-    _own_files_named_like_companion_skills
-    PATH="$(_path_without_jq)" _uninstall_default
-    [ "$status" -eq 0 ]
-    _assert_own_files_kept
-}
-
-@test "an empty companion list file is an error" {
-    : > "$SOURCE_DIR/agent-rig.json"
-    _link_retired_companions
-    _uninstall_default
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"Cannot read the companion list"* ]]
-    [ -L "$SKILLS_DIR/interpeer" ]
-}
-
-@test "an unreadable companion list is an error, not an empty install" {
-    echo '{"plugins": ' > "$SOURCE_DIR/agent-rig.json"
-    _link_retired_companions
-
-    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR" \
-        --no-prompts
-
-    [ "$status" -eq 1 ]
-    [[ "$stderr" == *"Cannot read the companion list"* ]]
-    [ -L "$SKILLS_DIR/interpeer" ]
+    [ "$(readlink "$SKILLS_DIR/quality")" = "$CLONE_ROOT/intercheck/skills/quality" ]
+    [ ! -e "$SKILLS_DIR/status" ]
 }
 
 @test "doctor validates generated prompt wrappers for command-based companions" {

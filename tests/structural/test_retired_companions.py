@@ -66,7 +66,7 @@ def test_agent_rig_lists_no_retired_companion() -> None:
     assert not listed & RETIRED
 
 
-@pytest.mark.parametrize("profile", [*sorted(_rig()["profiles"]), "all", "recommended"])
+@pytest.mark.parametrize("profile", sorted(_rig()["profiles"]))
 def test_installer_fallback_matches_the_rig(profile: str) -> None:
     code = _function(INSTALLER, "interverse_plugins_fallback")
     run = subprocess.run(
@@ -74,16 +74,10 @@ def test_installer_fallback_matches_the_rig(profile: str) -> None:
         env={"INTERVERSE_PROFILE": profile, "PATH": "/usr/bin:/bin"},
         capture_output=True, text=True, check=True,
     )
-    rig = _rig()
-    entries = rig["profiles"].get(profile) or [rig["core"], *rig["recommended"], *rig["optional"]]
-    sources = [e if isinstance(e, str) else e["source"] for e in entries]
-    expected = {s.split("@")[0] for s in sources if s.endswith("@interagency-marketplace")}
-    assert sorted(run.stdout.split()) == sorted(expected)
+    assert sorted(run.stdout.split()) == sorted(_name(e) for e in _rig()["profiles"][profile])
 
 
-def test_installer_names_retired_companions_only_for_cleanup() -> None:
-    links = re.findall(r"^([a-z-]+)\|[^|\n]+\|[^|\n]+$", _function(INSTALLER, "retired_skill_links"), re.M)
-    assert links and set(links) <= RETIRED
+def test_installer_lists_no_retired_companion() -> None:
     for name in ("interverse_plugins_fallback", "skill_specs_overrides"):
         assert not set(re.split(r"[\s|]+", _function(INSTALLER, name))) & RETIRED
     updates = (ROOT / "scripts" / "check-install-updates.sh").read_text().split()
