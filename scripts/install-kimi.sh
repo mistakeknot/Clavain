@@ -741,14 +741,14 @@ doctor() {
         [.hooks[]?
          | select(.event == "UserPromptSubmit")
          | select((.command // "") | contains("context-gateway.sh"))]
-        | length == 1
+        | length == 0
       ' "$installed_manifest" >/dev/null 2>&1 \
       && [[ -x "$installed_plugin_root/hooks/context-gateway.sh" ]] \
       && [[ -x "$installed_plugin_root/scripts/context-gateway.py" ]]; then
-      context_gateway_hook_present="true"
+      # The plugin no longer runs the gateway before a prompt, so its hook stays absent here.
       managed_plugin_current="true"
     else
-      issues+=("installed Kimi Clavain plugin is stale or missing its UserPromptSubmit context gateway: $installed_plugin_root")
+      issues+=("installed Kimi Clavain plugin is stale, incomplete or still runs the context gateway before prompts: $installed_plugin_root")
       status=1
     fi
   else

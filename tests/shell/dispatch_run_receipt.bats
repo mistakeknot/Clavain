@@ -310,7 +310,7 @@ FAKE
 @test "final prompt hash and isolation are additive schema one evidence" {
     run governed
     [ "$status" -eq 0 ]
-    jq -e '.schema_version == 1 and (.final_prompt_sha256 | test("^[a-f0-9]{64}$")) and .final_prompt_bytes > 0 and .tool_isolation.transport == "direct" and .context_gateway_mode == "off" and .context_gateway_invoked == true' "$T/state/receipts.jsonl" >/dev/null
+    jq -e '.schema_version == 1 and (.final_prompt_sha256 | test("^[a-f0-9]{64}$")) and .final_prompt_bytes > 0 and .tool_isolation.transport == "direct" and .context_gateway_mode == "off" and .context_gateway_invoked == false' "$T/state/receipts.jsonl" >/dev/null
 }
 
 @test "ordinary receipt bytes match main with experiment hooks loaded" {

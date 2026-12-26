@@ -6,6 +6,10 @@
 
 set -u
 
+# Off unless asked for: it held prompts for up to 15 seconds. Hooks that the
+# Codex and Kimi installers wrote earlier still call this file, so it stays.
+[[ "${CLAVAIN_CONTEXT_GATEWAY_MODE:-off}" == off ]] && exit 0
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATEWAY="${CLAVAIN_CONTEXT_GATEWAY_BIN:-$SCRIPT_DIR/../scripts/context-gateway.py}"
 HARNESS="${1:-${CLAVAIN_CONTEXT_GATEWAY_HARNESS:-}}"
@@ -31,7 +35,7 @@ if [[ ! -x "$GATEWAY" ]]; then
   exit 0
 fi
 
-"$GATEWAY" hook --harness "$HARNESS" --mode "${CLAVAIN_CONTEXT_GATEWAY_MODE:-auto}"
+"$GATEWAY" hook --harness "$HARNESS" --mode "$CLAVAIN_CONTEXT_GATEWAY_MODE"
 status=$?
 if [[ "$status" -ne 0 ]]; then
   echo "context-gateway: gateway exited $status (failing open)" >&2

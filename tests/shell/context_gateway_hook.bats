@@ -15,15 +15,26 @@ exit "${CLAVAIN_GATEWAY_HOOK_TEST_EXIT:-0}"
 EOF
     chmod +x "$GATEWAY"
     export CLAVAIN_CONTEXT_GATEWAY_BIN="$GATEWAY"
+    export CLAVAIN_CONTEXT_GATEWAY_MODE=auto
     export CLAVAIN_GATEWAY_HOOK_TEST_LOG="$LOG"
 }
 
 teardown() {
     rm -rf "$TEST_DIR"
     unset CLAVAIN_CONTEXT_GATEWAY_BIN
+    unset CLAVAIN_CONTEXT_GATEWAY_MODE
     unset CLAVAIN_GATEWAY_HOOK_TEST_LOG
     unset CLAVAIN_GATEWAY_HOOK_TEST_EXIT
     unset KIMI_PLUGIN_ROOT
+}
+
+@test "hook: off by default, and never starts the gateway" {
+    for mode in "" off; do
+        CLAVAIN_CONTEXT_GATEWAY_MODE="$mode" run "$HOOK" codex <<< '{"prompt":"Fix auth.py","cwd":"/tmp"}'
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+        [ ! -s "$LOG" ]
+    done
 }
 
 @test "hook: Claude plugin is the safe default harness" {
