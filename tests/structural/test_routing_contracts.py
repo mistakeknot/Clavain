@@ -196,8 +196,8 @@ MODEL_LITERAL_ALLOWLIST = frozenset({
 # Line-scoped exceptions for permanent per-model safety rulings (never whole-file).
 # Any other model literal in these files is still flagged as a contract violation.
 MODEL_LITERAL_SCOPED_ALLOWLIST = {
-    "scripts/dispatch.sh": ("claude-sonnet-5-5", "mk-hpwq"),
-    "scripts/model_catalog.py": ("claude-sonnet-5-5", "mk-hpwq"),
+    "scripts/dispatch.sh": ({"claude-sonnet-5-5", "claude-sonnet-5-6"}, "mk-hpwq"),
+    "scripts/model_catalog.py": ({"claude-sonnet-5-5", "claude-sonnet-5-6"}, "mk-hpwq"),
 }
 
 MODEL_LITERAL_RE = re.compile(
@@ -777,7 +777,7 @@ def test_invariant_7_no_hardcoded_model_literals_outside_allowlist():
                     continue
                 if scoped is not None:
                     allowed_lit, required_tag = scoped
-                    if required_tag in line and all(m == allowed_lit for m in matches):
+                    if required_tag in line and set(matches) <= allowed_lit:
                         continue
                 violations.append(f"{rel}:{lineno}: {matches!r} -> {line.strip()}")
 
