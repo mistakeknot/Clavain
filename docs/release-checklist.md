@@ -21,6 +21,11 @@ release owner; this list covers what happens after publish.
    If it reports drift, message the instruction-file steward with the new
    version so they open the resync PR.
 
-2. **Mac peer (advisory).** Offer mk a Mac pull script, a fast-forward pull of
+2. **Skills link.** Codex and other hosts may read Clavain's skills through
+   `~/.agents/skills/clavain`. `claude plugin update` doesn't touch that link.
+   Where it points into a versioned plugin folder, point it at the new
+   version's `skills` folder, and note the old target for the undo.
+
+3. **Mac peer (advisory).** Offer mk a Mac pull script, a fast-forward pull of
    dotfiles plus the plugin refresh, for the Mac peer. It is an offer only; the
    Mac catches up on its own schedule if mk declines.

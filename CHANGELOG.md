@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.6.353
+
+### Changed
+
+- The context gateway is off by default and no longer runs before prompts. It often waited 15 seconds and then gave up. `CLAVAIN_CONTEXT_GATEWAY_MODE=auto` still switches it on for the dispatcher and for hooks written by the Codex and Kimi installers. If your Codex hooks file runs `context-gateway.sh` from a source checkout, the step stays on until you update that checkout or remove the line (PR #378).
+- Kimi's health check no longer expects the context gateway's hook. After the update, it reports an installed Kimi plugin that still has that hook as out of date (PR #378).
+- Start with `/clavain:write-plan` and `/clavain:work` in the workflow guide and the README (PR #377).
+
 ## 0.6.352
 
 ### Changed
