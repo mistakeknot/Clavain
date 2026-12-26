@@ -17,8 +17,8 @@ description: Beads (bd) issue tracking, structured holds, and multi-agent file r
 - Revalidate against authoritative sources live; stale notes or closed parents never grant permission. Preserve overlapping holds, human approval gates, and single-use controls.
 
 ## Multi-Agent File Coordination
-1. **Reserve narrowly** before editing (`ic coordination reserve` or `interlock` `check_conflicts` → `reserve_files`, short TTL).
-2. **Release early** right after commit (`ic coordination release` / `release_files`).
-3. **On conflict (do NOT edit the conflicted file):** Inspect holder & `expires_at` → work on unreserved files → `negotiate_release` → wait if expiry `<5m` → escalate to user. Never bypass with `--no-verify` unapproved.
+1. **Reserve narrowly** before editing (`ic coordination check`, then `reserve --exclusive`, short TTL).
+2. **Release early** right after commit (`ic coordination release`).
+3. **On conflict (do NOT edit the conflicted file):** Inspect holder & `expires_at` → work on unreserved files → ask the holder → wait if expiry `<5m` → escalate to user. Never bypass with `--no-verify` unapproved.
 
 References: [references/cli-reference.md](references/cli-reference.md), [references/file-coordination.md](references/file-coordination.md), [references/troubleshooting.md](references/troubleshooting.md), [references/worktree-safety.md](references/worktree-safety.md). Pairs with `clavain:executing-plans`.

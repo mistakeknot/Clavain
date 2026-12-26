@@ -235,7 +235,7 @@ The following tables enumerate the source tree for this revision.
 | [land](../skills/land/SKILL.md) | Finish verified work across three modes — trunk-land (verify, evidence checklist, commit/push or finish branch/worktree), quick-ship (one-shot commit, push, close beads, sync when already verified), and pr-full-stop ("full stop" — own a change end to end to a merge-ready pull request, then stop; never merges). |
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |
-| [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed via interpath. |
+| [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed vision, PRD, and roadmap. |
 | [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for multi-file structural refactoring — duplication detection, behavior-preserving staged extraction, and simplicity review (use aleph-tdd when only writing a failing or characterization test). |
 | [remontoire](../skills/remontoire/SKILL.md) | Operate the Remontoire portfolio agency — status, shadow/proposal cycles, approval decisions, resuming approved work, verifying receipts. |
 | [ui-polish](../skills/ui-polish/SKILL.md) | Targeted frontend polish — tooltips, labels, layout, spacing, mobile, chart styling — from a screenshot or URL plus a natural-language instruction. |

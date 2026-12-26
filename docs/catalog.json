@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-26T06:24:18Z",
+  "generated": "2026-12-26T21:10:23Z",
   "counts": {
     "skills": 22,
     "agents": 4,
@@ -160,7 +160,7 @@
     },
     {
       "name": "clavain-status",
-      "description": "Unified status view across Clavain, artifact generation, doc drift, and coordination"
+      "description": "Unified status view across Clavain and doc drift"
     },
     {
       "name": "clodex-toggle",

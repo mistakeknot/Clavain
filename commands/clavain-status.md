@@ -1,7 +1,7 @@
 ---
 name: clavain-status
-description: Unified status view across Clavain, artifact generation, doc drift, and coordination
-argument-hint: "[all|clavain|interpath|interwatch|interlock]"
+description: Unified status view across Clavain and doc drift
+argument-hint: "[all|clavain|interwatch]"
 disable-model-invocation: true
 ---
 
@@ -14,15 +14,13 @@ Use this as the canonical status entry point.
 Read `--scope` (or the first argument) and route accordingly:
 
 - `--scope=clavain` (default): Clavain core + companion presence snapshot.
-- `--scope=interpath`: artifact/product status.
 - `--scope=interwatch`: doc drift status.
-- `--scope=interlock`: multi-agent coordination status.
 - `--scope=all` or missing scope: run all available scoped statuses and show one merged report.
 
 ## Behavior
 
 1. For `clavain` scope, report:
-   - Key dependencies: `clavain`, `interdoc`, `interphase`, `interline`, `interpath`, `interwatch`, `interlock`, `qmd`, `oracle`, `tool-time`.
+   - Key dependencies: `clavain`, `interdoc`, `interphase`, `interline`, `interwatch`, `qmd`, `oracle`, `tool-time`.
    - Whether `/clavain:clavain-doctor` checks can be run successfully.
    - The latest Remontoire portfolio cycle, using the first available
      `remontoire-operator.sh` path documented by the `clavain:remontoire`
@@ -38,9 +36,7 @@ Read `--scope` (or the first argument) and route accordingly:
      missing a remote, or on an unexpected branch. Highlight stale critical
      plugins and surface the printed `git -C <dir> pull --ff-only` commands.
 2. For each additional scope, execute the delegated command:
-   - `interpath`: `/interpath:interpath-status`
    - `interwatch`: `/interwatch:interwatch-status`
-   - `interlock`: `/interlock:interlock-status`
 3. Keep output short and structured:
    - `PASS` / `WARN` / `FAIL`
    - Immediate next action for each `WARN` or `FAIL`.

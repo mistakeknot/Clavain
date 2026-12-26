@@ -37,9 +37,7 @@ _discover_all_companions() {
                 case "$_key" in
                     INTERPHASE)  _CACHED_INTERPHASE_ROOT="$_val" ;;
                     INTERFLUX)   _CACHED_INTERFLUX_ROOT="$_val" ;;
-                    INTERPATH)   _CACHED_INTERPATH_ROOT="$_val" ;;
                     INTERWATCH)  _CACHED_INTERWATCH_ROOT="$_val" ;;
-                    INTERLOCK)   _CACHED_INTERLOCK_ROOT="$_val" ;;
                     INTERSPECT)  _CACHED_INTERSPECT_ROOT="$_val" ;;
                 esac
             done < "$_COMPANION_CACHE_FILE"
@@ -51,12 +49,10 @@ _discover_all_companions() {
     # Initialize all caches to empty
     _CACHED_INTERPHASE_ROOT=""
     _CACHED_INTERFLUX_ROOT=""
-    _CACHED_INTERPATH_ROOT=""
     _CACHED_INTERWATCH_ROOT=""
-    _CACHED_INTERLOCK_ROOT=""
     _CACHED_INTERSPECT_ROOT=""
 
-    # Single find with all 6 patterns OR'd together
+    # Single find with all patterns OR'd together
     local _line
     while IFS= read -r _line; do
         [[ -z "$_line" ]] && continue
@@ -69,17 +65,9 @@ _discover_all_companions() {
                 local _r; _r="$(dirname "$(dirname "$_line")")"
                 [[ -z "$_CACHED_INTERFLUX_ROOT" || "$_r" > "$_CACHED_INTERFLUX_ROOT" ]] && _CACHED_INTERFLUX_ROOT="$_r"
                 ;;
-            */interpath/*/scripts/interpath.sh)
-                local _r; _r="$(dirname "$(dirname "$_line")")"
-                [[ -z "$_CACHED_INTERPATH_ROOT" || "$_r" > "$_CACHED_INTERPATH_ROOT" ]] && _CACHED_INTERPATH_ROOT="$_r"
-                ;;
             */interwatch/*/scripts/interwatch.sh)
                 local _r; _r="$(dirname "$(dirname "$_line")")"
                 [[ -z "$_CACHED_INTERWATCH_ROOT" || "$_r" > "$_CACHED_INTERWATCH_ROOT" ]] && _CACHED_INTERWATCH_ROOT="$_r"
-                ;;
-            */interlock/*/scripts/interlock-register.sh)
-                local _r; _r="$(dirname "$(dirname "$_line")")"
-                [[ -z "$_CACHED_INTERLOCK_ROOT" || "$_r" > "$_CACHED_INTERLOCK_ROOT" ]] && _CACHED_INTERLOCK_ROOT="$_r"
                 ;;
             */interspect/*/hooks/lib-interspect.sh)
                 local _r; _r="$(dirname "$(dirname "$_line")")"
@@ -89,9 +77,7 @@ _discover_all_companions() {
     done < <(find "${HOME}/.claude/plugins/cache" -maxdepth 5 \( \
         -path '*/interphase/*/hooks/lib-gates.sh' -o \
         -path '*/pollard/*/.claude-plugin/plugin.json' -o \
-        -path '*/interpath/*/scripts/interpath.sh' -o \
         -path '*/interwatch/*/scripts/interwatch.sh' -o \
-        -path '*/interlock/*/scripts/interlock-register.sh' -o \
         -path '*/interspect/*/hooks/lib-interspect.sh' \
     \) 2>/dev/null)
 
@@ -102,9 +88,7 @@ _discover_all_companions() {
         echo "# session=${CLAUDE_SESSION_ID:-$$}"
         echo "INTERPHASE=${_CACHED_INTERPHASE_ROOT}"
         echo "INTERFLUX=${_CACHED_INTERFLUX_ROOT}"
-        echo "INTERPATH=${_CACHED_INTERPATH_ROOT}"
         echo "INTERWATCH=${_CACHED_INTERWATCH_ROOT}"
-        echo "INTERLOCK=${_CACHED_INTERLOCK_ROOT}"
         echo "INTERSPECT=${_CACHED_INTERSPECT_ROOT}"
     } > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_COMPANION_CACHE_FILE" 2>/dev/null || rm -f "$_tmp" 2>/dev/null
     _COMPANIONS_DISCOVERED=1
@@ -143,18 +127,6 @@ _discover_pollard_plugin() {
     echo "$_CACHED_INTERFLUX_ROOT"
 }
 
-_discover_interpath_plugin() {
-    if [[ -n "${_CACHED_INTERPATH_ROOT+set}" ]]; then
-        echo "$_CACHED_INTERPATH_ROOT"; return 0
-    fi
-    if [[ -n "${INTERPATH_ROOT:-}" ]]; then
-        _CACHED_INTERPATH_ROOT="$INTERPATH_ROOT"
-        echo "$INTERPATH_ROOT"; return 0
-    fi
-    _discover_all_companions
-    echo "$_CACHED_INTERPATH_ROOT"
-}
-
 _discover_interwatch_plugin() {
     if [[ -n "${_CACHED_INTERWATCH_ROOT+set}" ]]; then
         echo "$_CACHED_INTERWATCH_ROOT"; return 0
@@ -165,18 +137,6 @@ _discover_interwatch_plugin() {
     fi
     _discover_all_companions
     echo "$_CACHED_INTERWATCH_ROOT"
-}
-
-_discover_interlock_plugin() {
-    if [[ -n "${_CACHED_INTERLOCK_ROOT+set}" ]]; then
-        echo "$_CACHED_INTERLOCK_ROOT"; return 0
-    fi
-    if [[ -n "${INTERLOCK_ROOT:-}" ]]; then
-        _CACHED_INTERLOCK_ROOT="$INTERLOCK_ROOT"
-        echo "$INTERLOCK_ROOT"; return 0
-    fi
-    _discover_all_companions
-    echo "$_CACHED_INTERLOCK_ROOT"
 }
 
 _discover_interspect_plugin() {

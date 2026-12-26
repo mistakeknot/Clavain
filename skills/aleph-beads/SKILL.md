@@ -45,16 +45,16 @@ When work is genuinely blocked or paused, record a structured hold on the bead r
 
 When multiple agents may edit the same repository:
 
-1. **Check & Reserve narrowly before editing:** Use `ic coordination check` / `ic coordination reserve --owner=<o> --scope=<s> --pattern=<p> --ttl=900 --reason="..."` (or `interlock` MCP `check_conflicts` → `reserve_files` after joining). Reserve only files you will edit, with short TTLs.
-2. **Release immediately after commit:** Call `ic coordination release` or `release_files` / `release_all` right after committing — do not rely on session-end hooks as primary cleanup.
+1. **Check & Reserve narrowly before editing:** Use `ic coordination check` / `ic coordination reserve --owner=<o> --scope=<s> --pattern=<p> --exclusive --ttl=900 --reason="..."`. Reserve only files you will edit, with short TTLs.
+2. **Release immediately after commit:** Call `ic coordination release --owner=<o> --scope=<s>` right after committing — do not rely on session-end hooks as primary cleanup.
 3. **Conflict recovery ladder (when another agent holds a file — do NOT edit the file while conflicted):**
-   1. **Inspect** (`check_conflicts` / `ic coordination list --active`): check holder, bead/thread, reason, and `expires_at`.
+   1. **Inspect** (`ic coordination list --scope=<s> --active --json`): check holder, reason, and `expires_at`.
    2. **Work elsewhere** on unreserved files if possible.
-   3. **Negotiate release** (`negotiate_release` with reason; use `urgent` only for true critical blockers).
+   3. **Ask the holder** to release it, with your reason, if you can reach their thread or session.
    4. **Wait for short expiry** if `< 5 min` remains (stale reservations auto-expire).
    5. **Escalate to the user** with holder, file, and reason if unresponsive. Never use `git commit --no-verify` to bypass a reservation without explicit user approval.
 
-Read [references/file-coordination.md](references/file-coordination.md) for the complete MCP/CLI tool table and recovery details.
+Read [references/file-coordination.md](references/file-coordination.md) for the commands and recovery details.
 
 ## Batch-Creation Consolidation & Session Close
 
@@ -67,7 +67,7 @@ Read [references/file-coordination.md](references/file-coordination.md) for the 
 ## References (Load on Demand)
 
 - [references/cli-reference.md](references/cli-reference.md) — full `bd` 1.1.2+ flags, Dolt export/backup/push, and maintenance commands
-- [references/file-coordination.md](references/file-coordination.md) — `interlock` MCP + `ic coordination` tool reference and conflict recovery ladder
+- [references/file-coordination.md](references/file-coordination.md) — `ic coordination` reference and conflict recovery ladder
 - [references/troubleshooting.md](references/troubleshooting.md) — Dolt recovery, sync conflicts, and cleanup fixes
 - [references/worktree-safety.md](references/worktree-safety.md) — fresh worktree tracker binding, push vs tracking-config diagnosis, and safe teardown
 

@@ -75,10 +75,10 @@ _run_doctor() {
   [ "$status" -eq 2 ]
 }
 
-@test "clavain-doctor --scope=interwatch,interpath --check-only --json emits schema v1" {
-  run _run_doctor --scope=interwatch,interpath --check-only --json
+@test "clavain-doctor --scope=interwatch --check-only --json emits schema v1" {
+  run _run_doctor --scope=interwatch --check-only --json
   [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.schema_version == 1 and .check_only == true and .scopes == ["interwatch","interpath"] and (.checks | length == 2)'
+  echo "$output" | jq -e '.schema_version == 1 and .check_only == true and .scopes == ["interwatch"] and (.checks | length == 1)'
 }
 
 @test "clavain-doctor fails closed (exit 1) on malformed config/routing.yaml" {
@@ -468,7 +468,7 @@ EOF
   echo "$output" | jq -e '.checks[] | select(.name == "zombie_beads") | .status == "WARN" and (.detail | contains("legacy-1:bd-state-failed"))'
 }
 
-@test "clavain-doctor warns on non-array bd list JSON, includes interlock in default scope, and ignores untrusted os/Clavain fallback (m2, m3, m5)" {
+@test "clavain-doctor warns on non-array bd list JSON and ignores untrusted os/Clavain fallback (m2, m3, m5)" {
   mkdir -p "$FAKE_PROJ/.beads" "$FAKE_PROJ/os/Clavain/scripts"
   local bad_marker="$SANDBOX/os-clavain-ran"
   cat > "$FAKE_PROJ/os/Clavain/scripts/nested-repo-freshness.sh" <<EOF
@@ -494,7 +494,7 @@ EOF
   echo "$output" | jq -e '
     (.checks[] | select(.name == "zombie_beads") | .status == "WARN")
     and (.checks[] | select(.name == "orphan_beads") | .status == "WARN")
-    and (.checks[] | select(.name == "interlock") | .id == "3g")
+    and ([.checks[] | select(.name == "interlock" or .name == "interpath")] | length == 0)
   '
 }
 

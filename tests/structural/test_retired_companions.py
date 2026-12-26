@@ -15,15 +15,6 @@ RETIRED = {
     "interpub", "tldr-swinton", "tuivision",
 }
 
-# Interlock and Interpath are still read by these running parts; their text goes with them.
-STILL_USED = {
-    "commands/clavain-doctor.md",
-    "commands/clavain-status.md",
-    "skills/aleph-beads/SKILL.md",
-    "skills/aleph-beads/SKILL-compact.md",
-    "skills/aleph-beads/references/file-coordination.md",
-}
-
 # `interpeer:x`, `/interpath:roadmap`, `tldr-swinton:x`; not `/pollard:interpeer`.
 # Their skills are caught by bare name too.
 SKILLS = "tldrs-agent-workflow|test-driven-development|verification-before-completion|systematic-debugging"
@@ -97,7 +88,7 @@ def test_text_agents_follow_names_no_retired_companion() -> None:
     for folder in ("commands", "skills", "agents"):
         for path in sorted((ROOT / folder).rglob("*")):
             rel = path.relative_to(ROOT).as_posix()
-            if path.suffix not in {".md", ".tmpl"} or rel in STILL_USED:
+            if path.suffix not in {".md", ".tmpl"}:
                 continue
             if found := _pointers(path.read_text()):
                 hits[rel] = found
@@ -112,3 +103,14 @@ def test_pointer_check_catches_planted_names() -> None:
     for text in ("`/pollard:interpeer` reviews", "x; supersedes intertest:systematic-debugging.",
                  "Replaces `intertest:systematic-debugging`."):
         assert not _pointers(text)
+
+
+def test_running_parts_name_neither_interlock_nor_interpath() -> None:
+    files = [
+        "hooks/lib.sh", "scripts/clavain-doctor.sh", "scripts/orchestrate.py",
+        "scripts/nested-repo-freshness.sh", "commands/clavain-doctor.md", "commands/clavain-status.md",
+        *(p.relative_to(ROOT).as_posix() for p in (ROOT / "skills/aleph-beads").rglob("*.md")),
+    ]
+    for rel in files:
+        text = re.sub(r"(?i)supersedes [^\n]*", "", (ROOT / rel).read_text())
+        assert not re.search(r"(?i)interlock|interpath", text), rel
