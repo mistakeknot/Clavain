@@ -14,7 +14,7 @@ set -euo pipefail
 
 # --- Windows (Git Bash / MSYS) portability -----------------------------------
 # Native Windows jq emits CRLF line endings; unwrapped `jq -r | read` loops
-# then carry a trailing \r into values ("intercheck\r" -> invalid clone paths).
+# then carry a trailing \r into values ("interdoc\r" -> invalid clone paths).
 # Wrapping jq once here makes every call site safe, including future ones.
 jq() { command jq "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
 
@@ -48,44 +48,32 @@ interverse_plugins_fallback() {
   case "$INTERVERSE_PROFILE" in
     default)
       cat <<'EOF'
-intercheck
 interdev
 interdoc
-interlock
 internext
-interpeer
 interphase
-intertest
-tldr-swinton
+pollard
 tool-time
 EOF
       ;;
     review)
       cat <<'EOF'
-intercheck
 pollard
-interpeer
 interrank
-intersynth
-intertest
-intertrace
 EOF
       ;;
     docs)
       cat <<'EOF'
 interdoc
 intermem
-interpath
 interscribe
 interwatch
 EOF
       ;;
     research)
       cat <<'EOF'
-interdeep
 interknow
 interlearn
-intermonk
 intersearch
 EOF
       ;;
@@ -99,7 +87,6 @@ EOF
       ;;
     observability)
       cat <<'EOF'
-intermap
 interpulse
 interspect
 interstat
@@ -107,10 +94,8 @@ EOF
       ;;
     plugin-dev)
       cat <<'EOF'
-intercraft
 interdev
 interplug
-interpub
 interskill
 EOF
       ;;
@@ -121,11 +106,9 @@ EOF
       ;;
     mcp)
       cat <<'EOF'
-intermap
 intermux
 interrank
 intersearch
-tuivision
 EOF
       ;;
     all|recommended)
@@ -134,32 +117,19 @@ interdoc
 pollard
 interphase
 interline
-interpath
 interwatch
-interlock
-intercheck
-tldr-swinton
 tool-time
-intercraft
 interdev
-interdeep
 interknow
-intermonk
 interplug
 interpulse
 interrank
 interscribe
 intersight
 interskill
-intertest
-interpeer
-intersynth
-intermap
 internext
 intermem
 interspect
-intertrace
-intertrust
 EOF
       ;;
     *)
@@ -216,20 +186,10 @@ skill_specs_overrides() {
   cat <<'EOF'
 interdoc|skills/interdoc|interdoc
 interphase|skills/beads-workflow|beads-workflow
-interpath|skills/artifact-gen|artifact-gen
 interwatch|skills/doc-watch|doc-watch
-interlock|skills/coordination-protocol|coordination-protocol
-interlock|skills/conflict-recovery|conflict-recovery
-intercheck|skills/quality|quality
-tldr-swinton|.codex/skills/tldrs-agent-workflow|tldrs-agent-workflow
 tool-time|skills/tool-time-codex|tool-time
-intercraft|skills/agent-native-architecture|agent-native-architecture
 interdev|skills/mcp-cli|mcp-cli
 interdev|skills/working-with-claude-code|working-with-claude-code
-intertest|skills/systematic-debugging|systematic-debugging
-intertest|skills/test-driven-development|test-driven-development
-intertest|skills/verification-before-completion|verification-before-completion
-interpeer|skills/interpeer|interpeer
 internext|skills/next-work|next-work
 EOF
 }
@@ -814,20 +774,33 @@ cleanup_legacy_link() {
   fi
 }
 
-cleanup_intercheck_legacy_status_link() {
-  local legacy_link="$SKILLS_DIR/status"
-  local expected_target="$CLONE_ROOT/intercheck/skills/status"
-  local raw_target=""
-  local resolved_target=""
+# Companions that are no longer installed. Their skill links would otherwise stay
+# behind: install only adds links and uninstall only knows current companions.
+RETIRED_COMPANIONS=(
+  interpath intertest interpeer intersynth intercraft intercheck interlock
+  interdeep intermonk intermap intertrace intertrust interpub tldr-swinton
+  tuivision
+)
 
-  [[ -L "$legacy_link" ]] || return 0
+cleanup_retired_companion_links() {
+  local link raw_target plugin
+  declare -A current=()
+  while IFS= read -r plugin; do
+    [[ -n "$plugin" ]] && current["$plugin"]=1
+  done < <(interverse_recommended_plugins)
 
-  raw_target="$(readlink "$legacy_link" 2>/dev/null || true)"
-  resolved_target="$(readlink -f "$legacy_link" 2>/dev/null || true)"
-  if [[ "$raw_target" == "$expected_target" || "$resolved_target" == "$expected_target" ]]; then
-    backup_move_path "$legacy_link"
-    echo "Removed legacy intercheck skill link: $legacy_link"
-  fi
+  for link in "$SKILLS_DIR"/*; do
+    [[ -L "$link" ]] || continue
+    raw_target="$(readlink "$link")" || continue
+    for plugin in "${RETIRED_COMPANIONS[@]}"; do
+      [[ -z "${current[$plugin]+set}" ]] || continue
+      if [[ "$raw_target" == "$CLONE_ROOT/$plugin/"* ]]; then
+        backup_move_path "$link"
+        echo "Removed skill link of retired companion $plugin: $link"
+        break
+      fi
+    done
+  done
 }
 
 cleanup_legacy_predecessors() {
@@ -895,7 +868,7 @@ cleanup_legacy_predecessors() {
     fi
   fi
 
-  cleanup_intercheck_legacy_status_link
+  cleanup_retired_companion_links
 }
 
 ensure_repo() {
@@ -1517,7 +1490,7 @@ case "$ACTION" in
     ;;
   uninstall)
     local_failed=0
-    cleanup_intercheck_legacy_status_link || local_failed=1
+    cleanup_retired_companion_links || local_failed=1
     declare -A seen=()
     while IFS='|' read -r plugin skill_rel link_name; do
       [[ -n "$link_name" ]] || continue

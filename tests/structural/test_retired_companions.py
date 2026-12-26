@@ -1,0 +1,135 @@
+"""Retired companions stay out of the install lists and out of the text agents follow."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALLER = ROOT / "scripts" / "install-codex-interverse.sh"
+
+RETIRED = {
+    "interpath", "intertest", "interpeer", "intersynth", "intercraft", "intercheck",
+    "interlock", "interdeep", "intermonk", "intermap", "intertrace", "intertrust",
+    "interpub", "tldr-swinton", "tuivision",
+}
+
+# Interlock and Interpath are still read by these running parts; their text goes with them.
+STILL_USED = {
+    "commands/clavain-doctor.md",
+    "commands/clavain-status.md",
+    "skills/aleph-beads/SKILL.md",
+    "skills/aleph-beads/SKILL-compact.md",
+    "skills/aleph-beads/references/file-coordination.md",
+}
+
+# `interpeer:x`, `/interpath:roadmap`, `tldr-swinton:x`; not `/pollard:interpeer`.
+POINTER = re.compile(r"(?<![\w:-])(?:%s):[a-z*]|tldrs-agent-workflow" % "|".join(sorted(RETIRED)))
+
+
+def _name(entry) -> str:
+    return (entry if isinstance(entry, str) else entry["source"]).split("@")[0]
+
+
+def _rig() -> dict:
+    return json.loads((ROOT / "agent-rig.json").read_text())["plugins"]
+
+
+def _function(path: Path, name: str) -> str:
+    text = path.read_text()
+    start = text.index(f"\n{name}() {{")
+    return text[start : text.index("\n}\n", start) + 3]
+
+
+def _pointers(text: str) -> list[str]:
+    # "supersedes intertest:..." tells agents that know an old name where it went.
+    text = re.sub(r"(?i)(?:supersedes|replaces) `?[a-z-]+:[a-z-]+", "", text)
+    return POINTER.findall(text)
+
+
+def test_agent_rig_lists_no_retired_companion() -> None:
+    rig = _rig()
+    listed = {_name(e) for key in ("recommended", "optional", "required") for e in rig.get(key, [])}
+    for entries in rig["profiles"].values():
+        assert entries, "every profile keeps at least one companion"
+        listed |= {_name(e) for e in entries}
+    assert "pollard" in listed
+    assert not listed & RETIRED
+
+
+@pytest.mark.parametrize("profile", sorted(_rig()["profiles"]))
+def test_installer_fallback_matches_the_rig(profile: str) -> None:
+    code = _function(INSTALLER, "interverse_plugins_fallback")
+    run = subprocess.run(
+        ["bash", "-c", f"set -e; {code}\ninterverse_plugins_fallback"],
+        env={"INTERVERSE_PROFILE": profile, "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, check=True,
+    )
+    assert sorted(run.stdout.split()) == sorted(_name(e) for e in _rig()["profiles"][profile])
+
+
+def test_installer_names_retired_companions_only_for_cleanup() -> None:
+    text = INSTALLER.read_text()
+    block = re.search(r"RETIRED_COMPANIONS=\((.*?)\)", text, re.S)
+    assert block and set(block.group(1).split()) == RETIRED
+    for name in ("interverse_plugins_fallback", "skill_specs_overrides"):
+        assert not set(re.split(r"[\s|]+", _function(INSTALLER, name))) & RETIRED
+    updates = (ROOT / "scripts" / "check-install-updates.sh").read_text().split()
+    assert "interdoc" in updates and not set(updates) & RETIRED
+
+
+def test_configs_name_no_retired_companion() -> None:
+    fleet = yaml.safe_load((ROOT / "config/fleet-registry.yaml").read_text())["agents"]
+    assert not {a["source"] for a in fleet.values()} & RETIRED
+    spawned = [a.get("runtime", {}).get("subagent_type") or "" for a in fleet.values()]
+    assert not {s.split(":")[0] for s in spawned} & RETIRED
+    spec = yaml.safe_load((ROOT / "config/agency-spec.yaml").read_text())
+    assert not set(spec["companions"]) & RETIRED
+    tools = (ROOT / "config/tool-composition.yaml").read_text()
+    assert not set(re.findall(r"[a-z][a-z-]+", tools)) & RETIRED
+
+
+def test_every_required_capability_still_has_a_companion() -> None:
+    spec = yaml.safe_load((ROOT / "config/agency-spec.yaml").read_text())
+    provided = {c for comp in spec["companions"].values() for c in comp["provides"]}
+    needed: set[str] = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "capabilities" and isinstance(value, list):
+                    needed.update(value)
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(spec["stages"])
+    assert "test_discipline" in needed
+    assert not needed - provided
+
+
+def test_text_agents_follow_names_no_retired_companion() -> None:
+    hits = {}
+    for folder in ("commands", "skills", "agents"):
+        for path in sorted((ROOT / folder).rglob("*")):
+            rel = path.relative_to(ROOT).as_posix()
+            if path.suffix not in {".md", ".tmpl"} or rel in STILL_USED:
+                continue
+            if found := _pointers(path.read_text()):
+                hits[rel] = found
+    assert not hits
+
+
+def test_pointer_check_catches_planted_names() -> None:
+    for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow",
+                 "Replaces `intertest:x`. Run `interpath:prd`."):
+        assert _pointers(text)
+    for text in ("`/pollard:interpeer` reviews", "x; supersedes intertest:systematic-debugging.",
+                 "Replaces `intertest:systematic-debugging`."):
+        assert not _pointers(text)

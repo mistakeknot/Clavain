@@ -1,7 +1,7 @@
 ---
 name: setup
 description: Bootstrap Clavain for the active runtime (Codex or Claude Code) and verify health
-argument-hint: "[optional: --check-only to verify without making changes, --scope=clavain|interlock|all]"
+argument-hint: "[optional: --check-only to verify without making changes, --scope=clavain|all]"
 disable-model-invocation: true
 ---
 
@@ -13,7 +13,7 @@ Bootstrap the Clavain engineering rig. Re-run to verify/repair. Use `/clavain:pr
 
 <setup_args> #$ARGUMENTS </setup_args>
 
-`--check-only`: verify only, no changes. `--scope=interlock`: intermute service only. `--scope=clavain` (default): full modpack. `--scope=all`: force both.
+`--check-only`: verify only, no changes. `--scope=clavain` (default): full modpack. `--scope=all`: force both.
 
 ## Step 0: Route by Runtime (critical)
 
@@ -76,8 +76,6 @@ Fallback list if script unavailable:
 <!-- agent-rig:begin:install-optional -->
 - `interstat@interagency-marketplace` — Token efficiency benchmarking
 - `intersearch@interagency-marketplace` — Shared embedding and Exa search library
-- `interpub@interagency-marketplace` — Plugin publishing automation
-- `tuivision@interagency-marketplace` — TUI automation and visual testing (MCP)
 - `intermux@interagency-marketplace` — Agent activity visibility and tmux monitoring (MCP)
 - `interleave@interagency-marketplace` — Deterministic skeleton + LLM islands pattern
 - `interlearn@interagency-marketplace` — Cross-repo institutional knowledge index
@@ -177,7 +175,6 @@ echo "=== Companions ==="
 echo "codex dispatch: $(ls ~/.claude/plugins/cache/interagency-marketplace/clavain/*/scripts/dispatch.sh 2>/dev/null | head -1 >/dev/null && echo 'OK' || echo 'MISSING')"
 echo "interline: $(ls ~/.claude/plugins/cache/*/interline/*/scripts/statusline.sh 2>/dev/null | head -1 >/dev/null && echo 'installed' || echo 'not installed')"
 echo "oracle: $(command -v oracle >/dev/null 2>&1 && echo 'installed' || echo 'not installed')"
-echo "interlock: $(ls ~/.claude/plugins/cache/*/interlock/*/scripts/interlock-register.sh 2>/dev/null | head -1 >/dev/null && echo 'installed' || echo 'not installed')"
 echo "beads: $(ls .beads/ 2>/dev/null | head -1 >/dev/null && echo 'configured' || echo 'not configured')"
 echo "ic kernel: $(command -v ic >/dev/null 2>&1 && ic health >/dev/null 2>&1 && echo 'healthy' || echo 'not available')"
 ```

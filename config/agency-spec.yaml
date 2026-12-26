@@ -237,45 +237,31 @@ stages:
 # ─── Companion Capability Declarations ─────────────────────────────
 # C1 scope: abstract 'provides' only. Per-agent detail deferred to C2 self-declaration.
 companions:
+  clavain:
+    source: central
+    provides:
+      - multi_agent_coordination
+      - file_reservation
+      - conflict_detection
+      - test_discipline
+      - debugging
+      - verification
   pollard:
     source: central
     provides:
       - multi_perspective
       - artifact_generation
       - domain_review
-  interlock:
-    source: central
-    provides:
-      - multi_agent_coordination
-      - file_reservation
-      - conflict_detection
+      - cross_ai_review
+      - verdict_aggregation
+      - multi_agent_synthesis
   interphase:
     source: central
     provides:
       - phase_tracking
       - gate_validation
-  interpeer:
-    source: central
-    provides:
-      - cross_ai_review
-  interpath:
-    source: central
-    provides:
-      - artifact_generation
-      - roadmap_generation
   interwatch:
     source: central
     provides:
       - drift_detection
       - freshness_monitoring
-  intertest:
-    source: central
-    provides:
-      - test_discipline
-      - debugging
-      - verification
-  intersynth:
-    source: central
-    provides:
-      - verdict_aggregation
-      - multi_agent_synthesis

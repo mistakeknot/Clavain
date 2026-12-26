@@ -234,44 +234,19 @@ EOF
     ' >/dev/null
 }
 
-@test "doctor prefers intercheck quality skill over legacy status path" {
-    _write_agent_rig intercheck
-    _make_plugin_skill_repo intercheck skills/quality quality
-
-    ln -s "$CLONE_ROOT/intercheck/skills/quality" "$SKILLS_DIR/quality"
-
-    run --separate-stderr "$SCRIPT_UNDER_TEST" doctor \
-        --source "$SOURCE_DIR" \
-        --clone-root "$CLONE_ROOT" \
-        --skills-dir "$SKILLS_DIR" \
-        --json
-
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -r '.status')" = "ok" ]
-
-    echo "$output" | jq -e '
-      .interverse_companions.companions[]
-      | select(
-          .plugin == "intercheck"
-          and .link_name == "quality"
-          and (.skill_path | endswith("/intercheck/skills/quality"))
-          and .repo_ok
-          and .skill_ok
-          and .link_ok
-        )
-    ' >/dev/null
-
-    ! echo "$output" | jq -e '
-      .interverse_companions.companions[]
-      | select(.plugin == "intercheck" and .link_name == "status")
-    ' >/dev/null
+_link_retired_companions() {
+    mkdir -p "$SKILLS_DIR"
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+    ln -s "$CLONE_ROOT/intercheck/skills/status" "$SKILLS_DIR/status"
+    # Not ours to touch: another place, and a name that only starts the same.
+    ln -s "$BATS_TEST_TMPDIR/elsewhere/interpeer" "$SKILLS_DIR/own-peer"
+    ln -s "$CLONE_ROOT/interpeer-fork/skills/x" "$SKILLS_DIR/fork"
 }
 
-@test "install replaces legacy intercheck status link with quality" {
-    _write_agent_rig intercheck
-    _make_plugin_skill_repo intercheck skills/quality quality
-
-    ln -s "$CLONE_ROOT/intercheck/skills/status" "$SKILLS_DIR/status"
+@test "install moves links of retired companions to the backup and leaves other links" {
+    _write_agent_rig alpha
+    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
+    _link_retired_companions
 
     run --separate-stderr "$SCRIPT_UNDER_TEST" install \
         --source "$SOURCE_DIR" \
@@ -280,9 +255,42 @@ EOF
         --no-prompts
 
     [ "$status" -eq 0 ]
-    [ -L "$SKILLS_DIR/quality" ]
-    [ "$(readlink "$SKILLS_DIR/quality")" = "$CLONE_ROOT/intercheck/skills/quality" ]
-    [ ! -e "$SKILLS_DIR/status" ]
+    [ -L "$SKILLS_DIR/alpha-skill" ]
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/status" ]
+    [ -L "$SKILLS_DIR/own-peer" ]
+    [ -L "$SKILLS_DIR/fork" ]
+}
+
+@test "uninstall moves links of retired companions and leaves other links" {
+    _write_agent_rig alpha
+    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
+    _link_retired_companions
+
+    run --separate-stderr "$SCRIPT_UNDER_TEST" uninstall \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR"
+
+    [ "$status" -eq 0 ]
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/status" ]
+    [ -L "$SKILLS_DIR/own-peer" ]
+    [ -L "$SKILLS_DIR/fork" ]
+}
+
+@test "a companion the rig still lists keeps its links" {
+    _write_agent_rig interpeer
+    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+
+    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --no-prompts
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/interpeer" ]
 }
 
 @test "doctor validates generated prompt wrappers for command-based companions" {

@@ -12,7 +12,7 @@ Understand → Protect → Change → Verify → Simplify.
 ## Step 1: Understand the Scope
 
 - Identify the specific goal (not just "clean up" — extract module, remove duplication, simplify interface, etc.)
-- Run `tldr-swinton:finding-duplicate-functions` to detect semantic duplication in the affected area
+- Search the affected area for functions that do the same job under another name (list the function signatures, then compare bodies of the likely pairs)
 - Run `fd-architecture` to understand existing patterns and house style
 - Map blast radius: which files, tests, and consumers are affected?
 
@@ -53,7 +53,6 @@ After each batch verify: tests pass, code is objectively simpler (fewer lines, c
 
 | Agent | When |
 |-------|------|
-| `tldr-swinton:finding-duplicate-functions` | Step 1 — duplication targets |
 | `fd-architecture` | Step 1 — house patterns, module boundaries |
 | `fd-quality` | Steps 4 & 5 — simplicity and idiom compliance |
 

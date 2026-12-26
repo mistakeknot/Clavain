@@ -35,8 +35,8 @@ Check in order: `docs/prds/*.md` (acceptance criteria), `docs/plans/*.md` (test 
 - Forms: required fields and submit buttons exist
 - APIs: key endpoints respond with correct shape
 
-**TUI apps** — use `tuivision` MCP tools:
-- `spawn_tui` → `get_screenshot` (verify render) → send key inputs → `wait_for_text` (verify flows) → close session
+**TUI apps** — use `clavain:using-tmux-for-interactive-commands`:
+- Start in a detached session → `capture-pane` (verify render) → `send-keys` → `capture-pane` until the expected text appears, with a time limit (verify flows) → kill the session
 
 Record pass/fail, what was checked, and error details per journey.
 
