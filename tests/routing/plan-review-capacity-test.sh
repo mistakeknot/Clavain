@@ -255,55 +255,58 @@ latest_receipt() {
       [.[] | (.context_json | fromjson) | select(.state == "completed" or .state == "failed")] | .[-1] // empty'
 }
 
-# Astra-authored plan: Opus 5.5 reviews; Astra must never review itself.
+# Astra-authored plan: Opus 5.6 reviews; Astra must never review itself.
 run_review gpt-6.3-astra
 [[ "$rc" == 0 ]] || fail "Astra producer: expected success, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
-[[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] || fail "Astra producer: expected claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+[[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-6" ]] || fail "Astra producer: expected claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 [[ ! -s "$FAKE_CODEX_LOG" ]] || fail "Astra producer: Codex should never have been invoked, got: $(cat "$FAKE_CODEX_LOG")"
 never_reviewed_by "Astra producer" gpt-6.3-astra
 
 # Opus-authored plan: Astra is the only distinct reviewer, reached after the
 # pre-walk producer_model_conflict exclusion of review-opus.
-FAKE_CODEX_MODE=success run_review claude-opus-5-5
+FAKE_CODEX_MODE=success run_review claude-opus-5-6
 [[ "$rc" == 0 ]] || fail "Opus producer: expected success, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Opus producer: expected gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
-never_reviewed_by "Opus producer" claude-opus-5-5
+never_reviewed_by "Opus producer" claude-opus-5-6
 
 # Cross-lab first: Sonnet-produced plans start across labs with Astra. When
 # Astra quota-exhausts, Opus remains the declared same-lab substitute.
-FAKE_CODEX_MODE=success run_review claude-sonnet-5-5
+FAKE_CODEX_MODE=success run_review claude-sonnet-5-6
 [[ "$rc" == 0 ]] || fail "Sonnet producer: expected success, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Sonnet producer: expected Astra first"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "Sonnet producer: same-lab Opus ran before capacity fallback"
-run_review claude-sonnet-5-5
+run_review claude-sonnet-5-6
 [[ "$rc" == 0 ]] || fail "Sonnet producer, Astra out: expected Opus fallback, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Sonnet producer, Astra out: expected one Astra attempt"
-[[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] || fail "Sonnet producer, Astra out: expected Opus fallback"
+[[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-6" ]] || fail "Sonnet producer, Astra out: expected Opus fallback"
 receipt="$(latest_receipt)"
 [[ "$(jq -r '.capacity_substitute.failure_class' <<< "$receipt")" == quota_exhausted ]] || fail "Sonnet producer, Astra out: capacity failure was not recorded: $receipt"
-never_reviewed_by "Sonnet producer, Astra out" claude-sonnet-5-5
+never_reviewed_by "Sonnet producer, Astra out" claude-sonnet-5-6
 
 # Third-model plan (Sol), Opus out of Claude quota: the walk must continue to
 # Astra. Before mk-esex the Claude limit classified as terminal_error and the
 # fallback was suppressed, so this review blocked.
-FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.1-sol
+FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-6" run_review gpt-6.1-sol
 [[ "$rc" == 0 ]] || fail "Sol producer, Opus out: expected review to degrade to Astra, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
-[[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5" ]] || fail "Sol producer, Opus out: expected one claude-opus-5-5 attempt first, got: $(cat "$FAKE_CLAUDE_LOG")"
+[[ "$(cat "$FAKE_CLAUDE_LOG")" == "claude-opus-5-6" ]] || fail "Sol producer, Opus out: expected one claude-opus-5-6 attempt first, got: $(cat "$FAKE_CLAUDE_LOG")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Sol producer, Opus out: expected the fallback gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
 grep -q "quota_exhausted" "$TMP_ROOT/err" || fail "Sol producer, Opus out: the Opus quota failure left no record on stderr"
 never_reviewed_by "Sol producer, Opus out" gpt-6.1-sol
 
 echo "PASS: plan review degrades to a distinct frontier model when the preferred reviewer is out of quota"
 
-# Cross-lab review of Sol work, Opus out of quota. crosslab-opus and the
-# validation-opus seat it reaches through validation-sol are both Opus 5.5
-#; once that seat failed on capacity the walk must not retry it
-# under the second profile_ref, and goes on to Sonnet.
-REVIEW_ROLE=cross-lab-review FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.1-sol
-[[ "$rc" == 0 ]] || fail "cross-lab, Opus out: expected review to reach Sonnet, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
-[[ "$(paste -sd' ' "$FAKE_CLAUDE_LOG")" == "claude-opus-5-5 claude-sonnet-5-5" ]] \
-  || fail "cross-lab, Opus out: expected one Opus attempt then Sonnet, got: $(paste -sd' ' "$FAKE_CLAUDE_LOG")"
-grep -q "reuses claude/claude-opus-5-5, already unavailable" "$TMP_ROOT/err" \
+# Cross-lab review of Sol work, Opus out of quota. crosslab-opus and
+# validation-opus are both Opus 5.6; once that seat failed on capacity the walk
+# must not retry it under the second profile_ref. Under foundational-invariants
+# validation-sonnet (Sonnet 5.6, capped at medium) is excluded by the floor, so
+# the walk skips validation-opus and lands on crosslab-astra.
+REVIEW_ROLE=cross-lab-review FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-6" run_review gpt-6.1-sol
+[[ "$rc" == 0 ]] || fail "cross-lab, Opus out: expected review to reach Astra, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
+[[ "$(paste -sd' ' "$FAKE_CLAUDE_LOG")" == "claude-opus-5-6" ]] \
+  || fail "cross-lab, Opus out: expected one Opus 5.6 attempt only, got: $(paste -sd' ' "$FAKE_CLAUDE_LOG")"
+[[ "$(grep . "$FAKE_CODEX_LOG" | paste -sd' ')" == "gpt-6.3-astra" ]] \
+  || fail "cross-lab, Opus out: expected fallback to gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
+grep -q "reuses claude/claude-opus-5-6, already unavailable" "$TMP_ROOT/err" \
   || fail "cross-lab, Opus out: the repeated Opus seat was not skipped by name"
 never_reviewed_by "cross-lab, Opus out" gpt-6.1-sol
 
@@ -311,22 +314,22 @@ echo "PASS: a seat that failed on capacity is not retried under another profile_
 
 # Opus-authored plan, Codex out: no distinct frontier seat is left, so the
 # review blocks (fail-closed) and never falls through to Opus itself.
-run_review claude-opus-5-5
+run_review claude-opus-5-6
 [[ "$rc" != 0 ]] || fail "Opus producer, Codex out: expected a blocked review (non-zero exit), got success"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "Opus producer, Codex out: expected one gpt-6.3-astra attempt, got: $(cat "$FAKE_CODEX_LOG")"
 grep -q "quota_exhausted" "$TMP_ROOT/err" || fail "Opus producer, Codex out: the Astra quota failure left no record on stderr"
-never_reviewed_by "Opus producer, Codex out" claude-opus-5-5
+never_reviewed_by "Opus producer, Codex out" claude-opus-5-6
 
 # Same, with Codex 429 (exhausted retries, not model-level quota): per
 # mk-nh6v this classifies rate_limited and gets the same single account-pool
 # retry (none available here: CLAVAIN_BB_DIRECT_POOL=0), then blocks.
-FAKE_CODEX_MODE=rate429 run_review claude-opus-5-5
+FAKE_CODEX_MODE=rate429 run_review claude-opus-5-6
 [[ "$rc" != 0 ]] || fail "Opus producer, Codex 429: expected a blocked review (non-zero exit), got success"
 grep -q "rate_limited" "$TMP_ROOT/err" || fail "Opus producer, Codex 429: the Astra 429 failure left no record on stderr"
-never_reviewed_by "Opus producer, Codex 429" claude-opus-5-5
+never_reviewed_by "Opus producer, Codex 429" claude-opus-5-6
 
 # Astra-authored plan, Opus out: Astra is the producer, so nothing is left.
-FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.3-astra
+FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-6" run_review gpt-6.3-astra
 [[ "$rc" != 0 ]] || fail "Astra producer, Opus out: expected a blocked review (non-zero exit), got success"
 never_reviewed_by "Astra producer, Opus out" gpt-6.3-astra
 
@@ -341,7 +344,7 @@ echo "PASS: plan review stays blocked rather than self-reviewing when no distinc
 # carries B1's fixed re-check paragraph. Sonnet-produced plans can likewise
 # reach same-lab Opus after Astra exhausts capacity (cross-lab rule above).
 run_substitute_review() {
-  FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review gpt-6.1-sol "$@"
+  FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-6" run_review gpt-6.1-sol "$@"
 }
 run_substitute_review
 [[ "$rc" == 0 ]] || fail "capacity substitute: expected review to succeed, got exit $rc"
@@ -474,7 +477,7 @@ echo "PASS: capacity-substitute plan reviews carry the re-check paragraph and fi
 # different lab than the producer (moonshot) — not a capacity substitute.
 # No re-check paragraph, no sidecar, no bead, even though this is also a
 # fallback-walk review.
-FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5" run_review kimi-code/k3
+FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-6" run_review kimi-code/k3
 [[ "$rc" == 0 ]] || fail "cross-lab (not substitute): expected review to degrade to Astra, got exit $rc"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "cross-lab (not substitute): expected the fallback gpt-6.3-astra, got: $(cat "$FAKE_CODEX_LOG")"
 grep -q "capacity-substitute" "$FAKE_CODEX_PROMPT_LOG" 2>/dev/null && fail "cross-lab (not substitute): the Astra prompt unexpectedly carried the re-check paragraph"
@@ -529,7 +532,7 @@ receipt="$(latest_receipt)"
 # (producer is also claude-opus-5-5) and review-astra is skipped pre-run via
 # insufficient_codex_version (an old Codex CLI, never actually invoked). No
 # candidate remains, so the review blocks without running any reviewer.
-FAKE_CODEX_VERSION="0.100.0" run_review claude-opus-5-5
+FAKE_CODEX_VERSION="0.100.0" run_review claude-opus-5-6
 [[ "$rc" != 0 ]] || fail "producer_model_conflict plus version skip: expected a blocked review, got success"
 [[ ! -s "$FAKE_CODEX_LOG" ]] || fail "producer_model_conflict plus version skip: review-astra should never have been actually attempted, got: $(cat "$FAKE_CODEX_LOG")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "producer_model_conflict plus version skip: no Claude reviewer should have run, got: $(cat "$FAKE_CLAUDE_LOG")"
@@ -567,11 +570,11 @@ echo "PASS: a pre-walk operational (model_unavailable) exclusion IS a capacity s
 # anywhere, must leave capacity_substitute null. FAKE_CODEX_MODE=success (a
 # current Codex version) means review-astra actually runs and succeeds, so
 # capacity_failure_class is never set and review-opus is never reached.
-FAKE_CODEX_MODE=success run_review claude-opus-5-5
+FAKE_CODEX_MODE=success run_review claude-opus-5-6
 [[ "$rc" == 0 ]] || fail "producer_model_conflict alone: expected review to succeed, got exit $rc: $(tail -5 "$TMP_ROOT/err")"
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.3-astra" ]] || fail "producer_model_conflict alone: expected review-astra to actually review, got: $(cat "$FAKE_CODEX_LOG")"
 [[ ! -s "$FAKE_CLAUDE_LOG" ]] || fail "producer_model_conflict alone: review-opus should never have been reached, got: $(cat "$FAKE_CLAUDE_LOG")"
-never_reviewed_by "producer_model_conflict alone" claude-opus-5-5
+never_reviewed_by "producer_model_conflict alone" claude-opus-5-6
 [[ ! -f "$TMP_ROOT/answer.md.recheck.md" ]] || fail "producer_model_conflict alone: unexpectedly wrote a recheck sidecar"
 [[ ! -s "$FAKE_BD_LOG" ]] || fail "producer_model_conflict alone: unexpectedly filed a bd create call"
 receipt="$(latest_receipt)"

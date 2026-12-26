@@ -16,17 +16,19 @@ is a declared, ordered fallback that is visible in the receipt.
 
 The user's 2026-09-10 ruling makes Opus the capacity substitute for a frontier
 seat, including independent plan review. That substitution lives in
-the packaged default policy rather than in a per-caller snapshot. Since
-2026-09-25 Opus 5.5 (`claude-opus-5-5`) has replaced both Fable 5.1 and Opus 5
-in every seat: it is the only Claude entry in `reasoning.frontier_models`, the
-`plan-review` primary and the `planning` primary (`planning-opus`);
-`deep-opus`,
-`routine-sonnet`, `scout-sonnet` and `release-sonnet` are the last entries of the
-chains that reach them. `plan-review`, `deep-execution`, `routine-execution`,
-`scout` and `release-preparation` therefore each have a reachable destination
-outside the Codex lane. Ordering carries the preference: a substitute is selected
-only after the seats ahead of it are excluded, so the default routes are unchanged
-while the primaries are up.
+the packaged default policy rather than in a per-caller snapshot. Active Claude
+seats now run the 5.6 models: Opus 5.6 (`claude-opus-5-6`) at high is the
+`anthropic_frontier` seat for `planning`, `plan-review`, `validation`,
+`cross-lab-review`, `one-shot-author`, `deep-opus`, and `main-integrator`;
+Opus 5.6 at low (`routine-exec-opus`, `routine-opus`) is the routine-coding
+fallback on Claude; and Sonnet 5.6 (`claude-sonnet-5-6`) at medium at most
+holds `scout-sonnet`, `release-sonnet`, `coordination-sonnet`,
+`coordinator-seat-sonnet`, `main-sonnet`, `deep-sonnet`, and `validation-sonnet`.
+Opus 5.5 and Sonnet 5.5 stay active in `dispatch.models` for comparison and
+rollback. Ordering carries the preference: a substitute is selected only after
+the seats ahead of it are excluded, so the default routes are unchanged while
+the primaries are up. Because Sonnet 5.6 never runs above medium, floored roles
+exclude it via `unsupported_adapter` and fail closed if no other seat remains.
 
 One role deliberately has no capacity substitute. `release-authority` belongs to
 the running main session; substituting it is an authority change rather than a
@@ -45,14 +47,14 @@ still refuses to spawn any `backend: main` candidate as a delegated subprocess
 — a `main-integrator` fallback_chain entry is read by the running session
 choosing its own model, never fed to a dispatched worker.
 
-Ordinary execution roles reached the same floor earlier: `fast`/`fast-clavain`
-(routine-execution/scout tier aliases) fall back to the Sonnet capacity seats
-`routine-sonnet`/`scout-sonnet` already declared for those roles, and
-`deep`/`deep-clavain` fall back to `deep-opus`, matching `deep-astra`'s own
-Opus terminus. These tier names are resolved by bare `--tier <name>` (not
-`--role`), a separate surface `ic route dispatch --tier=...` does not walk —
-`scripts/dispatch.sh` reads each tier's `fallbacks:` directly (see
-`scripts/tier-fallback-chain.py`) and retries through the same
+Ordinary execution roles reached the same floor earlier: `fast` (routine
+execution tier alias) falls back to `routine-opus` (Opus 5.6 at low),
+`fast-clavain` (scout tier alias) falls back to `scout-sonnet` (Sonnet 5.6 at
+medium), and `deep`/`deep-clavain` fall back to `deep-opus` (Opus 5.6 at high),
+matching `deep-astra`'s own Opus terminus. These tier names are resolved by
+bare `--tier <name>` (not `--role`), a separate surface `ic route dispatch
+--tier=...` does not walk — `scripts/dispatch.sh` reads each tier's `fallbacks:`
+directly (see `scripts/tier-fallback-chain.py`) and retries through the same
 `quota_exhausted`/`model_unavailable`/... classes as role dispatch.
 
 `validation-sol` gained the same terminal fallback: `[validation-opus,
@@ -151,17 +153,20 @@ adds the following, each with the condition under which it holds:
 A direct `--to kimi` dispatch stays toolless because it may carry untrusted
 input.
 Distinct profile_refs can still name one seat (`crosslab-opus` and
-`validation-opus` are both Opus 5.5), so the dispatch walk also skips a
+`validation-opus` are both Opus 5.6), so the dispatch walk also skips a
 candidate whose backend and model already failed on capacity in the same walk.
 
 Frontier authoring — `planning`, `frontier-planning`, `escalation` — runs
-`planning-opus` first (Opus 5.5 plans first), then `planning-astra`,
+`planning-opus` first (Opus 5.6 at high), then `planning-astra`,
 then `planning-sol` for plain `planning`. Astra is the cross-lab reviewer of
 Opus-authored plans and the fallback author when Opus is unreachable. Frontier-required
 routes exclude Sol and Sonnet, so they end at Astra; plain `planning` can continue
-through Sol to its Sonnet fallback. An Opus-authored plan still gets a different-model
-reviewer: with Astra out, plan review fails closed and the agent runs the declared
-adversarial Opus review by hand.
+through Sol to its `routine-sonnet` (Sonnet 5.6 medium) fallback. An Opus 5.6-authored
+plan still gets a different-model reviewer: with Astra out, plan review fails closed
+and the agent runs a declared adversarial review by hand. One-shot authoring
+(`one-shot-author`) runs Opus 5.6 at high (`one-shot-opus`) first, then Astra at
+high (`one-shot-astra`); Fable 5.2 (`one-shot-fable`) runs only when a caller
+names its tier.
 
 The review and authoring lanes remain separate profile chains
 (`review-opus`/`review-astra` against `planning-opus`/`planning-astra`) so that
@@ -194,20 +199,17 @@ error event as `quota_exhausted`; a `rate_limit` without it stays terminal.
 `tests/routing/plan-review-capacity-test.sh` drives the real dispatch walk in both
 directions, and the case where every non-producer seat is out still blocks.
 
-**Opus 5.5 replaces Fable 5.1.** the owner ruled on 2026-09-25 that Opus 5.5
-outperforms Fable 5.1 and takes every Fable and Opus 5 seat. Fable is removed from
-routing entirely. `plan-review` now has two frontier seats, Opus 5.5 then Astra,
-so each reviews the other's plans. An Opus-authored plan with Astra out therefore
-has no distinct routed reviewer, and routing fails closed rather than admitting a
-same-model review. The agent then applies mk's adversarial orthogonal same-model
-Opus review by hand and declares it as such in the receipt and evidence; a routable
-seat for that review is still to be added. The same-lab degradation still
-applies where a distinct same-lab seat exists. Two plan-review paths qualify: a
-Sol-authored plan whose Opus reviewer fails on capacity (the walk reaches Astra,
-another OpenAI model), and, since plan-review was put in
-`cross_lab_first`, a Sonnet-authored plan whose Astra reviewer fails on capacity
-(the walk reaches Opus, another Anthropic model). Both are provisional capacity
-substitutes and the same-lab one is declared as such.
+**Opus 5.6 in active frontier seats.** `plan-review` has two frontier seats,
+Opus 5.6 at high (`review-opus`) and Astra at high (`review-astra`), so each
+reviews the other's plans. An Opus 5.6-authored plan with Astra out has no
+distinct routed reviewer, and routing fails closed rather than admitting a
+same-model review. Requested model identity, observed answering identity, and
+independent-review eligibility are distinct: the resolver enforces separation on
+requested identities, dispatch verifies the recorded Claude answering model and
+effort before accepting a review, and a same-lab capacity substitute (such as
+Opus 5.6 provisionally reviewing a Sonnet 5.6 or historical Opus 5.5 plan when
+Astra is out, or Astra reviewing a Sol plan when Opus is out) is marked
+provisional and does not grant independent cross-lab review credit on its own.
 A pooled Codex lane whose own retries ran out (`exceeded retry limit, last
 status: 429`) now classifies as `rate_limited` rather than `terminal_error`. An
 exhausted-retries 429 is capacity, not a reason to keep hammering the same
@@ -277,14 +279,13 @@ the producer's ahead of same-lab seats. Frontier labs are those of
 any change as `cross_lab_reorder: {from, to}` over the seats that survive the
 reasoning contract. For `validation`, Claude-produced code therefore reaches Sol
 first. When the Codex lane is out, observed as a capacity failure, the same-lab
-substitute is Opus 5.5, or Sonnet 5.5 when Opus produced the work. Do not wait for
-the Codex reset; Fable is retired. Codex-produced work keeps the policy
-order, with Opus first. `cross-lab-review` keeps its Claude first-pass seat, now
-`crosslab-opus` (it was `crosslab-fable`); for a Claude producer it resolves Sol
-first, then the Astra seat `crosslab-astra` (GPT-6 Astra at xhigh, Codex >= 0.153.1)
-when Sol is unavailable, and never the producer's own model. The chain is
-`crosslab-sol -> crosslab-astra -> crosslab-opus` (mk-xlio); an Astra-produced
-review drops `crosslab-astra` by `producer_model_conflict`. Requires Intercore `ic` at or
+substitute is Opus 5.6 at high, or Sonnet 5.6 at medium (unelevated) when Opus
+5.6 produced the work. Codex-produced work keeps the policy order, with Opus 5.6
+at high first. `cross-lab-review` is headed by `crosslab-astra` (GPT-6.3 Astra
+at high) with fallbacks `crosslab-sol` (GPT-6.1 Sol at medium) and
+`crosslab-opus` (Opus 5.6 at high); for an OpenAI producer `cross_lab_first`
+promotes `crosslab-opus` first, and an Astra-produced review drops
+`crosslab-astra` by `producer_model_conflict`. Requires Intercore `ic` at or
 after commit 2caa435; an older `ic` ignores `cross_lab_first` and keeps the
 policy order.
 
@@ -584,7 +585,7 @@ observed:
 scripts/capacity-fallback.sh --seat gpt-6.3-astra \
   --context .clavain/decisions/<plan>.json \
   --evidence .clavain/capacity/<date>-astra-usage-limit.md \
-  --role plan-review --producer-identity claude-opus-5-5
+  --role plan-review --producer-identity claude-opus-5-6
 ```
 
 The helper merges `available_models` into a copy of the decision context, refuses

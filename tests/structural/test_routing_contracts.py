@@ -8,7 +8,8 @@ invariant tests that run automatically in structural CI:
   2. Review roles (validation, cross-lab-review, plan-review) never select the
      producer model and reach another frontier lab whenever available.
   3. Every effort floor is satisfied or fails closed with an explicit allowlist
-     (including verifying claude-fable-5-2 keeps one-shot-author on floored work).
+     (including verifying claude-opus-5-6 keeps one-shot-author on floored work
+     and claude-sonnet-5-6 is never raised above medium).
   4. All role/profile/fallback references exist; model_aliases and legacy
      fallback maps are acyclic; only the declared validation capacity ring loops.
   5. Every referenced model has a complete catalog entry in dispatch.models,
@@ -46,12 +47,26 @@ import model_catalog  # noqa: E402
 EFFORT_RANKS = ("low", "medium", "high", "xhigh", "persistent")
 REVIEW_ROLES = ("validation", "cross-lab-review", "plan-review")
 
-# Explicitly declared unrepresentable seats under effort floors (backend: main).
-# main-integrator retains floor-safe fallback `main-opus`; release-authority fails closed.
+# Explicitly declared unrepresentable seats under effort floors:
+# - backend: main has no effort ladder (main-integrator keeps floor-safe main-opus;
+#   release-authority fails closed);
+# - claude-sonnet-5-6 is capped at [low, medium] and must never be raised to high.
 ALLOWED_UNREPRESENTABLE_FLOOR_SEATS = frozenset({
     ("main-integrator", "pilot-opus"),
     ("release-authority", "release-authority-main"),
     ("release-authority", "release-authority-sol"),
+    ("coordination", "coordination-sonnet"),
+    ("coordinator-seat", "coordinator-seat-sonnet"),
+    ("cross-lab-review", "validation-sonnet"),
+    ("deep-execution", "deep-sonnet"),
+    ("escalation", "routine-sonnet"),
+    ("frontier-planning", "routine-sonnet"),
+    ("lane", "main-sonnet"),
+    ("main-session", "main-sonnet"),
+    ("planning", "routine-sonnet"),
+    ("release-preparation", "release-sonnet"),
+    ("scout", "scout-sonnet"),
+    ("validation", "validation-sonnet"),
 })
 
 # Bidirectional capacity ring: default enters at validation-opus, ci-campaign-pilot
@@ -84,32 +99,32 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("main-session-astra", "codex", "openai_frontier", "medium"),
     ],
     "cross-lab-review": [
+        ("crosslab-astra", "codex", "openai_frontier", "high"),
         ("crosslab-sol", "codex", "openai_fast", "medium"),
-        ("crosslab-astra", "codex", "openai_frontier", "xhigh"),
-        ("crosslab-opus", "claude", "anthropic_frontier", "medium"),
+        ("crosslab-opus", "claude", "anthropic_frontier", "high"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
         ("validation-sol", "codex", "openai_fast", "medium"),
-        ("validation-opus", "claude", "anthropic_frontier", "medium"),
+        ("validation-opus", "claude", "anthropic_frontier", "high"),
         ("validation-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "deep-execution": [
         ("deep-exec-sol", "codex", "openai_fast", "high"),
-        ("deep-sonnet", "claude", "anthropic_fast", "high"),
+        ("deep-sonnet", "claude", "anthropic_fast", "medium"),
         ("deep-astra", "codex", "openai_frontier", "high"),
         ("deep-sol", "codex", "openai_fast", "high"),
         ("deep-opus", "claude", "anthropic_frontier", "high"),
     ],
     "escalation": [
-        ("planning-opus", "claude", "anthropic_frontier", "medium"),
+        ("planning-opus", "claude", "anthropic_frontier", "high"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "frontier-planning": [
-        ("planning-opus", "claude", "anthropic_frontier", "medium"),
+        ("planning-opus", "claude", "anthropic_frontier", "high"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "lane": [
         ("lane-status-quo", "claude", "anthropic_frontier", "medium"),
@@ -127,19 +142,18 @@ EXPECTED_ROLE_SLOT_CHAINS = {
         ("main-session-astra", "codex", "openai_frontier", "medium"),
     ],
     "one-shot-author": [
-        ("one-shot-fable", "claude", "anthropic_oneshot", "high"),
         ("one-shot-opus", "claude", "anthropic_frontier", "high"),
         ("one-shot-astra", "codex", "openai_frontier", "high"),
     ],
     "plan-review": [
-        ("review-opus", "claude", "anthropic_frontier", "medium"),
-        ("review-astra", "codex", "openai_frontier", "medium"),
+        ("review-opus", "claude", "anthropic_frontier", "high"),
+        ("review-astra", "codex", "openai_frontier", "high"),
     ],
     "planning": [
-        ("planning-opus", "claude", "anthropic_frontier", "medium"),
+        ("planning-opus", "claude", "anthropic_frontier", "high"),
         ("planning-astra", "codex", "openai_frontier", "medium"),
         ("planning-sol", "codex", "openai_fast", "high"),
-        ("routine-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "release-authority": [
         ("release-authority-main", "main", "openai_frontier", "xhigh"),
@@ -147,18 +161,18 @@ EXPECTED_ROLE_SLOT_CHAINS = {
     ],
     "release-preparation": [
         ("release-sol", "codex", "openai_fast", "medium"),
-        ("release-sonnet", "claude", "anthropic_fast", "high"),
+        ("release-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "routine-execution": [
         ("routine-exec-sol", "codex", "openai_fast", "high"),
-        ("routine-exec-sonnet", "claude", "anthropic_fast", "high"),
+        ("routine-exec-opus", "claude", "anthropic_frontier", "low"),
     ],
     "scout": [
         ("scout-sol", "codex", "openai_fast", "medium"),
         ("scout-sonnet", "claude", "anthropic_fast", "medium"),
     ],
     "validation": [
-        ("validation-opus", "claude", "anthropic_frontier", "medium"),
+        ("validation-opus", "claude", "anthropic_frontier", "high"),
         ("validation-sonnet", "claude", "anthropic_fast", "medium"),
         ("validation-sol", "codex", "openai_fast", "medium"),
         ("validation-kimi", "kimi", "kimi-code/k3", "high"),
@@ -390,18 +404,62 @@ def test_invariant_3_effort_floors_and_fable_oneshot_retention(routing_cfg, cata
         f"missing={sorted(ALLOWED_UNREPRESENTABLE_FLOOR_SEATS - observed_unrepresentable)}"
     )
 
-    # Explicitly verify Fable keeps one-shot-author primary seat on every floored reason.
-    fable_tier = tiers[roles["one-shot-author"]]
-    fable_model = catalog.resolve_slot(fable_tier["model"])
-    assert fable_model == "claude-fable-5-2"
-    assert "high" in catalog.efforts(fable_model)
+    # Explicitly verify Opus 5.6 keeps one-shot-author primary seat on every floored reason.
+    oneshot_tier = tiers[roles["one-shot-author"]]
+    oneshot_model = catalog.resolve_slot(oneshot_tier["model"])
+    assert oneshot_model == "claude-opus-5-6"
+    assert "high" in catalog.efforts(oneshot_model)
     for reason, floor in floors.items():
         final_effort, err = _apply_catalog_floor(
-            catalog, fable_tier["backend"], fable_model, fable_tier["reasoning_effort"], floor
+            catalog, oneshot_tier["backend"], oneshot_model, oneshot_tier["reasoning_effort"], floor
         )
         assert err is None and final_effort == "high", (
-            f"one-shot-author ({fable_model}) must satisfy floor {reason}={floor}"
+            f"one-shot-author ({oneshot_model}) must satisfy floor {reason}={floor}"
         )
+
+
+def test_claude_56_and_codex_review_settings_contract(routing_cfg, catalog):
+    """Pin the 5.6 model/effort table: Opus 5.6 high for reviews/planning/hard
+    decisions, Opus 5.6 high -> Astra for one-shots (Fable only by name),
+    Opus 5.6 low only in routine coding seats, Sonnet 5.6 medium at most,
+    Codex default review seats on Astra high, and 5.5 models still selectable."""
+    tiers = routing_cfg["dispatch"]["tiers"]
+    roles = routing_cfg["dispatch"]["roles"]
+
+    # 1. Claude reviews, planning, hard decisions -> Opus 5.6 at high.
+    for tier_name in ("planning-opus", "review-opus", "validation-opus", "crosslab-opus", "deep-opus", "main-opus"):
+        t = tiers[tier_name]
+        assert (catalog.resolve_slot(t["model"]), t["reasoning_effort"]) == ("claude-opus-5-6", "high"), tier_name
+
+    # 2. One-shot author -> Opus 5.6 high first, then Astra high; Fable unreachable by roles.
+    assert _expand_tier_chain_dfs(tiers, roles["one-shot-author"]) == ["one-shot-opus", "one-shot-astra"]
+    assert (catalog.resolve_slot(tiers["one-shot-opus"]["model"]), tiers["one-shot-opus"]["reasoning_effort"]) == ("claude-opus-5-6", "high")
+    assert (catalog.resolve_slot(tiers["one-shot-astra"]["model"]), tiers["one-shot-astra"]["reasoning_effort"]) == ("gpt-6.3-astra", "high")
+    assert all("one-shot-fable" not in _expand_tier_chain_dfs(tiers, head) for head in roles.values())
+    assert catalog.resolve_slot(tiers["one-shot-fable"]["model"]) == "claude-fable-5-2"
+
+    # 3. Routine coding on Claude -> Opus 5.6 at low; Opus at low ONLY in routine coding seats.
+    assert (catalog.resolve_slot(tiers["routine-exec-opus"]["model"]), tiers["routine-exec-opus"]["reasoning_effort"]) == ("claude-opus-5-6", "low")
+    for name, t in tiers.items():
+        if catalog.resolve_slot(t["model"]).startswith("claude-opus") and t["reasoning_effort"] == "low":
+            assert t.get("role") == "routine-execution", f"Opus at low outside routine coding: {name}"
+
+    # 4. Sonnet 5.6 never above medium (catalog + every tier).
+    assert set(catalog.efforts("claude-sonnet-5-6")) <= {"low", "medium"}
+    for name, t in tiers.items():
+        if catalog.resolve_slot(t["model"]) == "claude-sonnet-5-6":
+            assert t["reasoning_effort"] in ("low", "medium"), f"Sonnet 5.6 above medium: {name}"
+
+    # 5. Default review seats on Codex -> GPT-6.3 Astra at high.
+    for tier_name in ("crosslab-astra", "review-astra"):
+        t = tiers[tier_name]
+        assert (catalog.resolve_slot(t["model"]), t["reasoning_effort"]) == ("gpt-6.3-astra", "high"), tier_name
+    assert roles["cross-lab-review"] == "crosslab-astra"
+
+    # 6. Opus 5.5 and Sonnet 5.5 remain active (selectable by name).
+    for legacy in ("claude-opus-5-5", "claude-sonnet-5-5"):
+        info = catalog.model_info(legacy)
+        assert info is not None and info["status"] == "active", legacy
 
 
 # ---------------------------------------------------------------------------

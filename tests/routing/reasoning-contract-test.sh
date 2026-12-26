@@ -12,57 +12,56 @@ jq -e '.classification_reasons == [] and .frontier_required == false and .decisi
   "$work/routine-resolution.json" >/dev/null
 printf '%s\n' '{"reasons":["foundational-invariants"],"rationale":"shared admission policy"}' > "$work/context.json"
 out="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role plan-review --producer-identity gpt-6.3-astra --context-file "$work/context.json" -C "$work" fixture 2>&1)"
-[[ "$out" == *'claude-opus-5-5'* && "$out" == *'--effort high'* ]] || { echo 'FAIL: Claude effort not propagated'; exit 1; }
+[[ "$out" == *'claude-opus-5-6'* && "$out" == *'--effort high'* ]] || { echo 'FAIL: Claude effort not propagated'; exit 1; }
 # Default producer exclusions must retain Astra and the cross-lab route.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/context.json" > "$work/opus-producer.json"
-jq -e '.profile.model == "gpt-6.3-astra"' "$work/opus-producer.json" >/dev/null
+  --producer-identity=claude-opus-5-6 --context-file="$work/context.json" > "$work/opus-producer.json"
+jq -e '.profile.model == "gpt-6.3-astra" and .profile.reasoning_effort == "high"' "$work/opus-producer.json" >/dev/null
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/routine.json" > "$work/crosslab.json"
-jq -e '.profile.backend != "claude"' "$work/crosslab.json" >/dev/null
+  --producer-identity=claude-opus-5-6 --context-file="$work/routine.json" > "$work/crosslab.json"
+jq -e '.profile.backend != "claude" and .profile.model == "gpt-6.3-astra" and .profile.reasoning_effort == "high"' "$work/crosslab.json" >/dev/null
 # Code review reaches another frontier lab first (mk ruling 2026-09-24): Claude
 # work goes to Sol, then a distinct Claude model as the same-lab substitute,
-# never the producer itself; Codex work keeps the policy order with Opus first.
+# never the producer itself; Codex work keeps the policy order with Opus 5.6 first.
 # Needs ic >= intercore 2caa435.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=claude-sonnet-5-5 --context-file="$work/routine.json" > "$work/claude-review.json"
-jq -e '.profile.model == "gpt-6.1-sol" and .fallback_chain[0].profile.model == "claude-opus-5-5"
-  and ([.profile.model, .fallback_chain[].profile.model] | index("claude-sonnet-5-5") == null)
+  --producer-identity=claude-sonnet-5-6 --context-file="$work/routine.json" > "$work/claude-review.json"
+jq -e '.profile.model == "gpt-6.1-sol" and .fallback_chain[0].profile.model == "claude-opus-5-6"
+  and ([.profile.model, .fallback_chain[].profile.model] | index("claude-sonnet-5-6") == null)
   and .cross_lab_reorder.to[0] == "validation-sol"' "$work/claude-review.json" >/dev/null ||
-  { echo 'FAIL: Claude-produced code does not reach Sol, then Opus'; exit 1; }
+  { echo 'FAIL: Claude-produced code does not reach Sol, then Opus 5.6'; exit 1; }
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=claude-opus-5-5 --context-file="$work/routine.json" > "$work/opus-review.json"
+  --producer-identity=claude-opus-5-6 --context-file="$work/routine.json" > "$work/opus-review.json"
 jq -e '.profile.model == "gpt-6.1-sol"
-  and ([.profile.model, .fallback_chain[].profile.model] | index("claude-opus-5-5") == null)' "$work/opus-review.json" >/dev/null ||
+  and ([.profile.model, .fallback_chain[].profile.model] | index("claude-opus-5-6") == null)' "$work/opus-review.json" >/dev/null ||
   { echo 'FAIL: Opus-produced code reaches Opus or skips Sol'; exit 1; }
-printf '%s\n' '{"reasons":[],"rationale":"codex lane out","available_models":["claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]}' > "$work/codex-out.json"
+printf '%s\n' '{"reasons":[],"rationale":"codex lane out","available_models":["claude-opus-5-6","claude-sonnet-5-6","kimi-code/k3"]}' > "$work/codex-out.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=claude-sonnet-5-5 --context-file="$work/codex-out.json" > "$work/codex-out-review.json"
-jq -e '.profile.model == "claude-opus-5-5"' "$work/codex-out-review.json" >/dev/null ||
-  { echo 'FAIL: Codex out does not fall back to Opus'; exit 1; }
+  --producer-identity=claude-sonnet-5-6 --context-file="$work/codex-out.json" > "$work/codex-out-review.json"
+jq -e '.profile.model == "claude-opus-5-6"' "$work/codex-out-review.json" >/dev/null ||
+  { echo 'FAIL: Codex out does not fall back to Opus 5.6'; exit 1; }
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
   --producer-identity=gpt-6.3-astra --context-file="$work/routine.json" > "$work/codex-review.json"
-jq -e '.profile.model == "claude-opus-5-5" and .cross_lab_reorder == null' "$work/codex-review.json" >/dev/null ||
+jq -e '.profile.model == "claude-opus-5-6" and .cross_lab_reorder == null' "$work/codex-review.json" >/dev/null ||
   { echo 'FAIL: Codex-produced code review order changed'; exit 1; }
-# Opus 5.5 is the packaged plan reviewer: a distinct frontier model
+# Opus 5.6 is the packaged plan reviewer: a distinct frontier model
 # for Astra-authored plans, never a downgrade.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
   --producer-identity=gpt-6.3-astra --context-file="$work/context.json" > "$work/astra-plan-route.json"
-jq -e '.profile.model == "claude-opus-5-5" and .frontier_required and .validator_relationship == "different-model"' "$work/astra-plan-route.json" >/dev/null
-# With Astra out an Opus-authored plan has no routed reviewer: resolution
-# fails closed rather than admitting Opus as its own reviewer (the agent then
-# runs the declared adversarial Opus review by hand; mk-2e1e).
-jq '.available_models = ["claude-opus-5-5", "claude-sonnet-5-5"]' "$work/context.json" > "$work/no-astra.json"
+jq -e '.profile.model == "claude-opus-5-6" and .profile.reasoning_effort == "high" and .frontier_required and .validator_relationship == "different-model"' "$work/astra-plan-route.json" >/dev/null
+# With Astra out an Opus 5.6-authored plan has no routed reviewer: resolution
+# fails closed rather than admitting Opus as its own reviewer.
+jq '.available_models = ["claude-opus-5-6", "claude-sonnet-5-6"]' "$work/context.json" > "$work/no-astra.json"
 if ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/no-astra.json" > "$work/producer-route.json" 2>&1; then
+  --producer-identity=claude-opus-5-6 --context-file="$work/no-astra.json" > "$work/producer-route.json" 2>&1; then
   echo 'FAIL: Opus producer admitted as its own plan reviewer'; exit 1
 fi
 grep -q 'no eligible model satisfies reasoning contract' "$work/producer-route.json"
 # ic's refusal is generic, so pin its cause: the same context with a
-# non-Opus producer still routes to Opus 5.5.
+# non-Opus producer still routes to Opus 5.6.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=plan-review \
-  --producer-identity=claude-sonnet-5-5 --context-file="$work/no-astra.json" \
-  | jq -e '.profile.model == "claude-opus-5-5"' >/dev/null
+  --producer-identity=claude-sonnet-5-6 --context-file="$work/no-astra.json" \
+  | jq -e '.profile.model == "claude-opus-5-6"' >/dev/null
 # A review-lane edit is fixtured separately so the guard below can prove it
 # never reaches the authoring lane.
 python3 - "$ROOT/config/routing.yaml" "$work/capacity.yaml" <<'PYFIXTURE'
@@ -73,7 +72,7 @@ assert text.count('    plan-review: review-opus\n') == 1
 text = text.replace('    plan-review: review-opus\n', '    plan-review: review-astra\n')
 Path(sys.argv[2]).write_text(text)
 PYFIXTURE
-jq '.available_models = ["claude-opus-5-5"]' "$work/context.json" > "$work/opus-only.json"
+jq '.available_models = ["claude-opus-5-6"]' "$work/context.json" > "$work/opus-only.json"
 # Frontier authoring has its own declared Opus seat as of mk's 2026-09-18 ruling,
 # so with only Opus reachable `planning` resolves rather than refusing. What this
 # guard still protects is the ORIGINAL intent: the authoring lane must reach that
@@ -96,8 +95,8 @@ fi
 # A healthy estate authors on Opus 5.5 first; Astra is the cross-lab reviewer and the fallback.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=planning \
   --context-file="$work/context.json" > "$work/planning-healthy.json"
-jq -e '.profile.model == "claude-opus-5-5" and .profile_ref == "planning-opus"' "$work/planning-healthy.json" >/dev/null \
-  || { echo 'FAIL: frontier authoring no longer prefers Opus while it is reachable'; exit 1; }
+jq -e '.profile.model == "claude-opus-5-6" and .profile_ref == "planning-opus" and .profile.reasoning_effort == "high"' "$work/planning-healthy.json" >/dev/null \
+  || { echo 'FAIL: frontier authoring no longer prefers Opus 5.6 high while it is reachable'; exit 1; }
 for host in codex claude hermes gemini kimi opencode cursor vscode; do
   python3 "$ROOT/scripts/sync-agent-instructions.py" --source "$ROOT" --host "$host" --file "$work/$host.md" >/dev/null
   (cd "$work" && ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=planning --context-file="$work/context.json") > "$work/$host.json"
@@ -169,23 +168,22 @@ jq -e '(.fallback_chain[] | select(.profile_ref == "validation-kimi") | .profile
   || { echo 'FAIL: floor recorded a no-op raise for an already-compliant candidate'; exit 1; }
 
 # The floor applies to every expanded candidate, including the primary
-# itself -- crosslab-sol is the declared primary for cross-lab-review at
-# medium (mk ruling 2026-09-26), and a floored reason must still raise it.
-printf '%s\n' '{"reasons":["capability-failure"],"rationale":"cross-lab floor check"}' > "$work/cf.json"
+# itself (tested on validation-sol for a Claude producer, and on crosslab-sol
+# when Astra is unavailable).
+printf '%s\n' '{"reasons":["capability-failure"],"rationale":"cross-lab floor check","available_models":["gpt-6.1-sol","claude-opus-5-6"]}' > "$work/cf.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/cf.json" > "$work/floor-primary.json"
+  --producer-identity=claude-opus-5-6 --context-file="$work/cf.json" > "$work/floor-primary.json"
 jq -e '.profile_ref == "crosslab-sol" and .profile.reasoning_effort == "high"
   and (.effort_floors_applied[] | select(.profile_ref == "crosslab-sol") | .to == "high")' \
   "$work/floor-primary.json" >/dev/null \
   || { echo 'FAIL: floor did not raise the primary candidate itself'; exit 1; }
 
-# bead mk-qypaz: difficult-verification alone does not raise cross-lab-review.
-# The seat stays medium, the exemption is receipted, the reason still
-# classifies the decision, and validation (also Sol for Claude work) is still
-# raised by the same reason. Needs ic >= intercore d42c037.
-printf '%s\n' '{"reasons":["difficult-verification"],"rationale":"cross-lab exemption check"}' > "$work/dv.json"
+# bead mk-qypaz: difficult-verification alone does not raise cross-lab-review
+# (crosslab-sol stays medium when Astra is unavailable; crosslab-astra already
+# starts at high).
+printf '%s\n' '{"reasons":["difficult-verification"],"rationale":"cross-lab exemption check","available_models":["gpt-6.1-sol","claude-opus-5-6"]}' > "$work/dv.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/dv.json" > "$work/dv-exempt.json"
+  --producer-identity=claude-opus-5-6 --context-file="$work/dv.json" > "$work/dv-exempt.json"
 jq -e '.profile_ref == "crosslab-sol" and .profile.reasoning_effort == "medium"
   and .effort_floors_exempted == ["difficult-verification"]
   and (.classification_reasons | index("difficult-verification")) != null
@@ -193,7 +191,7 @@ jq -e '.profile_ref == "crosslab-sol" and .profile.reasoning_effort == "medium"
   "$work/dv-exempt.json" >/dev/null \
   || { echo 'FAIL: difficult-verification raised cross-lab-review or was not receipted'; exit 1; }
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=claude-opus-5-5 --context-file="$work/dv.json" > "$work/dv-validation.json"
+  --producer-identity=claude-opus-5-6 --context-file="$work/dv.json" > "$work/dv-validation.json"
 jq -e '.profile_ref == "validation-sol" and .profile.reasoning_effort == "high"
   and .effort_floors_exempted == null' \
   "$work/dv-validation.json" >/dev/null \
@@ -204,7 +202,7 @@ jq -e '.profile_ref == "validation-sol" and .profile.reasoning_effort == "high"
 # still raise it there rather than only checking the pre-reorder chain.
 printf '%s\n' '{"reasons":["foundational-invariants"],"rationale":"reorder floor check"}' > "$work/fi-reorder.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=claude-sonnet-5-5 --context-file="$work/fi-reorder.json" > "$work/floor-reorder.json"
+  --producer-identity=claude-sonnet-5-6 --context-file="$work/fi-reorder.json" > "$work/floor-reorder.json"
 jq -e '.profile_ref == "validation-sol" and .profile.reasoning_effort == "high"
   and (.effort_floors_applied[] | select(.profile_ref == "validation-sol") | .to == "high")' \
   "$work/floor-reorder.json" >/dev/null \
@@ -236,39 +234,39 @@ jq -e '(.excluded[]? | select(.profile_ref == "pilot-opus") | .reason) == "unsup
 # still wins: final_effort reflects the floor, never the requested value
 # (-- experiment-only, can never go below effort_floors).
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
-  --producer-identity=claude-opus-5-5 --context-file="$work/context.json" --effort-override=low \
+  --producer-identity=claude-opus-5-6 --context-file="$work/context.json" --effort-override=low \
   > "$work/override-below-floor.json"
-jq -e '.profile_ref == "crosslab-sol"
+jq -e '.profile_ref == "crosslab-astra"
   and .effort_override.requested == "low" and .effort_override.applied == true
-  and .effort_override.changed == true and .effort_override.from == "medium" and .effort_override.to == "low"
+  and .effort_override.changed == true and .effort_override.from == "high" and .effort_override.to == "low"
   and .effort_override.final_effort == "high" and .profile.reasoning_effort == "high"
-  and (.effort_floors_applied[] | select(.profile_ref == "crosslab-sol") | .from == "low" and .to == "high")' \
+  and (.effort_floors_applied[] | select(.profile_ref == "crosslab-astra") | .from == "low" and .to == "high")' \
   "$work/override-below-floor.json" >/dev/null \
   || { echo 'FAIL: effort override was admitted below the floor'; exit 1; }
 
 # An override matching the already-resolved effort is still receipted, with
 # applied true and changed false -- a no-op override is not silently dropped.
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=validation \
-  --producer-identity=gpt-6.3-astra --context-file="$work/routine.json" --effort-override=medium \
+  --producer-identity=gpt-6.3-astra --context-file="$work/routine.json" --effort-override=high \
   > "$work/override-noop.json"
-jq -e '.effort_override.requested == "medium" and .effort_override.applied == true
-  and .effort_override.changed == false and .effort_override.from == "medium" and .effort_override.to == "medium"' \
+jq -e '.effort_override.requested == "high" and .effort_override.applied == true
+  and .effort_override.changed == false and .effort_override.from == "high" and .effort_override.to == "high"' \
   "$work/override-noop.json" >/dev/null \
   || { echo 'FAIL: no-op override not receipted correctly'; exit 1; }
 
-# The floor-raised effort, not the tier's configured value, is what reaches
-# the dispatched child process (Claude backend, real --effort propagation).
+# The floor-raised effort, not a fixture tier's configured medium value, is what
+# reaches the dispatched child process (Claude backend, real --effort propagation).
 python3 - "$ROOT/config/routing.yaml" "$work/claude-propagation.yaml" <<'PYFIXTURE'
 from pathlib import Path
 import sys
 text = Path(sys.argv[1]).read_text()
-needle = '    review-opus:\n      role: plan-review\n      backend: claude\n      model: anthropic_frontier\n      reasoning_effort: medium\n'
-assert text.count(needle) == 1  # review-opus ships at medium (mk-42j9.20); the floor must raise it
-Path(sys.argv[2]).write_text(text)
+needle = '    review-opus:\n      role: plan-review\n      backend: claude\n      model: anthropic_frontier\n      reasoning_effort: high\n'
+assert text.count(needle) == 1
+Path(sys.argv[2]).write_text(text.replace(needle, needle.replace('reasoning_effort: high', 'reasoning_effort: medium'), 1))
 PYFIXTURE
 out="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role plan-review --policy "$work/claude-propagation.yaml" \
   --producer-identity gpt-6.3-astra --context-file "$work/context.json" -C "$work" fixture 2>&1)"
-[[ "$out" == *'claude-opus-5-5'* && "$out" == *'--effort high'* ]] \
+[[ "$out" == *'claude-opus-5-6'* && "$out" == *'--effort high'* ]] \
   || { echo 'FAIL: floor-raised effort did not propagate to the dispatched child'; exit 1; }
 
 # Real-policy coverage: main-integrator's actual fallback chain (not a synthetic
@@ -291,7 +289,7 @@ jq -e '.profile_ref == "main-astra"
 # seats when Codex is ALSO exhausted -- main-opus (backend: claude,
 # claude-opus-5-5, high) is pilot-opus's declared fallback for exactly this
 # case and already meets every floor.
-jq '.available_models = ["claude-opus-5-5", "claude-sonnet-5-5"]' "$work/main-integrator.json" > "$work/main-integrator-codex-out.json"
+jq '.available_models = ["claude-opus-5-6", "claude-sonnet-5-6"]' "$work/main-integrator.json" > "$work/main-integrator-codex-out.json"
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=main-integrator \
   --context-file="$work/main-integrator-codex-out.json" > "$work/floor-codex-out.json"
 jq -e '.profile_ref == "main-opus" and .profile.reasoning_effort == "high"

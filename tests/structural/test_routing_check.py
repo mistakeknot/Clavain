@@ -141,7 +141,11 @@ def test_real_policy_copy(inputs):
     aliases = policy["dispatch"]["model_aliases"]
     released = {"models": [{"id": model} for model in sorted({
         aliases.get(t["model"], t["model"]) for t in policy["dispatch"]["tiers"].values()})]}
-    actual = (inputs[0], policy, released, inputs[3])
+    coord_tier = policy["dispatch"]["tiers"][policy["dispatch"]["roles"]["coordination"]]
+    seats = {"seats": [{"thread": "thr_test", "role": "coordination",
+                        "model": aliases.get(coord_tier["model"], coord_tier["model"]),
+                        "reasoning_effort": coord_tier["reasoning_effort"]}]}
+    actual = (inputs[0], policy, released, seats)
     report(run(actual), 0)
     policy["dispatch"]["tiers"]["routine-sol"]["model"] = "gpt-5.6-sol"
     report(run(actual), 1)

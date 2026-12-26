@@ -114,23 +114,22 @@ subagents:
       model: sonnet
 
 reasoning:
-  # openai_frontier (gpt-6.3-astra) and anthropic_frontier (claude-opus-5-5) are
-  # the two frontier authors. mk ruled on 2026-09-25 (mk-3b8z) that Opus 5.5
-  # outperforms Fable 5.1 and replaces it, and that every Opus seat runs
-  # Opus 5.5; claude-fable-5-1 and claude-opus-5 are no longer selectable.
-  # Listing a slot here is the eligibility half of the two-gate contract; the
-  # selection half is the ordered `fallbacks:` on each tier below. Both are
-  # required — a chain entry that is not frontier-eligible is dropped with
-  # reason `frontier_required`. The structural producer_model_conflict check is
-  # unchanged: when an Opus-produced artifact has no reachable reviewer from
-  # another model, routing fails closed and the agent applies mk's adversarial
-  # orthogonal same-model Opus review by hand, declared as such (routable seat
-  # tracked in mk-2e1e).
-  # anthropic_oneshot (claude-fable-5-2, Fable 5.2) is listed for the
-  # one-shot-author seat only (bead mk-f0z9d). Eligibility is not selection: no
-  # other role's chain names a Fable seat, so Opus 5.5 keeps plan-review and
-  # every other seat stays as it was. Fable-authored work is reviewed by another
-  # lab through cross_lab_first (see the note above `cross_lab_first`).
+  # openai_frontier (gpt-6.3-astra) and anthropic_frontier (claude-opus-5-6) are
+  # the two frontier authors. Opus 5.6 replaced Opus 5.5 in the active frontier
+  # and review seats; Opus 5.5 and Sonnet 5.5 remain active in dispatch.models
+  # for comparison and rollback. claude-fable-5-1 and claude-opus-5 are no longer
+  # selectable. Listing a slot here is the eligibility half of the two-gate
+  # contract; the selection half is the ordered `fallbacks:` on each tier below.
+  # Both are required — a chain entry that is not frontier-eligible is dropped
+  # with reason `frontier_required`. The structural producer_model_conflict check
+  # is unchanged: when an Opus-produced artifact has no reachable reviewer from
+  # another model, routing fails closed and the agent applies an adversarial
+  # orthogonal same-model review by hand, declared as such.
+  # anthropic_oneshot (claude-fable-5-2, Fable 5.2) remains frontier-eligible so
+  # callers that explicitly name `--tier one-shot-fable` still resolve it; the
+  # default `one-shot-author` role runs Opus 5.6 (`one-shot-opus`) first, then
+  # Astra (`one-shot-astra`). Fable-authored work is reviewed by another lab
+  # through cross_lab_first (see the note above `cross_lab_first`).
   frontier_models: [openai_frontier, anthropic_frontier, anthropic_oneshot]
   frontier_reasons: [unresolved-success-criteria, foundational-invariants, broad-consequences, difficult-verification, capability-failure]
   dual_review_reasons: [foundational-invariants, broad-consequences]
@@ -183,7 +182,7 @@ reasoning:
       scope: mk-ag2s
       roles:
         main-integrator: pilot-opus
-        routine-execution: pilot-sonnet
+        routine-execution: routine-exec-opus
         validation: validation-sol
   # route-spawn.sh uses this table and maps; ic ignores unknown reasoning keys.
   # Flat list, no former-Opus/Sonnet split: route-spawn.sh needs every slug
@@ -249,10 +248,20 @@ dispatch:
       backend: codex
       efforts: [low, medium, high, xhigh]
       status: active
+    claude-opus-5-6:
+      lab: anthropic
+      backend: claude
+      efforts: [low, medium, high]
+      status: active
     claude-opus-5-5:
       lab: anthropic
       backend: claude
       efforts: [medium, high]
+      status: active
+    claude-sonnet-5-6:
+      lab: anthropic
+      backend: claude
+      efforts: [low, medium]  # never above medium, including through fallbacks/floors
       status: active
     claude-sonnet-5-5:
       lab: anthropic
@@ -288,16 +297,16 @@ dispatch:
   model_aliases:
     openai_frontier: gpt-6.3-astra
     openai_fast: gpt-6.1-sol
-    anthropic_frontier: claude-opus-5-5
-    anthropic_fast: claude-sonnet-5-5
+    anthropic_frontier: claude-opus-5-6
+    anthropic_fast: claude-sonnet-5-6
     anthropic_oneshot: claude-fable-5-2
     # Legacy short aliases preserved for existing CLI callers (--producer-identity, kimi).
-    opus: claude-opus-5-5
-    # mk ruling 2026-09-28 (mk-hpwq): Sonnet 5.5 replaces Sonnet 5 in every seat.
-    # claude-sonnet-5 is deliberately not a seat: Anthropic falls higher-risk
-    # cyber requests back to it automatically, so it stays in the roster maps
-    # (roster-families/slugs) to attribute those runs, never in a chain.
-    sonnet: claude-sonnet-5-5
+    opus: claude-opus-5-6
+    # Sonnet 5.6 takes the active Sonnet seats (never above medium); Sonnet 5.5
+    # stays active in dispatch.models for comparison and rollback.
+    # claude-sonnet-5 is deliberately not a seat: it stays in the roster maps
+    # (roster-families/slugs) to attribute fallback runs, never in a chain.
+    sonnet: claude-sonnet-5-6
     k3: kimi-code/k3
     kimi/k3: kimi-code/k3
   # Roles are the authoritative dispatch interface. Tier names remain for
@@ -311,36 +320,29 @@ dispatch:
     frontier-planning: planning-opus
     plan-review: review-opus
     escalation: planning-opus
-    # bead mk-f0z9d: a one-shot (a prototype, app or isolated module built end to
-    # end by one session) is authored by the latest frontier model, currently
-    # Fable 5.2. Author seat only; it grants no review, validation or planning.
-    one-shot-author: one-shot-fable
+    # A one-shot (a prototype, app or isolated module built end to end by one
+    # session) is authored by Opus 5.6 at high first, then Astra at high. Fable
+    # runs only when a caller explicitly names `--tier one-shot-fable`.
+    one-shot-author: one-shot-opus
     main-integrator: main-astra
     scout: scout-sol
-    # Execution roles default to GPT-6.1 Sol at high effort, with Sonnet 5.5 at
-    # high as the fallback (bead mk-mhuo2.1; supersedes the Sonnet-first order of
-    # mk-hpwq and mk-hpwq.1, which keep both seats at high, routine included).
-    # Order: routine-execution is routine-exec-sol then routine-exec-sonnet;
-    # deep-execution is deep-exec-sol, then deep-sonnet, then the existing
-    # Astra/Sol/Opus capacity chain behind deep-sonnet.
-    # Elevated contexts still reach Astra/Opus: neither Sol nor Sonnet is a
-    # frontier model, so the frontier_required filter removes both non-frontier
-    # execution seats of each role.
+    # Execution roles default to GPT-6.1 Sol at high effort. Routine coding on
+    # Claude falls back to Opus 5.6 at low (`routine-exec-opus`). Deep execution
+    # keeps `deep-sonnet` (Sonnet 5.6 at medium) ahead of the frontier tail
+    # (`deep-astra` -> `deep-sol` -> `deep-opus`) so elevated contexts still
+    # filter non-frontier seats out and preserve Codex-first (`deep-astra`)
+    # ordering.
     routine-execution: routine-exec-sol
     deep-execution: deep-exec-sol
-    # mk ruling 2026-09-08: Opus validates, Sonnet 5.5 is the fallback (mk ruling 2026-09-28). The
-    # producer is normally openai_fast (gpt-6.1-sol), so any Claude model keeps independence.
+    # Opus 5.6 at high validates Codex-produced work, with Sonnet 5.6 at medium
+    # as fallback (excluded under high effort floors).
     validation: validation-opus
     release-preparation: release-sol
     release-authority: release-authority-main
-    # mk ruling 2026-09-26 / fleet-policy v1.3: cross-lab review runs on
-    # openai_fast (gpt-6.1-sol; gpt-6.2-sol is forbidden) at medium,
-    # except the authority seats (main-sol, release-authority-sol), the
-    # planning seat (planning-sol) and the deep-execution seats (deep,
-    # deep-clavain, deep-sol), which all run at high (roster Rule 6 bars
-    # Sol-medium from authority/judgment roles; mk-rpnv.17, mk-42j9.27).
-    # cross_lab_first still moves crosslab-opus ahead for OpenAI-produced work.
-    cross-lab-review: crosslab-sol
+    # Cross-lab review defaults to Astra at high on Codex (`crosslab-astra`),
+    # falling back to Sol (`crosslab-sol`) and Opus 5.6 at high (`crosslab-opus`).
+    # cross_lab_first moves crosslab-opus ahead for OpenAI-produced work.
+    cross-lab-review: crosslab-astra
     # mk ruling 2026-09-25 (mk-42j9.5): relaying, waiting and status reports
     # run on Sonnet. Planning and review keep their frontier seats.
     coordination: coordination-sonnet
@@ -452,61 +454,30 @@ dispatch:
       role: frontier-planning
       backend: claude
       model: anthropic_frontier
-      reasoning_effort: medium
+      reasoning_effort: high
       service_tier: standard
-      # token-efficiency cut (bead mk-42j9.20): review/planning seat,
-      # high -> medium (revert ceiling high, its pre-PR value — not xhigh, which
-      # this seat never ran at), same mandatory escalation/48h-revert terms as
-      # planning-astra above.
       fallbacks: [planning-astra, planning-sol]
-      description: Frontier authoring seat, first choice for planning (mk-g8wd0; Opus 5.5 replaced Fable 5.1, mk-3b8z)
+      description: Frontier authoring seat, first choice for planning (Opus 5.6 at high)
     review-astra:
       role: plan-review
       backend: codex
       model: openai_frontier
-      reasoning_effort: medium
+      reasoning_effort: high
       service_tier: standard
-      # The review lane's own Astra seat: same model and effort planning-astra
-      # supplied here before mk-9yyt, without re-entering the authoring chain.
-      # token-efficiency cut (bead mk-42j9.20): review/planning seat,
-      # xhigh -> medium (revert ceiling xhigh, its pre-PR value, same as
-      # planning-astra), same mandatory escalation/48h-revert terms as
-      # planning-astra above.
       description: Cross-lab reviewer for Claude-authored plans
     review-opus:
       role: plan-review
       backend: claude
       model: anthropic_frontier
-      reasoning_effort: medium
-      service_tier: standard
-      # Declared plan-review head (was review-fable).
-      # cross_lab_first promotes Astra for Claude producers,
-      # retaining Opus as the declared same-lab fallback for Sonnet producers.
-      # An Opus-authored plan
-      # removes this seat by producer_model_conflict and reaches review-astra. When
-      # Astra is also out there is no routed reviewer: routing fails closed and the
-      # agent applies mk's adversarial orthogonal same-model Opus review, declared
-      # (mk-2e1e tracks a routable seat).
-      # token-efficiency cut (bead mk-42j9.20): review/planning seat,
-      # high -> medium (revert ceiling high, its pre-PR value — not xhigh, which
-      # this seat never ran at), same mandatory escalation/48h-revert terms as
-      # planning-astra above.
-      fallbacks: [review-astra]
-    # bead mk-f0z9d: one-shot author seats. Fable 5.2 first; Opus 5.5 and then
-    # Astra only when the Fable lane is out (capacity, not a capability call).
-    # The reviewer of a one-shot is never selected from this chain: the review
-    # roles pick the producer's other lab first (cross_lab_first), and
-    # producer_model_conflict removes a seat that matches the producer model.
-    # high, not medium: a one-shot is built in a single session, so the seat
-    # starts at the effort the effort floors would raise it to anyway.
-    one-shot-fable:
-      role: one-shot-author
-      backend: claude
-      model: anthropic_oneshot
       reasoning_effort: high
       service_tier: standard
-      fallbacks: [one-shot-opus, one-shot-astra]
-      description: One-shot author, the latest frontier model (bead mk-f0z9d)
+      # Declared plan-review head. cross_lab_first promotes Astra for Claude
+      # producers; an Opus 5.6-authored plan removes this seat by
+      # producer_model_conflict and reaches review-astra.
+      fallbacks: [review-astra]
+    # One-shot author seats. Opus 5.6 at high first, then Astra at high when the
+    # Opus lane is out. one-shot-fable stays defined for callers that explicitly
+    # pass `--tier one-shot-fable` and is unreachable from any default role.
     one-shot-opus:
       role: one-shot-author
       backend: claude
@@ -514,7 +485,7 @@ dispatch:
       reasoning_effort: high
       service_tier: standard
       fallbacks: [one-shot-astra]
-      description: One-shot author fallback when the Fable lane is out of usage
+      description: One-shot author, Opus 5.6 at high first
     one-shot-astra:
       role: one-shot-author
       backend: codex
@@ -522,6 +493,14 @@ dispatch:
       reasoning_effort: high
       service_tier: standard
       description: One-shot author fallback when the Claude lane is out of usage
+    one-shot-fable:
+      role: one-shot-author
+      backend: claude
+      model: anthropic_oneshot
+      reasoning_effort: high
+      service_tier: standard
+      fallbacks: [one-shot-opus, one-shot-astra]
+      description: One-shot author on Fable 5.2, only when a caller names this tier
     pilot-opus:
       role: main-integrator
       backend: main
@@ -554,7 +533,7 @@ dispatch:
       role: routine-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
     fast:
       role: routine-execution
@@ -562,10 +541,9 @@ dispatch:
       model: openai_fast
       reasoning_effort: medium
       service_tier: standard
-      # mk ruling 2026-09-25: Codex exhaustion must never block development.
-      # Sonnet, not Opus — same seat routine-sol already falls back to for this
-      # role; scoped/routine work doesn't need the Opus floor.
-      fallbacks: [routine-sonnet]
+      # Codex exhaustion must never block development; routine coding on Claude
+      # runs Opus 5.6 at low.
+      fallbacks: [routine-opus]
       description: Scoped read-only tasks, exploration, verification, quick reviews
     fast-clavain:
       role: scout
@@ -707,7 +685,7 @@ dispatch:
       model: openai_fast
       reasoning_effort: medium
       service_tier: standard
-      fallbacks: [routine-sonnet]
+      fallbacks: [routine-opus]
       description: High-volume routine implementation
     planning-sol:
       role: planning
@@ -715,8 +693,8 @@ dispatch:
       model: openai_fast
       reasoning_effort: high
       service_tier: standard
-      # Same chain routine-sol gave planning before mk-42j9.27. An elevated context
-      # redirects planning to frontier-planning before this chain is reached.
+      # Keeps routine-sonnet (Sonnet 5.6 medium) rather than routine-opus (low)
+      # so planning never reaches an Opus-low seat.
       fallbacks: [routine-sonnet]
       description: Unelevated planning; Sol at high because Rule 6 bars Sol-medium from judgment roles
     routine-exec-sol:
@@ -725,49 +703,55 @@ dispatch:
       model: openai_fast
       reasoning_effort: high
       service_tier: standard
-      # Default routine-execution seat (bead mk-mhuo2.1). High, not routine-sol's
-      # medium: routine-sol keeps its medium seat for the fast/scout-style
-      # callers that name it; the default execution seat runs at high.
-      fallbacks: [routine-exec-sonnet]
-      description: Default routine (mechanical) execution seat, Sol at high with Sonnet 5.5 high behind it (bead mk-mhuo2.1)
+      fallbacks: [routine-exec-opus]
+      description: Default routine (mechanical) execution seat, Sol at high with Opus 5.6 low behind it
+    routine-exec-opus:
+      role: routine-execution
+      backend: claude
+      model: anthropic_frontier
+      reasoning_effort: low
+      service_tier: standard
+      description: Routine-execution fallback when the Codex lane is out, Opus 5.6 at low
     routine-exec-sonnet:
       role: routine-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
-      description: Routine-execution fallback when the Codex lane is out, Sonnet 5.5 at high (mk-hpwq, mk-hpwq.1; fallback position since mk-mhuo2.1)
+      description: Explicit Sonnet 5.6 routine tier (medium cap; unreferenced by default roles)
     deep-exec-sol:
       role: deep-execution
       backend: codex
       model: openai_fast
       reasoning_effort: high
       service_tier: standard
-      # Default deep-execution seat when the context is not elevated (bead
-      # mk-mhuo2.1). Sonnet 5.5 high is next; deep-sonnet keeps the Astra/Sol/Opus
-      # tail, which is what an elevated context reaches once the frontier_required
-      # filter drops both non-frontier seats.
+      # Default deep-execution seat when the context is not elevated. Sonnet 5.6
+      # medium is next; deep-sonnet keeps the Astra/Sol/Opus tail, which is what
+      # an elevated context reaches once frontier_required drops non-frontier seats.
       fallbacks: [deep-sonnet]
-      description: Default deep-execution seat when the context is not elevated, Sol at high with Sonnet 5.5 high behind it (bead mk-mhuo2.1)
+      description: Default deep-execution seat when the context is not elevated, Sol at high with Sonnet 5.6 medium behind it
     deep-sonnet:
       role: deep-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
       fallbacks: [deep-astra]
-      description: Deep-execution fallback behind deep-exec-sol, Sonnet 5.5 at high (mk-hpwq; fallback position since mk-mhuo2.1)
+      description: Deep-execution fallback behind deep-exec-sol, Sonnet 5.6 at medium
+    routine-opus:
+      role: routine-execution
+      backend: claude
+      model: anthropic_frontier
+      reasoning_effort: low
+      service_tier: standard
+      description: Capacity fallback for routine execution when the Codex lane is out of usage, Opus 5.6 at low
     routine-sonnet:
       role: routine-execution
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
-      # Same seat the ci-campaign-pilot profile already declares for this role
-      # (pilot-sonnet), so the substitute is not a new quality claim. Non-frontier
-      # role: no floor is crossed. An elevated context redirects routine-execution
-      # to deep-execution before this chain is reached.
-      description: Capacity fallback for routine execution when the Codex lane is out of usage
+      description: Sonnet 5.6 capacity fallback at medium (kept for planning-sol fallback and explicit --tier callers)
     deep-astra:
       role: deep-execution
       backend: codex
@@ -801,7 +785,7 @@ dispatch:
       role: validation
       backend: claude
       model: anthropic_frontier
-      reasoning_effort: medium
+      reasoning_effort: high
       service_tier: standard
       # sonnet before sol before kimi: kimi stays the third provider. Its
       # role-resolved seat now gets Bash and read tools (bead mk-1rbg), so it
@@ -858,7 +842,7 @@ dispatch:
       role: release-preparation
       backend: claude
       model: anthropic_fast
-      reasoning_effort: high
+      reasoning_effort: medium
       service_tier: standard
       # Preparation only. release-authority is a separate role and is unchanged:
       # commit/push/deploy authority stays with the main integrator.
@@ -881,32 +865,30 @@ dispatch:
       reasoning_effort: high
       service_tier: standard
       description: Main-integrator release authority while Astra access is unavailable
+    crosslab-astra:
+      role: cross-lab-review
+      backend: codex
+      model: openai_frontier
+      reasoning_effort: high
+      service_tier: standard
+      fallbacks: [crosslab-sol, crosslab-opus]
+      description: Sealed first-pass review by a provider/model other than the producer (Astra at high)
     crosslab-sol:
       role: cross-lab-review
       backend: codex
       model: openai_fast
       reasoning_effort: medium
       service_tier: standard
-      fallbacks: [crosslab-astra, crosslab-opus]
-      description: Sealed first-pass review by a provider/model other than the producer
-    crosslab-astra:
-      role: cross-lab-review
-      backend: codex
-      model: openai_frontier
-      reasoning_effort: xhigh
-      service_tier: standard
-      # Astra seat between Sol and Opus (mk-xlio), mirroring review-astra's
-      # model, reached when Sol is unavailable. It stays at xhigh; review-astra
-      # now defaults to medium (raised to high by effort floors).
-      description: Sealed first-pass review by a provider/model other than the producer
+      fallbacks: [crosslab-opus]
+      description: Sealed first-pass review Codex fallback when Astra is unavailable
     crosslab-opus:
       role: cross-lab-review
       backend: claude
       model: anthropic_frontier
-      reasoning_effort: medium
+      reasoning_effort: high
       service_tier: standard
       fallbacks: [validation-kimi]
-      description: Sealed first-pass review by a provider/model other than the producer
+      description: Sealed first-pass review by a provider/model other than the producer (Opus 5.6 at high)
 
   # Legacy aliases apply only when a requested tier is absent. Executable
   # fallback order lives on each DispatchProfile above.

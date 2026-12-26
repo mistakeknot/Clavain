@@ -97,27 +97,27 @@ run_tier() {
     -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer.md" "hi" >/dev/null 2>&1
 }
 
-# fast: routine-execution's tier alias. Codex-exhausted must reach the same
-# Sonnet capacity seat routine-sol already falls back to (routine-sonnet).
+# fast: routine-execution's tier alias. Codex-exhausted reaches routine-opus (Opus 5.6 at low).
 run_tier fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast: quota_exhausted did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "fast: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--effort" "$FAKE_CLAUDE_LOG" | grep -q -x "low" || fail "fast: quota_exhausted did not run Opus 5.6 at low, got: $(cat "$FAKE_CLAUDE_LOG")"
 
-# fast-clavain: scout's tier alias. Falls back to scout-sonnet.
+# fast-clavain: scout's tier alias. Falls back to scout-sonnet (Sonnet 5.6 at medium).
 run_tier fast-clavain
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast-clavain: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast-clavain: quota_exhausted did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast-clavain: quota_exhausted did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--effort" "$FAKE_CLAUDE_LOG" | grep -q -x "medium" || fail "fast-clavain: quota_exhausted did not run Sonnet 5.6 at medium, got: $(cat "$FAKE_CLAUDE_LOG")"
 
-# deep: deep-execution's tier alias. Falls back to deep-opus (Opus, matching
-# deep-astra -> deep-sol -> deep-opus's own terminus).
+# deep: deep-execution's tier alias. Falls back to deep-opus (Opus 5.6 at high).
 run_tier deep
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "deep: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "deep: quota_exhausted did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "deep: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # deep-clavain: same terminus.
 run_tier deep-clavain
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "deep-clavain: expected one gpt-6.1-sol Codex attempt, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-5" || fail "deep-clavain: quota_exhausted did not reach claude-opus-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "deep-clavain: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A healthy Codex lane keeps using the primary tier model unchanged (Claude
 # fallbacks go last, so nothing changes while Codex is reachable).
@@ -143,7 +143,7 @@ run_tier_rate429() {
 }
 run_tier_rate429 fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast/429: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-5" || fail "fast/429: rate_limited did not reach claude-sonnet-5-5, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "fast/429: rate_limited did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A safety refusal stops the tier walk, and so does every stop signal that
 # arrives with an error that would move on: one launch, a failing exit, the

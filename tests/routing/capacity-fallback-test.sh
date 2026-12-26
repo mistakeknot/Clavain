@@ -35,8 +35,8 @@ cat > "$WORK/routine.json" <<'JSON'
 {"reasons": [], "rationale": "routine change with settled constraints"}
 JSON
 
-CLAUDE_LANE='["claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
-NO_ASTRA='["gpt-6.1-sol","claude-opus-5-5","claude-sonnet-5-5","kimi-code/k3"]'
+CLAUDE_LANE='["claude-opus-5-6","claude-sonnet-5-6","kimi-code/k3"]'
+NO_ASTRA='["gpt-6.1-sol","claude-opus-5-6","claude-sonnet-5-6","kimi-code/k3"]'
 
 ctx() { # ctx <base> <available_models-json|-> <out>
   if [[ "$2" == "-" ]]; then cp "$1" "$3"; else
@@ -70,7 +70,7 @@ check_primary release-preparation "$WORK/c-routine.json" release-sol
 check_primary deep-execution      "$WORK/c-routine.json" deep-exec-sol
 check_primary deep-execution      "$WORK/c-front.json"   deep-astra
 check_primary plan-review         "$WORK/c-front.json"   review-opus gpt-6.3-astra
-check_primary plan-review         "$WORK/c-front.json"   review-astra claude-opus-5-5
+check_primary plan-review         "$WORK/c-front.json"   review-astra claude-opus-5-6
 check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.1-sol
 
 # ---------------------------------------------------------------------------
@@ -93,7 +93,7 @@ frontier = {catalog.resolve_slot(m) for m in ((cfg.get("reasoning") or {}).get("
 phases = {p.get("model") for p in ((cfg.get("subagents") or {}).get("phases") or {}).values()}
 bad = ({"claude-fable-5-1", "claude-opus-5", "fable"} & (models | frontier | phases)) or ("fable" in aliases)
 opus = {m for m in models if m.startswith("claude-opus")}
-sys.exit(1 if bad or opus != {"claude-opus-5-5"} or "claude-opus-5-5" not in frontier else 0)
+sys.exit(1 if bad or opus != {"claude-opus-5-6"} or "claude-opus-5-6" not in frontier else 0)
 PY
 
 ctx "$WORK/frontier.json" "$CLAUDE_LANE" "$WORK/c-codex-down.json"
@@ -107,43 +107,52 @@ catalog = model_catalog.ModelCatalog.from_dict(cfg)
 print(" ".join(catalog.resolve_slot(m) for m in ((cfg.get("reasoning") or {}).get("frontier_models") or [])))
 PY
 )"
-if out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-opus-5-5)"; then
+if out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-opus-5-6)"; then
   fail "Opus-authored plan-review found a routed reviewer with Astra out: $out"
 fi
 [[ "$out" == *"no eligible model satisfies reasoning contract"* ]] \
   || fail "Opus-authored plan-review refused for the wrong reason: $out"
 # ic's refusal is generic, so pin its cause: the same context with a
-# non-Opus producer still routes to Opus 5.5.
-out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-5)" \
+# non-Opus producer still routes to Opus 5.6.
+out="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" claude-sonnet-5-6)" \
   || fail "Astra-out context refuses every producer, not just Opus: $out"
-[[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-5 ]] || fail "Sonnet-authored plan, Astra out: expected Opus 5.5, got: $out"
+[[ "$(jq -r .profile.model <<< "$out")" == claude-opus-5-6 ]] || fail "Sonnet-authored plan, Astra out: expected Opus 5.6, got: $out"
 
-# An Astra-authored plan is reviewed by Opus 5.5, a distinct frontier model.
+# An Astra-authored plan is reviewed by Opus 5.6, a distinct frontier model.
 receipt="$(resolve "$POLICY" plan-review "$WORK/c-codex-down.json" gpt-6.3-astra)" \
   || fail "Astra-authored plan-review has no reviewer: $receipt"
 echo "$receipt" | jq -e '
   .profile_ref == "review-opus"
-  and .profile.model_identity == "claude-opus-5-5"
+  and .profile.model_identity == "claude-opus-5-6"
+  and .profile.reasoning_effort == "high"
   and .validator_relationship == "different-model"
 ' >/dev/null || fail "Astra-authored plan-review route is wrong: $receipt"
 
 # ---------------------------------------------------------------------------
 # 3. Every role the bead names reaches a non-Codex seat when the whole Codex lane
-#    is recorded unavailable.
-#    main-integrator and release-authority are deliberately excluded: those are
-#    the running main session's own orchestration and release authority, not
-#    delegable capacity. See docs/canon/reasoning-routing.md.
+#    is recorded unavailable on routine work. On floored work with Codex out,
+#    routine-execution and deep-execution reach Opus 5.6 high, while scout and
+#    release-preparation fail closed rather than lifting Sonnet 5.6 above medium.
 # ---------------------------------------------------------------------------
 ctx "$WORK/routine.json" "$CLAUDE_LANE" "$WORK/c-routine-down.json"
 for role in routine-execution scout release-preparation deep-execution; do
-  for context in "$WORK/c-routine-down.json" "$WORK/c-codex-down.json"; do
-    receipt="$(resolve "$POLICY" "$role" "$context")" \
-      || fail "$role has no destination outside the Codex lane ($(basename "$context")): $receipt"
-    echo "$receipt" | jq -e '.profile.backend != "codex"' >/dev/null \
-      || fail "$role capacity fallback is still Codex-backed: $receipt"
-    echo "$receipt" | jq -e '[.excluded[]? | select(.reason == "model_unavailable")] | length > 0' >/dev/null \
-      || fail "$role receipt does not record the observed capacity failure: $receipt"
-  done
+  receipt="$(resolve "$POLICY" "$role" "$WORK/c-routine-down.json")" \
+    || fail "$role has no destination outside the Codex lane (routine): $receipt"
+  echo "$receipt" | jq -e '.profile.backend != "codex"' >/dev/null \
+    || fail "$role capacity fallback is still Codex-backed: $receipt"
+  echo "$receipt" | jq -e '[.excluded[]? | select(.reason == "model_unavailable")] | length > 0' >/dev/null \
+    || fail "$role receipt does not record the observed capacity failure: $receipt"
+done
+for role in routine-execution deep-execution; do
+  receipt="$(resolve "$POLICY" "$role" "$WORK/c-codex-down.json")" \
+    || fail "$role has no destination outside the Codex lane (floored): $receipt"
+  echo "$receipt" | jq -e '.profile.backend != "codex" and .profile.model_identity == "claude-opus-5-6" and .profile.reasoning_effort == "high"' >/dev/null \
+    || fail "$role floored capacity fallback is wrong: $receipt"
+done
+for role in scout release-preparation; do
+  if out="$(resolve "$POLICY" "$role" "$WORK/c-codex-down.json")"; then
+    fail "$role floored with Codex out must fail closed instead of lifting Sonnet 5.6 above medium: $out"
+  fi
 done
 
 # The frontier-required roles must not quietly drop below the frontier tier.
@@ -203,7 +212,7 @@ done
 #    SELECTS review-opus with Opus 5.5 as producer still has to exclude it. If
 #    this ever passes, an escape hatch was added below the policy layer.
 # ---------------------------------------------------------------------------
-receipt="$(resolve "$POLICY" plan-review "$WORK/c-front.json" claude-opus-5-5)" \
+receipt="$(resolve "$POLICY" plan-review "$WORK/c-front.json" claude-opus-5-6)" \
   || fail "self-review snapshot failed for the wrong reason: $receipt"
 echo "$receipt" | jq -e '
   (.excluded | map(select(.profile_ref == "review-opus" and .reason == "producer_model_conflict")) | length == 1)
@@ -229,8 +238,8 @@ fi
 # ---------------------------------------------------------------------------
 receipt="$(resolve "$POLICY" planning "$WORK/c-front.json")" \
   || fail "frontier authoring refused while Opus is reachable: $receipt"
-echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-5"' >/dev/null \
-  || fail "frontier authoring no longer prefers Opus while it is reachable: $receipt"
+echo "$receipt" | jq -e '.profile_ref == "planning-opus" and .profile.model == "claude-opus-5-6" and .profile.reasoning_effort == "high"' >/dev/null \
+  || fail "frontier authoring no longer prefers Opus 5.6 high while it is reachable: $receipt"
 
 ctx "$WORK/frontier.json" '["gpt-6.3-astra"]' "$WORK/c-astra-only.json"
 receipt="$(resolve "$POLICY" planning "$WORK/c-astra-only.json")" \

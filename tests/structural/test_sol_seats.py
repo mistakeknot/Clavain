@@ -42,11 +42,12 @@ def test_every_sol_seat_is_openai_fast_sol_at_ruled_effort(project_root):
         assert tier.get("reasoning_effort") == expected, name
 
 
-def test_cross_lab_review_is_headed_by_sol_medium(project_root):
+def test_cross_lab_review_is_headed_by_astra_high(project_root):
     dispatch, catalog = _dispatch_and_catalog(project_root)
     head = dispatch["tiers"][dispatch["roles"]["cross-lab-review"]]
-    assert (head["model"], head["reasoning_effort"]) == ("openai_fast", "medium")
-    assert catalog.resolve_slot(head["model"]) == "gpt-6.1-sol"
+    assert (head["model"], head["reasoning_effort"]) == ("openai_frontier", "high")
+    assert catalog.resolve_slot(head["model"]) == "gpt-6.3-astra"
+    assert "crosslab-sol" in head.get("fallbacks", [])
     assert "gpt-5.6-sol" not in dispatch.get("model_aliases", {}).values()
     assert "gpt-6.2-sol" not in dispatch.get("model_aliases", {}).values()
 
@@ -61,40 +62,32 @@ def test_no_rule6_role_is_headed_by_sol_medium(project_root):
 
 def test_planning_has_its_own_sol_seat(project_root):
     dispatch, _ = _dispatch_and_catalog(project_root)
-    # Opus 5.5 plans first; the Sol seat stays as the last fallback.
+    # Opus 5.6 plans first; the Sol seat stays as a fallback and ends on routine-sonnet
+    # (Sonnet 5.6 medium) so planning never reaches an Opus-low routine seat.
     assert dispatch["roles"]["planning"] == "planning-opus"
     assert "planning-sol" in dispatch["tiers"]["planning-opus"]["fallbacks"]
     seat = dispatch["tiers"]["planning-sol"]
     assert seat["role"] == "planning"
-    assert seat.get("fallbacks") == dispatch["tiers"]["routine-sol"].get("fallbacks")
+    assert seat.get("fallbacks") == ["routine-sonnet"]
 
 
-def test_execution_roles_default_to_sol_high_with_sonnet_high_fallback(project_root):
-    """bead mk-mhuo2.1: routine-execution and deep-execution resolve to
-    openai_fast (gpt-6.1-sol) at high first, and the ordered fallbacks reach
-    a Sonnet 5.5 high seat."""
+def test_execution_roles_default_to_sol_high_with_claude_fallback(project_root):
+    """routine-execution and deep-execution resolve to openai_fast (gpt-6.1-sol)
+    at high first; routine-execution falls back to Opus 5.6 at low and
+    deep-execution falls back to Sonnet 5.6 at medium (before deep-astra)."""
     dispatch, catalog = _dispatch_and_catalog(project_root)
     tiers = dispatch["tiers"]
     sol_model = catalog.resolve_slot("openai_fast")
-    sonnet_model = catalog.resolve_slot("anthropic_fast")
+    expected_claude = {
+        "routine-execution": (catalog.resolve_slot("anthropic_frontier"), "low"),
+        "deep-execution": (catalog.resolve_slot("anthropic_fast"), "medium"),
+    }
     for role, head_name in (("routine-execution", "routine-exec-sol"), ("deep-execution", "deep-exec-sol")):
         assert dispatch["roles"][role] == head_name
         head = tiers[head_name]
         assert (head["backend"], catalog.resolve_slot(head["model"]), head["reasoning_effort"], head["service_tier"]) == (
             "codex", sol_model, "high", "standard"), role
         assert head["role"] == role
-        # Walk the fallback chain from the head; it must reach Sonnet 5.5 at high.
-        seen, queue, chain = {head_name}, list(head.get("fallbacks", [])), []
-        while queue:
-            name = queue.pop(0)
-            if name in seen:
-                continue
-            seen.add(name)
-            chain.append(name)
-            queue.extend(tiers[name].get("fallbacks", []))
-        sonnet = [n for n in chain if catalog.resolve_slot(tiers[n]["model"]) == sonnet_model]
-        assert sonnet, role
-        assert tiers[sonnet[0]]["reasoning_effort"] == "high", role
-        assert tiers[sonnet[0]]["backend"] == "claude", role
-        # Sonnet is the first fallback behind the Sol head.
-        assert chain[0] == sonnet[0], role
+        first_fb = tiers[head["fallbacks"][0]]
+        assert first_fb["backend"] == "claude", role
+        assert (catalog.resolve_slot(first_fb["model"]), first_fb["reasoning_effort"]) == expected_claude[role], role

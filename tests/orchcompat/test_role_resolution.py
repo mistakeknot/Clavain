@@ -86,10 +86,25 @@ def test_every_case_satisfies_semantic_contract(actual_table):
                     assert got["rc"] == 1 and "requires --producer-identity" in got["error"], key
                     continue
 
-                if role == "release-authority" and active_floors:
-                    # backend: main has no effort ladder and must fail closed when floored.
-                    assert got["rc"] != 0, key
-                    continue
+                if active_floors:
+                    min_rank = max(EFFORT_RANKS.index(f) for f in active_floors)
+                    canonical_prod = catalog.resolve_slot(producer) if producer is not None else None
+                    # routine-execution redirects to deep-execution when elevated; check the effective chain.
+                    effective_role = "deep-execution" if (role == "routine-execution" and reasons) else role
+                    chain_refs = _expand_dfs(tiers, roles[effective_role])
+                    has_eligible = any(
+                        tiers[ref]["backend"] != "main"
+                        and catalog.resolve_slot(tiers[ref]["model"]) != canonical_prod
+                        and any(
+                            e in EFFORT_RANKS and EFFORT_RANKS.index(e) >= min_rank
+                            for e in catalog.efforts(catalog.resolve_slot(tiers[ref]["model"]))
+                        )
+                        for ref in chain_refs
+                    )
+                    if not has_eligible:
+                        # No non-producer seat can represent the floor (e.g. backend: main or Sonnet 5.6 medium cap).
+                        assert got["rc"] != 0, key
+                        continue
 
                 assert got["rc"] == 0, f"{key}: unexpected failure: {got}"
                 seats = [{"profile_ref": got["profile_ref"], "backend": got["backend"],

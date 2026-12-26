@@ -108,10 +108,10 @@ latest_receipt() {
 for role in validation cross-lab-review; do
   # Claude-lab producer, healthy Codex: the review lands on the other lab, and
   # the receipt carries no capacity_substitute (nothing degraded).
-  FAKE_CODEX_MODE=success run_review "$role" claude-sonnet-5-5
+  FAKE_CODEX_MODE=success run_review "$role" claude-sonnet-5-6
   [[ "$rc" == 0 ]] || fail "$role, Sonnet producer: expected success, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
   [[ -s "$FAKE_CODEX_LOG" ]] || fail "$role, Sonnet producer: expected the cross-lab (Codex) seat to review, claude: $(paste -sd' ' "$FAKE_CLAUDE_LOG")"
-  never_reviewed_by "$role, Sonnet producer" claude-sonnet-5-5
+  never_reviewed_by "$role, Sonnet producer" claude-sonnet-5-6
   receipt="$(latest_receipt)"
   [[ -n "$receipt" ]] || fail "$role, Sonnet producer: no terminal receipt was recorded for the run"
   [[ "$(jq -r '.capacity_substitute // "none"' <<< "$receipt")" == none ]] \
@@ -119,11 +119,11 @@ for role in validation cross-lab-review; do
 
   # Same producer, Codex out of quota: the walk degrades to a Claude seat that
   # is not the producer's own model, and the receipt records the substitute.
-  run_review "$role" claude-sonnet-5-5
+  run_review "$role" claude-sonnet-5-6
   [[ "$rc" == 0 ]] || fail "$role, Sonnet producer, Codex out: expected a same-lab substitute, got exit $rc: $(grep '^dispatch:' "$TMP_ROOT/err" | tail -3)"
   [[ -s "$FAKE_CODEX_LOG" ]] || fail "$role, Sonnet producer, Codex out: the Codex seat was never tried first"
   [[ -s "$FAKE_CLAUDE_LOG" ]] || fail "$role, Sonnet producer, Codex out: no Claude substitute ran"
-  never_reviewed_by "$role, Sonnet producer, Codex out" claude-sonnet-5-5
+  never_reviewed_by "$role, Sonnet producer, Codex out" claude-sonnet-5-6
   receipt="$(latest_receipt)"
   [[ -n "$receipt" ]] || fail "$role, Sonnet producer, Codex out: no terminal receipt was recorded for the run"
   [[ "$(jq -r '.capacity_substitute.failure_class // empty' <<< "$receipt")" == quota_exhausted ]] \
@@ -131,7 +131,7 @@ for role in validation cross-lab-review; do
 
   # Codex-lab producer, Claude out of quota: the walk must not review with the
   # producer's own model even though nothing else is left.
-  FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-5 claude-sonnet-5-5" run_review "$role" gpt-6.1-sol
+  FAKE_CODEX_MODE=success FAKE_CLAUDE_QUOTA="claude-opus-5-6 claude-sonnet-5-6" run_review "$role" gpt-6.1-sol
   never_reviewed_by "$role, Sol producer, Claude out" gpt-6.1-sol
 done
 

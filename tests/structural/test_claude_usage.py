@@ -10,7 +10,7 @@ import time
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 
 
 def events():
@@ -173,7 +173,7 @@ def test_pooled_dispatch_admits_before_spending_and_retains_attribution(tmp_path
     try:
         stream = events()
         if mode == 'wrong-model':
-            wrong_model = 'claude-sonnet-5-5'
+            wrong_model = 'claude-sonnet-5-6'
             stream = [json.loads(json.dumps(event).replace(MODEL, wrong_model)) for event in stream]
         proc, _, records = dispatch(tmp_path, stream, exit_code=7 if mode == 'provider-fail' else 0,
                                     governed=review, pool_env=pool_env)

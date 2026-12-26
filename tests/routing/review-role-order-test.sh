@@ -25,46 +25,52 @@ check() {
 
 for context in routine frontier; do
   ctx="$WORK/$context.json"
-  jq '.available_models = ["claude-opus-5-5", "claude-sonnet-5-5"]' "$ctx" > "$WORK/no-astra.json"
+  jq '.available_models = ["claude-opus-5-6", "claude-sonnet-5-6"]' "$ctx" > "$WORK/no-astra.json"
   for role in plan-review; do
-    receipt="$(resolve claude-sonnet-5-5 "$ctx")"
+    receipt="$(resolve claude-sonnet-5-6 "$ctx")"
     check "$receipt" '
       .profile_ref == "review-astra" and .profile.model_identity == "gpt-6.3-astra"
+      and .profile.reasoning_effort == "high"
       and .fallback_reason == "cross_lab_reorder"
       and .cross_lab_reorder == {from:["review-opus","review-astra"],to:["review-astra","review-opus"]}
       and [.fallback_chain[].profile_ref] == ["review-opus"]
-      and .fallback_chain[0].profile.model_identity == "claude-opus-5-5"
-    ' 'Sonnet producer must prefer Astra and retain Opus'
+      and .fallback_chain[0].profile.model_identity == "claude-opus-5-6"
+      and .fallback_chain[0].profile.reasoning_effort == "high"
+    ' 'Sonnet producer must prefer Astra high and retain Opus 5.6 high'
 
-    receipt="$(resolve claude-opus-5-5 "$ctx")"
+    receipt="$(resolve claude-opus-5-6 "$ctx")"
     check "$receipt" '
-      .profile_ref == "review-astra" and .fallback_reason == "producer_model_conflict"
+      .profile_ref == "review-astra" and .profile.reasoning_effort == "high"
+      and .fallback_reason == "producer_model_conflict"
       and ((.fallback_chain // []) | length == 0)
       and any(.excluded[]; .profile_ref == "review-opus" and .reason == "producer_model_conflict")
-    ' 'Opus producer must exclude itself'
+    ' 'Opus 5.6 producer must exclude itself'
 
     receipt="$(resolve gpt-6.3-astra "$ctx")"
     check "$receipt" '
-      .profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-5"
+      .profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-6"
+      and .profile.reasoning_effort == "high"
       and .fallback_reason == null and ((.fallback_chain // []) | length == 0)
       and any(.excluded[]; .profile_ref == "review-astra" and .reason == "producer_model_conflict")
-    ' 'Astra producer must keep Opus first and exclude itself'
+    ' 'Astra producer must keep Opus 5.6 high first and exclude itself'
 
     receipt="$(resolve gpt-6.1-sol "$ctx")"
     check "$receipt" '
-      .profile_ref == "review-opus" and .fallback_reason == null
+      .profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-6"
+      and .profile.reasoning_effort == "high" and .fallback_reason == null
       and [.fallback_chain[].profile_ref] == ["review-astra"]
-    ' 'other OpenAI producer must keep Opus first'
+    ' 'other OpenAI producer must keep Opus 5.6 high first'
 
-    receipt="$(resolve claude-sonnet-5-5 "$WORK/no-astra.json")"
+    receipt="$(resolve claude-sonnet-5-6 "$WORK/no-astra.json")"
     check "$receipt" '
-      .profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-5"
+      .profile_ref == "review-opus" and .profile.model_identity == "claude-opus-5-6"
+      and .profile.reasoning_effort == "high"
       and .fallback_reason == "reasoning_contract" and .cross_lab_reorder == null
       and ((.fallback_chain // []) | length == 0)
       and any(.excluded[]; .profile_ref == "review-astra" and .reason == "model_unavailable")
-    ' 'Astra unavailable must leave Opus reachable with the capacity exclusion recorded'
+    ' 'Astra unavailable must leave Opus 5.6 reachable with the capacity exclusion recorded'
 
-    if receipt="$(resolve claude-opus-5-5 "$WORK/no-astra.json" 2>&1)"; then
+    if receipt="$(resolve claude-opus-5-6 "$WORK/no-astra.json" 2>&1)"; then
       fail "$role ($context): Astra unavailable allowed an Opus self-review: $receipt"
     fi
     [[ "$receipt" == *"no eligible model satisfies reasoning contract"* ]] \
@@ -72,30 +78,31 @@ for context in routine frontier; do
     checks=$((checks + 1))
   done
 done
-# cross-lab-review: crosslab-sol -> crosslab-astra -> crosslab-opus (mk-xlio).
+# cross-lab-review: crosslab-astra (high) -> crosslab-sol -> crosslab-opus (high).
 role=cross-lab-review
 for context in routine frontier; do
   ctx="$WORK/$context.json"
-  jq '.available_models = ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.3-astra"]' "$ctx" > "$WORK/no-sol.json"
+  jq '.available_models = ["claude-opus-5-6", "claude-sonnet-5-6", "gpt-6.1-sol"]' "$ctx" > "$WORK/no-astra-xl.json"
 
-  receipt="$(resolve claude-sonnet-5-5 "$ctx")"
+  receipt="$(resolve claude-sonnet-5-6 "$ctx")"
   check "$receipt" '
-    .profile_ref == "crosslab-sol" and .fallback_chain[0].profile_ref == "crosslab-astra"
-    and .fallback_chain[0].profile.model_identity == "gpt-6.3-astra"
-    and ([.fallback_chain[].profile_ref] | index("crosslab-astra")) < ([.fallback_chain[].profile_ref] | index("crosslab-opus"))
-  ' 'Claude producer must reach Sol, then Astra, then Opus'
+    .profile_ref == "crosslab-astra" and .profile.model_identity == "gpt-6.3-astra"
+    and .profile.reasoning_effort == "high"
+    and .fallback_chain[0].profile_ref == "crosslab-sol"
+    and ([.fallback_chain[].profile_ref] | index("crosslab-sol")) < ([.fallback_chain[].profile_ref] | index("crosslab-opus"))
+  ' 'Claude producer must reach Astra high, then Sol, then Opus 5.6 high'
 
   receipt="$(resolve gpt-6.3-astra "$ctx")"
   check "$receipt" '
-    .profile_ref == "crosslab-opus"
+    .profile_ref == "crosslab-opus" and .profile.model_identity == "claude-opus-5-6"
+    and .profile.reasoning_effort == "high"
     and any(.excluded[]; .profile_ref == "crosslab-astra" and .reason == "producer_model_conflict")
-  ' 'Astra producer must exclude crosslab-astra'
+  ' 'Astra producer must reach Opus 5.6 high and exclude crosslab-astra'
 
-  receipt="$(resolve claude-sonnet-5-5 "$WORK/no-sol.json")"
+  receipt="$(resolve claude-sonnet-5-6 "$WORK/no-astra-xl.json")"
   check "$receipt" '
-    .profile_ref == "crosslab-astra" and .profile.model_identity == "gpt-6.3-astra"
-    and .profile.reasoning_effort == "xhigh"
-    and any(.excluded[]; .profile_ref == "crosslab-sol" and .reason == "model_unavailable")
-  ' 'Sol unavailable must land on Astra'
+    .profile_ref == "crosslab-sol" and .profile.model_identity == "gpt-6.1-sol"
+    and any(.excluded[]; .profile_ref == "crosslab-astra" and .reason == "model_unavailable")
+  ' 'Astra unavailable must fall back to Sol'
 done
 echo "PASS: $checks real-ic plan review order and capacity checks"
