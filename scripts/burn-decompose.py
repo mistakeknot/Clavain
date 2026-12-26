@@ -49,6 +49,8 @@ def transcript_files(root: Path, unreadable: list[str]):
     found = []
 
     def failed(err: OSError):
+        if err.filename is not None and Path(err.filename) == root:
+            raise RootError(f"transcript directory could not be listed: {err}") from err
         if not isinstance(err, FileNotFoundError):
             unreadable.append(f"{err.filename}: {err}")
 
@@ -120,7 +122,6 @@ def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, unti
     read error is reported, so a caller can refuse to call the window quiet.
     """
     active = resolve_roots(roots)
-    identity = [root_identity(root) for root in active]
     seen: dict[tuple, dict] = {}
     before: dict[Path, dt.datetime] = {}
     unreadable: list[str] = []
@@ -180,10 +181,6 @@ def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, unti
                     row["ttl_1h"] = max(row["ttl_1h"], tokens(ttl.get("ephemeral_1h_input_tokens")))
         except OSError as err:
             unreadable.append(f"{path}: {err}")
-    # A transcript may vanish; a whole configured directory may not, or its zero would look quiet.
-    for root, was in zip(active, identity):
-        if root_identity(root) != was:
-            raise RootError(f"transcript directory was replaced during the run: {root}")
     return sorted(seen.values(), key=lambda r: r["time"]), before, unreadable
 
 
@@ -201,7 +198,12 @@ def short_model(model: str) -> str:
 
 def decompose(roots: Path | str | Sequence[Path | str], since: dt.datetime, until: dt.datetime, top: int = 20) -> dict:
     active_roots = resolve_roots(roots)
+    identity = [root_identity(root) for root in active_roots]
     rows, before, unreadable = responses(active_roots, since, until)
+    # A transcript may vanish; a whole configured directory may not, or its zero would look quiet.
+    for root, was in zip(active_roots, identity):
+        if root_identity(root) != was:
+            raise RootError(f"transcript directory was replaced during the run: {root}")
     total = 0.0
     by_role = collections.Counter()
     classes = collections.Counter()

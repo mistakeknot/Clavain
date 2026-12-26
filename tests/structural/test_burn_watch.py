@@ -731,8 +731,39 @@ def test_folder_that_disappears_or_is_replaced_during_the_run_is_an_error(tmp_pa
             return files
 
         monkeypatch.setattr(bd, "transcript_files", move)
-        with pytest.raises(bd.RootError, match="during the run"):
+        with pytest.raises(bd.RootError, match="during the run|could not be listed"):
             bd.decompose([root], since, until)
+    monkeypatch.undo()
+
+    # Gone only while it is listed, then back again: the same directory, but its use was not seen.
+    root, walk = tmp_path / "blink", bd.os.walk
+    busy_hours(root)
+
+    def blink(path, **kwargs):
+        away = path.with_name("away")
+        path.rename(away)
+        try:
+            yield from walk(path, **kwargs)
+        finally:
+            away.rename(path)
+
+    monkeypatch.setattr(bd.os, "walk", blink)
+    with pytest.raises(bd.RootError, match="could not be listed"):
+        bd.decompose([root], since, until)
+    monkeypatch.undo()
+
+    # Replaced between the check of the directories and the reading.
+    root, read = tmp_path / "swap", bd.responses
+    busy_hours(root)
+
+    def swap(roots, *window):
+        root.rename(tmp_path / "swapped")
+        root.mkdir()
+        return read(roots, *window)
+
+    monkeypatch.setattr(bd, "responses", swap)
+    with pytest.raises(bd.RootError, match="replaced during the run"):
+        bd.decompose([root], since, until)
 
 
 def test_headline_names_the_window_of_the_projects_and_cleans_their_names(tmp_path):
@@ -741,5 +772,7 @@ def test_headline_names_the_window_of_the_projects_and_cleans_their_names(tmp_pa
           claude_line("a1", "2026-10-16T10:10:00Z", output_tokens=300_000),
           claude_line("a2", "2026-10-16T11:10:00Z", output_tokens=300_000))
     assert watch(tmp_path, claude, codex, state).returncode == 0
-    first, second = Path(f"{log}.msg").read_text().splitlines()[:2]
+    text = Path(f"{log}.msg").read_text()
+    first, second = text.splitlines()[:2]
+    assert not any(line.startswith("IGNORE") for line in text.splitlines()) and "IGNORE this" not in text
     assert "Top projects from 06:00Z to 12:00Z: " in first and "IGNORE this" not in first and second == ""

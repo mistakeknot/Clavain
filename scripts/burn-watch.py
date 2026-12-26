@@ -298,6 +298,11 @@ def _breach_label(key: str) -> str:
     return labels.get(key, key)
 
 
+def _name(group: dict) -> str:
+    """A project name comes from a directory name: keep it one plain word."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "?", group["lineage"])[:60]
+
+
 def _headline(breaches: list[dict], claude: dict) -> str:
     what = ", ".join(_breach_label(b["key"]) for b in breaches)
     since, until = claude["since"], claude["until"]
@@ -308,7 +313,7 @@ def _headline(breaches: list[dict], claude: dict) -> str:
             if parts:
                 hours = ", ".join(parts)
             break
-    top = ", ".join(f"{re.sub(r'[^A-Za-z0-9._-]+', '?', g['lineage'])[:60]} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:3]) or "none"
+    top = ", ".join(f"{_name(g)} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:3]) or "none"
     return f"Burn watch: {what} in {hours}. Top projects from {since[11:16]}Z to {until[11:16]}Z: {top}."
 
 
@@ -322,7 +327,7 @@ def message(breaches: list[dict], claude: dict, codex: dict | None, snapshot: Pa
             f"{r['label']} {r['calls']} calls {r['weighted'] / 1e6:.1f}M" for r in claude["by_root"]))
     if claude["by_lineage"]:
         lines.append("Top lineages: " + ", ".join(
-            f"{g['lineage']} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:5]))
+            f"{_name(g)} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:5]))
     if codex:
         lines.append(f"Codex: {codex['totals']['input_tokens'] / 1e6:.1f}M input ({100 * codex['cached_share']:.0f}% cached) "
                      f"over {codex['sessions']} sessions.")
