@@ -1,6 +1,6 @@
 ---
 name: project-onboard
-description: Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed via interpath.
+description: Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed vision, PRD, and roadmap.
 ---
 
 <!-- compact: SKILL-compact.md — if it exists in this directory, load it instead of following the full instructions below. -->
@@ -167,24 +167,24 @@ For the reproducible independent-CI onboarding checklist (immutable repo ID, man
 
 Using Q4 (key goals) and `docs/canon/personas.md` (from Phase 3i):
 1. Write `docs/brainstorms/YYYY-MM-DD-<project>-initial-goals.md`
-2. Run `/interpath:vision` (reads MISSION.md + personas + brainstorm)
-3. Run `/interpath:prd` (reads brainstorm + vision + personas)
-4. Run `/interpath:roadmap` (reads beads)
-5. Run `/interpath:cuj` for each critical user-facing flow from the PRD. Skip only for pure libraries or internal infra.
-6. Create the epic + feature beads:
+2. Write `docs/<project>-vision.md` from MISSION.md, the personas, and the brainstorm: who it is for, the problem today, what is true once it works, and what it will not do. One page.
+3. Write `docs/PRD.md` from the vision, personas, and brainstorm: problem, users, features (each with acceptance criteria someone can check), non-goals, open questions. State only what the user or the repo says; list the rest as open questions.
+4. For a user-facing project, run `/cujgel:discover` to work out the critical user journeys with the user. Skip for pure libraries or internal infra. If Cujgel is missing or the user can't take part now, create a bead for it instead of inventing journeys.
+5. Create the epic + feature beads:
 ```bash
 bd create --title="<project>: initial setup and first features" --type=epic --priority=1
 # For each feature from PRD:
 bd create --title="F1: <feature name>" --type=feature --priority=2
 bd dep add <feature-id> <epic-id>
 ```
+6. Write `docs/roadmap.md` from the beads: now, next, later, with the bead ID on every line. Check each ID with `bd show`. The beads stay the source; rewrite the file from them.
 7. Create **follow-up onboarding beads** (always, idempotent — skip if a bead with the same title already exists):
 ```bash
 bd create --title="Deep persona interview (JTBD per persona)" --type=task --priority=3 \
   --description="Lightweight personas were captured during onboarding in docs/canon/personas.md. Run a deeper Jobs-to-be-Done interview per persona: current workaround, frustration, success state, anti-personas. Update docs/canon/personas.md in place."
 
 bd create --title="Migrate MISSION/PHILOSOPHY/CONVENTIONS into docs/canon/" --type=task --priority=4 \
-  --description="MISSION.md, PHILOSOPHY.md, and CONVENTIONS.md currently live at repo root. They are canonical, slowly-changing knowledge — they belong in docs/canon/. CLAUDE.md and AGENTS.md must stay at root (harness auto-load). Migration touches every consumer of these paths (interpath:vision, PHILOSOPHY generation, etc.) — coordinate before flipping."
+  --description="MISSION.md, PHILOSOPHY.md, and CONVENTIONS.md currently live at repo root. They are canonical, slowly-changing knowledge — they belong in docs/canon/. CLAUDE.md and AGENTS.md must stay at root (harness auto-load). Migration touches every consumer of these paths (the vision and PRD steps, PHILOSOPHY generation, etc.) — coordinate before flipping."
 ```
 
 ## Phase 6: Verify & Report
