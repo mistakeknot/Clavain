@@ -33,7 +33,8 @@ def _rig() -> dict:
 
 def _pointers(text: str) -> list[str]:
     # "supersedes intertest:..." tells agents that know an old name where it went.
-    text = re.sub(r"(?i)(?:supersedes|replaces) `?[a-z-]+:[a-z-]+", "", text)
+    name = r"`?[a-z-]+:[a-z-]+`?"
+    text = re.sub(rf"(?i)(?:supersedes|replaces) {name}(?:,? (?:and )?{name})*", "", text)
     return POINTER.findall(text)
 
 
@@ -98,10 +99,11 @@ def test_text_agents_follow_names_no_retired_companion() -> None:
 def test_pointer_check_catches_planted_names() -> None:
     for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow", "use TUI Vision",
                  "- Use `test-driven-development` skill", "load `verification-before-completion`",
-                 "Replaces `intertest:x`. Run `interpath:prd`."):
+                 "Replaces `intertest:x`. Run `interpath:prd`.", "supersedes `interlock:x`, then run `interlock:y`"):
         assert _pointers(text)
     for text in ("`/pollard:interpeer` reviews", "x; supersedes intertest:systematic-debugging.",
-                 "Replaces `intertest:systematic-debugging`."):
+                 "Replaces `intertest:systematic-debugging`.",
+                 "supersedes `interphase:x`, `interlock:y`, and `interlock:z`."):
         assert not _pointers(text)
 
 
