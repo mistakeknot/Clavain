@@ -54,6 +54,9 @@ for role, head in d["roles"].items():
         seen.add(n)
         todo += tiers[n].get("fallbacks", [])
     assert not (seen & reachable), f"{role} reaches the one-shot Fable tier"
+# Bare tiers such as `fast` are entry points too, so no tier may fall back to Fable.
+into_fable = sorted(n for n, t in tiers.items() if reachable & set(t.get("fallbacks", [])))
+assert not into_fable, f"tiers falling back to the one-shot Fable tier: {into_fable}"
 assert d["roles"]["plan-review"] == "review-opus", "Opus 5.6 must stay the plan-review seat"
 PY
 checks=$((checks + 1))
