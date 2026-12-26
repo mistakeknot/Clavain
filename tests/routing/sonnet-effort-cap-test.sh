@@ -43,13 +43,28 @@ done
 
 # 3. Dispatch: max is refused for the model id and the alias; high is accepted.
 export CLAVAIN_CONTEXT_GATEWAY_MODE=off
-for model in claude-sonnet-5-5 sonnet; do
+for model in claude-sonnet-5-5 claude-sonnet-5-6 'anthropic/claude-sonnet-5-6[1m]' sonnet; do
   if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
     fail "dispatch accepted $model at max"
   fi
   grep -q "capped at xhigh" "$WORK/max.out" || fail "dispatch refused $model at max for the wrong reason: $(cat "$WORK/max.out")"
   bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model "$model" --reasoning-effort high "x" >/dev/null 2>&1 \
     || fail "dispatch refused $model at high"
+done
+# The alias stays capped when it moves to Sonnet 5.6, also through --tier fast.
+python3 - "$POLICY" "$WORK/moved.yaml" <<'PY' || fail "could not move the Sonnet aliases"
+import re, sys
+text = open(sys.argv[1]).read()
+moved, count = re.subn(r"^(    (?:sonnet|anthropic_fast): )claude-sonnet-5-\d$", r"\1claude-sonnet-5-6", text, flags=re.M)
+assert count == 2, count
+open(sys.argv[2], "w").write(moved)
+PY
+for args in "--model sonnet" "--model anthropic_fast" "--tier fast"; do
+  # shellcheck disable=SC2086
+  if CLAVAIN_ROUTING_POLICY="$WORK/moved.yaml" bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude $args --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
+    fail "dispatch accepted $args at max once the alias means Sonnet 5.6"
+  fi
+  grep -q "capped at xhigh" "$WORK/max.out" || fail "dispatch refused $args at max for the wrong reason: $(cat "$WORK/max.out")"
 done
 # No --model: the host default may be Sonnet 5.5, so max is refused; xhigh runs.
 if bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --reasoning-effort max "x" >"$WORK/max.out" 2>&1; then
@@ -60,4 +75,4 @@ bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-sonnet-5-5
 bash "$ROOT/scripts/dispatch.sh" --dry-run --to claude --model claude-opus-5-5 --reasoning-effort max "x" >/dev/null 2>&1 \
   || fail "the Sonnet 5.5 cap leaked onto Opus"
 
-echo "PASS: Sonnet 5.5 is capped at xhigh in policy, resolution and dispatch"
+echo "PASS: Sonnet 5.5 is capped at xhigh in policy and resolution, and no Sonnet runs at max"

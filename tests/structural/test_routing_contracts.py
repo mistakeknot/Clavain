@@ -182,8 +182,8 @@ MODEL_LITERAL_ALLOWLIST = frozenset({
 # Line-scoped exceptions for permanent per-model safety rulings (never whole-file).
 # Any other model literal in these files is still flagged as a contract violation.
 MODEL_LITERAL_SCOPED_ALLOWLIST = {
-    "scripts/dispatch.sh": ("claude-sonnet-5-5", "mk-hpwq"),
-    "scripts/model_catalog.py": ("claude-sonnet-5-5", "mk-hpwq"),
+    "scripts/dispatch.sh": ({"claude-sonnet-5-5", "claude-sonnet-5-6"}, "mk-hpwq"),
+    "scripts/model_catalog.py": ({"claude-sonnet-5-5", "claude-sonnet-5-6"}, "mk-hpwq"),
 }
 
 MODEL_LITERAL_RE = re.compile(
@@ -719,7 +719,7 @@ def test_invariant_7_no_hardcoded_model_literals_outside_allowlist():
                     continue
                 if scoped is not None:
                     allowed_lit, required_tag = scoped
-                    if required_tag in line and all(m == allowed_lit for m in matches):
+                    if required_tag in line and set(matches) <= allowed_lit:
                         continue
                 violations.append(f"{rel}:{lineno}: {matches!r} -> {line.strip()}")
 
@@ -759,6 +759,7 @@ def test_sonnet_55_effort_cap_persists_when_slot_moves_or_legacy_policy(tmp_path
         assert model_catalog.is_effort_capped("claude-sonnet-5-5", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("anthropic/claude-sonnet-5-5[1m]", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("claude-sonnet-5-5", "xhigh", policy_path=policy) is False
+        assert model_catalog.is_effort_capped("claude-sonnet-5-6", "max", policy_path=policy) is True
         assert model_catalog.is_effort_capped("claude-opus-5-5", "max", policy_path=policy) is False
     assert model_catalog.is_effort_capped("claude-sonnet-6", "max", policy_path=moved_policy) is False
     assert model_catalog.is_effort_capped("sonnet", "max", policy_path=legacy_policy) is True

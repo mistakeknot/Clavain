@@ -28,9 +28,9 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_POLICY_PATH = ROOT / "config" / "routing.yaml"
 _VALID_STATUSES = frozenset({"active", "deprecated", "forbidden"})
-# mk-hpwq: permanent per-model safety cap (Sonnet 5.5 is capped at xhigh; max refused
+# mk-hpwq: permanent per-model safety cap (Sonnet 5.5 and 5.6: max is refused
 # regardless of which model anthropic_fast currently targets or whether a policy has slots).
-_EFFORT_CAP_MAX_REFUSED_PREFIXES = ("claude-sonnet-5-5",)  # mk-hpwq
+_EFFORT_CAP_MAX_REFUSED_PREFIXES = ("claude-sonnet-5-5", "claude-sonnet-5-6")  # mk-hpwq
 
 
 def _normalize_model_id(name: str) -> str:
