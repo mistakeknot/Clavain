@@ -41,10 +41,10 @@ def test_contract_and_canon_carry_the_same_rule():
 
 @pytest.mark.parametrize("clause", [
     "where `delegate_task` is available",
-    "replaces the launch step in every packaged instruction or example",
+    "replaces only the launch step wherever packaged instructions or examples name",
     "except for enrolled measured work",
-    "Resolve the role first with the list of available models",
-    "explicitly in `target`",
+    "Resolve the role first, with `available_models` in the decision context",
+    "set provider, model and effort in `target`",
     "leave `runtimeMode` unset",
     "if the target is unavailable, stop and say so",
     '`role="review"`',
