@@ -19,7 +19,7 @@ def dispatch(tmp_path):
         if name == 'ic':
             shim.write_text(
                 f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n'
-                'case "$*" in *"route capabilities"*) echo \'{"capabilities":["dispatch_models"]}\'; exit 0 ;; esac\n'
+                'case "$*" in *"route capabilities"*) echo \'{"capabilities":["dispatch_models","role_effort_minimums"]}\'; exit 0 ;; esac\n'
                 'exit 97\n'
             )
         else:

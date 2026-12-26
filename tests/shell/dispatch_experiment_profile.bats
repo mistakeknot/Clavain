@@ -25,7 +25,7 @@ tmp = Path(os.environ["T"])
 with (tmp / "ic-argv.jsonl").open("a") as log:
     log.write(json.dumps(args) + "\n")
 if args[:2] == ["route", "capabilities"]:
-    print(json.dumps({"capabilities": ["dispatch_models"]}))
+    print(json.dumps({"capabilities": ["dispatch_models", "role_effort_minimums"]}))
     sys.exit(0)
 if args[:3] != ["--json", "route", "dispatch"]:
     sys.exit(0)

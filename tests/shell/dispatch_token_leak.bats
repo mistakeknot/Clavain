@@ -847,7 +847,7 @@ JSON
     cat > "$T/bin/ic" <<'IC'
 #!/usr/bin/env bash
 if [[ "$*" == *"route capabilities"* ]]; then
-  echo '{"capabilities":["dispatch_models"]}'
+  echo '{"capabilities":["dispatch_models","role_effort_minimums"]}'
 elif [[ "$*" == *"route dispatch"* ]]; then
   cat "$ROUTE_JSON"
 fi

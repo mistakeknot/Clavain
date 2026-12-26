@@ -722,11 +722,12 @@ def test_invariant_6_dispatch_ic_capability_handshake(tmp_path):
     )
     assert partial.returncode != 0
     assert "dispatch_models" in partial.stderr
+    assert "role_effort_minimums" in partial.stderr
     assert "REACHED_ROUTE_DISPATCH" not in partial.stderr
 
     # Capable ic: advertises dispatch_models -> passes handshake and reaches route dispatch.
     capable = run_with_fake_ic(
-        'if [[ "$*" == *"route capabilities"* ]]; then echo \'{"capabilities":["dispatch_models"]}\'; exit 0; fi\n'
+        'if [[ "$*" == *"route capabilities"* ]]; then echo \'{"capabilities":["dispatch_models","role_effort_minimums"]}\'; exit 0; fi\n'
         'echo "REACHED_ROUTE_DISPATCH" >&2; exit 99\n'
     )
     assert capable.returncode != 0

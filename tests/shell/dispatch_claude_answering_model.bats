@@ -24,7 +24,7 @@ case "$*" in
   *"route list"*) echo '[]' ;;
   *"route identity"*)
     for a in "$@"; do [[ "$a" != --model=* ]] || jq -cn --arg m "${a#--model=}" '{model_identity:$m}'; done ;;
-  *"route capabilities"*) echo '{"capabilities":["dispatch_models"]}' ;;
+  *"route capabilities"*) echo '{"capabilities":["dispatch_models","role_effort_minimums"]}' ;;
   *"route dispatch"*) cat "$FIXTURE_DIR/route.json" ;;
   *"route record"*) exit 0 ;;
   *) exit 3 ;;
