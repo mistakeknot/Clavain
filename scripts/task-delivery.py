@@ -42,10 +42,6 @@ PROHIBITED_ROUTING_FLAGS = frozenset({
     "--role-resolved", "--minimum-codex-version", "--fallback-reason",
     "-p", "--profile", "--oss", "--local-provider", "--enable", "--disable",
 })
-ELENCH_VALUE_FLAGS = frozenset({
-    "--elench-decision", "--elench-digest", "--elench-lane", "--elench-shadow-funes",
-    "--elench-policy", "--elench-confinement", "--elench-files-sha256", "--neon-scan-receipt",
-})
 PATH_VALUE_FLAGS = frozenset({
     "--prompt-file", "--review-input", "--review-packet", "--template",
     "--plan", "--add-dir", "-C", "--cd", "-i", "--image", "--context-file",
@@ -548,42 +544,33 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
         if flag in PROHIBITED_ROUTING_FLAGS or argument.startswith(("-m", "-c", "-p")):
             raise ValueError("enrolled dispatch uses only its explicit role; routing overrides are prohibited")
 
-    elench_decision = None
-    elench_digest = None
-    elench_lane = None
-    elench_shadow_funes = None
-    elench_companions_seen = False
-    via_seen = False
-    seen_elench_flags = set()
+    # The Elench launch options were removed from dispatch.sh. Refuse them in every position.
+    def _is_removed_flag(tok):
+        return tok.startswith("--elench-") or tok.split("=", 1)[0] == "--neon-scan-receipt"
+
+    for argument in arguments:
+        candidates = [argument]
+        if argument.startswith("-") and "=" in argument:
+            candidates.append(argument.split("=", 1)[1])
+        if argument[:2] in ("-i", "-C"):
+            candidates.append(argument[2:])
+        for candidate in candidates:
+            if _is_removed_flag(candidate):
+                raise ValueError(f"removed launch flag is no longer supported: {candidate.split('=', 1)[0]}")
+
     input_paths = []
-
-    def _is_elench_token(tok):
-        return tok.startswith("--elench-") or tok == "--neon-scan-receipt" or tok.startswith("--neon-scan-receipt=")
-
-    def _has_misplaced_elench_token(tok):
-        if _is_elench_token(tok):
-            return True
-        if tok.startswith("-") and "=" in tok:
-            return _is_elench_token(tok.split("=", 1)[1])
-        return False
 
     idx = 0
     while idx < len(arguments):
         argument = arguments[idx]
         if argument == "--":
-            # Stop option parsing cleanly matching dispatch.sh, but refuse any misplaced Elench flags after '--'.
-            for trailing in arguments[idx + 1:]:
-                if _has_misplaced_elench_token(trailing):
-                    raise ValueError(f"misplaced elench flag after '--': {trailing}")
+            # Stop option parsing cleanly, matching dispatch.sh.
             break
         if not argument.startswith("-"):
-            # First positional prompt terminates dispatch.sh option parsing; refuse any misplaced Elench flags after it.
-            for trailing in arguments[idx + 1:]:
-                if _has_misplaced_elench_token(trailing):
-                    raise ValueError(f"misplaced elench flag after positional prompt: {trailing}")
+            # First positional prompt terminates dispatch.sh option parsing.
             break
         flag, has_eq, eq_val = argument.partition("=")
-        if flag in ELENCH_VALUE_FLAGS or flag in PATH_VALUE_FLAGS:
+        if flag in PATH_VALUE_FLAGS:
             if has_eq:
                 val = eq_val
             elif idx + 1 < len(arguments):
@@ -591,26 +578,9 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                 idx += 1
             else:
                 raise ValueError(f"{flag} requires a value")
-            if _is_elench_token(val):
-                raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
             if not val or val == "--" or val.startswith("-"):
                 raise ValueError(f"{flag} requires a non-option value")
-            if flag in ELENCH_VALUE_FLAGS:
-                if flag in seen_elench_flags:
-                    raise ValueError(f"duplicate {flag} flag is prohibited")
-                seen_elench_flags.add(flag)
-                if flag == "--elench-decision":
-                    elench_decision = val
-                elif flag == "--elench-digest":
-                    elench_digest = val
-                elif flag == "--elench-lane":
-                    elench_lane = val
-                elif flag == "--elench-shadow-funes":
-                    elench_shadow_funes = val
-                else:
-                    elench_companions_seen = True
-            else:
-                input_paths.append(val)
+            input_paths.append(val)
         elif flag in OTHER_DISPATCH_VALUE_FLAGS:
             if has_eq:
                 val = eq_val
@@ -619,34 +589,17 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                 idx += 1
             else:
                 raise ValueError(f"{flag} requires a value")
-            if _is_elench_token(val):
-                raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {val}")
             val_flag = val.split("=", 1)[0]
             if val_flag in PATH_VALUE_FLAGS or val_flag in ROLE_OWNED_VALUE_FLAGS:
                 raise ValueError(f"misplaced flag cannot be consumed as value of {flag}: {val}")
-            if flag == "--via":
-                via_seen = True
         elif len(argument) > 2 and argument[:2] in ("-i", "-C"):
             attached_val = argument[2:]
-            if _is_elench_token(attached_val):
-                raise ValueError(f"misplaced elench flag cannot be consumed as value of {argument[:2]}: {attached_val}")
             input_paths.append(attached_val)
-        elif has_eq and _is_elench_token(eq_val):
-            raise ValueError(f"misplaced elench flag cannot be consumed as value of {flag}: {eq_val}")
         idx += 1
-    if elench_decision is not None:
-        if not elench_digest or not SHA256_RE.fullmatch(elench_digest):
-            raise ValueError("elench dispatch requires a valid 64-hex --elench-digest")
-        if via_seen:
-            raise ValueError("elench_via_unsupported: --elench-decision cannot be combined with --via")
-    elif elench_digest is not None or elench_lane is not None or elench_shadow_funes is not None or elench_companions_seen:
-        raise ValueError("elench companion flags require --elench-decision")
-    if elench_lane is not None and elench_lane not in ELENCH_LANES:
-        raise ValueError("elench_lane must be primary, shadow, or tier1_review")
     validate_specialist_manifest_blinding(
-        elench_lane,
+        None,
         input_paths,
-        funes_injection_digest=("0" * 64 if elench_shadow_funes is not None else None),
+        funes_injection_digest=None,
         role=role,
     )
     enrollment_record = enrolled(records).get(enrollment_id)
@@ -659,9 +612,6 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                    role=role, producer_model=task["model"], dispatch_id=dispatch_id,
                    dispatcher=str(dispatcher), dispatcher_sha256=sha256(dispatcher),
                    parent_session_id=task["parent_session_id"], enrollment_decision_id=enrollment_record["id"])
-    if elench_digest is not None:
-        receipt["elench_decision_digest"] = elench_digest
-        receipt["elench_lane"] = elench_lane or "primary"
     env.update(CLAVAIN_TASK_ENROLLMENT_ID=enrollment_id, CLAVAIN_TASK_COHORT_ID=task["cohort_id"],
                CLAVAIN_TASK_MANIFEST_SHA256=task["manifest_sha256"], CLAVAIN_DISPATCH_ID=dispatch_id,
                CLAVAIN_BEAD_ID=task["bead_id"])

@@ -107,17 +107,6 @@ Check `.verdict` (read full output on first session dispatch, critical paths, or
 
 Classify tasks → **AskUserQuestion** (Approve/Edit/Cancel) → remove file overlaps (combine/sequence) → write prompts → launch parallel `dispatch.sh` calls in one message (`timeout: 600000`) → verify output, build, scoped tests, diff → `clavain:land`. [Templates](references/backends-and-modes.md#parallel-delegation-classification--template).
 
-### Pre-Dispatch Dynamic Routing Preview (Elench, Optional — Zero Spend)
-
-```bash
-CLAVAIN_ROOT="${CLAVAIN_SOURCE_DIR:-${CLAVAIN_DIR:-${CLAUDE_PLUGIN_ROOT:-$HOME/projects/Clavain}}}"
-python3 "$CLAVAIN_ROOT/scripts/elench-route.py" route --preview \
-  --request "$ELENCH_REQUEST_JSON" \
-  --calibration-state "$CLAVAIN_ROOT/config/elench-calibration-state.json" \
-  --policy-file "$CLAVAIN_ROOT/config/fleet-policy.yaml" --markdown
-```
-`config/elench-calibration-state.json` is fail-closed `calibrating` (`eligible_for_specialist_promotion: false`, `relaxes_tier1_review: false`): zero spend, forbids `gpt-6.2-*`, never mutates `config/fleet-policy.yaml`, never substitutes for Tier 1 cross-lab review. [Details](references/elench-routing-preview.md).
-
 ## References
 
-[backends-and-modes.md](references/backends-and-modes.md) · [elench-routing-preview.md](references/elench-routing-preview.md) · [debate-mode.md](references/debate-mode.md) · [oracle-escalation.md](references/oracle-escalation.md) · [cli-reference.md](references/cli-reference.md) · [troubleshooting.md](references/troubleshooting.md) · [split-mode.md](references/split-mode.md) · [behavioral-contract.md](references/behavioral-contract.md)
+[backends-and-modes.md](references/backends-and-modes.md) · [debate-mode.md](references/debate-mode.md) · [oracle-escalation.md](references/oracle-escalation.md) · [cli-reference.md](references/cli-reference.md) · [troubleshooting.md](references/troubleshooting.md) · [split-mode.md](references/split-mode.md) · [behavioral-contract.md](references/behavioral-contract.md)
