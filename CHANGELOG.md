@@ -6,7 +6,7 @@
 
 - The `land` skill no longer mentions Sonnerie, which is retired. In a T3 Code thread it uses `watch_pull_request`.
 - Kimi's health check reports an installed plugin whose list of hooks is missing or empty.
-- The release checklist shows how to move the skills link in one step, and when to leave it alone.
+- The release checklist moves the skills link in one step that either finishes or stops and changes nothing.
 
 ## 0.6.353
 

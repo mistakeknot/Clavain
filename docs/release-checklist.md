@@ -24,19 +24,26 @@ release owner; this list covers what happens after publish.
 2. **Skills link.** Codex and other hosts may read Clavain's skills through
    `~/.agents/skills/clavain`. `claude plugin update` doesn't touch that link.
    Only a link into a versioned plugin folder needs a change. Leave an ordinary
-   folder, or a link into a source checkout, alone.
+   folder, or a link into a source checkout, alone. Give the new `skills`
+   folder as the last argument:
 
    ```bash
-   link=~/.agents/skills/clavain
-   readlink "$link"                       # note this old target for the undo
-   ln -s <installPath>/skills "$link.new"
-   python3 -c 'import os,sys; os.replace(*sys.argv[1:])' "$link.new" "$link"
-   readlink "$link"
+   python3 - ~/.agents/skills/clavain <installPath>/skills <<'PY'
+   import os, sys
+   link, new = sys.argv[1:]
+   old = os.readlink(link)  # stops here if it is an ordinary folder
+   if not os.path.isabs(new) or not os.path.isfile(new + "/using-clavain/SKILL.md"):
+       sys.exit("not the full path of a Clavain skills folder: " + new)
+   os.symlink(new, link + ".new")  # stops here if one was left behind
+   os.replace(link + ".new", link)
+   print("was", old, "now", os.readlink(link))
+   PY
    ```
 
-   The `python3` line replaces the link in one step, on Linux and macOS. To undo,
-   repeat the last three commands with the old target. If the link was never
-   moved, leave it alone.
+   It replaces the link in one step, or stops and leaves it alone. Note the old
+   target it prints. To undo, run it again with that target. If it stops because
+   `clavain.new` exists, an earlier try was cut off: check that `clavain.new` is
+   a link, remove only that link, and run it again.
 
 3. **Mac peer (advisory).** Offer mk a Mac pull script, a fast-forward pull of
    dotfiles plus the plugin refresh, for the Mac peer. It is an offer only; the
