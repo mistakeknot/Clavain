@@ -7,15 +7,15 @@
 #
 # Invariants pinned here (reasoning-routing.md "Use one frontier author" and
 # reasoning-routing-operations.md "Scope correction"):
-#   - Opus 5.5 and Astra are the only plan-review seats; each
+#   - Opus 5.6 and Astra are the only plan-review seats; each
 #     reviews the other's plans. Other OpenAI producers degrade from Opus to
 #     Astra; Sonnet producers degrade from Astra to Opus.
 #   - No leg of the walk ever reviews with the producer's own model.
 #   - When every non-producer candidate is out, review stays blocked
 #     (non-zero exit) instead of falling through to the producer. For an
-#     Opus-authored plan with Codex out that is the expected outcome: routing
-#     fails closed and the agent runs the declared adversarial Opus review by
-#     hand (a routable seat for that review is still to be added).
+#     plan by Opus 5.6 with Codex out that is the expected outcome: routing
+#     fails closed and the agent runs a declared adversarial review by hand,
+#     which never counts as the independent one (a routable seat for that review is still to be added).
 set -euo pipefail
 unset CLAVAIN_ROUTING_POLICY CLAVAIN_DECISION_CONTEXT CLAVAIN_POLICY_PROFILE CLAVAIN_SELECTED_ROOT
 

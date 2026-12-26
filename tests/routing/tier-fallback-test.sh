@@ -97,11 +97,12 @@ run_tier() {
     -C "$TMP_ROOT/work" -o "$TMP_ROOT/answer.md" "hi" >/dev/null 2>&1
 }
 
-# fast: routine-execution's tier alias. Codex-exhausted reaches routine-opus (Opus 5.6 at low).
+# fast: routine-execution's tier alias. Codex-exhausted reaches routine-sonnet (Sonnet 5.6 at medium),
+# never Opus: `deep` below falls back to Opus, and a bare tier can't exclude the author.
 run_tier fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "fast: quota_exhausted did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
-grep -A1 -x -- "--effort" "$FAKE_CLAUDE_LOG" | grep -q -x "low" || fail "fast: quota_exhausted did not run Opus 5.6 at low, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast: quota_exhausted did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--effort" "$FAKE_CLAUDE_LOG" | grep -q -x "medium" || fail "fast: quota_exhausted did not run Sonnet 5.6 at medium, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # fast-clavain: scout's tier alias. Falls back to scout-sonnet (Sonnet 5.6 at medium).
 run_tier fast-clavain
@@ -143,7 +144,7 @@ run_tier_rate429() {
 }
 run_tier_rate429 fast
 [[ "$(cat "$FAKE_CODEX_LOG")" == "gpt-6.1-sol" ]] || fail "fast/429: expected one gpt-6.1-sol Codex attempt before fallback, got: $(cat "$FAKE_CODEX_LOG")"
-grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-opus-5-6" || fail "fast/429: rate_limited did not reach claude-opus-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
+grep -A1 -x -- "--model" "$FAKE_CLAUDE_LOG" | grep -q -x "claude-sonnet-5-6" || fail "fast/429: rate_limited did not reach claude-sonnet-5-6, got: $(cat "$FAKE_CLAUDE_LOG")"
 
 # A safety refusal stops the tier walk, and so does every stop signal that
 # arrives with an error that would move on: one launch, a failing exit, the

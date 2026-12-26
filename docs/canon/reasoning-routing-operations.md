@@ -48,7 +48,7 @@ still refuses to spawn any `backend: main` candidate as a delegated subprocess
 choosing its own model, never fed to a dispatched worker.
 
 Ordinary execution roles reached the same floor earlier: `fast` (routine
-execution tier alias) falls back to `routine-opus` (Opus 5.6 at low),
+execution tier alias) falls back to `routine-sonnet` (Sonnet 5.6 at medium),
 `fast-clavain` (scout tier alias) falls back to `scout-sonnet` (Sonnet 5.6 at
 medium), and `deep`/`deep-clavain` fall back to `deep-opus` (Opus 5.6 at high),
 matching `deep-astra`'s own Opus terminus. These tier names are resolved by
@@ -163,7 +163,8 @@ Opus-authored plans and the fallback author when Opus is unreachable. Frontier-r
 routes exclude Sol and Sonnet, so they end at Astra; plain `planning` can continue
 through Sol to its `routine-sonnet` (Sonnet 5.6 medium) fallback. An Opus 5.6-authored
 plan still gets a different-model reviewer: with Astra out, plan review fails closed
-and the agent runs a declared adversarial review by hand. One-shot authoring
+and the agent runs a declared adversarial review by hand, which never counts as
+the independent review. One-shot authoring
 (`one-shot-author`) runs Opus 5.6 at high (`one-shot-opus`) first, then Astra at
 high (`one-shot-astra`); Fable 5.2 (`one-shot-fable`) runs only when a caller
 names its tier.
@@ -297,7 +298,8 @@ and `--to auto` launches alike. When one of these arrives with an error that
 would normally try the next model, the stop wins, with these exceptions:
 
 - When Codex's event stream reports a usage or rate limit, that limit wins over
-  a 401 in Codex's error output.
+  a 401 in Codex's error output. A plan by Opus 5.5 can then get a provisional
+  review by Opus 5.6.
 - When Claude's event stream reports both a usage limit and a login error, the
   limit wins, whichever came first.
 - Claude's error output is checked only on its last nonempty line. A login error

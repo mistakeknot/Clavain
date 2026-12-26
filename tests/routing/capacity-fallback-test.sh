@@ -74,11 +74,11 @@ check_primary plan-review         "$WORK/c-front.json"   review-astra claude-opu
 check_primary validation          "$WORK/c-front.json"   validation-opus gpt-6.1-sol
 
 # ---------------------------------------------------------------------------
-# 2. mk-3b8z: Opus 5.5 replaced Fable 5.1 and every Opus seat runs Opus 5.5.
-#    No Fable or Opus 5 seat is selectable, and every Claude Opus seat is 5.5.
-#    An Opus-authored plan has Astra as its only routed reviewer; with Astra out,
+# 2. Every Opus seat runs Opus 5.6. No Fable 5.1 or Opus 5 seat is selectable.
+#    A plan by Opus 5.6 has Astra as its only routed reviewer; with Astra out,
 #    routing fails CLOSED rather than admitting the producer (the agent then
-#    applies mk's declared adversarial same-model Opus review by hand, mk-2e1e).
+#    runs a declared adversarial review by hand, which never counts as the
+#    independent one; mk-2e1e).
 # ---------------------------------------------------------------------------
 python3 - "$POLICY" "$ROOT/scripts" <<'PY' || fail "policy still selects Fable or Opus 5"
 import sys, yaml

@@ -74,7 +74,7 @@ See [cli-reference.md](cli-reference.md) for the full flag reference.
 ## Executor Class (Phase 1 — Shadow Wiring)
 
 Unenrolled legacy interserve dispatch passes `--to auto --class <class>` so executor routing observes it:
-- `interserve-fast` — read-only, administrative, exploration, verification, quick reviews (tasks sent with `--tier fast`)
+- `interserve-fast` — read-only, administrative, exploration, running checks (tasks sent with `--tier fast`)
 - `interserve-deep` — implementation, complex reasoning, debates, generative work (`--tier deep`)
 
 Both classes are intentionally unmapped in `config/routing.yaml` (`executor_routing.classes`), falling through to `default: [codex]` with unchanged behavior while appending a shadow row to `~/.clavain/executor-routing-shadow.jsonl` for parity evaluation. Do not map these classes by hand.
@@ -85,7 +85,7 @@ Both classes are intentionally unmapped in `config/routing.yaml` (`executor_rout
 
 | Tier | Policy-compliant target (verify resolved model) | Use for |
 |------|------------------------------------------------|---------|
-| `fast` | Policy-compliant fast seat (e.g., `gpt-6.1-sol`; never forbidden `gpt-6.2-*`) | Read-only exploration, verification, quick reviews |
+| `fast` | Policy-compliant fast seat (e.g., `gpt-6.1-sol`; never forbidden `gpt-6.2-*`) | Read-only exploration, running checks; never a review |
 | `deep` | Policy-compliant deep seat (e.g., `gpt-6.3-astra`; never forbidden `gpt-6.2-*`) | Implementation, complex reasoning, debates |
 
 For elevated effort: set `CLAVAIN_DISPATCH_PROFILE=interserve` and verify the resolved model is policy-compliant. `--tier` and `-m` are mutually exclusive. Missing `routing.yaml` degrades gracefully.

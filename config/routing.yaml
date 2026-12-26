@@ -124,7 +124,8 @@ reasoning:
   # with reason `frontier_required`. The structural producer_model_conflict check
   # is unchanged: when an Opus-produced artifact has no reachable reviewer from
   # another model, routing fails closed and the agent applies an adversarial
-  # orthogonal same-model review by hand, declared as such.
+  # orthogonal same-model review by hand, declared as such; it never counts as
+  # the independent review.
   # anthropic_oneshot (claude-fable-5-2, Fable 5.2) remains frontier-eligible so
   # callers that explicitly name `--tier one-shot-fable` still resolve it; the
   # default `one-shot-author` role runs Opus 5.6 (`one-shot-opus`) first, then
@@ -231,7 +232,7 @@ reasoning:
 dispatch:
   # Policy features required from `ic route capabilities --json` before dispatch.
   # Fails closed on stale `ic` binaries that would silently ignore `dispatch.models`.
-  required_capabilities: [dispatch_models]
+  required_capabilities: [dispatch_models, role_effort_minimums]
 
   # Single authoritative catalog of model facts (lab, backend, dispatch-verified
   # effort ladder, minimum CLI version, and lifecycle status). Forbidden entries
@@ -314,7 +315,7 @@ dispatch:
   roles:
     # mk-42j9.27: planning is a judgment role, and roster Rule 6 bars Sol-medium
     # there, so it has its own Sol seat at high instead of borrowing routine-sol.
-    # mk-g8wd0: Opus 5.5 plans first. Astra is the cross-lab reviewer and the
+    # mk-g8wd0: Opus plans first, now Opus 5.6. Astra is the cross-lab reviewer and the
     # fallback, Sol the last fallback.
     planning: planning-opus
     frontier-planning: planning-opus
@@ -374,6 +375,29 @@ dispatch:
     foundational-invariants: high
     difficult-verification: high
     capability-failure: high
+
+  # The lowest effort a role may run at. An `effort_override` below it is
+  # refused, and so is any seat below it. Opus 5.6 supports low for routine
+  # coding only, so every other role needs an entry here; a test checks that.
+  # planning, validation and cross-lab-review have Codex or Sonnet seats at
+  # medium, so their minimum can't be high.
+  role_effort_minimums:
+    planning: medium
+    frontier-planning: medium
+    escalation: medium
+    plan-review: high
+    one-shot-author: high
+    main-integrator: high
+    scout: medium
+    deep-execution: medium
+    validation: medium
+    release-preparation: medium
+    release-authority: high
+    cross-lab-review: medium
+    coordination: medium
+    coordinator-seat: medium
+    main-session: medium
+    lane: medium
 
   # bead mk-qypaz: difficult-verification alone no longer raises the cross-lab
   # review seat (crosslab-sol, medium). foundational-invariants and
@@ -447,8 +471,7 @@ dispatch:
       # to the review lane also became reachable from planning, and a frontier-
       # planning receipt reported `role: plan-review`. The two lanes stay
       # independent, so a review-side seat cannot silently change who authors a
-      # plan. planning-opus runs Opus 5.5, the Anthropic frontier author since
-      # mk-3b8z replaced planning-fable.
+      # plan. planning-opus runs Opus 5.6, the Anthropic frontier author.
       description: Cross-lab reviewer and fallback frontier author when Opus is unavailable (mk-g8wd0)
     planning-opus:
       role: frontier-planning
@@ -541,10 +564,11 @@ dispatch:
       model: openai_fast
       reasoning_effort: medium
       service_tier: standard
-      # Codex exhaustion must never block development; routine coding on Claude
-      # runs Opus 5.6 at low.
-      fallbacks: [routine-opus]
-      description: Scoped read-only tasks, exploration, verification, quick reviews
+      # Codex exhaustion must never block development. Small read-only jobs go to
+      # Sonnet 5.6 at medium, not to Opus at low: a bare tier can't exclude the
+      # author, and Opus may have written what this job looks at.
+      fallbacks: [routine-sonnet]
+      description: Scoped read-only tasks, exploration, running checks. Never a review; those use a review role with --producer-identity
     fast-clavain:
       role: scout
       backend: codex

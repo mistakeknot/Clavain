@@ -136,7 +136,7 @@ cat
 GATEWAY
 chmod +x "$work/bin/change-policy"
 if PATH="$work/bin:$PATH" CONTRACT_PROMPT="$work/should-not-run" CONTRACT_ARGS="$work/should-not-have-args" \
-  CHANGING_POLICY="$work/changed-policy.yaml" CLAVAIN_CONTEXT_GATEWAY_BIN="$work/bin/change-policy" \
+  CHANGING_POLICY="$work/changed-policy.yaml" CLAVAIN_CONTEXT_GATEWAY_MODE=auto CLAVAIN_CONTEXT_GATEWAY_BIN="$work/bin/change-policy" \
   bash "$ROOT/scripts/dispatch.sh" --role plan-review --producer-identity gpt-6.3-astra \
   --policy "$work/changed-policy.yaml" --context-file "$work/context.json" -C "$work" \
   -o "$work/should-not-exist.md" fixture > "$work/drift.log" 2>&1; then
@@ -234,13 +234,13 @@ jq -e '(.excluded[]? | select(.profile_ref == "pilot-opus") | .reason) == "unsup
 # still wins: final_effort reflects the floor, never the requested value
 # (-- experiment-only, can never go below effort_floors).
 ic --json route dispatch --policy="$ROOT/config/routing.yaml" --role=cross-lab-review \
-  --producer-identity=claude-opus-5-6 --context-file="$work/context.json" --effort-override=low \
+  --producer-identity=claude-opus-5-6 --context-file="$work/context.json" --effort-override=medium \
   > "$work/override-below-floor.json"
 jq -e '.profile_ref == "crosslab-astra"
-  and .effort_override.requested == "low" and .effort_override.applied == true
-  and .effort_override.changed == true and .effort_override.from == "high" and .effort_override.to == "low"
+  and .effort_override.requested == "medium" and .effort_override.applied == true
+  and .effort_override.changed == true and .effort_override.from == "high" and .effort_override.to == "medium"
   and .effort_override.final_effort == "high" and .profile.reasoning_effort == "high"
-  and (.effort_floors_applied[] | select(.profile_ref == "crosslab-astra") | .from == "low" and .to == "high")' \
+  and (.effort_floors_applied[] | select(.profile_ref == "crosslab-astra") | .from == "medium" and .to == "high")' \
   "$work/override-below-floor.json" >/dev/null \
   || { echo 'FAIL: effort override was admitted below the floor'; exit 1; }
 
@@ -262,6 +262,10 @@ import sys
 text = Path(sys.argv[1]).read_text()
 needle = '    review-opus:\n      role: plan-review\n      backend: claude\n      model: anthropic_frontier\n      reasoning_effort: high\n'
 assert text.count(needle) == 1
+# plan-review's own minimum would refuse the medium seat at load; this checks the reason-based floor.
+minimum = '    plan-review: high\n'
+assert text.count(minimum) == 1
+text = text.replace(minimum, '    plan-review: medium\n')
 Path(sys.argv[2]).write_text(text.replace(needle, needle.replace('reasoning_effort: high', 'reasoning_effort: medium'), 1))
 PYFIXTURE
 out="$(bash "$ROOT/scripts/dispatch.sh" --dry-run --role plan-review --policy "$work/claude-propagation.yaml" \
