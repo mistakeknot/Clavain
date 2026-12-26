@@ -16,7 +16,10 @@ set -euo pipefail
 # Native Windows jq emits CRLF line endings; unwrapped `jq -r | read` loops
 # then carry a trailing \r into values ("interdoc\r" -> invalid clone paths).
 # Wrapping jq once here makes every call site safe, including future ones.
-jq() { command jq "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+# Only wrap a jq that exists: otherwise `command -v jq` would find the function.
+if type -P jq >/dev/null; then
+  jq() { command jq "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+fi
 
 # MSYS `ln -s` degrades to a recursive copy unless Windows Developer Mode is
 # enabled. Installers refresh such copies in place; doctors report them as
@@ -112,6 +115,7 @@ EOF
       ;;
     all|recommended)
       cat <<'EOF'
+clavain
 interdoc
 pollard
 interphase
@@ -119,16 +123,27 @@ interline
 interwatch
 tool-time
 interdev
-interknow
-interplug
-interpulse
-interrank
-interscribe
-intersight
-interskill
 internext
 intermem
 interspect
+interpulse
+interknow
+interplug
+interscribe
+intersight
+interskill
+interrank
+interhelm
+interlab
+intercut
+cujgel
+interlore
+intervox
+interstat
+intersearch
+intermux
+interleave
+interlearn
 EOF
       ;;
     *)
@@ -164,7 +179,10 @@ interverse_recommended_plugins() {
       | split("@")[0]
     '
     local selected
-    selected="$(jq -r --arg profile "$INTERVERSE_PROFILE" "$query" "$rig" | sort -u)"
+    if ! selected="$(jq -r --arg profile "$INTERVERSE_PROFILE" "$query" "$rig" | sort -u)"; then
+      echo "Cannot read the companion list from $rig" >&2
+      return 1
+    fi
     if [[ -n "$selected" ]]; then
       printf '%s\n' "$selected"
       return
@@ -773,33 +791,45 @@ cleanup_legacy_link() {
   fi
 }
 
-# Companions that are no longer installed. Their skill links would otherwise stay
-# behind: install only adds links and uninstall only knows current companions.
-RETIRED_COMPANIONS=(
-  interpath intertest interpeer intersynth intercraft intercheck interlock
-  interdeep intermonk intermap intertrace intertrust interpub tldr-swinton
-  tuivision
-)
+# Skill links this installer made for companions that are no longer installed.
+# They would otherwise stay behind: install only adds links and uninstall only
+# knows current companions. Format: companion|path in its clone|link name.
+retired_skill_links() {
+  cat <<'EOF'
+interpath|skills/artifact-gen|artifact-gen
+interpath|skills/aleph-artifacts|aleph-artifacts
+interlock|skills/coordination-protocol|coordination-protocol
+interlock|skills/conflict-recovery|conflict-recovery
+intercheck|skills/status|status
+intercheck|skills/quality|quality
+intercraft|skills/agent-native-architecture|agent-native-architecture
+interdeep|skills/deep-research|deep-research
+intermap|skills|intermap
+intermonk|skills/dialectic|dialectic
+interpeer|skills/interpeer|interpeer
+interpeer|skills/interpeer|interpeer-engine
+intertest|skills/systematic-debugging|systematic-debugging
+intertest|skills/test-driven-development|test-driven-development
+intertest|skills/verification-before-completion|verification-before-completion
+intertrace|skills/intertrace|intertrace
+tldr-swinton|.codex/skills/tldrs-agent-workflow|tldrs-agent-workflow
+tuivision|skills/tui-test|tui-test
+EOF
+}
 
 cleanup_retired_companion_links() {
-  local link raw_target plugin
-  declare -A current=()
-  while IFS= read -r plugin; do
-    [[ -n "$plugin" ]] && current["$plugin"]=1
-  done < <(interverse_recommended_plugins)
-
-  for link in "$SKILLS_DIR"/*; do
-    [[ -L "$link" ]] || continue
-    raw_target="$(readlink "$link")" || continue
-    for plugin in "${RETIRED_COMPANIONS[@]}"; do
-      [[ -z "${current[$plugin]+set}" ]] || continue
-      if [[ "$raw_target" == "$CLONE_ROOT/$plugin/"* ]]; then
-        backup_move_path "$link"
-        echo "Removed skill link of retired companion $plugin: $link"
-        break
-      fi
-    done
-  done
+  local plugin skill_rel link_name link
+  while IFS='|' read -r plugin skill_rel link_name; do
+    # A rig that lists the companion anywhere, in any profile, keeps its links.
+    if grep -qsF "\"$plugin@interagency-marketplace\"" "$SOURCE_DIR/agent-rig.json"; then
+      continue
+    fi
+    # Only the exact link the installer made. Someone's own alias stays.
+    link="$SKILLS_DIR/$link_name"
+    [[ -L "$link" && "$(readlink "$link")" == "$CLONE_ROOT/$plugin/$skill_rel" ]] || continue
+    backup_move_path "$link"
+    echo "Removed skill link of retired companion $plugin: $link"
+  done < <(retired_skill_links)
 }
 
 cleanup_legacy_predecessors() {
@@ -1437,8 +1467,15 @@ if ! is_clavain_root "$SOURCE_DIR"; then
   exit 1
 fi
 
+# Stop before anything changes if the companions can't be determined.
+interverse_recommended_plugins >/dev/null || exit 1
+
 case "$ACTION" in
   install|update)
+    if ! command -v jq >/dev/null 2>&1; then
+      echo "jq is required to install: Clavain merges Codex hooks with it. Nothing was changed." >&2
+      exit 1
+    fi
     cleanup_legacy_predecessors
     clavain_install
     if install_companions; then

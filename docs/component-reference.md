@@ -183,7 +183,7 @@ Clavain is opinionated but not rigid. A few things worth knowing:
 
 **Reviewers are auto-selected.** `flux-drive` picks from 7 core review agents based on the document profile. Each agent auto-detects language and project conventions. Additional specialists (`data-migration-expert` and pollard's `agent-native-reviewer`) are available for direct use via `/clavain:clavain-review` and `/quality-gates`.
 
-**Skills can be overridden.** If you disagree with how `test-driven-development` works, you can create your own skill with the same name in a local plugin that loads after Clavain. Last-loaded wins.
+**Skills can be overridden.** If you disagree with how `aleph-tdd` works, you can create your own skill with the same name in a local plugin that loads after Clavain. Last-loaded wins.
 
 **Codex dispatch is optional.** Everything works fine with Claude making changes directly. `/interserve` is there for when you want the orchestration pattern, not a requirement.
 

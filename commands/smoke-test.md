@@ -19,7 +19,7 @@ disable-model-invocation: true
      curl -s -o /dev/null -w "%{http_code}" "http://localhost:$port" 2>/dev/null | grep -q "200\|301\|302" && echo "Found: http://localhost:$port"
    done
    ```
-4. **Nothing found** → check for TUI app (main.go, Cargo.toml with terminal deps) and use TUI Vision
+4. **Nothing found** → check for TUI app (main.go, Cargo.toml with terminal deps) and use the TUI steps below
 
 Report detected target before proceeding.
 

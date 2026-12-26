@@ -29,7 +29,11 @@ STILL_USED = {
 }
 
 # `interpeer:x`, `/interpath:roadmap`, `tldr-swinton:x`; not `/pollard:interpeer`.
-POINTER = re.compile(r"(?<![\w:-])(?:%s):[a-z*]|tldrs-agent-workflow" % "|".join(sorted(RETIRED)))
+# Their skills are caught by bare name too.
+SKILLS = "tldrs-agent-workflow|test-driven-development|verification-before-completion|systematic-debugging"
+POINTER = re.compile(
+    r"(?<![\w:-])(?:%s):[a-z*]|(?<![\w:-])(?:%s)\b|\bTUI ?Vision\b" % ("|".join(sorted(RETIRED)), SKILLS), re.I
+)
 
 
 def _name(entry) -> str:
@@ -62,7 +66,7 @@ def test_agent_rig_lists_no_retired_companion() -> None:
     assert not listed & RETIRED
 
 
-@pytest.mark.parametrize("profile", sorted(_rig()["profiles"]))
+@pytest.mark.parametrize("profile", [*sorted(_rig()["profiles"]), "all", "recommended"])
 def test_installer_fallback_matches_the_rig(profile: str) -> None:
     code = _function(INSTALLER, "interverse_plugins_fallback")
     run = subprocess.run(
@@ -70,13 +74,16 @@ def test_installer_fallback_matches_the_rig(profile: str) -> None:
         env={"INTERVERSE_PROFILE": profile, "PATH": "/usr/bin:/bin"},
         capture_output=True, text=True, check=True,
     )
-    assert sorted(run.stdout.split()) == sorted(_name(e) for e in _rig()["profiles"][profile])
+    rig = _rig()
+    entries = rig["profiles"].get(profile) or [rig["core"], *rig["recommended"], *rig["optional"]]
+    sources = [e if isinstance(e, str) else e["source"] for e in entries]
+    expected = {s.split("@")[0] for s in sources if s.endswith("@interagency-marketplace")}
+    assert sorted(run.stdout.split()) == sorted(expected)
 
 
 def test_installer_names_retired_companions_only_for_cleanup() -> None:
-    text = INSTALLER.read_text()
-    block = re.search(r"RETIRED_COMPANIONS=\((.*?)\)", text, re.S)
-    assert block and set(block.group(1).split()) == RETIRED
+    links = re.findall(r"^([a-z-]+)\|[^|\n]+\|[^|\n]+$", _function(INSTALLER, "retired_skill_links"), re.M)
+    assert links and set(links) <= RETIRED
     for name in ("interverse_plugins_fallback", "skill_specs_overrides"):
         assert not set(re.split(r"[\s|]+", _function(INSTALLER, name))) & RETIRED
     updates = (ROOT / "scripts" / "check-install-updates.sh").read_text().split()
@@ -127,7 +134,8 @@ def test_text_agents_follow_names_no_retired_companion() -> None:
 
 
 def test_pointer_check_catches_planted_names() -> None:
-    for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow",
+    for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow", "use TUI Vision",
+                 "- Use `test-driven-development` skill", "load `verification-before-completion`",
                  "Replaces `intertest:x`. Run `interpath:prd`."):
         assert _pointers(text)
     for text in ("`/pollard:interpeer` reviews", "x; supersedes intertest:systematic-debugging.",

@@ -238,9 +238,30 @@ _link_retired_companions() {
     mkdir -p "$SKILLS_DIR"
     ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
     ln -s "$CLONE_ROOT/intercheck/skills/status" "$SKILLS_DIR/status"
-    # Not ours to touch: another place, and a name that only starts the same.
-    ln -s "$BATS_TEST_TMPDIR/elsewhere/interpeer" "$SKILLS_DIR/own-peer"
-    ln -s "$CLONE_ROOT/interpeer-fork/skills/x" "$SKILLS_DIR/fork"
+    # Not ours to touch: someone's own alias for the same skill, a known name
+    # that points elsewhere, and a real folder with a known name.
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/my-private-alias"
+    ln -s "$TEST_DIR/elsewhere/quality" "$SKILLS_DIR/quality"
+    mkdir "$SKILLS_DIR/dialectic"
+}
+
+_assert_only_retired_links_moved() {
+    [ ! -L "$SKILLS_DIR/interpeer" ]
+    [ ! -L "$SKILLS_DIR/status" ]
+    [ -L "$SKILLS_DIR/my-private-alias" ]
+    [ -L "$SKILLS_DIR/quality" ]
+    [ -d "$SKILLS_DIR/dialectic" ]
+    [ "$(find "$CLAVAIN_BACKUP_ROOT" -type l | wc -l)" -eq 2 ]
+}
+
+# A PATH with every program of the system except jq.
+_path_without_jq() {
+    local dir="$TEST_DIR/no-jq" program
+    mkdir -p "$dir"
+    for program in bash env cat grep sed awk sort find readlink dirname basename mktemp mkdir mv rm ln date tr head wc uname git; do
+        ln -sf "$(command -v "$program")" "$dir/$program"
+    done
+    echo "$dir"
 }
 
 @test "install moves links of retired companions to the backup and leaves other links" {
@@ -256,10 +277,7 @@ _link_retired_companions() {
 
     [ "$status" -eq 0 ]
     [ -L "$SKILLS_DIR/alpha-skill" ]
-    [ ! -L "$SKILLS_DIR/interpeer" ]
-    [ ! -L "$SKILLS_DIR/status" ]
-    [ -L "$SKILLS_DIR/own-peer" ]
-    [ -L "$SKILLS_DIR/fork" ]
+    _assert_only_retired_links_moved
 }
 
 @test "uninstall moves links of retired companions and leaves other links" {
@@ -273,15 +291,62 @@ _link_retired_companions() {
         --skills-dir "$SKILLS_DIR"
 
     [ "$status" -eq 0 ]
-    [ ! -L "$SKILLS_DIR/interpeer" ]
-    [ ! -L "$SKILLS_DIR/status" ]
-    [ -L "$SKILLS_DIR/own-peer" ]
-    [ -L "$SKILLS_DIR/fork" ]
+    _assert_only_retired_links_moved
 }
 
-@test "a companion the rig still lists keeps its links" {
-    _write_agent_rig interpeer
-    _make_plugin_skill_repo interpeer skills/interpeer interpeer
+@test "a companion the rig lists keeps its link even when another profile is chosen" {
+    jq -n '{plugins: {
+      recommended: [{source: "interpeer@interagency-marketplace"}],
+      profiles: {design: [{source: "alpha@interagency-marketplace"}]}
+    }}' > "$SOURCE_DIR/agent-rig.json"
+    _make_plugin_skill_repo alpha skills/alpha-skill alpha-skill
+    ln -s "$CLONE_ROOT/interpeer/skills/interpeer" "$SKILLS_DIR/interpeer"
+
+    run --separate-stderr "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --profile design \
+        --no-prompts
+
+    [ "$status" -eq 0 ]
+    [ -L "$SKILLS_DIR/alpha-skill" ]
+    [ -L "$SKILLS_DIR/interpeer" ]
+}
+
+@test "install without jq stops before anything changes" {
+    _write_agent_rig alpha
+    _link_retired_companions
+
+    PATH="$(_path_without_jq)" run --separate-stderr "$SCRIPT_UNDER_TEST" install \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR" \
+        --no-prompts
+
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"jq is required"* ]]
+    [ -L "$SKILLS_DIR/interpeer" ]
+    [ ! -d "$CLAVAIN_BACKUP_ROOT" ]
+}
+
+@test "uninstall without jq uses the fallback list" {
+    _write_agent_rig alpha
+    _make_plugin_skill_repo interdoc skills/interdoc interdoc
+    ln -s "$CLONE_ROOT/interdoc/skills/interdoc" "$SKILLS_DIR/interdoc"
+
+    PATH="$(_path_without_jq)" run --separate-stderr "$SCRIPT_UNDER_TEST" uninstall \
+        --source "$SOURCE_DIR" \
+        --clone-root "$CLONE_ROOT" \
+        --skills-dir "$SKILLS_DIR"
+
+    [ "$status" -eq 0 ]
+    [ ! -L "$SKILLS_DIR/interdoc" ]
+}
+
+@test "an unreadable companion list is an error, not an empty install" {
+    echo '{"plugins": ' > "$SOURCE_DIR/agent-rig.json"
+    _link_retired_companions
 
     run --separate-stderr "$SCRIPT_UNDER_TEST" install \
         --source "$SOURCE_DIR" \
@@ -289,7 +354,8 @@ _link_retired_companions() {
         --skills-dir "$SKILLS_DIR" \
         --no-prompts
 
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"Cannot read the companion list"* ]]
     [ -L "$SKILLS_DIR/interpeer" ]
 }
 

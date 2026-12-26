@@ -7,7 +7,7 @@ argument-hint: "[optional: 'todos', 'pr', 'code', PR number, or specific pattern
 Resolve findings from any source using parallel processing. Auto-detects source or accepts explicit hint.
 
 <BEHAVIORAL-RULES>
-1. **Execute steps in order.** Analyze before implementing, commit before recording trust.
+1. **Execute steps in order.** Analyze before implementing, commit before emitting events.
 2. **Exactly 5 steps.** Do NOT invent or append steps. Reflection and shipping are the sprint orchestrator's domain.
 </BEHAVIORAL-RULES>
 
@@ -19,7 +19,7 @@ Resolve Progress:
 - [ ] Step 2: Plan
 - [ ] Step 3: Implement
 - [ ] Step 4: Commit
-- [ ] Step 5: Record Trust
+- [ ] Step 5: Emit Disagreement Events
 ```
 
 Mark each `[x]` as you complete it. After Step 5, resolve is **done** — no further steps exist.

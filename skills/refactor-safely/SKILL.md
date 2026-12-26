@@ -20,7 +20,6 @@ Understand → Protect → Change → Verify → Simplify.
 
 - Check existing test coverage for affected code paths
 - Add characterization tests for any untested behavior you're about to change (`clavain:aleph-tdd`)
-- Use `test-driven-development` skill to ensure tests exist for the target behavior
 - Run all tests — establish a green baseline
 
 **If tests are missing: write them first. Don't refactor untested code.**
