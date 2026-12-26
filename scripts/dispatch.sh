@@ -336,7 +336,20 @@ HELD_CAPACITY_FAILURE_CLASS="${CLAVAIN_HELD_CAPACITY_FAILURE_CLASS:-}"
 # anything is launched, so a caller never believes a dropped check still ran.
 # --neon-scan-receipt only ever worked together with --elench-decision.
 _refuse_removed_launch_flags() {
-  local arg value
+  local arg value inherited="${CLAVAIN_ELENCH_PARENT_DIGEST:-}${CLAVAIN_ELENCH_PARENT_LANE:-}${CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT:-}"
+  # An older parent may still hand down a binding that this version cannot check.
+  # A child refuses it; an outer launch ignores it, as before. Never pass it on.
+  unset CLAVAIN_ELENCH_PARENT_DIGEST CLAVAIN_ELENCH_PARENT_LANE CLAVAIN_ELENCH_PARENT_SCAN_RECEIPT
+  if [[ -n "$inherited" ]]; then
+    for arg in "$@"; do
+      [[ "$arg" != -- ]] || break
+      if [[ "$arg" == --role-resolved ]]; then CLAVAIN_AUTO_DISPATCH=1; break; fi
+    done
+    if [[ "${CLAVAIN_AUTO_DISPATCH:-}" == 1 ]]; then
+      echo "Error: removed_launch_flag: this child inherited an Elench binding, which is no longer supported; nothing was launched" >&2
+      exit 2
+    fi
+  fi
   for arg in "$@"; do
     value="$arg"
     if [[ "$arg" == -*=* ]]; then

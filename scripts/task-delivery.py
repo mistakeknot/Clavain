@@ -544,7 +544,8 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
         if flag in PROHIBITED_ROUTING_FLAGS or argument.startswith(("-m", "-c", "-p")):
             raise ValueError("enrolled dispatch uses only its explicit role; routing overrides are prohibited")
 
-    # The Elench launch options were removed from dispatch.sh. Refuse them in every position.
+    # The Elench launch options were removed from dispatch.sh. Refuse them in every position;
+    # values attached to -i and -C are checked below, where those options are parsed.
     def _is_removed_flag(tok):
         return tok.startswith("--elench-") or tok.split("=", 1)[0] == "--neon-scan-receipt"
 
@@ -552,8 +553,6 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
         candidates = [argument]
         if argument.startswith("-") and "=" in argument:
             candidates.append(argument.split("=", 1)[1])
-        if argument[:2] in ("-i", "-C"):
-            candidates.append(argument[2:])
         for candidate in candidates:
             if _is_removed_flag(candidate):
                 raise ValueError(f"removed launch flag is no longer supported: {candidate.split('=', 1)[0]}")
@@ -594,6 +593,8 @@ def prepare_dispatch(records, enrollment_id, role, arguments):
                 raise ValueError(f"misplaced flag cannot be consumed as value of {flag}: {val}")
         elif len(argument) > 2 and argument[:2] in ("-i", "-C"):
             attached_val = argument[2:]
+            if _is_removed_flag(attached_val):
+                raise ValueError(f"removed launch flag is no longer supported: {attached_val.split('=', 1)[0]}")
             input_paths.append(attached_val)
         idx += 1
     validate_specialist_manifest_blinding(
