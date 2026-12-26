@@ -501,14 +501,14 @@ def test_linked_folder_is_read_once_and_nested_folder_is_error(tmp_path, monkeyp
     since = dt.datetime(2026, 10, 16, 10, 0, tzinfo=dt.timezone.utc)
     until = dt.datetime(2026, 10, 16, 11, 0, tzinfo=dt.timezone.utc)
     opens = []
-    real_open = Path.open
+    real_open = os.open
 
-    def counting_open(self, *args, **kwargs):
-        if self.suffix == ".jsonl":
-            opens.append(self)
-        return real_open(self, *args, **kwargs)
+    def counting_open(path, *args, **kwargs):
+        if str(path).endswith(".jsonl"):
+            opens.append(path)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", counting_open)
+    monkeypatch.setattr(os, "open", counting_open)
     out = mod.decompose([first, link], since, until)
     assert out["calls"] == 1 and len(opens) == 1, opens
 
@@ -711,59 +711,63 @@ def test_unconfirmed_delivery_fails_the_run_and_is_not_sent_twice(tmp_path):
         assert watch_roots(tmp_path, codex, state, [claude]).returncode == 2
 
 
-def test_folder_that_disappears_or_is_replaced_during_the_run_is_an_error(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("bd_vanish", DECOMPOSE)
+def test_a_folder_moved_at_any_moment_is_read_in_full_or_is_an_error(tmp_path, monkeypatch):
+    """Move or replace a folder before every single system call of a run: the total is right, or the run fails."""
+    spec = importlib.util.spec_from_file_location("bd_moves", DECOMPOSE)
     bd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bd)
     since, until = (dt.datetime(2026, 10, 16, h, tzinfo=dt.timezone.utc) for h in (6, 12))
-    listing = bd.transcript_files
-    for case in ("before listing", "after listing", "replaced"):
-        root = tmp_path / case.replace(" ", "-")
-        busy_hours(root)
+    calls = {name: getattr(os, name) for name in ("open", "stat", "listdir", "scandir")}
 
-        def move(path, unreadable):
-            files = [] if case == "before listing" else list(listing(path, unreadable))
-            path.rename(path.with_name(path.name + "-moved"))
-            if case == "before listing":
-                files = list(listing(path, unreadable))
-            if case == "replaced":
-                path.mkdir()
-            return files
+    def run(case, at, moved):
+        base = tmp_path / f"{case}-{moved}-{at}"
+        roots = [base / "one", base / "two"]
+        for n, root in enumerate(roots):
+            write(root, "-p/a.jsonl", claude_line(f"a{n}", "2026-10-16T10:10:00Z", output_tokens=100))
+            write(root, "-p/s/subagents/b.jsonl", claude_line(f"b{n}", "2026-10-16T10:20:00Z", output_tokens=100))
+        count, first_look, victim = 0, 0, roots[moved]
 
-        monkeypatch.setattr(bd, "transcript_files", move)
-        with pytest.raises(bd.RootError, match="during the run|could not be listed"):
-            bd.decompose([root], since, until)
-    monkeypatch.undo()
+        def wrap(real):
+            def call(*args, **kwargs):
+                nonlocal count, first_look
+                count += 1
+                if real is calls["open"] and args[0] == victim and not first_look:
+                    first_look = count
+                if count != at:
+                    return real(*args, **kwargs)
+                victim.rename(base / "away")
+                if case == "replaced":
+                    calls_mkdir(victim)
+                    return real(*args, **kwargs)
+                try:
+                    return real(*args, **kwargs)
+                finally:
+                    (base / "away").rename(victim)
+            return call
 
-    # Gone only while it is listed, then back again: the same directory, but its use was not seen.
-    root, walk = tmp_path / "blink", bd.os.walk
-    busy_hours(root)
+        with monkeypatch.context() as patch:
+            for name, real in calls.items():
+                patch.setattr(os, name, wrap(real))
+            try:
+                total = bd.decompose(roots, since, until)["weighted_total"]
+            except bd.RootError:
+                total = None
+        return total, count, first_look
 
-    def blink(path, **kwargs):
-        away = path.with_name("away")
-        path.rename(away)
-        try:
-            yield from walk(path, **kwargs)
-        finally:
-            away.rename(path)
-
-    monkeypatch.setattr(bd.os, "walk", blink)
-    with pytest.raises(bd.RootError, match="could not be listed"):
-        bd.decompose([root], since, until)
-    monkeypatch.undo()
-
-    # Replaced between the check of the directories and the reading.
-    root, read = tmp_path / "swap", bd.responses
-    busy_hours(root)
-
-    def swap(roots, *window):
-        root.rename(tmp_path / "swapped")
-        root.mkdir()
-        return read(roots, *window)
-
-    monkeypatch.setattr(bd, "responses", swap)
-    with pytest.raises(bd.RootError, match="replaced during the run"):
-        bd.decompose([root], since, until)
+    calls_mkdir = os.mkdir
+    full, number, _ = run("none", 0, 0)
+    assert full == 2000 and number > 15
+    for case in ("blink", "replaced"):
+        seen = set()
+        for at in range(1, number + 1):
+            for moved in (0, 1):
+                total, _, first_look = run(case, at, moved)
+                if case == "replaced" and at <= first_look:
+                    assert total == full / 2  # replaced before the run ever looked at it: an ordinary empty folder
+                    continue
+                assert total in (full, None), (case, at, moved, total)
+                seen.add(total)
+        assert None in seen and (case == "replaced" or full in seen), (case, seen)
 
 
 def test_headline_names_the_window_of_the_projects_and_cleans_their_names(tmp_path):

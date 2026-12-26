@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 from collections.abc import Sequence
 import datetime as dt
 import importlib.util
 import json
 import os
 from pathlib import Path
-import stat
 import sys
 
 _SPEC = importlib.util.spec_from_file_location("_burn_report", Path(__file__).resolve().parent / "burn-report.py")
@@ -40,8 +40,8 @@ def tokens(value) -> int:
     """A token count, or 0 for anything that is not a non-negative integer."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
-def transcript_files(root: Path, unreadable: list[str]):
-    """Every *.jsonl under root, sorted, reporting each directory that cannot be listed.
+def transcript_files(root_fd: int, unreadable: list[str]) -> list[Path]:
+    """Every *.jsonl under an open directory, relative to it and sorted, reporting each directory that cannot be listed.
 
     Path.rglob silently skips a directory it cannot list, which would make a
     transcript tree hidden by a permission change look like a quiet hour.
@@ -49,15 +49,12 @@ def transcript_files(root: Path, unreadable: list[str]):
     found = []
 
     def failed(err: OSError):
-        if err.filename is not None and Path(err.filename) == root:
-            raise RootError(f"transcript directory could not be listed: {err}") from err
         if not isinstance(err, FileNotFoundError):
             unreadable.append(f"{err.filename}: {err}")
 
-    for directory, _, names in os.walk(root, onerror=failed):
+    for directory, _, names, _ in os.fwalk(".", onerror=failed, dir_fd=root_fd):
         found.extend(Path(directory) / name for name in names if name.endswith(".jsonl"))
     return sorted(found)
-
 
 
 class RootError(Exception):
@@ -72,47 +69,50 @@ def short_path(root: Path) -> str:
         return str(root)
 
 
-def resolve_roots(roots: Path | str | Sequence[Path | str]) -> list[Path]:
-    """Validate every transcript directory, drop same-target doubles, reject nested overlap."""
-    raw = [Path(os.path.expanduser(str(roots)))] if isinstance(roots, (Path, str)) else [
-        Path(os.path.expanduser(str(r))) for r in roots
-    ]
-    if not raw:
+@contextlib.contextmanager
+def open_roots(roots: Path | str | Sequence[Path | str]):
+    """Yield (path, open handle) for every transcript directory: same-target doubles dropped, nesting refused.
+
+    Everything is read through the handles, so a directory that is moved for a moment is still read in full.
+    One that is gone or replaced at the end is an error: what went into its successor was not seen, and a
+    quiet hour must not be claimed.
+    """
+    names = [roots] if isinstance(roots, (Path, str)) else list(roots)
+    if not names:
         raise RootError("no transcript directory configured")
-    kept: list[tuple[Path, Path]] = []
-    for root in raw:
-        try:
-            st = os.stat(root)
-        except (FileNotFoundError, NotADirectoryError) as err:
-            raise RootError(f"no transcript directory at {root}") from err
-        except OSError as err:
-            raise RootError(f"unreadable transcript directory {root}: {err}") from err
-        if not stat.S_ISDIR(st.st_mode):
-            raise RootError(f"no transcript directory at {root}")
-        try:
-            os.listdir(root)
-            os.stat(os.path.join(str(root), "."))
-        except OSError as err:
-            raise RootError(f"unreadable transcript directory {root}: {err}") from err
-        real = Path(os.path.realpath(root))
-        if any(real == kept_real for _, kept_real in kept):
-            continue
-        for kept_root, kept_real in kept:
-            if real.is_relative_to(kept_real) or kept_real.is_relative_to(real):
-                raise RootError(f"overlapping transcript directories: {kept_root} and {root}")
-        kept.append((root, real))
-    return [root for root, _ in kept]
-
-
-def root_identity(root: Path) -> tuple[int, int]:
+    handles: list[int] = []
+    kept: list[tuple[Path, int]] = []
     try:
-        st = os.stat(root)
-    except OSError as err:
-        raise RootError(f"transcript directory disappeared during the run: {root}: {err}") from err
-    return st.st_dev, st.st_ino
+        for root in (Path(os.path.expanduser(str(name))) for name in names):
+            try:
+                handles.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+                os.listdir(handles[-1])
+                os.stat(".", dir_fd=handles[-1])
+            except (FileNotFoundError, NotADirectoryError) as err:
+                raise RootError(f"no transcript directory at {root}") from err
+            except OSError as err:
+                raise RootError(f"unreadable transcript directory {root}: {err}") from err
+            if any(os.path.samestat(os.fstat(handles[-1]), os.fstat(fd)) for _, fd in kept):
+                continue
+            real = Path(os.path.realpath(root))
+            for other in (Path(os.path.realpath(path)) for path, _ in kept):
+                if real.is_relative_to(other) or other.is_relative_to(real):
+                    raise RootError(f"overlapping transcript directories: {other} and {real}")
+            kept.append((root, handles[-1]))
+        yield kept
+        for root, fd in kept:
+            try:
+                same = os.path.samestat(os.stat(root), os.fstat(fd))
+            except OSError as err:
+                raise RootError(f"transcript directory disappeared during the run: {root}: {err}") from err
+            if not same:
+                raise RootError(f"transcript directory was replaced during the run: {root}")
+    finally:
+        for fd in handles:
+            os.close(fd)
 
 
-def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, until: dt.datetime):
+def responses(roots: Sequence[tuple[Path, int]], since: dt.datetime, until: dt.datetime):
     """(one row per API response in the window, oldest first; the last call before the
     window in each transcript; transcripts that could not be read).
 
@@ -121,22 +121,22 @@ def responses(roots: Path | str | Sequence[Path | str], since: dt.datetime, unti
     A transcript that disappears between listing and reading is skipped; any other
     read error is reported, so a caller can refuse to call the window quiet.
     """
-    active = resolve_roots(roots)
     seen: dict[tuple, dict] = {}
     before: dict[Path, dt.datetime] = {}
     unreadable: list[str] = []
     seen_files: set[tuple[int, int]] = set()
-    files = [(i, root, path) for i, root in enumerate(active) for path in transcript_files(root, unreadable)]
-    for root_index, root, path in files:
+    files = [(i, root, fd, name) for i, (root, fd) in enumerate(roots) for name in transcript_files(fd, unreadable)]
+    for root_index, root, root_fd, name in files:
+        path = root / name
         try:
-            st = path.stat()
+            st = os.stat(name, dir_fd=root_fd)
             file_key = (st.st_dev, st.st_ino)
             if file_key in seen_files:
                 continue
             seen_files.add(file_key)
             if dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc) < since:
                 continue
-            handle = path.open(errors="ignore")
+            handle = open(name, errors="ignore", opener=lambda file, flags, fd=root_fd: os.open(file, flags, dir_fd=fd))
         except FileNotFoundError:
             continue
         except OSError as err:
@@ -197,13 +197,9 @@ def short_model(model: str) -> str:
 
 
 def decompose(roots: Path | str | Sequence[Path | str], since: dt.datetime, until: dt.datetime, top: int = 20) -> dict:
-    active_roots = resolve_roots(roots)
-    identity = [root_identity(root) for root in active_roots]
-    rows, before, unreadable = responses(active_roots, since, until)
-    # A transcript may vanish; a whole configured directory may not, or its zero would look quiet.
-    for root, was in zip(active_roots, identity):
-        if root_identity(root) != was:
-            raise RootError(f"transcript directory was replaced during the run: {root}")
+    with open_roots(roots) as opened:
+        rows, before, unreadable = responses(opened, since, until)
+    active_roots = [root for root, _ in opened]
     total = 0.0
     by_role = collections.Counter()
     classes = collections.Counter()
