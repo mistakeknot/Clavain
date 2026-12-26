@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.6.353
+
+### Changed
+
+- Clavain no longer looks up code context before each prompt. That step, the context gateway, could hold up a prompt for up to 15 seconds. The dispatcher doesn't run it by default either. Set `CLAVAIN_CONTEXT_GATEWAY_MODE` to `auto` or `required` to switch it on for the dispatcher and for hooks still in your own settings. This doesn't bring back the step before prompts in Claude or in the Kimi plugin, because their hook is gone (PR #378).
+  - Codex: if your hooks file runs `context-gateway.sh` from an older source checkout, the step stays on until you update that checkout or remove the line.
+  - Kimi: the health check no longer expects the hook. After the update, it reports an installed Kimi plugin that still has it as out of date.
+- Start with `/clavain:write-plan` and `/clavain:work` in the workflow guide and the README (PR #377).
+
 ## 0.6.352
 
 ### Changed
