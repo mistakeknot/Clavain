@@ -1,7 +1,7 @@
 ---
 name: changelog
 description: Create engaging changelogs for recent merges to main branch
-argument-hint: "[optional: daily|weekly, or time period in days | beads|interpath|scope]"
+argument-hint: "[optional: daily|weekly, or time period in days | beads]"
 disable-model-invocation: true
 ---
 
@@ -60,4 +60,4 @@ curl -H "Content-Type: application/json" \
 
 ## Scope-aware
 
-If `beads` or `interpath` scope requested: run `interpath:artifact-gen` with artifact type `changelog` instead of git-based analysis.
+If `beads` is requested: use the beads closed in the period (`bd list --status=closed --closed-after=<date> --limit 0`) instead of merged PRs. Keep the output format and name the bead IDs.

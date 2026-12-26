@@ -27,13 +27,13 @@ Skills are workflow disciplines: they guide **how** you work, not what tools to 
 | `using-clavain` | Bootstrap routing: maps tasks to the right component |
 | `using-tmux-for-interactive-commands` | Interactive CLI tools in tmux |
 
-Skills extracted to companion plugins: **interpeer** (cross-AI review: interpeer, prompterpeer, winterpeer, splinterpeer), **intertest** (quality disciplines: systematic-debugging, test-driven-development, verification-before-completion), **interdev** (meta-tooling: working-with-claude-code, developing-claude-code-plugins, create-agent-skills, writing-skills).
+Skills extracted to companion plugins: **pollard** (review, research, cross-AI review), **interdev** (meta-tooling: working-with-claude-code, developing-claude-code-plugins, create-agent-skills, writing-skills).
 
 ### Agents (4)
 
 Agents are specialized execution units dispatched by skills and commands. They run as subagents with their own context window.
 
-**Review:** specialized reviewers handle migration and domain tasks (`data-migration-expert`). Broader review and research swarms live in companion plugins such as **interflux** and **intercraft**.
+**Review:** specialized reviewers handle migration and domain tasks (`data-migration-expert`). Broader review and research swarms live in the **pollard** companion plugin.
 
 **Workflow:** Codex delegation, PR comment resolution, and targeted UI polish.
 
@@ -68,7 +68,7 @@ Slash commands are the user-facing entry points. Most of them load a skill under
 | `/smoke-test` | End-to-end smoke test: detect app, walk user journeys, report results |
 | `/repro-first-debugging` | Disciplined bug investigation |
 | `/debate` | Structured Claude↔Codex debate |
-| `/interpeer` | Quick cross-AI peer review |
+| `/pollard:interpeer` | Quick cross-AI peer review |
 | `/verify` | Run completion verification before declaring work done |
 | `/migration-safety` | Data migration risk assessment |
 | `/compound` | Document solved problems |
@@ -153,14 +153,11 @@ Clavain is designed as an **agent rig**, inspired by [PC game mod packs](https:/
 
 | Plugin | What it adds |
 |--------|-------------|
-| [interpeer](https://github.com/mistakeknot/interpeer) | Cross-AI peer review: quick, deep (Oracle), council, mine |
-| [intertest](https://github.com/mistakeknot/intertest) | Quality disciplines: TDD, systematic debugging, verification gates |
 | [interdev](https://github.com/mistakeknot/interdev) | Developer tooling: Claude Code reference, skill/plugin authoring |
 | [interdoc](https://github.com/mistakeknot/interagency-marketplace) | AGENTS.md generation for any repo |
 | [interclode](https://github.com/mistakeknot/interagency-marketplace) | Codex CLI dispatch infrastructure: powers `/interserve` |
 | [agent-sdk-dev](https://github.com/anthropics/claude-plugins-official) | Agent SDK scaffolding |
 | [plugin-dev](https://github.com/anthropics/claude-plugins-official) | Plugin development tools |
-| [tldr-swinton](https://github.com/mistakeknot/tldr-swinton) | Token-efficient code reconnaissance before broad reads and refactors |
 | [tool-time](https://github.com/mistakeknot/interagency-marketplace) | Tool usage analytics across sessions |
 
 ### Disabled (Conflicts)
@@ -184,13 +181,13 @@ Clavain replaces these plugins with its own opinionated equivalents. Keeping bot
 
 Clavain is opinionated but not rigid. A few things worth knowing:
 
-**Reviewers are auto-selected.** `flux-drive` picks from 7 core review agents based on the document profile. Each agent auto-detects language and project conventions. Additional specialists (`data-migration-expert` and intercraft's `agent-native-reviewer`) are available for direct use via `/clavain:clavain-review` and `/quality-gates`.
+**Reviewers are auto-selected.** `flux-drive` picks from 7 core review agents based on the document profile. Each agent auto-detects language and project conventions. Additional specialists (`data-migration-expert` and pollard's `agent-native-reviewer`) are available for direct use via `/clavain:clavain-review` and `/quality-gates`.
 
-**Skills can be overridden.** If you disagree with how `test-driven-development` works, you can create your own skill with the same name in a local plugin that loads after Clavain. Last-loaded wins.
+**Skills can be overridden.** If you disagree with how `aleph-tdd` works, you can create your own skill with the same name in a local plugin that loads after Clavain. Last-loaded wins.
 
 **Codex dispatch is optional.** Everything works fine with Claude making changes directly. `/interserve` is there for when you want the orchestration pattern, not a requirement.
 
-**Oracle requires setup.** The cross-AI features (`/interpeer deep`, `/interpeer council`, `flux-drive` Cross-AI) need [Oracle](https://github.com/steipete/oracle) installed and configured. Without it, those features are simply skipped: nothing breaks.
+**Oracle requires setup.** The cross-AI features (Pollard's deep and council peer review, `flux-drive` Cross-AI) need [Oracle](https://github.com/steipete/oracle) installed and configured. Without it, those features are simply skipped: nothing breaks.
 
 ## Architecture
 

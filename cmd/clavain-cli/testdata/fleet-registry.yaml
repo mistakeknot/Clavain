@@ -57,13 +57,13 @@ agents:
     cold_start_tokens: 900
     tags: [technical]
   synthesis-agent:
-    source: intersynth
+    source: pollard
     category: synthesis
     capabilities: [verdict_aggregation]
     roles: [synthesis]
     runtime:
       mode: subagent
-      subagent_type: "intersynth:synthesize-review"
+      subagent_type: "pollard:synthesize-review"
     models:
       preferred: haiku
       supported: [haiku, sonnet]

@@ -19,7 +19,7 @@ disable-model-invocation: true
      curl -s -o /dev/null -w "%{http_code}" "http://localhost:$port" 2>/dev/null | grep -q "200\|301\|302" && echo "Found: http://localhost:$port"
    done
    ```
-4. **Nothing found** → check for TUI app (main.go, Cargo.toml with terminal deps) and use TUI Vision
+4. **Nothing found** → check for TUI app (main.go, Cargo.toml with terminal deps) and use the TUI steps below
 
 Report detected target before proceeding.
 
@@ -35,8 +35,8 @@ Check in order: `docs/prds/*.md` (acceptance criteria), `docs/plans/*.md` (test 
 - Forms: required fields and submit buttons exist
 - APIs: key endpoints respond with correct shape
 
-**TUI apps** — use `tuivision` MCP tools:
-- `spawn_tui` → `get_screenshot` (verify render) → send key inputs → `wait_for_text` (verify flows) → close session
+**TUI apps** — use `clavain:using-tmux-for-interactive-commands`:
+- Start in a detached session → `capture-pane` (verify render) → `send-keys` → `capture-pane` until the expected text appears, with a time limit (verify flows) → kill the session
 
 Record pass/fail, what was checked, and error details per journey.
 

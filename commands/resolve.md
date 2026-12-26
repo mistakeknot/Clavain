@@ -7,7 +7,7 @@ argument-hint: "[optional: 'todos', 'pr', 'code', PR number, or specific pattern
 Resolve findings from any source using parallel processing. Auto-detects source or accepts explicit hint.
 
 <BEHAVIORAL-RULES>
-1. **Execute steps in order.** Analyze before implementing, commit before recording trust.
+1. **Execute steps in order.** Analyze before implementing, commit before emitting events.
 2. **Exactly 5 steps.** Do NOT invent or append steps. Reflection and shipping are the sprint orchestrator's domain.
 </BEHAVIORAL-RULES>
 
@@ -19,7 +19,7 @@ Resolve Progress:
 - [ ] Step 2: Plan
 - [ ] Step 3: Implement
 - [ ] Step 4: Commit
-- [ ] Step 5: Record Trust
+- [ ] Step 5: Emit Disagreement Events
 ```
 
 Mark each `[x]` as you complete it. After Step 5, resolve is **done** — no further steps exist.
@@ -65,9 +65,12 @@ After committing, register the resolution artifact:
 clavain-cli set-artifact "$CLAVAIN_BEAD_ID" "resolution" "$(git rev-parse HEAD)" 2>/dev/null || true
 ```
 
-### 5. Record Trust Feedback
+### 5. Emit Disagreement Events
 
-Only when findings came from flux-drive review (`.clavain/quality-gates/findings.json` exists):
+Only when findings came from flux-drive review (`.clavain/quality-gates/findings.json` exists). Check findings with `severity_conflict`. Emit kernel event only when:
+- Finding had `severity_conflict` AND either:
+  - Discarded despite P0/P1 severity from at least one agent, OR
+  - Accepted with severity different from majority rating
 
 ```bash
 FINDINGS_JSON=".clavain/quality-gates/findings.json"
@@ -75,31 +78,6 @@ if [[ ! -f "$FINDINGS_JSON" && -n "${CLAVAIN_BEAD_ID:-}" ]]; then
     _qv=$(clavain-cli get-artifact "$CLAVAIN_BEAD_ID" "quality-verdict" 2>/dev/null) || _qv=""
     [[ -n "$_qv" && -f "$_qv" ]] && FINDINGS_JSON="$_qv"
 fi
-if [[ -f "$FINDINGS_JSON" ]]; then
-    TRUST_PLUGIN=$(find ~/.claude/plugins/cache -path "*/intertrust/*/hooks/lib-trust.sh" 2>/dev/null | head -1)
-    [[ -z "$TRUST_PLUGIN" ]] && TRUST_PLUGIN=$(find ~/.claude/plugins/cache -path "*/interspect/*/hooks/lib-trust.sh" 2>/dev/null | head -1)
-    if [[ -n "$TRUST_PLUGIN" ]]; then
-        source "$TRUST_PLUGIN"
-        PROJECT=$(_trust_project_name)
-        SESSION_ID="${CLAUDE_SESSION_ID:-unknown}"
-    fi
-fi
-```
-
-For each finding resolved in step 3:
-- Fixed → `_trust_record_outcome "$SESSION_ID" "<agent>" "$PROJECT" "<finding_id>" "<severity>" "accepted" "<review_run_id>"`
-- Dismissed → `_trust_record_outcome "$SESSION_ID" "<agent>" "$PROJECT" "<finding_id>" "<severity>" "discarded" "<review_run_id>"`
-
-`agent` from `findings.json` `.findings[].agents[0]`. `review_run_id` from `.synthesis_timestamp`. Silent fail-open if lib-trust.sh missing.
-
-### 5b. Emit Disagreement Events
-
-After trust feedback, check findings with `severity_conflict`. Emit kernel event only when:
-- Finding had `severity_conflict` AND either:
-  - Discarded despite P0/P1 severity from at least one agent, OR
-  - Accepted with severity different from majority rating
-
-```bash
 if [[ -f "$FINDINGS_JSON" ]] && command -v ic &>/dev/null; then
     SESSION_ID="${CLAUDE_SESSION_ID:-unknown}"
     PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)

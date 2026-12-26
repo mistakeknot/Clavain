@@ -410,11 +410,6 @@
     "why": "skill-level authoring and auditing belongs to interskill:aleph-skill rather than interplug:aleph-plugin"
   },
   {
-    "prompt": "Generate an updated product roadmap and release changelog artifact from our shipped milestones",
-    "expected": "interpath:aleph-artifacts",
-    "why": "generating roadmap and changelog product artifacts is interpath:aleph-artifacts"
-  },
-  {
     "prompt": "Break down token usage and model spend across our recent coding sessions by project",
     "expected": "interstat:aleph-cost",
     "why": "token usage and cost attribution belongs to interstat:aleph-cost"

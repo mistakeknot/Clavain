@@ -48,44 +48,31 @@ interverse_plugins_fallback() {
   case "$INTERVERSE_PROFILE" in
     default)
       cat <<'EOF'
-intercheck
 interdev
 interdoc
-interlock
 internext
-interpeer
 interphase
-intertest
-tldr-swinton
 tool-time
 EOF
       ;;
     review)
       cat <<'EOF'
-intercheck
 pollard
-interpeer
 interrank
-intersynth
-intertest
-intertrace
 EOF
       ;;
     docs)
       cat <<'EOF'
 interdoc
 intermem
-interpath
 interscribe
 interwatch
 EOF
       ;;
     research)
       cat <<'EOF'
-interdeep
 interknow
 interlearn
-intermonk
 intersearch
 EOF
       ;;
@@ -99,7 +86,6 @@ EOF
       ;;
     observability)
       cat <<'EOF'
-intermap
 interpulse
 interspect
 interstat
@@ -107,10 +93,8 @@ EOF
       ;;
     plugin-dev)
       cat <<'EOF'
-intercraft
 interdev
 interplug
-interpub
 interskill
 EOF
       ;;
@@ -121,11 +105,9 @@ EOF
       ;;
     mcp)
       cat <<'EOF'
-intermap
 intermux
 interrank
 intersearch
-tuivision
 EOF
       ;;
     all|recommended)
@@ -134,32 +116,19 @@ interdoc
 pollard
 interphase
 interline
-interpath
 interwatch
-interlock
-intercheck
-tldr-swinton
 tool-time
-intercraft
 interdev
-interdeep
 interknow
-intermonk
 interplug
 interpulse
 interrank
 interscribe
 intersight
 interskill
-intertest
-interpeer
-intersynth
-intermap
 internext
 intermem
 interspect
-intertrace
-intertrust
 EOF
       ;;
     *)

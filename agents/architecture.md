@@ -10,7 +10,6 @@ Clavain/
 │   ├── review/                    # 1: data-migration-expert
 │   └── workflow/                  # 3: codex-delegate, pr-comment-resolver, ui-polish
 ├── commands/                      # 54 slash commands (ls commands/*.md)
-│   └── interpeer.md              # Quick cross-AI peer review (+ 43 others)
 ├── hooks/                         # 7 active hooks + 8 lib-*.sh libraries
 │   ├── hooks.json                 # Hook registration (4 event types, 6 bindings)
 │   └── lib-*.sh                   # Shared: intercore, sprint, signals, spec, verdict, gates, discovery
