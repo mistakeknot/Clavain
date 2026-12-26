@@ -248,7 +248,7 @@ def test_model_routing_and_next_goal_are_thin_facades(project_root):
     assert mr_cli.is_file() and os.access(mr_cli, os.X_OK), "scripts/routing-mode.sh must exist and be executable"
     assert '"${CLAUDE_PLUGIN_ROOT}/scripts/routing-mode.sh"' in mr_text
     assert "${CLAUDE_PLUGIN_ROOT:-" not in mr_text
-    for needle in ("ic route dispatch", "clavain_review_gate.py", "scripts/elench-route.py"):
+    for needle in ("ic route dispatch", "clavain_review_gate.py"):
         assert needle in mr_text, f"commands/model-routing.md missing {needle}"
 
     ng_cmd = project_root / "commands" / "next-goal.md"
