@@ -86,7 +86,8 @@ def test_every_required_capability_still_has_a_companion() -> None:
 
 def test_text_agents_follow_names_no_retired_companion() -> None:
     hits = {}
-    for folder in ("commands", "skills", "agents"):
+    # docs/reference and docs/canon hold the guides that commands send agents to.
+    for folder in ("commands", "skills", "agents", "docs/reference", "docs/canon"):
         for path in sorted((ROOT / folder).rglob("*")):
             rel = path.relative_to(ROOT).as_posix()
             if path.suffix not in {".md", ".tmpl"}:
@@ -97,7 +98,7 @@ def test_text_agents_follow_names_no_retired_companion() -> None:
 
 
 def test_pointer_check_catches_planted_names() -> None:
-    for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow", "use TUI Vision",
+    for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow", "use TUI Vision", "run `/interpath:cuj` for each flow",
                  "- Use `test-driven-development` skill", "load `verification-before-completion`",
                  "Replaces `intertest:x`. Run `interpath:prd`.", "supersedes `interlock:x`, then run `interlock:y`"):
         assert _pointers(text)
