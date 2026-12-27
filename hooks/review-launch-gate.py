@@ -27,16 +27,21 @@ import stat
 import sys
 
 FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
-          '[by=<plan>[,<plan>]] [stage=plan] [replaces=<clientRequestId or @n>] '
-          '[approved="<where mk chose one more round>"] '
-          '[named="<where the owner named this model or effort>"]')
+          '[stage=plan] [replaces=<clientRequestId or @n>] [approved="<where mk chose one more round>"]')
+# A line of its own: older copies of this hook refuse unknown fields in the header, and an old and
+# a new copy can both check one launch until a session restarts.
+AUTHORS_FORMAT = 'Authors: <plan>[,<plan>] [named="<where the owner named this model or effort>"]'
+AUTHORS = re.compile(r'Authors:\s*([^\s"]+)(?:\s+named="([^"]+)")?')
 TOKEN = re.compile(r'\s+([a-z]+)=("[^"]*"|[^\s"]+)')
 BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-KEYS = {"bead", "round", "class", "stage", "replaces", "approved", "by", "named"}
+KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}
 JOB_MODELS_MAX_BYTES = 64 * 1024
-EFFORT_KEYS = ("reasoningEffort", "effort", "thought_level")
+# Each provider reads only its own option; T3 ignores the others without a word.
+EFFORT_KEYS = {"claude": "effort", "codex": "reasoningEffort", "neon": "thought_level"}
+# How a provider or a model that isn't in the file shows whose it is.
+LABS = {"claude": "claude|opus|sonnet|haiku|fable", "codex": "codex|gpt", "neon": "antigravity|gemini"}
 PLAN_NAME = re.compile(r"[a-z][a-z0-9_-]*")
-SETTING_VALUE = re.compile(r"[^\s/]+/[^\s/]+")
+SETTING_VALUE = re.compile(r"[a-z0-9.-]+/[a-z]+")
 # Same family rule as scripts/eval-skill-routing.py: any provider prefix, never gpt-6.20.
 FORBIDDEN_GPT62 = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)
 DATED_MODEL = re.compile(r"^(.+)-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
@@ -140,6 +145,18 @@ def parse_header(task):
     return fields
 
 
+def parse_authors(task):
+    """(authors, named) from the one Authors: line just below the header, or (None, None)."""
+    lines = [line.strip() for line in task.splitlines() if line.strip()][1:6]
+    found = [line for line in lines if line.startswith("Authors:")]
+    match = AUTHORS.fullmatch(found[0]) if len(found) == 1 else None
+    return (match.group(1), (match.group(2) or "").strip() or None) if match else (None, None)
+
+
+def labs(text):
+    return {lab for lab, names in LABS.items() if isinstance(text, str) and re.search(names, text.lower())}
+
+
 def delegate_call(payload):
     """Return (antigravity, delegate_task arguments dict or None)."""
     call = payload.get("toolCall")
@@ -193,7 +210,7 @@ def load_job_models():
         if len(raw) > JOB_MODELS_MAX_BYTES:
             raise ValueError("job-models file exceeds 64 KB.")
         data = json.loads(raw.decode("utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         raise ValueError("job-models file is not valid JSON.") from None
     except ValueError:
         raise
@@ -215,28 +232,30 @@ def load_job_models():
             for s in settings:
                 if model_to_plan.setdefault(s.split("/", 1)[0], plan) != plan:
                     raise ValueError("job-models file assigns one model to multiple plans.")
+    if not all_plans:
+        raise ValueError("job-models file has no plans.")
     return data["jobs"]["review"], all_plans, model_to_plan
 
 
 def extract_effort(target):
-    """Return (effort, error) from target.options (object or list of {id, value})."""
-    options = target.get("options") if isinstance(target, dict) else None
-    if options is None:
-        return None, None
+    """Return (option name, effort, error) from target.options (object or list of {id, value})."""
+    options = target.get("options")
     if isinstance(options, dict):
-        found = [options[k] for k in EFFORT_KEYS if k in options]
-    elif isinstance(options, list):
-        found = [x.get("value") for x in options if isinstance(x, dict) and x.get("id") in EFFORT_KEYS]
-    else:
-        return None, "target.options must be an object or list of {id, value}."
+        options = [{"id": k, "value": v} for k, v in options.items()]
+    elif options is not None and not isinstance(options, list):
+        return None, None, "target.options must be an object or list of {id, value}."
+    found = [x for x in options or () if isinstance(x, dict) and x.get("id") in EFFORT_KEYS.values()]
     if not found:
-        return None, None
-    if any(not isinstance(v, str) or not v for v in found):
-        return None, "effort option must be a non-empty string."
-    return (found[0], None) if len(set(found)) == 1 else (None, "effort options disagree; set one effort value.")
+        return None, None, None
+    if len(found) > 1:
+        return None, None, "set only one effort option."
+    value = found[0].get("value")
+    if not isinstance(value, str) or not value:
+        return None, None, "effort option must be a non-empty string."
+    return found[0]["id"], value, None
 
 
-def check_job_models(args, fields):
+def check_job_models(args, by, named):
     """Check review model/effort and author separation against job-models.json, if present."""
     try:
         loaded = load_job_models()
@@ -253,33 +272,34 @@ def check_job_models(args, fields):
         return "target.model and model disagree; set only target.model."
     if not isinstance(model, str) or not model:
         return f"set target.model explicitly (allowed review settings: {allowed})."
-    raw_by = fields.get("by")
-    if not raw_by:
-        return f"add by=<plan>[,<plan>] to the Review: line (plans: {plans})."
-    authors = raw_by.split(",")
+    if not by:
+        return f"below the Review: line, add one line with who made the work (plans: {plans}):\n{AUTHORS_FORMAT}"
+    authors = by.split(",")
     if any(p not in all_plans for p in authors):
-        return f"by={raw_by} has an unknown plan; use comma-separated plans from: {plans}."
-    effort, effort_err = extract_effort(target)
+        return f"Authors: {by} has an unknown plan; use comma-separated plans from: {plans}."
+    option, effort, effort_err = extract_effort(target)
     if effort_err is not None:
         return f"{effort_err} (allowed: {allowed})."
-    if fields.get("named"):
-        # named= skips only the setting check; if the model is not in the file its plan
-        # cannot be compared with by=, so allow when by= is present.
-        lower = {m.lower(): p for m, p in model_to_plan.items()}
-        matched = {lower[n] for n in model_names(model) if n in lower}
-        reviewer = model_to_plan.get(model) or (next(iter(matched)) if len(matched) == 1 else None)
-    else:
-        if effort is None:
-            return f"set an effort option ({', '.join(EFFORT_KEYS)}) in target.options (allowed: {allowed})."
-        setting = f"{model}/{effort}"
-        reviewer = next((p for p, vals in review_plans.items() if setting in vals), None)
-        if reviewer is None:
-            disallowed = model_to_plan.get(model)
-            if disallowed is not None and not review_plans.get(disallowed):
-                return f"plan '{disallowed}' may not do reviews (allowed: {allowed}; or add named=\"...\")."
-            return f"setting '{setting}' is not an exact match for review (allowed: {allowed}; or add named=\"...\")."
-    if reviewer is not None and reviewer in authors:
-        return f"reviewer plan '{reviewer}' is in by={raw_by}; another lab must review."
+    provider = labs(target.get("providerInstanceId") or target.get("driverKind"))
+    # With named=, any spelling of a model still belongs to its plan or lab.
+    names = model_names(model) if named else {model}
+    reviewers = {p for m, p in model_to_plan.items() if names & (model_names(m) if named else {m})}
+    if named:
+        reviewers |= labs(model) or (set() if reviewers else provider)
+    for plan in sorted(reviewers & set(authors)):
+        return f"the reviewer is from '{plan}', an author (Authors: {by}); another lab must review."
+    wanted = sorted({EFFORT_KEYS[p] for p in provider or reviewers if p in EFFORT_KEYS})
+    if option is not None and wanted and option not in wanted:
+        return f"this provider reads the option {' or '.join(wanted)}, not {option}."
+    if named:
+        return None
+    if effort is None:
+        return f"set an effort option ({', '.join(EFFORT_KEYS.values())}) in target.options (allowed: {allowed})."
+    if not any(f"{model}/{effort}" in vals for vals in review_plans.values()):
+        for plan in reviewers:
+            if not review_plans.get(plan):
+                return f"plan '{plan}' may not do reviews (allowed: {allowed}; or name the owner's choice with named=\"...\")."
+        return f"setting '{model}/{effort}' is not an exact match for review (allowed: {allowed}; or name the owner's choice with named=\"...\")."
     return None
 
 
@@ -293,7 +313,8 @@ def admit(args, call=None):
         except experiments.ExperimentRefused as refusal:
             return str(refusal)
         return f"the first line of a review task must be:\n{FORMAT}"
-    model_reason = check_job_models(args, fields)
+    by, named = parse_authors(args["task"])
+    model_reason = check_job_models(args, by, named)
     if model_reason is not None:
         return model_reason
     limiter = load_script("review_round_limit", "review-round-limit.py")
@@ -306,7 +327,7 @@ def admit(args, call=None):
                              review_class=fields["class"], declared_round=int(fields["round"]),
                              client_request_id=request if isinstance(request, str) and request else None,
                              replaces=fields.get("replaces"), approved=fields.get("approved"),
-                             tool_call=call, by=fields.get("by"), named=fields.get("named"))
+                             tool_call=call, by=by, named=named)
     except limiter.LaunchRefused as refusal:
         return str(refusal)
     return None

@@ -42,7 +42,7 @@ refused. The manifest, each task file and the resulting registration may each be
 most 1 MiB.
 
 A task whose first nonblank line starts with `Review:` is never an experiment. A
-line with at least the fields above, and optionally `stage=`, `replaces=`,
-`approved=`, `by=` and `named=`, counts as a review round; a malformed line is refused.
+line with at least the fields above, and optionally `stage=`, `replaces=` and
+`approved=`, counts as a review round; a malformed line is refused.
 
-When `~/.config/clavain/job-models.json` (or `CLAVAIN_JOB_MODELS`) exists, reviews must pass an exact `target.model` and effort option from its `review` job and declare `by=<plan>[,<plan>]` excluding the reviewer's plan. Optional `named="<where named>"` skips only the setting check, never the author check. Without that file the hook behaves as before; an unreadable, over-64 KB or malformed file refuses reviews only.
+When `~/.config/clavain/job-models.json` (or `CLAVAIN_JOB_MODELS`) exists, a review must set an exact `target.model` and the effort option its provider reads, as listed in the file's `review` job, and have the line `Authors: <plan>[,<plan>]` below the header, without the reviewer's own plan. With `named="<where the owner named it>"` on that line, other settings are allowed too, but never a reviewer from an author's lab. Without that file the hook behaves as before; an unreadable, over-64 KB or malformed file refuses reviews only.

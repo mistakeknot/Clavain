@@ -25,8 +25,10 @@ def raw(tmp_path, payload, job_models=None, hook=HOOK):
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
-def header(bead="test-1", round=1, cls="live", extra=""):
-    return f"Review: bead={bead} round={round} class={cls}" + (f" {extra}" if extra else "")
+def header(bead="test-1", round=1, cls="live", extra="", authors=None):
+    """The header line and, with `authors`, the line below it."""
+    line = f"Review: bead={bead} round={round} class={cls}" + (f" {extra}" if extra else "")
+    return line if authors is None else f"{line}\nAuthors: {authors}"
 
 
 def arguments(line=None, request="req-1", role="review", target=None, model=None, **head):
@@ -415,69 +417,98 @@ def write_job_models(tmp_path, data=JOB_MODELS):
     ({"model": "gemini-4-neon", "options": {"thought_level": "high"}}, "claude", None),
     ({"model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "xhigh"}, {"id": "fast", "value": True}]}, "claude,codex", None),
     ({"model": "claude-opus-5-6", "options": [{"id": "effort", "value": "high"}]}, "neon", "claude-opus-5-6"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "high", "reasoningEffort": "high"}}, "codex", None),
 ])
 def test_job_models_allowed_cases_and_records(tmp_path, target, by, top_model):
     jm = write_job_models(tmp_path)
-    assert launch(tmp_path, extra=f"by={by}", target=target, model=top_model, job_models=jm) is None
+    assert launch(tmp_path, authors=by, target=target, model=top_model, job_models=jm) is None
     [row] = records(tmp_path)
     assert row["by"] == by and row["named"] is None
 
 
-@pytest.mark.parametrize("target,extra,want_named", [
-    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, 'by=codex named="owner asked for low"', "owner asked for low"),
-    ({"model": "claude-sonnet-5-6"}, 'by=codex named="owner asked for sonnet"', "owner asked for sonnet"),
-    ({"model": "other-lab-model"}, 'by=claude,codex named="owner asked for other"', "owner asked for other"),
+@pytest.mark.parametrize("target,authors,want_named", [
+    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, 'codex named="owner asked for low"', "owner asked for low"),
+    ({"model": "claude-sonnet-5-6"}, 'codex named="owner asked for sonnet"', "owner asked for sonnet"),
+    ({"model": "claude-opus-5-5", "providerInstanceId": "antigravity"}, 'neon named="owner asked for 5.5"', "owner asked for 5.5"),
+    ({"model": "other-lab-model"}, 'claude,codex named="owner asked for other"', "owner asked for other"),
 ])
-def test_job_models_named_allows_setting_override_and_records_fields(tmp_path, target, extra, want_named):
+def test_job_models_named_allows_setting_override_and_records_fields(tmp_path, target, authors, want_named):
     jm = write_job_models(tmp_path)
-    assert launch(tmp_path, extra=extra, target=target, job_models=jm) is None
+    assert launch(tmp_path, authors=authors, target=target, job_models=jm) is None
     [row] = records(tmp_path)
     assert row["named"] == want_named and row["by"] is not None
 
 
-@pytest.mark.parametrize("target,extra,top_model,needle", [
-    (None, "by=claude", None, "target.model"),
-    ({}, "by=claude", "gpt-6.3-astra", "target.model"),
-    ({"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}}, "by=claude", "claude-opus-5-6", "disagree"),
-    ({"model": "gpt-6.3-astra"}, 'by=claude named="owner"', "claude-opus-5-6", "disagree"),
-    ({"model": "gpt-6.3-astra"}, "by=claude", None, "effort option"),
-    ({"model": "gpt-6.3-astra", "options": []}, "by=claude", None, "effort option"),
-    ({"model": "gpt-6.3-astra", "options": [{"id": "fast", "value": True}]}, "by=claude", None, "effort option"),
-    ({"model": "gpt-6.3-astra", "options": "high"}, "by=claude", None, "target.options"),
-    ({"model": "gpt-6.3-astra", "options": {"effort": ""}}, "by=claude", None, "non-empty string"),
-    ({"model": "gpt-6.3-astra", "options": {"effort": "high", "reasoningEffort": "low"}}, "by=claude", None, "disagree"),
-    ({"model": "gpt-6.3-astra", "options": [{"id": "effort", "value": "high"}, {"id": "thought_level", "value": "xhigh"}]}, "by=claude", None, "disagree"),
-    ({"model": "gpt-6.3-astra", "options": [{"id": "effort", "value": "high"}, {"id": "effort", "value": "low"}]}, "by=claude", None, "disagree"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, "by=codex", None, "not an exact match"),
-    ({"model": "gpt-6.3-astra", "options": {"reasoningEffort": "medium"}}, "by=claude", None, "not an exact match"),
-    ({"model": "anthropic/claude-opus-5-6", "options": {"effort": "high"}}, "by=codex", None, "not an exact match"),
-    ({"model": "claude-opus-5-6-20260101", "options": {"effort": "high"}}, "by=codex", None, "not an exact match"),
-    ({"model": "claude-opus-5-6[1m]", "options": {"effort": "high"}}, "by=codex", None, "not an exact match"),
-    ({"model": " claude-opus-5-6 ", "options": {"effort": "high"}}, "by=codex", None, "not an exact match"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "", None, "by=<plan>"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, 'named="owner"', None, "by=<plan>"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "by=unknown", None, "unknown plan"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "by=codex,", None, "unknown plan"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "by=claude", None, "another lab"),
-    ({"model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "xhigh"}]}, "by=claude,neon", None, "another lab"),
-    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, 'by=claude named="owner"', None, "another lab"),
-    ({"model": "claude-sonnet-5-6"}, 'by=claude named="owner"', None, "another lab"),
-    ({"model": "anthropic/claude-opus-5-6"}, 'by=claude named="owner"', None, "another lab"),
+@pytest.mark.parametrize("target,authors,top_model,needle", [
+    (None, "claude", None, "target.model"),
+    ({}, "claude", "gpt-6.3-astra", "target.model"),
+    ({"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}}, "claude", "claude-opus-5-6", "disagree"),
+    ({"model": "gpt-6.3-astra"}, 'claude named="owner"', "claude-opus-5-6", "disagree"),
+    ({"model": "gpt-6.3-astra"}, "claude", None, "effort option"),
+    ({"model": "gpt-6.3-astra", "options": []}, "claude", None, "effort option"),
+    ({"model": "gpt-6.3-astra", "options": [{"id": "fast", "value": True}]}, "claude", None, "effort option"),
+    ({"model": "gpt-6.3-astra", "options": "high"}, "claude", None, "target.options"),
+    ({"model": "gpt-6.3-astra", "options": {"reasoningEffort": ""}}, "claude", None, "non-empty string"),
+    ({"model": "gpt-6.3-astra", "options": {"effort": "high"}}, "claude", None, "reads the option reasoningEffort"),
+    ({"model": "claude-opus-5-6", "options": {"thought_level": "high"}}, "codex", None, "reads the option effort"),
+    ({"model": "gemini-4-neon", "options": [{"id": "effort", "value": "high"}]}, "claude", None, "reads the option thought_level"),
+    ({"model": "claude-opus-5-6", "options": {"reasoningEffort": "low"}}, 'codex named="owner"', None, "reads the option effort"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high", "reasoningEffort": "high"}}, "codex", None, "only one effort option"),
+    ({"model": "x/claude-opus-5-6:gpt-6.3-astra"}, 'claude named="owner"', None, "another lab"),
+    ({"model": "claude-opus-5-5"}, 'claude named="owner"', None, "another lab"),
+    ({"model": "opus"}, 'claude named="owner"', None, "another lab"),
+    ({"model": "gpt-6.1-sol"}, 'codex named="owner"', None, "another lab"),
+    ({"model": "gemini-5"}, 'neon named="owner"', None, "another lab"),
+    ({"model": "default", "providerInstanceId": "myclaude"}, 'claude named="owner"', None, "another lab"),
+    ({"model": "claude-opus-5-6", "providerInstanceId": "antigravity", "options": {"effort": "high"}}, "codex", None, "reads the option thought_level"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "codex\nAuthors: neon", None, "Authors: <plan>"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "codex by hand", None, "Authors: <plan>"),
+    ({"model": "gpt-6.3-astra", "options": {"effort": "high", "reasoningEffort": "low"}}, "claude", None, "only one effort option"),
+    ({"model": "gpt-6.3-astra", "options": [{"id": "effort", "value": "high"}, {"id": "thought_level", "value": "xhigh"}]}, "claude", None, "only one effort option"),
+    ({"model": "gpt-6.3-astra", "options": [{"id": "effort", "value": "high"}, {"id": "effort", "value": "low"}]}, "claude", None, "only one effort option"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, "codex", None, "not an exact match"),
+    ({"model": "gpt-6.3-astra", "options": {"reasoningEffort": "medium"}}, "claude", None, "not an exact match"),
+    ({"model": "anthropic/claude-opus-5-6", "options": {"effort": "high"}}, "codex", None, "not an exact match"),
+    ({"model": "claude-opus-5-6-20260101", "options": {"effort": "high"}}, "codex", None, "not an exact match"),
+    ({"model": "claude-opus-5-6[1m]", "options": {"effort": "high"}}, "codex", None, "not an exact match"),
+    ({"model": " claude-opus-5-6 ", "options": {"effort": "high"}}, "codex", None, "not an exact match"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "", None, "<plan>"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, 'named="owner"', None, "<plan>"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "unknown", None, "unknown plan"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "codex,", None, "unknown plan"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "claude", None, "another lab"),
+    ({"model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "xhigh"}]}, "claude,neon", None, "another lab"),
+    ({"model": "claude-opus-5-6", "options": {"effort": "low"}}, 'claude named="owner"', None, "another lab"),
+    ({"model": "claude-sonnet-5-6"}, 'claude named="owner"', None, "another lab"),
+    ({"model": "anthropic/claude-opus-5-6"}, 'claude named="owner"', None, "another lab"),
 ])
-def test_job_models_refusals_record_nothing(tmp_path, target, extra, top_model, needle):
+def test_job_models_refusals_record_nothing(tmp_path, target, authors, top_model, needle):
     jm = write_job_models(tmp_path)
-    reason = launch(tmp_path, cls="prototype", extra=extra, target=target, model=top_model, job_models=jm)
+    reason = launch(tmp_path, cls="prototype", authors=authors, target=target, model=top_model, job_models=jm)
     assert reason is not None and needle in reason
     assert not (tmp_path / "reviews").exists()
     # Refusal did not consume round 1: a valid launch still succeeds.
-    assert launch(tmp_path, cls="prototype", extra="by=codex",
+    assert launch(tmp_path, cls="prototype", authors="codex",
                   target={"model": "claude-opus-5-6", "options": {"effort": "high"}}, job_models=jm) is None
     assert len(records(tmp_path)) == 1
 
 
-def test_no_job_models_file_accepts_by_and_named_unchecked(tmp_path):
-    assert launch(tmp_path, extra='by=anything named="owner"') is None
+def test_the_header_line_stays_as_older_copies_of_the_hook_know_it(tmp_path):
+    """An old and a new copy can both check one launch, so nothing new may stand in the header."""
+    for field in ("by=claude", 'named="owner"'):
+        assert "first line" in launch(tmp_path, extra=field)
+
+
+def test_the_authors_line_may_follow_another_line_but_not_the_brief(tmp_path):
+    jm = write_job_models(tmp_path)
+    target = {"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}}
+    near = header() + "\nLaunch: v1 x=y\n\nAuthors: claude"
+    assert launch(tmp_path, near, target=target, job_models=jm) is None
+    far = header(round=2) + "\nx" * 5 + "\nAuthors: claude"
+    assert "Authors: <plan>" in launch(tmp_path, far, request="req-2", target=target, job_models=jm)
+
+
+def test_no_job_models_file_accepts_any_authors_line_unchecked(tmp_path):
+    assert launch(tmp_path, authors='anything named="owner"') is None
     [row] = records(tmp_path)
     assert row["by"] == "anything" and row["named"] == "owner"
 
@@ -485,6 +516,7 @@ def test_no_job_models_file_accepts_by_and_named_unchecked(tmp_path):
 @pytest.mark.parametrize("kind", [
     "dangling", "fifo", "dir", "huge", "bad_json", "bad_version", "bool_version",
     "extra_key", "no_review", "non_list_settings", "no_slash", "two_plans",
+    "deep", "no_plans", "suffix", "upper", "comma",
 ])
 def test_broken_job_models_file_refuses_reviews_only(tmp_path, kind):
     path = tmp_path / "broken.json"
@@ -498,6 +530,13 @@ def test_broken_job_models_file_refuses_reviews_only(tmp_path, kind):
         path.write_text(" " * (64 * 1024 + 1))
     elif kind == "bad_json":
         path.write_text("{")
+    elif kind == "deep":
+        path.write_text("[" * 60000)
+    elif kind == "no_plans":
+        path.write_text('{"version": 1, "jobs": {"review": {}}}')
+    elif kind in ("suffix", "upper", "comma"):
+        name = {"suffix": "claude-opus-5-6[1m]", "upper": "Claude", "comma": "a,b"}[kind]
+        path.write_text(json.dumps({"version": 1, "jobs": {"review": {"claude": [f"{name}/high"]}}}))
     elif kind == "bad_version":
         path.write_text(json.dumps({**JOB_MODELS, "version": 2}))
     elif kind == "bool_version":
@@ -514,14 +553,14 @@ def test_broken_job_models_file_refuses_reviews_only(tmp_path, kind):
         path.write_text(json.dumps({"version": 1, "jobs": {"review": {
             "claude": ["shared-model/high"], "codex": ["shared-model/high"]}}}))
     valid_target = {"model": "claude-opus-5-6", "options": {"effort": "high"}}
-    reason = launch(tmp_path, extra="by=codex", target=valid_target, job_models=path)
+    reason = launch(tmp_path, authors="codex", target=valid_target, job_models=path)
     assert reason is not None and "job-models file" in reason
     assert not (tmp_path / "reviews").exists()
     # Non-review calls are unaffected.
     assert raw(tmp_path, {"tool_name": "mcp__t3-code__delegate_task",
                           "tool_input": {"role": "implementation", "task": "build"}}, job_models=path) is None
     # Forbidden-model check still runs first.
-    forbidden = launch(tmp_path, extra="by=codex", target={"model": "gpt-6.2-sol"}, job_models=path)
+    forbidden = launch(tmp_path, authors="codex", target={"model": "gpt-6.2-sol"}, job_models=path)
     assert forbidden.startswith("Dispatch refused: model 'gpt-6.2-sol' is forbidden")
 
 
@@ -538,22 +577,22 @@ def test_plan_missing_or_empty_in_review_job_refuses_reviewer_but_allows_author_
         ("claude", {"model": "claude-opus-5-6", "options": {"effort": "low"}}),
         ("neon", {"model": "gemini-4-neon", "options": {"thought_level": "high"}}),
     ):
-        reason = launch(tmp_path, extra="by=codex", target=target, job_models=partial)
+        reason = launch(tmp_path, authors="codex", target=target, job_models=partial)
         assert reason is not None and f"plan '{plan}' may not do reviews" in reason
         assert not (tmp_path / "reviews").exists()
-    # Both plans remain valid authors in by= for an allowed reviewer.
+    # Both plans remain valid authors for an allowed reviewer.
     ok_target = {"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}}
-    assert launch(tmp_path, bead="b-1", extra="by=claude,neon", target=ok_target, job_models=partial) is None
+    assert launch(tmp_path, bead="b-1", authors="claude,neon", target=ok_target, job_models=partial) is None
     # named= still allows those plans to review another lab's work, but never their own.
-    assert launch(tmp_path, bead="b-2", extra='by=codex named="owner"',
+    assert launch(tmp_path, bead="b-2", authors='codex named="owner"',
                   target={"model": "claude-opus-5-6", "options": {"effort": "low"}}, job_models=partial) is None
-    assert launch(tmp_path, bead="b-3", extra='by=codex named="owner"',
+    assert launch(tmp_path, bead="b-3", authors='codex named="owner"',
                   target={"model": "gemini-4-neon", "options": {"thought_level": "high"}}, job_models=partial) is None
     for plan, target in (
         ("claude", {"model": "claude-opus-5-6", "options": {"effort": "low"}}),
         ("neon", {"model": "gemini-4-neon", "options": {"thought_level": "high"}}),
     ):
-        reason = launch(tmp_path, bead="b-4", extra=f'by={plan} named="owner"', target=target, job_models=partial)
+        reason = launch(tmp_path, bead="b-4", authors=f'{plan} named="owner"', target=target, job_models=partial)
         assert reason is not None and "another lab" in reason
 
 
@@ -582,16 +621,16 @@ def test_job_models_leaves_experiments_and_non_reviews_unaffected(tmp_path):
 
 def test_job_models_two_copies_of_hook_for_one_call(tmp_path):
     jm = write_job_models(tmp_path)
-    args = arguments(cls="prototype", request=None, extra='by=codex named="owner"',
+    args = arguments(cls="prototype", request=None, authors='codex named="owner"',
                      target={"model": "claude-opus-5-6", "options": {"effort": "low"}})
     assert copies(tmp_path, args, SAME, job_models=jm) == 0
     [row] = records(tmp_path)
     assert row["by"] == "codex" and row["named"] == "owner"
     # Antigravity shapes with job-models file.
-    ok_args = arguments(bead="test-ag", cls="prototype", request="ag-1", extra="by=claude",
+    ok_args = arguments(bead="test-ag", cls="prototype", request="ag-1", authors="claude",
                         target={"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}})
     assert raw(tmp_path, antigravity(ok_args, lazy=True), job_models=jm) == {"decision": "allow"}
-    bad_args = arguments(bead="test-ag2", cls="prototype", request="ag-2", extra="by=codex",
+    bad_args = arguments(bead="test-ag2", cls="prototype", request="ag-2", authors="codex",
                          target={"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}})
     assert raw(tmp_path, antigravity(bad_args, lazy=False), job_models=jm)["decision"] == "deny"
 
@@ -604,28 +643,20 @@ def test_setting_and_author_checks_fail_when_removed(tmp_path):
     hooks_dir = tmp_path / "hooks"
     hooks_dir.mkdir()
 
-    no_setting = src.replace(
-        'if reviewer is None:\n            disallowed = model_to_plan.get(model)\n            if disallowed is not None and not review_plans.get(disallowed):\n                return f"plan \'{disallowed}\' may not do reviews (allowed: {allowed}; or add named=\\"...\\")."\n            return f"setting \'{setting}\' is not an exact match for review (allowed: {allowed}; or add named=\\"...\\")."',
-        'if reviewer is None:\n            reviewer = None',
-        1,
-    )
+    no_setting = src.replace('if not any(f"{model}/{effort}" in vals for vals in review_plans.values()):', "if False:", 1)
     assert no_setting != src
     m1 = hooks_dir / "no-setting.py"
     m1.write_text(no_setting)
     m1.chmod(0o755)
-    bad_setting = dict(extra="by=codex", target={"model": "claude-opus-5-6", "options": {"effort": "low"}})
+    bad_setting = dict(authors="codex", target={"model": "claude-opus-5-6", "options": {"effort": "low"}})
     assert launch(tmp_path, job_models=jm, **bad_setting) is not None
     assert launch(tmp_path, job_models=jm, hook=m1, **bad_setting) is None
 
-    no_author = src.replace(
-        'if reviewer is not None and reviewer in authors:\n        return f"reviewer plan \'{reviewer}\' is in by={raw_by}; another lab must review."',
-        'if False:\n        return ""',
-        1,
-    )
+    no_author = src.replace("for plan in sorted(reviewers & set(authors)):", "for plan in ():", 1)
     assert no_author != src
     m2 = hooks_dir / "no-author.py"
     m2.write_text(no_author)
     m2.chmod(0o755)
-    bad_author = dict(extra="by=claude", target={"model": "claude-opus-5-6", "options": {"effort": "high"}})
+    bad_author = dict(authors="claude", target={"model": "claude-opus-5-6", "options": {"effort": "high"}})
     assert launch(tmp_path, request="req-2", job_models=jm, **bad_author) is not None
     assert launch(tmp_path, request="req-3", job_models=jm, hook=m2, **bad_author) is None
