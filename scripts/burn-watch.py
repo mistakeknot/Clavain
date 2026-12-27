@@ -7,11 +7,15 @@ Codex), writes a snapshot, and checks the thresholds in a JSON config:
 
   hourly_burn_max         weighted Claude burn per hour; breached when each of
                           the last `consecutive_hours` complete hours is above it
+  codex_hourly_input_max  the same for Codex input tokens, cached ones included
   main_opus_share_max     Opus share of weighted burn in main sessions
   large_context_share_max share of weighted burn above 100k context
   retired_models          substrings; any Claude or Codex call on a matching model
   audit_command           argv of an audit that exits 0 when clean and 1 with
                           findings on stdout
+
+`claude_roots` and `codex_roots` list the transcript directories; one that is
+listed but missing is a fault. Without them the tools' own directories are read.
 
 Share checks read the whole window (`window_hours`) and are skipped when it
 burned less than `share_min_weighted`, so a quiet window cannot breach on a
@@ -46,14 +50,14 @@ HERE = Path(__file__).resolve().parent
 KNOWN_KEYS = {
     "window_hours", "hourly_burn_max", "consecutive_hours", "main_opus_share_max",
     "large_context_share_max", "share_min_weighted", "retired_models", "audit_command",
-    "realert_hours", "keep_days", "alert", "claude_roots", "tell_keys",
+    "realert_hours", "keep_days", "alert", "claude_roots", "tell_keys", "codex_roots", "codex_hourly_input_max",
 }
 DEFAULTS = {"window_hours": 6, "consecutive_hours": 2, "share_min_weighted": 5_000_000,
             "realert_hours": 6, "keep_days": 30, "retired_models": []}
 ALERT_KEYS = {"thread_title_prefix", "bb", "command", "confirm"}
 # Optional settings (off/default when left out or set to null).
 OPTIONAL_KEYS = {"hourly_burn_max", "main_opus_share_max", "large_context_share_max",
-                 "audit_command", "alert", "claude_roots", "tell_keys"}
+                 "audit_command", "alert", "claude_roots", "tell_keys", "codex_roots", "codex_hourly_input_max"}
 # A stored alert time this far ahead of now means the clock moved; the breach is
 # treated as never alerted rather than silenced until the clock catches up.
 CLOCK_SKEW = dt.timedelta(minutes=5)
@@ -102,6 +106,7 @@ def check_config(config: dict) -> list[str]:
     need("window_hours", whole, "a whole number of hours, at least 1")
     need("consecutive_hours", whole, "a whole number of hours, at least 1")
     need("hourly_burn_max", lambda v: number(v) and v > 0, "a positive number")
+    need("codex_hourly_input_max", lambda v: number(v) and v > 0, "a positive number")
     need("main_opus_share_max", lambda v: number(v) and 0 < v <= 1, "a share above 0 and at most 1")
     need("large_context_share_max", lambda v: number(v) and 0 < v <= 1, "a share above 0 and at most 1")
     need("share_min_weighted", lambda v: number(v) and v >= 0, "a number, 0 or more")
@@ -111,6 +116,7 @@ def check_config(config: dict) -> list[str]:
     need("retired_models", strings, "a list of non-empty strings")
     need("audit_command", lambda v: strings(v) and v, "a non-empty list of non-empty strings")
     need("claude_roots", lambda v: strings(v) and v, "a non-empty list of non-empty strings")
+    need("codex_roots", lambda v: strings(v) and v, "a non-empty list of non-empty strings")
     need("tell_keys", strings, "a list of non-empty strings")
     alert = config.get("alert")
     if alert is not None:
@@ -145,15 +151,15 @@ def stamp(moment: dt.datetime) -> str:
 def evaluate(config: dict, claude: dict, codex: dict | None, until: dt.datetime) -> list[dict]:
     """Return the breaches, each {key, text}."""
     breaches = []
-    limit = config.get("hourly_burn_max")
-    if limit is not None:
-        n = config["consecutive_hours"]
-        hours = [(until - dt.timedelta(hours=i)).strftime("%Y-%m-%dT%H:00Z") for i in range(n, 0, -1)]
-        burned = [claude["by_hour"].get(h, 0) for h in hours]
-        if all(b > limit for b in burned):
+    n = config["consecutive_hours"]
+    hours = [(until - dt.timedelta(hours=i)).strftime("%Y-%m-%dT%H:00Z") for i in range(n, 0, -1)]
+    for key, by_hour, label in (("hourly_burn", claude["by_hour"], "Weighted Claude burn"),
+                                ("codex_hourly_input", (codex or {}).get("by_hour", {}), "Codex input")):
+        limit = config.get(f"{key}_max")
+        burned = [by_hour.get(h, 0) for h in hours]
+        if limit is not None and all(b > limit for b in burned):
             figures = ", ".join(f"{h[11:16]}Z {b / 1e6:.1f}M" for h, b in zip(hours, burned))
-            breaches.append({"key": "hourly_burn",
-                             "text": f"Weighted Claude burn above {limit / 1e6:.1f}M/h for {n} hours: {figures}."})
+            breaches.append({"key": key, "text": f"{label} above {limit / 1e6:.1f}M/h for {n} hours: {figures}."})
     if claude["weighted_total"] >= config["share_min_weighted"]:
         for key, field, label in (("main_opus_share_max", "main_opus_share", "Opus share of main-session burn"),
                                   ("large_context_share_max", "large_context_share", "Share of burn above 100k context")):
@@ -289,6 +295,7 @@ def send(config: dict, text: str, message_file: Path) -> str | None:
 def _breach_label(key: str) -> str:
     labels = {
         "hourly_burn": "high Claude burn",
+        "codex_hourly_input": "high Codex use",
         "main_opus_share": "high Opus main-session share",
         "large_context_share": "high >100k context share",
         "audit": "spawn-routing audit findings",
@@ -303,22 +310,27 @@ def _name(group: dict) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "?", group["lineage"])[:60]
 
 
-def _headline(breaches: list[dict], claude: dict) -> str:
+def _top(report: dict, field: str, count: int) -> str:
+    return ", ".join(f"{_name(g)} {g[field] / 1e6:.1f}M" for g in report["by_lineage"][:count])
+
+
+def _headline(breaches: list[dict], claude: dict, codex: dict | None) -> str:
     what = ", ".join(_breach_label(b["key"]) for b in breaches)
     since, until = claude["since"], claude["until"]
     hours = f"{since[11:16]}Z..{until[11:16]}Z" if since[:10] == until[:10] else f"{since[:16]}Z..{until[:16]}Z"
     for b in breaches:
-        if b["key"] == "hourly_burn" and ": " in b["text"]:
+        if b["key"] in ("hourly_burn", "codex_hourly_input") and ": " in b["text"]:
             parts = [item.split()[0] for item in b["text"].split(": ", 1)[1].rstrip(".").split(", ") if item.split()]
             if parts:
                 hours = ", ".join(parts)
             break
-    top = ", ".join(f"{_name(g)} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:3]) or "none"
+    only_codex = all(b["key"] == "codex_hourly_input" for b in breaches)
+    top = (_top(codex, "input_tokens", 3) if only_codex else _top(claude, "weighted", 3)) or "none"
     return f"Burn watch: {what} in {hours}. Top projects from {since[11:16]}Z to {until[11:16]}Z: {top}."
 
 
 def message(breaches: list[dict], claude: dict, codex: dict | None, snapshot: Path) -> str:
-    lines = [_headline(breaches, claude), ""]
+    lines = [_headline(breaches, claude, codex), ""]
     lines += [f"- {b['text']}" for b in breaches]
     lines += ["", f"Claude: {claude['weighted_total'] / 1e6:.1f}M weighted, {claude['per_hour'] / 1e6:.1f}M/h; "
               f"Opus share of main {100 * claude['main_opus_share']:.0f}%; above 100k context {100 * claude['large_context_share']:.0f}%."]
@@ -326,11 +338,14 @@ def message(breaches: list[dict], claude: dict, codex: dict | None, snapshot: Pa
         lines.append("Claude folders: " + ", ".join(
             f"{r['label']} {r['calls']} calls {r['weighted'] / 1e6:.1f}M" for r in claude["by_root"]))
     if claude["by_lineage"]:
-        lines.append("Top lineages: " + ", ".join(
-            f"{_name(g)} {g['weighted'] / 1e6:.1f}M" for g in claude["by_lineage"][:5]))
+        lines.append("Top lineages: " + _top(claude, "weighted", 5))
     if codex:
         lines.append(f"Codex: {codex['totals']['input_tokens'] / 1e6:.1f}M input ({100 * codex['cached_share']:.0f}% cached) "
                      f"over {codex['sessions']} sessions.")
+        lines.append("Codex folders: " + ", ".join(
+            f"{r['label']} {r['sessions']} sessions {r['input_tokens'] / 1e6:.1f}M" for r in codex["by_root"]))
+        if codex["by_lineage"]:
+            lines.append("Top Codex lineages: " + _top(codex, "input_tokens", 5))
     lines += ["", f"Snapshot: {snapshot}", "This message is sent once per breach per re-alert period; no reply is needed."]
     return "\n".join(lines) + "\n"
 
@@ -353,6 +368,20 @@ def resolve_claude_roots(args, config: dict) -> list[Path]:
     if configured:
         return [Path(os.path.expanduser(p)) for p in configured]
     return [Path(os.path.expanduser("~/.claude/projects"))]
+
+
+def read_codex(args, config: dict, since: dt.datetime, until: dt.datetime) -> dict | None:
+    """The Codex report, or None on a machine without Codex. A folder named by option or config must exist."""
+    cb = load("codex-burn")
+    roots = args.codex_roots or config.get("codex_roots") or cb.default_roots()
+    if not roots:
+        if config.get("codex_hourly_input_max") is not None:
+            raise CannotAssess("codex_hourly_input_max is set but there is no Codex session directory")
+        return None
+    try:
+        return cb.report(roots, since, until, top=10)
+    except cb.bd.RootError as err:
+        raise CannotAssess(f"Codex: {err}") from err
 
 
 def run(args) -> int:
@@ -383,7 +412,7 @@ def assess(args, config: dict, claude_roots: list[Path], now: dt.datetime, since
         claude = bd.decompose(claude_roots, since, until, top=10)
     except bd.RootError as err:
         raise CannotAssess(str(err)) from err
-    codex = load("codex-burn").report(args.codex_root, since, until, top=10) if args.codex_root.is_dir() else None
+    codex = read_codex(args, config, since, until)
     unreadable = claude["unreadable"] + (codex["unreadable"] if codex else [])
     if unreadable:
         raise CannotAssess(f"{len(unreadable)} transcript(s) unreadable, first: {unreadable[0]}")
@@ -443,7 +472,8 @@ def main(argv=None) -> int:
     parser.add_argument("--state-dir", type=Path, default=Path(os.path.expanduser("~/.local/state/burn-watch")))
     parser.add_argument("--claude-root", action="append", type=Path, dest="claude_roots",
                         help="Claude projects directory (may be given more than once; overrides config claude_roots)")
-    parser.add_argument("--codex-root", type=Path, default=Path(os.path.expanduser("~/.codex/sessions")))
+    parser.add_argument("--codex-root", action="append", type=Path, dest="codex_roots",
+                        help="Codex session directory (may be given more than once; overrides config codex_roots)")
     parser.add_argument("--now", type=lambda v: dt.datetime.fromisoformat(v.replace("Z", "+00:00")),
                         help="pretend the run happens at this ISO 8601 time (tests)")
     parser.add_argument("--dry-run", action="store_true",

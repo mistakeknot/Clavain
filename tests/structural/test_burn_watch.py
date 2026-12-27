@@ -780,3 +780,108 @@ def test_headline_names_the_window_of_the_projects_and_cleans_their_names(tmp_pa
     first, second = text.splitlines()[:2]
     assert not any(line.startswith("IGNORE") for line in text.splitlines()) and "IGNORE this" not in text
     assert "Top projects from 06:00Z to 12:00Z: " in first and "IGNORE this" not in first and second == ""
+
+
+def codex_session(session, *calls, cwd="/x/projects/p"):
+    lines = codex_lines(cwd, "gpt-6.2-sol", *calls)
+    meta = json.loads(lines[0])
+    meta["payload"]["id"] = session
+    return [json.dumps(meta), *lines[1:]]
+
+
+def codex_report(*roots, until="2026-10-16T12:00Z"):
+    return run_json(CODEX, *(part for root in roots for part in ("--root", str(root))),
+                    "--since", "2026-10-16T10:00Z", "--until", until)
+
+
+def test_codex_archived_sessions_count_and_a_session_in_both_folders_counts_once(tmp_path):
+    active, archived = tmp_path / "sessions", tmp_path / "archived_sessions"
+    first, second = ("2026-10-16T10:10:00Z", 1000, 0, 1), ("2026-10-16T11:10:00Z", 500, 0, 1)
+    write(active, "2026/10/16/a.jsonl", *codex_session("a", first))
+    write(archived, "a.jsonl", *codex_session("a", first, second))  # went on in the archive
+    write(archived, "b.jsonl", *codex_session("b", first))  # same time and size, another session
+    data = codex_report(active, archived)
+    assert (data["sessions"], data["totals"]["input_tokens"]) == (2, 2500)
+    assert data["by_hour"] == {"2026-10-16T10:00Z": 2000, "2026-10-16T11:00Z": 500}
+    assert [(r["label"], r["sessions"], r["calls"], r["input_tokens"]) for r in data["by_root"]] == [
+        (str(active), 1, 1, 1000), (str(archived), 1, 2, 1500)]
+    assert sum(r["sessions"] for r in data["by_originator"]) == 2
+    assert codex_report(archived, active)["totals"]["input_tokens"] == 2500
+
+
+@pytest.mark.parametrize("order", [("sessions", "archived_sessions"), ("archived_sessions", "sessions")])
+@pytest.mark.parametrize("before_open", [True, False])
+def test_codex_session_archived_during_the_run_counts_once(tmp_path, monkeypatch, order, before_open):
+    spec = importlib.util.spec_from_file_location("codex_burn", CODEX)
+    cb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cb)
+    write(tmp_path / "sessions", "2026/10/16/a.jsonl", *codex_session("a", ("2026-10-16T10:10:00Z", 1000, 0, 1)))
+    (tmp_path / "archived_sessions").mkdir()
+    source, real_open = tmp_path / "sessions/2026/10/16/a.jsonl", open
+
+    def moving_open(name, *args, **kwargs):
+        handle = None if before_open else real_open(name, *args, **kwargs)
+        if source.exists():
+            source.rename(tmp_path / "archived_sessions/a.jsonl")
+        return handle or real_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(cb, "open", moving_open, raising=False)
+    moment = lambda hour: dt.datetime(2026, 10, 16, hour, tzinfo=dt.timezone.utc)
+    data = cb.report([tmp_path / name for name in order], moment(10), moment(12))
+    assert not source.exists()
+    assert (data["sessions"], data["totals"]["input_tokens"], data["unreadable"]) == (1, 1000, [])
+
+
+def test_codex_rise_is_reported_with_its_projects(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {
+        "codex_roots": [str(tmp_path / "codex"), str(tmp_path / "archived")],
+        "codex_hourly_input_max": 1_000_000, "tell_keys": ["codex_hourly_input"]})
+    archived = tmp_path / "archived"
+    archived.mkdir()
+    busy = [("2026-10-16T10:10:00Z", 600_000, 0, 1), ("2026-10-16T11:10:00Z", 600_000, 0, 1)]
+    write(codex, "2026/10/16/a.jsonl", *codex_session("a", *busy, cwd="/x/projects/one"))
+    command = [sys.executable, str(WATCH), "--config", str(tmp_path / "config.json"), "--claude-root", str(claude),
+               "--now", "2026-10-16T12:05:00Z", "--state-dir"]
+    r = subprocess.run([*command, str(tmp_path / "quiet")], capture_output=True, text=True)
+    assert r.returncode == 0 and "0 breach(es)" in r.stdout, r.stderr
+    write(archived, "b.jsonl", *codex_session("b", *busy, cwd="/x/projects/two"))
+    r = subprocess.run([*command, str(state)], capture_output=True, text=True)
+    assert r.returncode == 0 and "1 alerted" in r.stdout, r.stderr
+    body = Path(f"{log}.msg").read_text()
+    assert body.startswith("Burn watch: high Codex use in 10:00Z, 11:00Z. Top projects from 06:00Z to 12:00Z: one 1.2M, two 1.2M.")
+    assert "Codex input above 1.0M/h for 2 hours: 10:00Z 1.2M, 11:00Z 1.2M." in body
+    assert f"{archived} 1 sessions 1.2M" in body
+
+
+def test_codex_folders_missing_or_absent(tmp_path):
+    claude, codex, state, log = watch_env(tmp_path, {"codex_roots": [str(tmp_path / "codex"), str(tmp_path / "gone")]})
+    env = {**os.environ, "HOME": str(tmp_path / "home")}
+    command = [sys.executable, str(WATCH), "--config", str(tmp_path / "config.json"), "--claude-root", str(claude),
+               "--now", "2026-10-16T12:05:00Z", "--state-dir", str(state)]
+    go = lambda: subprocess.run(command, capture_output=True, text=True, env=env)
+    r = go()
+    assert r.returncode == 2 and str(tmp_path / "gone") in r.stderr and not state.joinpath("snapshots").exists()
+
+    # Without a setting: whichever of Codex's own folders exist, or no Codex at all.
+    snapshot = state / "snapshots/2026-10-16T1200Z.json"
+    (tmp_path / "config.json").write_text("{}")
+    assert go().returncode == 0 and json.loads(snapshot.read_text())["codex"] is None
+    call = ("2026-10-16T10:10:00Z", 1000, 0, 1)
+    for count, name in enumerate(("sessions/2026/10/16/a", "archived_sessions/b"), 1):
+        write(tmp_path / "home/.codex", f"{name}.jsonl", *codex_session(name, call))
+        r = go()
+        assert r.returncode == 0, r.stderr
+        assert json.loads(snapshot.read_text())["codex"]["sessions"] == count
+
+    # A limit that nothing can be checked against is a fault.
+    env["HOME"] = str(tmp_path / "nobody")
+    (tmp_path / "config.json").write_text('{"codex_hourly_input_max": 1}')
+    r = go()
+    assert r.returncode == 2 and "no Codex session directory" in r.stderr
+
+
+@pytest.mark.parametrize("bad", [{"codex_roots": []}, {"codex_roots": "x"}, {"codex_hourly_input_max": 0}])
+def test_bad_codex_settings_cannot_assess(tmp_path, bad):
+    claude, codex, state, log = watch_env(tmp_path, bad)
+    r = watch(tmp_path, claude, codex, state)
+    assert r.returncode == 2 and next(iter(bad)) in r.stderr, r.stderr
