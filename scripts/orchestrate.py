@@ -2450,8 +2450,8 @@ def _pf_declared_files(item: PFItem) -> list[str]:
 
 
 def _pf_scope(run: PFRun) -> str:
-    """Agents reserve under the checkout's absolute path, so that is the default
-    scope: the orchestrator and they then contend in one key, not two."""
+    """The checkout's absolute path by default, so that all runs in one checkout
+    contend in one key."""
     return run.reservation_scope or os.path.abspath(run.repo)
 
 
@@ -2504,7 +2504,7 @@ def pf_reserve(
     run: PFRun, item: PFItem, files: list[str], run_id: str, ic_bin: str, res: PFItemResult,
 ) -> list[str] | None:
     """Reserve every declared path for the item, exclusively, through ic
-    coordination (the store agents reserve in). A conflict with any
+    coordination. A conflict with any
     other owner releases the partial set and waits; None after the run's
     timeout. Nothing is reserved while the item waits."""
     scope = _pf_scope(run)

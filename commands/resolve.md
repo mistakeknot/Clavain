@@ -52,7 +52,7 @@ Gather all findings from detected source. Group by type and dependency.
 TodoWrite all items. Check dependencies — note order for sequential items. Output brief mermaid diagram showing parallel/sequential flow.
 
 ### 3. Implement (PARALLEL)
-Spawn a `pr-comment-resolver` agent per independent item in parallel. Wait for sequential dependencies before spawning dependents.
+Spawn a `pr-comment-resolver` agent per independent item in parallel. Items that touch the same file aren't independent: give them to one agent. Tell each agent which files it may edit. Wait for sequential dependencies before spawning dependents.
 
 ### 4. Commit
 Commit changes. Per source type:

@@ -108,6 +108,19 @@ def test_agents_get_no_reservation_commands() -> None:
         assert re.search(r"(?i)only one edits at a time", (folder / name).read_text()), name
 
 
+def test_parallel_runs_split_the_files_first() -> None:
+    # The rule above excepts a coordinator's parallel run because it splits the files.
+    for rel, words in {
+        "commands/campaign.md": "files don't overlap",
+        "commands/resolve.md": "Items that touch the same file aren't independent",
+        "skills/executing-plans/references/execution-modes.md": "Tasks that touch the same file aren't independent",
+        "skills/executing-plans/references/parallel-agents-and-burn.md": "agents would edit the same files",
+        "skills/delegate-work/references/backends-and-modes.md": "If two tasks touch the same file, combine",
+        "skills/delegate-work/SKILL.md": "remove file overlaps",
+    }.items():
+        assert words in (ROOT / rel).read_text(), rel
+
+
 def test_pointer_check_catches_planted_names() -> None:
     for text in ("Run `/interpath:roadmap`.", "`interdeep:deep-research`", "use tldrs-agent-workflow", "use TUI Vision", "run `/interpath:cuj` for each flow",
                  "- Use `test-driven-development` skill", "load `verification-before-completion`",
