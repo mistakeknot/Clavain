@@ -157,6 +157,13 @@ def labs(text):
     return {lab for lab, names in LABS.items() if isinstance(text, str) and re.search(names, text.lower())}
 
 
+def provider_plans(target, all_plans):
+    """The plans that the requested provider shows. More than one when its instance and driver disagree."""
+    shown = [labs(name) or {plan for plan in all_plans if plan in name.lower()}
+             for name in (target.get("providerInstanceId"), target.get("driverKind")) if isinstance(name, str)]
+    return set().union(*([plans for plans in shown if len(plans) == 1] or shown))
+
+
 def delegate_call(payload):
     """Return (antigravity, delegate_task arguments dict or None)."""
     call = payload.get("toolCall")
@@ -264,8 +271,9 @@ def check_job_models(args, by, named):
     if loaded is None:
         return None
     review_plans, all_plans, model_to_plan = loaded
+    known = all_plans | set(EFFORT_KEYS)
     allowed = ", ".join(s for vals in review_plans.values() for s in vals) or "none"
-    plans = ", ".join(sorted(all_plans)) or "none"
+    plans = ", ".join(sorted(known))
     target = args.get("target")
     model = target.get("model") if isinstance(target, dict) else None
     if model is not None and args.get("model") is not None and model != args["model"]:
@@ -275,36 +283,40 @@ def check_job_models(args, by, named):
     if not by:
         return f"below the Review: line, add one line with who made the work (plans: {plans}):\n{AUTHORS_FORMAT}"
     authors = by.split(",")
-    if any(p not in all_plans for p in authors):
+    if any(p not in known for p in authors):
         return f"Authors: {by} has an unknown plan; use comma-separated plans from: {plans}."
     option, effort, effort_err = extract_effort(target)
     if effort_err is not None:
         return f"{effort_err} (allowed: {allowed})."
-    provider = labs(target.get("providerInstanceId")) or labs(target.get("driverKind"))
+    # Without a provider, T3 picks one that this check can't see.
+    if not any(isinstance(target.get(key), str) and target[key].strip() for key in ("providerInstanceId", "driverKind")):
+        return "set target.providerInstanceId explicitly."
+    provider = provider_plans(target, all_plans)
+    if not named and len(provider) != 1:
+        return f"the provider doesn't show which plan it is ({plans}); set target.driverKind too, or use another provider."
     # With named=, any spelling of a model still belongs to its plan or lab.
     names = model_names(model) if named else {model}
-    reviewers = {p for m, p in model_to_plan.items() if names & (model_names(m) if named else {m})}
+    listed = {p for m, p in model_to_plan.items() if names & (model_names(m) if named else {m})}
     # Whatever plan the file lists a model under, it also belongs to the lab in its name.
-    reviewers |= labs(model)
-    if named and not reviewers:
-        reviewers = provider
+    reviewers = listed | labs(model) or provider
     for plan in sorted(reviewers & set(authors)):
         return f"the reviewer is from '{plan}', an author (Authors: {by}); another lab must review."
     # A provider that runs only its own lab's models can't answer with another lab's; antigravity runs several.
-    own, asked = provider - {"neon"}, labs(model)
+    own, asked = provider - {"neon"}, labs(model) or listed
     if own and asked and not own & asked:
         return f"this provider runs only {' or '.join(sorted(own))} models, not '{model}'."
-    wanted = sorted({EFFORT_KEYS[p] for p in provider or reviewers if p in EFFORT_KEYS})
+    wanted = sorted({EFFORT_KEYS[p] for p in provider if p in EFFORT_KEYS})
     if option is not None and wanted and option not in wanted:
         return f"this provider reads the option {' or '.join(wanted)}, not {option}."
     if named:
         return None
     if effort is None:
         return f"set an effort option ({', '.join(EFFORT_KEYS.values())}) in target.options (allowed: {allowed})."
-    if not any(f"{model}/{effort}" in vals for vals in review_plans.values()):
-        for plan in reviewers:
-            if not review_plans.get(plan):
-                return f"plan '{plan}' may not do reviews (allowed: {allowed}; or name the owner's choice with named=\"...\")."
+    # Only the settings of the plan that would run it: another plan's list says nothing about this one.
+    [plan] = provider
+    if not review_plans.get(plan):
+        return f"plan '{plan}' may not do reviews (allowed: {allowed}; or name the owner's choice with named=\"...\")."
+    if f"{model}/{effort}" not in review_plans[plan]:
         return f"setting '{model}/{effort}' is not an exact match for review (allowed: {allowed}; or name the owner's choice with named=\"...\")."
     return None
 

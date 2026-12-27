@@ -31,13 +31,21 @@ def header(bead="test-1", round=1, cls="live", extra="", authors=None):
     return line if authors is None else f"{line}\nAuthors: {authors}"
 
 
+def own_provider(target):
+    name = str(target.get("model"))
+    provider = next((p for part, p in (("gpt", "codex"), ("gemini", "antigravity"), ("opus", "claudeAgent"),
+                                       ("sonnet", "claudeAgent")) if part in name), "another-provider")
+    return {} if "driverKind" in target else {"providerInstanceId": provider}
+
+
 def arguments(line=None, request="req-1", role="review", target=None, model=None, **head):
     line = header(**head) if line is None else line
     args = dict(role=role, task=f"{line}\n\nReview the change.")
     if request is not None:
         args["clientRequestId"] = request
     if target is not None:
-        args["target"] = target
+        # Every review names its provider. A test that is about something else gets the model's own one.
+        args["target"] = {**own_provider(target), **target} if isinstance(target, dict) else target
     if model is not None:
         args["model"] = model
     return args
@@ -417,6 +425,8 @@ def write_job_models(tmp_path, data=JOB_MODELS):
     ({"model": "gemini-4-neon", "options": {"thought_level": "high"}}, "claude", None),
     ({"model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "xhigh"}, {"id": "fast", "value": True}]}, "claude,codex", None),
     ({"model": "claude-opus-5-6", "options": [{"id": "effort", "value": "high"}]}, "neon", "claude-opus-5-6"),
+    ({"model": "gpt-6.3-astra", "driverKind": "codex", "options": {"reasoningEffort": "high"}}, "claude", None),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "work", "driverKind": "codex", "options": {"reasoningEffort": "high"}}, "claude", None),
 ])
 def test_job_models_allowed_cases_and_records(tmp_path, target, by, top_model):
     jm = write_job_models(tmp_path)
@@ -461,6 +471,12 @@ def test_job_models_named_allows_setting_override_and_records_fields(tmp_path, t
     ({"model": "default", "providerInstanceId": "myclaude"}, 'claude named="owner"', None, "another lab"),
     ({"model": "claude-opus-5-6", "providerInstanceId": "antigravity", "options": {"effort": "high"}}, "codex", None, "reads the option thought_level"),
     ({"model": "gpt-6.3-astra", "providerInstanceId": "balvedaclaude", "options": {"reasoningEffort": "high"}}, "claude", None, "runs only claude models"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": None, "options": {"reasoningEffort": "high"}}, "claude", None, "set target.providerInstanceId"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": " "}, 'claude named="owner"', None, "set target.providerInstanceId"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": ["codex"], "options": {"reasoningEffort": "high"}}, "claude", None, "set target.providerInstanceId"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "work", "options": {"reasoningEffort": "high"}}, "claude", None, "doesn't show which plan"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "codex", "driverKind": "claudeAgent", "options": {"reasoningEffort": "high"}}, "claude", None, "doesn't show which plan"),
+    ({"model": "claude-opus-5-6", "providerInstanceId": "antigravity", "options": {"thought_level": "high"}}, "codex", None, "not an exact match"),
     ({"model": "gpt-6.3-astra", "providerInstanceId": "balvedaclaude"}, 'claude named="owner"', None, "runs only claude models"),
     ({"model": "claude-opus-5-6", "driverKind": "codex", "options": {"effort": "high"}}, "codex", None, "runs only codex models"),
     ({"model": "claude-opus-5-6", "providerInstanceId": "work", "driverKind": "codex", "options": {"effort": "high"}}, "codex", None, "runs only codex models"),
@@ -580,6 +596,27 @@ def test_broken_job_models_file_refuses_reviews_only(tmp_path, kind):
     assert forbidden.startswith("Dispatch refused: model 'gpt-6.2-sol' is forbidden")
 
 
+@pytest.mark.parametrize("review, target, authors, needle", [
+    # The file alone says whose model it is: Claude's provider would let Claude answer for Codex.
+    ({"codex": ["o3/high"]}, {"model": "o3", "providerInstanceId": "claudeAgent", "options": {"effort": "high"}}, "claude", "runs only claude models"),
+    ({"codex": ["o3/high"]}, {"model": "o3", "providerInstanceId": "claudeAgent"}, 'claude named="owner"', "runs only claude models"),
+    ({"codex": ["o3/high"]}, {"model": "o3", "providerInstanceId": "codex", "options": {"reasoningEffort": "high"}}, "claude", None),
+    ({"codex": ["o3/high"]}, {"model": "o3", "providerInstanceId": "codex", "options": {"reasoningEffort": "high"}}, "codex", "another lab"),
+    # Listed for Antigravity only, so Claude's own plan doesn't get it.
+    ({"claude": [], "neon": ["claude-opus-5-5/high"]}, {"model": "claude-opus-5-5", "providerInstanceId": "claudeAgent", "options": {"effort": "high"}}, "codex", "plan 'claude' may not do reviews"),
+    ({"claude": ["claude-opus-5-6/high"], "neon": ["claude-opus-5-5/high"]}, {"model": "claude-opus-5-5", "providerInstanceId": "claudeAgent", "options": {"effort": "high"}}, "codex", "not an exact match"),
+    # A plan of another lab.
+    ({"kimi": ["k3/high"]}, {"model": "k3", "providerInstanceId": "kimi-code", "options": {"effort": "high"}}, "claude", None),
+    ({"kimi": ["k3/high"]}, {"model": "k3", "providerInstanceId": "kimi-code", "options": {"effort": "high"}}, "kimi", "another lab"),
+    # An author whose plan isn't in the file at all.
+    ({"codex": ["gpt-6.3-astra/high"]}, {"model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}}, "neon", None),
+])
+def test_only_the_plan_that_would_run_it_counts(tmp_path, review, target, authors, needle):
+    jm = write_job_models(tmp_path, {"version": 1, "jobs": {"review": review}})
+    reason = launch(tmp_path, authors=authors, target=target, job_models=jm)
+    assert (reason is None) if needle is None else (reason is not None and needle in reason)
+
+
 def test_plan_missing_or_empty_in_review_job_refuses_reviewer_but_allows_author_and_named(tmp_path):
     partial = write_job_models(tmp_path, {
         "version": 1,
@@ -659,7 +696,7 @@ def test_setting_and_author_checks_fail_when_removed(tmp_path):
     hooks_dir = tmp_path / "hooks"
     hooks_dir.mkdir()
 
-    no_setting = src.replace('if not any(f"{model}/{effort}" in vals for vals in review_plans.values()):', "if False:", 1)
+    no_setting = src.replace('if f"{model}/{effort}" not in review_plans[plan]:', "if False:", 1)
     assert no_setting != src
     m1 = hooks_dir / "no-setting.py"
     m1.write_text(no_setting)
