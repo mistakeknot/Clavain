@@ -4,25 +4,26 @@ Give each agent its own worktree where you can; then nothing here is needed. Whe
 
 ## Commands (`ic coordination`)
 
-Run the first line again in every new shell. It sets both names and moves to the checkout's root, because `ic` uses the nearest store (`.clavain/intercore.db`) in or above the current folder:
+Fill in the first two lines, and run the first four again for each file and in every new shell. They work out which repository the file belongs to (a nested repository is its own), and move to its root, because `ic` uses the nearest store (`.clavain/intercore.db`) in or above the current folder:
 
 ```bash
-repo=$(git rev-parse --show-toplevel); me="<your thread or session ID>"; cd "$repo"
-ic coordination check   --scope="$repo" --pattern=src/main.py --exclude-owner="$me"
-ic coordination reserve --owner="$me" --scope="$repo" --pattern=src/main.py --exclusive --ttl=900 --reason="<bead>: <task>"   # prints the ID
+file=""   # full path of the file you will edit
+me=""     # your own thread or session ID; a subagent adds its own name
+dir=$(dirname "$file"); repo=$(git -C "$dir" rev-parse --show-toplevel)
+pattern=$(git -C "$dir" rev-parse --show-prefix)$(basename "$file"); cd "$repo"
+ic coordination check   --scope="$repo" --pattern="$pattern" --exclude-owner="$me"
+ic coordination reserve --owner="$me" --scope="$repo" --pattern="$pattern" --exclusive --ttl=900 --reason="<bead>: <task>"   # prints the ID
 ic coordination list    --scope="$repo" --active --json   # with owner, reason and expires_at (Unix time)
 ic coordination release <id>                              # one reservation
-ic coordination release --owner="$me" --scope="$repo"     # all of yours in this checkout
+ic coordination release --owner="$me" --scope="$repo"     # all of yours in this repository
 ```
 
-**Write each path one way, or it protects nothing.** `ic` compares the text: `src/main.py`, `./src/main.py` and `/full/path/src/main.py` count as three different files, and three agents can hold all of them at once.
-- **Pattern:** relative to the checkout's root, as `git ls-files -z` gives it (without `-z`, Git quotes names with accents). No leading `./`, no absolute path.
-- **Scope:** exactly what `git rev-parse --show-toplevel` prints. `.`, a trailing slash or a path through a link counts as another checkout.
+**Don't write scope or pattern by hand.** `ic` compares the text: `src/main.py`, `./src/main.py` and `/full/path/src/main.py` count as three different files, and three agents can hold all of them at once. The same goes for a repository named in two ways, or a nested repository's file reserved from the outer one.
 - **Owner:** one ID per agent, never shared.
-- **Folders:** `src/*` covers only the files directly in `src/`. `**` is not recursive, so reserve each file or folder level that you will edit.
+- **Folders:** end `file` in `/src/*`; the folder's name alone covers nothing in it. `src/*` covers only the files directly in `src/`. `**` is not recursive, so reserve each file or folder level that you will edit.
 - **Time limit:** always give `--ttl`. Without it, a reservation never expires.
 
-`reserve` and `check` fail with a non-zero exit code when someone else holds the files, and also when they reject the input, such as a very long pattern. Either way you hold nothing: don't edit. Nothing enforces a reservation: no hook checks it on edit or commit. It works only if every agent asks first.
+`reserve` and `check` fail with a non-zero exit code when someone else holds the files, and also when they reject the input, such as a very long pattern. Either way you hold nothing: don't edit. For a new file in a new folder, create the folder first. Nothing enforces a reservation: no hook checks it on edit or commit. It works only if every agent asks first.
 
 ## Best Practices
 

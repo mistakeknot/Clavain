@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -105,14 +106,40 @@ def test_only_the_reference_carries_the_reservation_recipe() -> None:
         text = (folder / name).read_text()
         assert not re.search(r"ic coordination|--(scope|pattern|owner|exclusive|ttl)\b", text), name
         assert "read [references/file-coordination.md](references/file-coordination.md)" in text, name
-    text = (folder / "references/file-coordination.md").read_text()
-    recipe = text.split("```bash\n", 1)[1].split("```", 1)[0]
-    assert recipe.splitlines()[0].startswith("repo=$(git rev-parse --show-toplevel); ")
-    assert recipe.splitlines()[0].endswith('cd "$repo"')
+    recipe = _reservation_recipe()
     for command in ("check ", "reserve "):
-        line = next(x for x in recipe.splitlines() if x.startswith(f"ic coordination {command}"))
-        assert '--scope="$repo" --pattern=src/main.py' in line, line
+        line = next(x for x in recipe if x.startswith(f"ic coordination {command}"))
+        assert '--scope="$repo" --pattern="$pattern"' in line, line
     assert '--owner="$me"' in line and "--exclusive" in line and "--ttl=900" in line
+
+
+def _reservation_recipe() -> list[str]:
+    text = (ROOT / "skills/aleph-beads/references/file-coordination.md").read_text()
+    return text.split("```bash\n", 1)[1].split("```", 1)[0].splitlines()
+
+
+def test_reservation_recipe_names_a_file_one_way(tmp_path: Path) -> None:
+    # Runs the printed first lines. Scope and pattern must depend on the file alone,
+    # never on where the agent starts or how it spells the path.
+    outer = tmp_path.resolve() / "outer"
+    inner = outer / "core/inner"
+    (outer / "src").mkdir(parents=True)
+    inner.mkdir(parents=True)
+    for repo in (outer, inner):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (tmp_path / "link").symlink_to(outer)
+    recipe = _reservation_recipe()
+    assert recipe[0].startswith('file=""') and recipe[1].startswith('me=""')  # empty: ic refuses
+
+    def names(start: Path, file: str) -> list[str]:
+        setup = "\n".join([recipe[0].replace('""', f'"{file}"', 1), *recipe[1:4]])
+        script = setup + '\nprintf "%s\\n" "$repo" "$pattern" "$PWD"'
+        return subprocess.run(["bash", "-c", script], cwd=start, check=True, text=True, capture_output=True).stdout.splitlines()
+
+    for start in (outer, inner, outer / "src", tmp_path):
+        assert names(start, f"{inner}/m.go") == [str(inner), "m.go", str(inner)]
+        for spelling in (f"{outer}/src/café.py", f"{outer}/src/../src/./café.py", f"{tmp_path}/link/src/café.py"):
+            assert names(start, spelling) == [str(outer), "src/café.py", str(outer)]
 
 
 def test_pointer_check_catches_planted_names() -> None:
