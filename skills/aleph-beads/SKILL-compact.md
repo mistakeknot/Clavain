@@ -17,8 +17,8 @@ description: Beads (bd) issue tracking, structured holds, and multi-agent file r
 - Revalidate against authoritative sources live; stale notes or closed parents never grant permission. Preserve overlapping holds, human approval gates, and single-use controls.
 
 ## File Coordination
-1. **Reserve** before edits (`ic coordination check`, then `reserve --owner=<your ID> --exclusive --ttl=900 --scope="$(git rev-parse --show-toplevel)" --pattern=src/main.py`; pattern relative to that root, no `./`).
-2. **Release** after commit (`release <id>`).
+1. **One worktree per agent** is the default: nothing to reserve.
+2. **Shared checkout:** before the first edit, read [references/file-coordination.md](references/file-coordination.md) and use its commands exactly; near variants protect nothing. Reserve before edits, release after commit.
 3. **On conflict (do NOT edit the conflicted file):** Inspect holder & `expires_at` → work elsewhere → ask the holder → wait if expiry `<5m` → ask the user. Never bypass with `--no-verify` unapproved.
 
-References: [references/cli-reference.md](references/cli-reference.md), [references/file-coordination.md](references/file-coordination.md), [references/troubleshooting.md](references/troubleshooting.md), [references/worktree-safety.md](references/worktree-safety.md). Pairs with `clavain:executing-plans`.
+References: [references/cli-reference.md](references/cli-reference.md), [references/troubleshooting.md](references/troubleshooting.md), [references/worktree-safety.md](references/worktree-safety.md). Pairs with `clavain:executing-plans`.

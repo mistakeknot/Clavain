@@ -45,16 +45,14 @@ When work is genuinely blocked or paused, record a structured hold on the bead r
 
 When multiple agents may edit the same repository:
 
-1. **Check & Reserve narrowly before editing:** `ic coordination check`, then `reserve --owner=<your ID> --scope="$(git rev-parse --show-toplevel)" --pattern=src/main.py --exclusive --ttl=900 --reason="..."`. **Pattern: relative to the checkout root, no `./`, no absolute path**; other spellings of the same file or scope don't conflict.
-2. **Release immediately after commit:** `ic coordination release <id>` right after committing.
+1. **Give each agent its own worktree.** That is the default, and nothing needs reserving.
+2. **If agents must share a checkout, read [references/file-coordination.md](references/file-coordination.md) before the first edit** and use its commands exactly: `ic` compares text, so a near variant of a command protects nothing. Reserve before editing, release right after the commit.
 3. **Conflict recovery ladder (when another agent holds a file — do NOT edit the file while conflicted):**
-   1. **Inspect** (`ic coordination list --active --json`, same scope): check holder, reason, and `expires_at`.
+   1. **Inspect** the reservation with the reference's `list` command: check holder, reason, and `expires_at`.
    2. **Work elsewhere** on unreserved files if possible.
    3. **Ask the holder** to release it, with your reason, if you can reach their thread or session.
    4. **Wait for short expiry** if `< 5 min` remains (stale reservations auto-expire).
    5. **Escalate to the user** with holder, file, and reason if unresponsive. Never use `git commit --no-verify` to bypass a reservation without explicit user approval.
-
-Read [references/file-coordination.md](references/file-coordination.md) for the commands and recovery details.
 
 ## Batch-Creation Consolidation & Session Close
 
@@ -67,7 +65,7 @@ Read [references/file-coordination.md](references/file-coordination.md) for the 
 ## References (Load on Demand)
 
 - [references/cli-reference.md](references/cli-reference.md) — full `bd` 1.1.2+ flags, Dolt export/backup/push, and maintenance commands
-- [references/file-coordination.md](references/file-coordination.md) — `ic coordination` reference and conflict recovery ladder
+- [references/file-coordination.md](references/file-coordination.md) — reservation commands and conflict recovery ladder
 - [references/troubleshooting.md](references/troubleshooting.md) — Dolt recovery, sync conflicts, and cleanup fixes
 - [references/worktree-safety.md](references/worktree-safety.md) — fresh worktree tracker binding, push vs tracking-config diagnosis, and safe teardown
 

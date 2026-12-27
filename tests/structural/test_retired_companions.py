@@ -97,16 +97,22 @@ def test_text_agents_follow_names_no_retired_companion() -> None:
     assert not hits
 
 
-def test_reservation_texts_name_one_scope_and_pattern() -> None:
-    # ic compares scope and pattern as text: a second spelling is a second reservation.
+def test_only_the_reference_carries_the_reservation_recipe() -> None:
+    # ic compares scope and pattern as text and uses the nearest store: a shortened
+    # recipe lets two agents hold one file. So the skill texts only point to the full one.
     folder = ROOT / "skills/aleph-beads"
-    for name in ("SKILL.md", "SKILL-compact.md", "references/file-coordination.md"):
+    for name in ("SKILL.md", "SKILL-compact.md"):
         text = (folder / name).read_text()
-        assert "git rev-parse --show-toplevel" in text, name
-        assert "--pattern=src/main.py" in text and "--exclusive" in text and "--ttl=900" in text, name
-        assert "--owner=" in text, name
-        for scope in re.findall(r"--scope[= ](\S+)", text):
-            assert scope.startswith(('"$(git', '"$repo"', "<repo>")), (name, scope)
+        assert not re.search(r"ic coordination|--(scope|pattern|owner|exclusive|ttl)\b", text), name
+        assert "read [references/file-coordination.md](references/file-coordination.md)" in text, name
+    text = (folder / "references/file-coordination.md").read_text()
+    recipe = text.split("```bash\n", 1)[1].split("```", 1)[0]
+    assert recipe.splitlines()[0].startswith("repo=$(git rev-parse --show-toplevel); ")
+    assert recipe.splitlines()[0].endswith('cd "$repo"')
+    for command in ("check ", "reserve "):
+        line = next(x for x in recipe.splitlines() if x.startswith(f"ic coordination {command}"))
+        assert '--scope="$repo" --pattern=src/main.py' in line, line
+    assert '--owner="$me"' in line and "--exclusive" in line and "--ttl=900" in line
 
 
 def test_pointer_check_catches_planted_names() -> None:
