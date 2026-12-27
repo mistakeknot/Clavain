@@ -280,14 +280,20 @@ def check_job_models(args, by, named):
     option, effort, effort_err = extract_effort(target)
     if effort_err is not None:
         return f"{effort_err} (allowed: {allowed})."
-    provider = labs(target.get("providerInstanceId") or target.get("driverKind"))
+    provider = labs(target.get("providerInstanceId")) or labs(target.get("driverKind"))
     # With named=, any spelling of a model still belongs to its plan or lab.
     names = model_names(model) if named else {model}
     reviewers = {p for m, p in model_to_plan.items() if names & (model_names(m) if named else {m})}
-    if named:
-        reviewers |= labs(model) or (set() if reviewers else provider)
+    # Whatever plan the file lists a model under, it also belongs to the lab in its name.
+    reviewers |= labs(model)
+    if named and not reviewers:
+        reviewers = provider
     for plan in sorted(reviewers & set(authors)):
         return f"the reviewer is from '{plan}', an author (Authors: {by}); another lab must review."
+    # A provider that runs only its own lab's models can't answer with another lab's; antigravity runs several.
+    own, asked = provider - {"neon"}, labs(model)
+    if own and asked and not own & asked:
+        return f"this provider runs only {' or '.join(sorted(own))} models, not '{model}'."
     wanted = sorted({EFFORT_KEYS[p] for p in provider or reviewers if p in EFFORT_KEYS})
     if option is not None and wanted and option not in wanted:
         return f"this provider reads the option {' or '.join(wanted)}, not {option}."

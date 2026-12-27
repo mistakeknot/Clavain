@@ -460,6 +460,11 @@ def test_job_models_named_allows_setting_override_and_records_fields(tmp_path, t
     ({"model": "gemini-5"}, 'neon named="owner"', None, "another lab"),
     ({"model": "default", "providerInstanceId": "myclaude"}, 'claude named="owner"', None, "another lab"),
     ({"model": "claude-opus-5-6", "providerInstanceId": "antigravity", "options": {"effort": "high"}}, "codex", None, "reads the option thought_level"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "balvedaclaude", "options": {"reasoningEffort": "high"}}, "claude", None, "runs only claude models"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "balvedaclaude"}, 'claude named="owner"', None, "runs only claude models"),
+    ({"model": "claude-opus-5-6", "driverKind": "codex", "options": {"effort": "high"}}, "codex", None, "runs only codex models"),
+    ({"model": "claude-opus-5-6", "providerInstanceId": "work", "driverKind": "codex", "options": {"effort": "high"}}, "codex", None, "runs only codex models"),
+    ({"model": "gemini-4-neon", "providerInstanceId": "codex", "options": {"thought_level": "high"}}, "codex", None, "runs only codex models"),
     ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "codex\nAuthors: neon", None, "Authors: <plan>"),
     ({"model": "claude-opus-5-6", "options": {"effort": "high"}}, "codex by hand", None, "Authors: <plan>"),
     ({"model": "gpt-6.3-astra", "options": {"effort": "high", "reasoningEffort": "low"}}, "claude", None, "only one effort option"),
@@ -490,6 +495,17 @@ def test_job_models_refusals_record_nothing(tmp_path, target, authors, top_model
     assert launch(tmp_path, cls="prototype", authors="codex",
                   target={"model": "claude-opus-5-6", "options": {"effort": "high"}}, job_models=jm) is None
     assert len(records(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("authors, refused", [("claude", True), ("neon", True), ("codex", False)])
+def test_job_models_other_labs_model_listed_under_a_plan(tmp_path, authors, refused):
+    """Antigravity also offers Claude models; such a reviewer still belongs to Claude's lab."""
+    models = json.loads(json.dumps(JOB_MODELS))
+    models["jobs"]["review"]["neon"] = ["claude-opus-5-5/high"]
+    target = {"model": "claude-opus-5-5", "providerInstanceId": "antigravity", "options": {"thought_level": "high"}}
+    reason = launch(tmp_path, authors=authors, target=target, job_models=write_job_models(tmp_path, models))
+    assert ("another lab must review" in (reason or "")) == refused
+    assert (reason is None) != refused
 
 
 def test_the_header_line_stays_as_older_copies_of_the_hook_know_it(tmp_path):
