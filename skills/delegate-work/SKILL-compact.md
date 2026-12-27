@@ -1,6 +1,6 @@
 # Delegate Work (compact)
 
-Harness-neutral governed delegation for single tasks (role-routed) and multi-task/campaign orchestration (`/clavain:interserve`). Never call `codex` directly — use `dispatch.sh` (or `task-delivery.py` when enrolled), except in T3. In a T3 Code thread (`T3CODE_THREAD_ID` is set) where `delegate_task` is available, resolve the role, then use `delegate_task` instead of `dispatch.sh` everywhere below, under the T3 rule in `docs/canon/reasoning-routing.md`; enrolled work is unchanged.
+Harness-neutral governed delegation for single tasks (role-routed) and multi-task/campaign orchestration (`/clavain:interserve`). Never call `codex` directly — use `dispatch.sh` (or `task-delivery.py` when enrolled), except in T3. In a T3 Code thread (`T3CODE_THREAD_ID` is set) where `delegate_task` is available, use `delegate_task` instead of `dispatch.sh` (no `ic` resolve) everywhere below, under the T3 rule in `docs/canon/reasoning-routing.md`; enrolled work is unchanged.
 
 ## Enrolled measured work
 

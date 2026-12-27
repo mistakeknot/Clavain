@@ -27,10 +27,16 @@ import stat
 import sys
 
 FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
-          '[stage=plan] [replaces=<clientRequestId or @n>] [approved="<where mk chose one more round>"]')
+          '[by=<plan>[,<plan>]] [stage=plan] [replaces=<clientRequestId or @n>] '
+          '[approved="<where mk chose one more round>"] '
+          '[named="<where the owner named this model or effort>"]')
 TOKEN = re.compile(r'\s+([a-z]+)=("[^"]*"|[^\s"]+)')
 BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}
+KEYS = {"bead", "round", "class", "stage", "replaces", "approved", "by", "named"}
+JOB_MODELS_MAX_BYTES = 64 * 1024
+EFFORT_KEYS = ("reasoningEffort", "effort", "thought_level")
+PLAN_NAME = re.compile(r"[a-z][a-z0-9_-]*")
+SETTING_VALUE = re.compile(r"[^\s/]+/[^\s/]+")
 # Same family rule as scripts/eval-skill-routing.py: any provider prefix, never gpt-6.20.
 FORBIDDEN_GPT62 = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)
 DATED_MODEL = re.compile(r"^(.+)-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
@@ -170,6 +176,113 @@ def tool_call(payload):
     return hashlib.sha256(json.dumps(ids).encode("utf-8")).hexdigest()
 
 
+def load_job_models():
+    """Return (review_plans, all_plans, model_to_plan), or None when no file exists."""
+    path = Path(os.environ.get("CLAVAIN_JOB_MODELS") or Path.home() / ".config/clavain/job-models.json")
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError(f"job-models file cannot be read ({type(error).__name__}).") from None
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("job-models file is not a regular file.")
+            raw = stream.read(JOB_MODELS_MAX_BYTES + 1)
+        if len(raw) > JOB_MODELS_MAX_BYTES:
+            raise ValueError("job-models file exceeds 64 KB.")
+        data = json.loads(raw.decode("utf-8"))
+    except json.JSONDecodeError:
+        raise ValueError("job-models file is not valid JSON.") from None
+    except ValueError:
+        raise
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"job-models file cannot be read ({type(error).__name__}).") from None
+    if not (isinstance(data, dict) and set(data) == {"version", "jobs"}
+            and type(data["version"]) is int and data["version"] == 1
+            and isinstance(data["jobs"], dict) and "review" in data["jobs"]):
+        raise ValueError("job-models file has the wrong shape (need version 1 and jobs.review).")
+    all_plans, model_to_plan = set(), {}
+    for job, plans in data["jobs"].items():
+        if not (isinstance(job, str) and job and job == job.strip() and isinstance(plans, dict)):
+            raise ValueError("job-models file has an invalid job entry.")
+        for plan, settings in plans.items():
+            if not (isinstance(plan, str) and PLAN_NAME.fullmatch(plan) and isinstance(settings, list)
+                    and all(isinstance(s, str) and SETTING_VALUE.fullmatch(s) for s in settings)):
+                raise ValueError("job-models file has an invalid plan or setting entry.")
+            all_plans.add(plan)
+            for s in settings:
+                if model_to_plan.setdefault(s.split("/", 1)[0], plan) != plan:
+                    raise ValueError("job-models file assigns one model to multiple plans.")
+    return data["jobs"]["review"], all_plans, model_to_plan
+
+
+def extract_effort(target):
+    """Return (effort, error) from target.options (object or list of {id, value})."""
+    options = target.get("options") if isinstance(target, dict) else None
+    if options is None:
+        return None, None
+    if isinstance(options, dict):
+        found = [options[k] for k in EFFORT_KEYS if k in options]
+    elif isinstance(options, list):
+        found = [x.get("value") for x in options if isinstance(x, dict) and x.get("id") in EFFORT_KEYS]
+    else:
+        return None, "target.options must be an object or list of {id, value}."
+    if not found:
+        return None, None
+    if any(not isinstance(v, str) or not v for v in found):
+        return None, "effort option must be a non-empty string."
+    return (found[0], None) if len(set(found)) == 1 else (None, "effort options disagree; set one effort value.")
+
+
+def check_job_models(args, fields):
+    """Check review model/effort and author separation against job-models.json, if present."""
+    try:
+        loaded = load_job_models()
+    except ValueError as error:
+        return str(error)
+    if loaded is None:
+        return None
+    review_plans, all_plans, model_to_plan = loaded
+    allowed = ", ".join(s for vals in review_plans.values() for s in vals) or "none"
+    plans = ", ".join(sorted(all_plans)) or "none"
+    target = args.get("target")
+    model = target.get("model") if isinstance(target, dict) else None
+    if model is not None and args.get("model") is not None and model != args["model"]:
+        return "target.model and model disagree; set only target.model."
+    if not isinstance(model, str) or not model:
+        return f"set target.model explicitly (allowed review settings: {allowed})."
+    raw_by = fields.get("by")
+    if not raw_by:
+        return f"add by=<plan>[,<plan>] to the Review: line (plans: {plans})."
+    authors = raw_by.split(",")
+    if any(p not in all_plans for p in authors):
+        return f"by={raw_by} has an unknown plan; use comma-separated plans from: {plans}."
+    effort, effort_err = extract_effort(target)
+    if effort_err is not None:
+        return f"{effort_err} (allowed: {allowed})."
+    if fields.get("named"):
+        # named= skips only the setting check; if the model is not in the file its plan
+        # cannot be compared with by=, so allow when by= is present.
+        lower = {m.lower(): p for m, p in model_to_plan.items()}
+        matched = {lower[n] for n in model_names(model) if n in lower}
+        reviewer = model_to_plan.get(model) or (next(iter(matched)) if len(matched) == 1 else None)
+    else:
+        if effort is None:
+            return f"set an effort option ({', '.join(EFFORT_KEYS)}) in target.options (allowed: {allowed})."
+        setting = f"{model}/{effort}"
+        reviewer = next((p for p, vals in review_plans.items() if setting in vals), None)
+        if reviewer is None:
+            disallowed = model_to_plan.get(model)
+            if disallowed is not None and not review_plans.get(disallowed):
+                return f"plan '{disallowed}' may not do reviews (allowed: {allowed}; or add named=\"...\")."
+            return f"setting '{setting}' is not an exact match for review (allowed: {allowed}; or add named=\"...\")."
+    if reviewer is not None and reviewer in authors:
+        return f"reviewer plan '{reviewer}' is in by={raw_by}; another lab must review."
+    return None
+
+
 def admit(args, call=None):
     fields = parse_header(args.get("task"))
     if fields is None:
@@ -180,6 +293,9 @@ def admit(args, call=None):
         except experiments.ExperimentRefused as refusal:
             return str(refusal)
         return f"the first line of a review task must be:\n{FORMAT}"
+    model_reason = check_job_models(args, fields)
+    if model_reason is not None:
+        return model_reason
     limiter = load_script("review_round_limit", "review-round-limit.py")
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "clavain"
     reviews = Path(os.environ.get("CLAVAIN_REVIEW_RECEIPT_DIR") or state / "reviews")
@@ -189,7 +305,8 @@ def admit(args, call=None):
         limiter.admit_launch(fields["bead"], ledger, reviews, stage=fields.get("stage", "code"),
                              review_class=fields["class"], declared_round=int(fields["round"]),
                              client_request_id=request if isinstance(request, str) and request else None,
-                             replaces=fields.get("replaces"), approved=fields.get("approved"), tool_call=call)
+                             replaces=fields.get("replaces"), approved=fields.get("approved"),
+                             tool_call=call, by=fields.get("by"), named=fields.get("named"))
     except limiter.LaunchRefused as refusal:
         return str(refusal)
     return None
