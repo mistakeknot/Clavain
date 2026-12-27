@@ -4,13 +4,13 @@ Give each agent its own worktree where you can; then nothing here is needed. Whe
 
 ## Commands (`ic coordination`)
 
-Fill in the first two lines, and run the first four again for each file and in every new shell. They work out which repository the file belongs to (a nested repository is its own), and move to its root, because `ic` uses the nearest store (`.clavain/intercore.db`) in or above the current folder:
+Fill in the first two lines, and run the first four again for each file and in every new shell. They follow a link to its real file, work out which repository that belongs to (a nested repository is its own), and move to its root, because `ic` uses the nearest store (`.clavain/intercore.db`) in or above the current folder:
 
 ```bash
 file=""   # full path of the file you will edit
 me=""     # your own thread or session ID; a subagent adds its own name
-dir=$(dirname "$file"); repo=$(git -C "$dir" rev-parse --show-toplevel)
-pattern=$(git -C "$dir" rev-parse --show-prefix)$(basename "$file"); cd "$repo"
+if [ -L "$file" ]; then file=$(readlink -f "$file"); fi; dir=$(dirname "$file"); repo=$(git -C "$dir" rev-parse --show-toplevel)
+pattern=${file:+$(git -C "$dir" rev-parse --show-prefix)$(basename "$file")}; cd "$repo"
 ic coordination check   --scope="$repo" --pattern="$pattern" --exclude-owner="$me"
 ic coordination reserve --owner="$me" --scope="$repo" --pattern="$pattern" --exclusive --ttl=900 --reason="<bead>: <task>"   # prints the ID
 ic coordination list    --scope="$repo" --active --json   # with owner, reason and expires_at (Unix time)

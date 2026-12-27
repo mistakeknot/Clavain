@@ -128,6 +128,8 @@ def test_reservation_recipe_names_a_file_one_way(tmp_path: Path) -> None:
     for repo in (outer, inner):
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
     (tmp_path / "link").symlink_to(outer)
+    (outer / "AGENTS.md").touch()
+    (outer / "CLAUDE.md").symlink_to("AGENTS.md")
     recipe = _reservation_recipe()
     assert recipe[0].startswith('file=""') and recipe[1].startswith('me=""')  # empty: ic refuses
 
@@ -140,6 +142,10 @@ def test_reservation_recipe_names_a_file_one_way(tmp_path: Path) -> None:
         assert names(start, f"{inner}/m.go") == [str(inner), "m.go", str(inner)]
         for spelling in (f"{outer}/src/café.py", f"{outer}/src/../src/./café.py", f"{tmp_path}/link/src/café.py"):
             assert names(start, spelling) == [str(outer), "src/café.py", str(outer)]
+        # A linked file is its target. No file gives no pattern, which ic refuses.
+        assert names(start, f"{outer}/CLAUDE.md") == names(start, f"{outer}/AGENTS.md") == [str(outer), "AGENTS.md", str(outer)]
+        if start != tmp_path:
+            assert names(start, "")[1] == ""
 
 
 def test_pointer_check_catches_planted_names() -> None:
