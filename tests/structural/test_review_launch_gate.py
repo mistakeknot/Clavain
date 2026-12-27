@@ -440,6 +440,7 @@ def test_job_models_allowed_cases_and_records(tmp_path, target, by, top_model):
     ({"model": "claude-sonnet-5-6"}, 'codex named="owner asked for sonnet"', "owner asked for sonnet"),
     ({"model": "claude-opus-5-5", "providerInstanceId": "antigravity"}, 'neon named="owner asked for 5.5"', "owner asked for 5.5"),
     ({"model": "other-lab-model"}, 'claude,codex named="owner asked for other"', "owner asked for other"),
+    ({"model": "other-lab-model", "providerInstanceId": "work"}, 'claude,codex named="owner asked for work"', "owner asked for work"),
 ])
 def test_job_models_named_allows_setting_override_and_records_fields(tmp_path, target, authors, want_named):
     jm = write_job_models(tmp_path)
@@ -476,6 +477,9 @@ def test_job_models_named_allows_setting_override_and_records_fields(tmp_path, t
     ({"model": "gpt-6.3-astra", "providerInstanceId": ["codex"], "options": {"reasoningEffort": "high"}}, "claude", None, "set target.providerInstanceId"),
     ({"model": "gpt-6.3-astra", "providerInstanceId": "work", "options": {"reasoningEffort": "high"}}, "claude", None, "doesn't show which plan"),
     ({"model": "gpt-6.3-astra", "providerInstanceId": "codex", "driverKind": "claudeAgent", "options": {"reasoningEffort": "high"}}, "claude", None, "doesn't show which plan"),
+    ({"model": "claude-opus-5-5", "providerInstanceId": "codex", "driverKind": "claudeAgent"}, 'codex named="owner"', None, "doesn't show which plan"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "balvedaclaude", "driverKind": "codex"}, 'claude named="owner"', None, "doesn't show which plan"),
+    ({"model": "gpt-6.3-astra", "providerInstanceId": "claude-codex"}, 'claude named="owner"', None, "doesn't show which plan"),
     ({"model": "claude-opus-5-6", "providerInstanceId": "antigravity", "options": {"thought_level": "high"}}, "codex", None, "not an exact match"),
     ({"model": "gpt-6.3-astra", "providerInstanceId": "balvedaclaude"}, 'claude named="owner"', None, "runs only claude models"),
     ({"model": "claude-opus-5-6", "driverKind": "codex", "options": {"effort": "high"}}, "codex", None, "runs only codex models"),

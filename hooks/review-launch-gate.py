@@ -292,7 +292,8 @@ def check_job_models(args, by, named):
     if not any(isinstance(target.get(key), str) and target[key].strip() for key in ("providerInstanceId", "driverKind")):
         return "set target.providerInstanceId explicitly."
     provider = provider_plans(target, all_plans)
-    if not named and len(provider) != 1:
+    # named= may bring a plan that isn't listed, but two plans never show who would answer.
+    if len(provider) > 1 or not (named or provider):
         return f"the provider doesn't show which plan it is ({plans}); set target.driverKind too, or use another provider."
     # With named=, any spelling of a model still belongs to its plan or lab.
     names = model_names(model) if named else {model}
