@@ -220,7 +220,7 @@ The following tables enumerate the source tree for this revision.
 
 | Component | Description |
 |---|---|
-| [aleph-beads](../skills/aleph-beads/SKILL.md) | Session lifecycle, Dolt/Beads issue tracking, structured cross-session holds, multi-agent file reservations, and conflict recovery; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery. |
+| [aleph-beads](../skills/aleph-beads/SKILL.md) | Session lifecycle, Dolt/Beads issue tracking, structured cross-session holds, and keeping several agents out of each other's files; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery. |
 | [aleph-debug](../skills/aleph-debug/SKILL.md) | Systematic root-cause debugging before proposing any fix — use on bugs, test failures, build failures, or unexpected behavior; supersedes intertest:systematic-debugging. |
 | [aleph-tdd](../skills/aleph-tdd/SKILL.md) | Implement, fix, or lock existing behavior with a failing regression or characterization test first (confirming it fails on a planted bug), then verify the minimal change against the full suite; supersedes intertest:test-driven-development. |
 | [aleph-verify](../skills/aleph-verify/SKILL.md) | Use before claiming work is complete, fixed, or passing, or before committing, opening PRs, or handing off — requires running fresh verification commands and confirming output before any success claims; supersedes intertest:verification-before-completion. |

@@ -19,7 +19,7 @@ producer-first rollout, companion compatibility, and real first-turn evidence.
 
 ## Worktree Coordination
 
-- Codex sandboxes and Sylveste worktrees follow the [worktree-first coordination contract](../../../docs/guide-worktree-first-coordination.md): native worktrees isolate edits, `ic coordination` reservations cover shared trees, and isolation is **per nested repo** (a root worktree materializes almost no nested plugins). Codex install paths targeting nested repos must operate on that repo's checkout, not a root worktree.
+- Codex sandboxes and Sylveste worktrees follow the [worktree-first coordination contract](../../../docs/guide-worktree-first-coordination.md): native worktrees isolate edits, only one agent at a time edits a shared tree, and isolation is **per nested repo** (a root worktree materializes almost no nested plugins). Codex install paths targeting nested repos must operate on that repo's checkout, not a root worktree.
 
 ## Interserve Dispatch
 

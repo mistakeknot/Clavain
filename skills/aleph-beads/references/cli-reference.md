@@ -1,6 +1,6 @@
 # Beads (`bd`) CLI Reference (v1.1.2+, Dolt Backend)
 
-Verified against `bd 1.1.2`. For recovery procedures see [troubleshooting.md](troubleshooting.md); for multi-agent file reservations see [file-coordination.md](file-coordination.md).
+Verified against `bd 1.1.2`. For recovery procedures see [troubleshooting.md](troubleshooting.md).
 
 ## Global Flags
 

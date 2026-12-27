@@ -1,9 +1,9 @@
 ---
 name: aleph-beads
-description: Persistent multi-session issue tracking with Beads (bd), structured holds, and multi-agent file reservation & conflict recovery; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery.
+description: Persistent multi-session issue tracking with Beads (bd), structured holds, and keeping several agents out of each other's files; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery.
 ---
 
-# Aleph Beads — Issue Tracking, Holds & File Coordination
+# Aleph Beads — Issue Tracking, Holds & Shared Repositories
 
 Use Beads (`bd`) for work that spans sessions, has dependencies, or involves multiple agents. Use lightweight in-session task state for ephemeral single-session checklists.
 
@@ -41,18 +41,11 @@ When work is genuinely blocked or paused, record a structured hold on the bead r
 - **Revalidate live** against the authoritative source on handoff, resume, dependency change, and before declaring or clearing a blocker — stale inbox notes, elapsed time, or closed parents never grant permission.
 - Preserve overlapping holds, human approval gates, and single-use controls while continuing eligible work outside the hold's scope.
 
-## Multi-Agent File Coordination & Conflict Recovery
+## Several Agents in One Repository
 
-When multiple agents may edit the same repository:
-
-1. **Give each agent its own worktree.** That is the default, and nothing needs reserving.
-2. **If agents must share a checkout, read [references/file-coordination.md](references/file-coordination.md) before the first edit** and use its commands exactly: `ic` compares text, so a near variant of a command protects nothing. Reserve before editing, release right after the commit.
-3. **Conflict recovery ladder (when another agent holds a file — do NOT edit the file while conflicted):**
-   1. **Inspect** the reservation with the reference's `list` command: check holder, reason, and `expires_at`.
-   2. **Work elsewhere** on unreserved files if possible.
-   3. **Ask the holder** to release it, with your reason, if you can reach their thread or session.
-   4. **Wait for short expiry** if `< 5 min` remains (stale reservations auto-expire).
-   5. **Escalate to the user** with holder, file, and reason if unresponsive. Never use `git commit --no-verify` to bypass a reservation without explicit user approval.
+1. **Give each agent its own worktree.** Then their edits can't collide.
+2. **If agents must share a checkout, only one edits at a time.** Whoever starts them names the editor before the first edit; the others only read. The editor commits, says so, and only then does the next one edit. If nobody named you, ask before you edit. Only a parallel run under one coordinator differs (`clavain:executing-plans`, `clavain:delegate-work`): it splits the files beforehand, and each agent edits only its own.
+3. **If a file has uncommitted changes that you didn't make, do NOT edit the file.** Work elsewhere, or ask the agent whose changes they are, else the user. Never stash, overwrite or commit them, and never skip a Git hook without explicit user approval.
 
 ## Batch-Creation Consolidation & Session Close
 
@@ -65,7 +58,6 @@ When multiple agents may edit the same repository:
 ## References (Load on Demand)
 
 - [references/cli-reference.md](references/cli-reference.md) — full `bd` 1.1.2+ flags, Dolt export/backup/push, and maintenance commands
-- [references/file-coordination.md](references/file-coordination.md) — reservation commands and conflict recovery ladder
 - [references/troubleshooting.md](references/troubleshooting.md) — Dolt recovery, sync conflicts, and cleanup fixes
 - [references/worktree-safety.md](references/worktree-safety.md) — fresh worktree tracker binding, push vs tracking-config diagnosis, and safe teardown
 

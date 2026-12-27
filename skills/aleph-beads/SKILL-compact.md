@@ -1,6 +1,6 @@
 ---
 name: aleph-beads
-description: Beads (bd) issue tracking, structured holds, and multi-agent file reservation/conflict recovery; supersedes interphase:beads-workflow and interlock coordination skills.
+description: Beads (bd) issue tracking, structured holds, and keeping several agents out of each other's files; supersedes interphase:beads-workflow and interlock coordination skills.
 ---
 
 # Aleph Beads (Compact)
@@ -16,9 +16,9 @@ description: Beads (bd) issue tracking, structured holds, and multi-agent file r
 - Record holds on the bead with ID, revision, owner, reason, authority, scope, release condition, evidence, and next review.
 - Revalidate against authoritative sources live; stale notes or closed parents never grant permission. Preserve overlapping holds, human approval gates, and single-use controls.
 
-## File Coordination
-1. **One worktree per agent** is the default: nothing to reserve.
-2. **Shared checkout:** before the first edit, read [references/file-coordination.md](references/file-coordination.md) and use its commands exactly; near variants protect nothing. Reserve before edits, release after commit.
-3. **On conflict (do NOT edit the conflicted file):** Inspect holder & `expires_at` → work elsewhere → ask the holder → wait if expiry `<5m` → ask the user. Never bypass with `--no-verify` unapproved.
+## Several Agents in One Repository
+1. **One worktree per agent**, so edits can't collide.
+2. **Shared checkout: only one edits at a time.** Whoever starts the agents names the editor; the others only read. The next one edits once the editor has committed and said so. Not named: ask. (One coordinator's parallel run instead splits the files beforehand.)
+3. **Uncommitted changes that aren't yours: do NOT edit the conflicted file.** Ask their author, else the user. Never stash, overwrite or commit them, or skip Git hooks unapproved.
 
 References: [references/cli-reference.md](references/cli-reference.md), [references/troubleshooting.md](references/troubleshooting.md), [references/worktree-safety.md](references/worktree-safety.md). Pairs with `clavain:executing-plans`.
