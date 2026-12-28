@@ -12,7 +12,9 @@ Task tool (general-purpose):
     ## Task Description
 
     Read your task brief first: [BRIEF_FILE]
-    It is your requirements; use its values verbatim.
+    It opens with the plan header, whose Global Constraints bind you; the
+    rest of the header is background. Your task is the Task section after
+    the line of dashes — it is your requirements; use its values verbatim.
 
     ## Context
 

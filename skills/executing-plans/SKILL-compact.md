@@ -1,7 +1,7 @@
 # Executing Plans (compact)
 
 Unified execution engine across three modes:
-- **Native** *(default)*: in-session execution with `scripts/task-start` / `scripts/task-done`, `references/native-execution.md`, and one final independent whole-branch review. (If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read `references/execution-modes.md`; Pattern F requires `references/pattern-f-contracts.md`.)
+- **Native** *(default)*: branch off `main`/`master` first; in-session execution running helpers by absolute path from the working tree (`scripts/task-start` / `scripts/task-done`), `references/native-execution.md`, closing plan sections, and one final independent whole-branch review. (If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read `references/execution-modes.md`; Pattern F requires `references/pattern-f-contracts.md`.)
 - **Subagent-Driven**: fresh implementer per task, per-task review, 5-round fix loop + breaker, one final independent review; shares `.clavain/sdd/<plan-basename>/progress.md` with Native.
 - **Parallel Agents**: 2+ independent tasks/domains with no shared state, explicit model pinning, plus Coordinator Burn Discipline.
 
@@ -13,7 +13,7 @@ Verification requires a zero exit code plus the declared expectation; missing to
 
 ## Mode B: Subagent-Driven (Per-Task Loop)
 
-1. Isolated worktree (never main/master without consent). `bash scripts/sdd-workspace PLAN_FILE` → `<workspace>/progress.md` (`# SDD ledger — plan: <plan file path>`). Trust ledger + `git log` after compaction. Run pre-flight scan table before Task 1.
+1. Isolated worktree (never main/master without consent). Run `bash scripts/sdd-workspace PLAN_FILE` (and all helpers) by absolute path from the working tree → `<workspace>/progress.md` (`# SDD ledger — plan: <plan file path>`). Trust ledger + `git log` after compaction. Run pre-flight scan table before Task 1.
 2. Explicit model per seat (`routine-execution` / `deep-execution`, reviewers `validation` with `--producer-identity`); never run implementers in parallel; hand artifacts as files.
 3. Per task: `BASE=$(git rev-parse HEAD)`; `bash scripts/task-brief PLAN_FILE N`; dispatch `implementer-prompt.md` (batch small same-shape edits); handle status (never retry BLOCKED unchanged).
 4. Review: `bash scripts/review-package PLAN_FILE BASE HEAD` (never `HEAD~1`) + `task-reviewer-prompt.md` + verbatim Global Constraints. Never tell a reviewer what not to flag.

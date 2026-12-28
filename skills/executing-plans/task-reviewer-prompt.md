@@ -83,7 +83,9 @@ Task tool (general-purpose):
     **Reasoning:** [1-2 sentences]
 ```
 
-**Placeholders:** `[BRIEF_FILE]` from `scripts/task-brief`; `[GLOBAL_CONSTRAINTS]`
+**Placeholders:** `[BRIEF_FILE]` from `bash scripts/task-brief PLAN_FILE N` (run
+by its absolute path, from the working tree you're executing in); `[GLOBAL_CONSTRAINTS]`
 copied verbatim from the plan or spec (exact values, formats, stated
 relationships); `[REPORT_FILE]` the implementer's report; `[DIFF_FILE]` the path
-`scripts/review-package PLAN_FILE BASE HEAD` printed.
+`bash scripts/review-package PLAN_FILE BASE HEAD` printed (run by its absolute
+path, from the working tree you're executing in).

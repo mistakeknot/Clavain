@@ -191,7 +191,7 @@ commit_file() {
 
 @test "task-brief works when sdd-workspace has lost its exec bit" {
     mkdir -p "$BATS_TEST_TMPDIR/stripped"
-    cp "$SDD/sdd-workspace" "$SDD/task-brief" "$BATS_TEST_TMPDIR/stripped/"
+    cp "$SDD/sdd-repo" "$SDD/sdd-workspace" "$SDD/task-brief" "$BATS_TEST_TMPDIR/stripped/"
     chmod -x "$BATS_TEST_TMPDIR/stripped/"*
     run bash "$BATS_TEST_TMPDIR/stripped/task-brief" plan-b.md 1
     [ "$status" -eq 0 ]
@@ -241,7 +241,7 @@ commit_file() {
     [[ "$output" == *"OK"* ]]
     ledger="$REPO/.clavain/sdd/plan-a/progress.md"
     [ "$(head -n 1 "$ledger")" = "# SDD ledger — plan: plan-a.md" ]
-    grep -qF "Task 1: complete (commits ${base:0:7}..${head:0:7}, tests: sh -c 'echo \"Ran 3 tests\"; echo OK' → OK)" "$ledger"
+    grep -qF "Task 1: complete (commits ${base:0:7}..${head:0:7}, tests: sh -c 'echo \"Ran 3 tests\"; echo OK' → exit 0 — OK (log: task-1-tests.log))" "$ledger"
     [ -s "$REPO/.clavain/sdd/plan-a/task-1-tests.log" ]
 }
 
@@ -259,7 +259,7 @@ commit_file() {
 
 @test "task-start and task-done work with stripped exec bits" {
     mkdir -p "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts"
-    cp "$EP/task-start" "$EP/task-done" "$SDD/sdd-workspace" "$SDD/task-brief" "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/"
+    cp "$EP/task-start" "$EP/task-done" "$SDD/sdd-repo" "$SDD/sdd-workspace" "$SDD/task-brief" "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/"
     chmod -x "$BATS_TEST_TMPDIR"/pkg/executing-plans/scripts/*
     base="$(git rev-parse HEAD)"
     run bash "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/task-start" plan-b.md 1
@@ -267,5 +267,162 @@ commit_file() {
     commit_file t1
     run bash "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/task-done" plan-b.md 1 "$base" -- true
     [ "$status" -eq 0 ]
-    grep -qF "tests: true → exit 0)" "$REPO/.clavain/sdd/plan-b/progress.md"
+    grep -qF "tests: true → exit 0 (no output), log: task-1-tests.log)" "$REPO/.clavain/sdd/plan-b/progress.md"
+}
+
+@test "sdd-repo --with-commit refuses a git repository with no commits yet" {
+    git init -q -b main "$BATS_TEST_TMPDIR/empty-repo"
+    cd "$BATS_TEST_TMPDIR/empty-repo"
+    run bash "$SDD/sdd-repo"
+    [ "$status" -eq 0 ]
+    run bash "$SDD/sdd-repo" --with-commit
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"with at least one commit"* ]]
+    [[ "$output" == *"git said:"* ]]
+}
+
+@test "sdd-workspace, task-brief, and review-package accept -C DIR" {
+    git worktree add -q "$BATS_TEST_TMPDIR/wt-c" -b wt-c-branch
+    wt_root="$(cd "$BATS_TEST_TMPDIR/wt-c" && git rev-parse --show-toplevel)"
+    (cd "$wt_root" && printf 'wt\n' > wt.txt && git add wt.txt && git commit -qm "wt change")
+    cd "$BATS_TEST_TMPDIR"
+    run bash "$SDD/sdd-workspace" -C "$wt_root" plan-a.md
+    [ "$status" -eq 0 ]
+    [ "$output" = "$wt_root/.clavain/sdd/plan-a" ]
+    run bash "$SDD/task-brief" -C "$wt_root" plan-a.md 1
+    [ "$status" -eq 0 ]
+    [ -f "$wt_root/.clavain/sdd/plan-a/task-1-brief.md" ]
+    run bash "$SDD/review-package" -C "$wt_root" plan-a.md HEAD~1 HEAD
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $wt_root/.clavain/sdd/plan-a/review-"* ]]
+    run bash "$SDD/sdd-workspace" -C "$BATS_TEST_TMPDIR/no-such-dir" plan-a.md
+    [ "$status" -eq 2 ]
+}
+
+@test "deleted plan resolves claimed workspace, cached brief, and review package" {
+    mkdir -p docs/tmpplan
+    printf '# Del\n\n## Task 1: Delete me\n\nRemove plan later.\n' > docs/tmpplan/gone.md
+    ws="$(bash "$SDD/sdd-workspace" docs/tmpplan/gone.md)"
+    bash "$SDD/task-brief" docs/tmpplan/gone.md 1 >/dev/null
+    commit_file after-plan
+    rm -rf docs/tmpplan
+    run bash "$SDD/sdd-workspace" docs/tmpplan/gone.md
+    [ "$status" -eq 0 ]
+    [ "$output" = "$ws" ]
+    run bash "$SDD/task-brief" docs/tmpplan/gone.md 1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"serving cached brief"* ]]
+    run bash "$SDD/review-package" docs/tmpplan/gone.md HEAD~1 HEAD
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $ws/review-"* ]]
+    run bash "$SDD/review-package" docs/tmpplan/never-claimed.md HEAD~1 HEAD "$BATS_TEST_TMPDIR/out.diff"
+    [ "$status" -eq 2 ]
+}
+
+@test "review-package rejects non-commit objects and emits full commit messages" {
+    printf 'hello\n' > body.txt
+    git add body.txt
+    git commit -qm $'subject line\n\ndetailed body text'
+    run bash "$SDD/review-package" plan-a.md 'HEAD^{tree}' HEAD
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"bad BASE"* ]]
+    out="$BATS_TEST_TMPDIR/pkg.diff"
+    run bash "$SDD/review-package" plan-a.md HEAD~1 HEAD "$out"
+    [ "$status" -eq 0 ]
+    grep -q "detailed body text" "$out"
+}
+
+@test "task-brief supports flexible IDs, plan header preamble, and final-task footer bound" {
+    cat > flex.md <<'EOF'
+# Flex Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: executing-plans
+
+## Global Constraints
+- Must stay deterministic.
+
+---
+
+## Phase 1: Setup
+
+## Task A1: Alpha
+
+Alpha step.
+
+## Task 6: Six
+
+Six step.
+
+### Task 6b: Six-B
+
+Six-B step.
+
+## Task 2.1: Final task
+
+Final step.
+
+## Post-Plan Verification
+
+Closing check outside briefs.
+EOF
+    bash "$SDD/task-brief" flex.md A1 >/dev/null
+    brief_a1="$REPO/.clavain/sdd/flex/task-A1-brief.md"
+    grep -q "Must stay deterministic." "$brief_a1"
+    run grep -q "For agentic workers" "$brief_a1"
+    [ "$status" -eq 1 ]
+    grep -q "Alpha step." "$brief_a1"
+    run grep -q "Six step." "$brief_a1"
+    [ "$status" -eq 1 ]
+
+    bash "$SDD/task-brief" flex.md 6 >/dev/null
+    brief_6="$REPO/.clavain/sdd/flex/task-6-brief.md"
+    grep -q "Six step." "$brief_6"
+    grep -q "Six-B step." "$brief_6"
+
+    bash "$SDD/task-brief" flex.md 6b >/dev/null
+    brief_6b="$REPO/.clavain/sdd/flex/task-6b-brief.md"
+    grep -q "Six-B step." "$brief_6b"
+    run grep -q "Six step." "$brief_6b"
+    [ "$status" -eq 1 ]
+
+    run bash "$SDD/task-brief" flex.md 2.1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Post-Plan Verification"* ]]
+    brief_last="$REPO/.clavain/sdd/flex/task-2.1-brief.md"
+    grep -q "Final step." "$brief_last"
+    run grep -q "Closing check outside briefs." "$brief_last"
+    [ "$status" -eq 1 ]
+}
+
+@test "task-brief refuses unclosed fence hiding tasks, hints on non-English headings, and rejects symlink output" {
+    cat > unclosed.md <<'EOF'
+# Unclosed
+
+## Task 1: First
+
+```bash
+echo oops
+
+## Task 2: Hidden
+EOF
+    run bash "$SDD/task-brief" unclosed.md 1
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"never closes"* ]]
+
+    cat > spanish.md <<'EOF'
+# Plan
+
+## Tarea 1: Uno
+
+Contenido.
+EOF
+    run bash "$SDD/task-brief" spanish.md 1
+    [ "$status" -eq 3 ]
+    [[ "$output" == *'English word "Task"'* ]]
+    [[ "$output" == *"## Tarea 1: Uno"* ]]
+
+    ln -s "$BATS_TEST_TMPDIR/target.md" "$BATS_TEST_TMPDIR/link.md"
+    run bash "$SDD/task-brief" plan-a.md 1 "$BATS_TEST_TMPDIR/link.md"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"symlink"* ]]
 }

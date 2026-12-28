@@ -5,7 +5,7 @@
       "url": "https://github.com/steveyegge/beads.git",
       "branch": "main",
       "floating": true,
-      "lastSyncedCommit": "ce8554ffb1bb7e70e2c04c739b11e72780cb9901",
+      "lastSyncedCommit": "2298d94c7829a15aa0b6db1da6bbc9ee4613dac5",
       "basePath": "",
       "fileMap": {}
     },
@@ -13,7 +13,7 @@
       "name": "oracle",
       "url": "https://github.com/steipete/oracle.git",
       "branch": "main",
-      "lastSyncedCommit": "fde96271db1611c0287fcfde3053c19325280d10",
+      "lastSyncedCommit": "34737ed9e95be4a0074f36956cbbc5a8e466e8ed",
       "basePath": "",
       "fileMap": {},
       "relocatedTo": {
@@ -35,7 +35,7 @@
       "name": "superpowers",
       "url": "https://github.com/obra/superpowers.git",
       "branch": "main",
-      "lastSyncedCommit": "2ce8aa15d05bd57213e6f746f953aafb7ded7a8b",
+      "lastSyncedCommit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "basePath": "",
       "fileMap": {
         "skills/executing-plans/SKILL.md": "skills/executing-plans/SKILL.md",
@@ -46,6 +46,7 @@
         "skills/subagent-driven-development/implementer-prompt.md": "skills/executing-plans/implementer-prompt.md",
         "skills/subagent-driven-development/re-review-prompt.md": "skills/executing-plans/re-review-prompt.md",
         "skills/subagent-driven-development/scripts/review-package": "skills/executing-plans/scripts/review-package",
+        "skills/subagent-driven-development/scripts/sdd-repo": "skills/executing-plans/scripts/sdd-repo",
         "skills/subagent-driven-development/scripts/sdd-workspace": "skills/executing-plans/scripts/sdd-workspace",
         "skills/subagent-driven-development/scripts/task-brief": "skills/executing-plans/scripts/task-brief",
         "skills/subagent-driven-development/task-reviewer-prompt.md": "skills/executing-plans/task-reviewer-prompt.md",
@@ -70,9 +71,8 @@
       "declinedAtSync": {
         "skills/using-superpowers/SKILL.md": "8ca22db (mk-km4a.11): SUBAGENT-STOP, user-instruction precedence and platform adaptation declined; using-clavain is a managed router rewrite that already states user precedence, and platform tool maps are harness-specific",
         "skills/subagent-driven-development/SKILL.md": "2ce8aa1 (mk-tgvcr): upstream 7.0.1 split the skill into references/*.md (preflight, batching, fix-loop, final-review, handling-reports, cannot-verify, resuming); Clavain keeps its 153-line single file and SKILL-compact.md. Layout change only; revisit if the references are wanted here.",
-        "skills/executing-plans/SKILL.md": "2ce8aa1 (mk-tgvcr): upstream only deleted the Example Workflow section; the local file has no such section.",
-        "skills/executing-plans/scripts/task-done": "2ce8aa1 (mk-tgvcr): upstream's no-output fallback is already covered locally by `|| true` on the same line.",
-        "skills/requesting-code-review/SKILL.md": "2ce8aa1 (mk-tgvcr): upstream changed one awk to cut in an example; the example is not in code-review-discipline."
+        "skills/requesting-code-review/SKILL.md": "522986d: Clavain already omits per-task SDD review from Mandatory, code-reviewer.md uses curly-brace placeholders ({...}) so switching to [...] would mismatch it, and Clavain has no Example section.",
+        "skills/writing-plans/SKILL.md": "522986d: Clavain's plan template lives in references/plan-format.md (which already omits '(recommended)' on SDD and retains Clavain's conventional 'feat:' commit style); no changes needed in SKILL.md."
       }
     },
     {
@@ -106,7 +106,7 @@
       "name": "compound-engineering",
       "url": "https://github.com/EveryInc/compound-engineering-plugin.git",
       "branch": "main",
-      "lastSyncedCommit": "786ac0194183fadc3d0e2525b2ba6d40353926d3",
+      "lastSyncedCommit": "7528e550e570ba83e49897b8872cf934d34d1537",
       "basePath": "",
       "fileMap": {},
       "relocatedTo": {
