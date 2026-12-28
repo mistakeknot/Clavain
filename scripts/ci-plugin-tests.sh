@@ -72,14 +72,22 @@ summary() {
 }
 trap summary EXIT
 
+# Keep generated paths free of group write permission, including ancestors
+# of quota fixtures. The guest starts with an empty environment.
+umask 022
+USER=$(id -un) || exit 1
+export USER
 if ! W=$(mktemp -d "$HOME/clavain-ci.XXXXXX") || [[ ! -d "$W" ]]; then
   echo "cannot create work directory" >&2; exit 1
 fi
 BIN=$W/tools/bin
-mkdir -p "$BIN" "$W/dl" "$W/os" "$W/interverse" "$W/tmp" || { echo "cannot create work directories" >&2; exit 1; }
+mkdir -p "$BIN" "$W/dl" "$W/os" "$W/interverse" || { echo "cannot create work directories" >&2; exit 1; }
 export PATH="$BIN:$PATH"
 export UV_CACHE_DIR=$W/uv-cache UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/bin/python3 UV_LOCKED=1
-export TMPDIR=$W/tmp
+# Paths under HOME are abbreviated in reports. Use a private directory
+# outside HOME for fixtures in this disposable guest.
+TMPDIR=$(mktemp -d /tmp/clavain-tests.XXXXXX) || exit 1
+export TMPDIR
 # The worker starts the recipe with an empty environment; hosted runners use C.UTF-8,
 # and the verdict parsers under test read UTF-8 dashes.
 export LANG=C.UTF-8
