@@ -18,7 +18,7 @@ fi
 
 plan=$1
 n=$2
-sdd="$(cd "$(dirname "$0")" && pwd)"
+sdd="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 
 # BASE comes from the same repository the brief is written into (sdd-repo
 # also refuses one with no commit yet), not from the bare cwd.

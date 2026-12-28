@@ -30,12 +30,14 @@ Implementers and reviewers never dispatch subagents; every review seat already e
 4. **Fix loop.** Triggered by spec ❌, any Critical or Important finding, or a confirmed ⚠️ gap. Minors go to the ledger as `Task <N>: minor (deferred): <one-liner>`. A plan-mandated finding gets a ledgered ruling before any fix. A round is one fix dispatch plus one scoped re-review, five rounds at most:
    - **Rounds 1–3:** resume the original implementer with the findings verbatim (or dispatch a fresh one with the brief, report, and findings).
    - **Rounds 4–5:** dispatch a fresh implementer on a more capable seat: *"A prior implementer attempted this task [N] times; you own it now."*
-   - The fix report must name the covering tests, command, and output. Then run `review-package PLAN_FILE FIX_BASE HEAD` and dispatch [re-review-prompt.md](../re-review-prompt.md). Out-of-scope observations become deferred minors.
+   - The fix report must name the covering tests, command, and output. Then run `bash scripts/review-package PLAN_FILE FIX_BASE HEAD` and dispatch [re-review-prompt.md](../re-review-prompt.md). Out-of-scope observations become deferred minors.
    - Ledger `Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <one-liners>; commits <a7>..<b7>)`. Never fix code yourself.
    - **Breaker:** after round 5, adjudicate each open finding. Wrong, contestable, or real-but-isolated: `Task <N>: parked — <finding> — Ruling: <why>`. Load-bearing: rule on the smallest unblocking change and carry it into the next dispatch. Adjudicate only at the cap.
 5. **Complete.** Ledger `Task <N>: complete (commits <base7>..<head7>, review clean)` or `…, <K> parked)`, then close the tracker item. Never advance with an open Critical or Important finding that is neither fixed nor parked.
 
 ## Final Review and Finish
+
+Before building the final review package, finish the plan's closing sections. The last task's brief ends at the first plan-level heading after it (`task-brief` names it), so nothing from there on is in any brief. Read those sections, run every check they name against its `Expected:` line, and resolve any failure before building the package; plan-authoring notes (self-review, execution handoff) are not steps.
 
 `bash scripts/review-package PLAN_FILE MERGE_BASE HEAD` (Task 1's BASE, else the merge base with the default branch), then dispatch `clavain:code-review-discipline`'s [code-reviewer.md](../../code-review-discipline/code-reviewer.md) on the most capable independent seat with the package, plan, spec, Review Focus, and the ledger's deferred-minor, parked, and `Ruling:` lines. If no independent reviewer can run, ledger `Final review: blocked (<reason>)` and keep the gate open.
 

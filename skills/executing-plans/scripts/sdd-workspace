@@ -37,10 +37,10 @@
 # Usage: sdd-workspace [-C DIR] PLAN_FILE
 set -euo pipefail
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if [ "${1:-}" = "-C" ]; then
   [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
-  cd "$2"
+  CDPATH='' cd -- "$2"
   shift 2
 fi
 
@@ -53,8 +53,10 @@ plan=$1
 [ ! -e "$plan" ] || [ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
 
 slug=$(basename -- "$plan" .md)
-[ -n "$slug" ] && [ "$slug" != "." ] && [ "$slug" != ".." ] \
-  || { echo "cannot derive a workspace name from: $plan" >&2; exit 2; }
+if [ -z "$slug" ] || [ "$slug" = "." ] || [ "$slug" = ".." ]; then
+  echo "cannot derive a workspace name from: $plan" >&2
+  exit 2
+fi
 
 # Physical path, spelled the way pwd -P spells the plan path below: on Git
 # Bash, rev-parse prints C:/Users/... while pwd prints /c/Users/..., and the
@@ -81,7 +83,7 @@ parts=()
 for seg in "${raw_parts[@]}"; do
   case "$seg" in
     ""|.) continue ;;
-    ..) [ ${#parts[@]} -gt 0 ] && unset "parts[$((${#parts[@]} - 1))]" || true ;;
+    ..) if [ ${#parts[@]} -gt 0 ]; then unset "parts[$((${#parts[@]} - 1))]"; fi ;;
     *) parts+=("$seg") ;;
   esac
 done
@@ -159,8 +161,22 @@ find_claimed() {
   return 1
 }
 
+ensure_gitignore() {
+  # Create-only: a repo may commit its own .gitignore here (e.g. to version
+  # progress.md ledgers); overwriting it would revert that on every run.
+  if [ ! -e "$base/.gitignore" ] && [ ! -L "$base/.gitignore" ]; then
+    (set -C; printf '*\n' > "$base/.gitignore") 2>/dev/null || true
+  fi
+  # Git ignores a symlinked .gitignore, so a symlink cannot hide the workspace.
+  if [ ! -f "$base/.gitignore" ] || [ -L "$base/.gitignore" ]; then
+    echo "$base/.gitignore exists but is not a regular file" >&2
+    exit 2
+  fi
+}
+
 if [ ! -f "$plan_abs" ]; then
   if [ -d "$base" ] && dir=$(find_claimed); then
+    ensure_gitignore
     print_dir "$dir"
     exit 0
   fi
@@ -168,17 +184,12 @@ if [ ! -f "$plan_abs" ]; then
   exit 2
 fi
 
-mkdir -p "$base" 2>/dev/null && [ -d "$base" ] && [ -w "$base" ] \
-  || { echo "cannot create SDD workspace: $base is not a writable directory" >&2; exit 2; }
-
-# Create-only: a repo may commit its own .gitignore here (e.g. to version
-# progress.md ledgers); overwriting it would revert that on every run.
-if [ ! -e "$base/.gitignore" ] && [ ! -L "$base/.gitignore" ]; then
-  (set -C; printf '*\n' > "$base/.gitignore") 2>/dev/null || true
+if ! mkdir -p "$base" 2>/dev/null || [ ! -d "$base" ] || [ ! -w "$base" ]; then
+  echo "cannot create SDD workspace: $base is not a writable directory" >&2
+  exit 2
 fi
-# Git ignores a symlinked .gitignore, so a symlink cannot hide the workspace.
-{ [ -f "$base/.gitignore" ] && [ ! -L "$base/.gitignore" ]; } \
-  || { echo "$base/.gitignore exists but is not a regular file" >&2; exit 2; }
+
+ensure_gitignore
 
 tmp_marker=""
 cleanup_marker() {
@@ -187,11 +198,15 @@ cleanup_marker() {
   fi
 }
 trap cleanup_marker EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # True when the workspace at $1 is (or becomes) this plan's: an existing
 # marker must name this plan; a missing or empty directory is claimed
-# atomically by staging a populated marker file and linking it into place.
-# A non-empty directory with no marker is never adopted.
+# atomically by staging an exclusively created marker in $base and linking it
+# into place. Staging outside $cand keeps fresh candidate directories empty
+# until claimed, so any non-empty markerless directory is refused with no
+# filename exceptions.
 claim_candidate() {
   local cand=$1 entry
   if [ -e "$cand" ] && [ ! -d "$cand" ]; then
@@ -203,11 +218,9 @@ claim_candidate() {
   fi
   if [ -d "$cand" ]; then
     for entry in "$cand"/* "$cand"/.[!.]* "$cand"/..?*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      case "${entry##*/}" in
-        .plan-path.*) continue ;;
-        *) return 1 ;;
-      esac
+      if [ -e "$entry" ] || [ -L "$entry" ]; then
+        return 1
+      fi
     done
   fi
   mkdir -p "$cand" 2>/dev/null || return 1
@@ -215,7 +228,7 @@ claim_candidate() {
     marker_matches "$cand" && { dir=$cand; return 0; }
     return 1
   fi
-  tmp_marker="$cand/.plan-path.$$"
+  tmp_marker=$(mktemp "$base/.plan-path.XXXXXX" 2>/dev/null) || { tmp_marker=""; return 1; }
   { printf '%s\n' "$plan_id" > "$tmp_marker"; } 2>/dev/null || { rm -f -- "$tmp_marker"; tmp_marker=""; return 1; }
   if ln "$tmp_marker" "$cand/plan-path" 2>/dev/null; then
     rm -f -- "$tmp_marker"

@@ -122,9 +122,19 @@ commit_file() {
     mkdir -p .clavain/sdd/foo
     printf 'ledger\n' > .clavain/sdd/foo/progress.md
     run bash "$SDD/sdd-workspace" foo.md
+    [ "$status" -eq 0 ]
     [ "$output" = "$REPO/.clavain/sdd/foo-repo" ]
     [ ! -e .clavain/sdd/foo/plan-path ]
     [ "$(cat .clavain/sdd/foo/progress.md)" = "ledger" ]
+
+    printf '# Stray\n\n## Task 1: Stray\n\nStray.\n' > stray.md
+    mkdir -p .clavain/sdd/stray
+    printf 'abandoned\n' > .clavain/sdd/stray/.plan-path.99999
+    run bash "$SDD/sdd-workspace" stray.md
+    [ "$status" -eq 0 ]
+    [ "$output" = "$REPO/.clavain/sdd/stray-repo" ]
+    [ ! -e .clavain/sdd/stray/plan-path ]
+    [ "$(cat .clavain/sdd/stray/.plan-path.99999)" = "abandoned" ]
 }
 
 @test "an unwritable workspace base fails fast instead of looping" {
@@ -425,4 +435,84 @@ EOF
     run bash "$SDD/task-brief" plan-a.md 1 "$BATS_TEST_TMPDIR/link.md"
     [ "$status" -eq 2 ]
     [[ "$output" == *"symlink"* ]]
+}
+
+@test "deleted-plan recovery enforces .gitignore invariant on missing, symlink, and directory" {
+    mkdir -p docs/delcheck
+    printf '# DelCheck\n\n## Task 1: One\n\nBody.\n' > docs/delcheck/plan.md
+    ws="$(bash "$SDD/sdd-workspace" docs/delcheck/plan.md)"
+    rm -rf docs/delcheck
+
+    # Missing .gitignore is recreated so the workspace stays git-ignored
+    rm -f "$REPO/.clavain/sdd/.gitignore"
+    run bash "$SDD/sdd-workspace" docs/delcheck/plan.md
+    [ "$status" -eq 0 ]
+    [ "$output" = "$ws" ]
+    [ -f "$REPO/.clavain/sdd/.gitignore" ]
+    [ ! -L "$REPO/.clavain/sdd/.gitignore" ]
+    [ "$(cat "$REPO/.clavain/sdd/.gitignore")" = "*" ]
+
+    # Symlinked .gitignore is refused
+    rm -f "$REPO/.clavain/sdd/.gitignore"
+    printf '*\n' > "$BATS_TEST_TMPDIR/fake-ignore"
+    ln -s "$BATS_TEST_TMPDIR/fake-ignore" "$REPO/.clavain/sdd/.gitignore"
+    run bash "$SDD/sdd-workspace" docs/delcheck/plan.md
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"not a regular file"* ]]
+
+    # Directory .gitignore is refused
+    rm -f "$REPO/.clavain/sdd/.gitignore"
+    mkdir -p "$REPO/.clavain/sdd/.gitignore"
+    run bash "$SDD/sdd-workspace" docs/delcheck/plan.md
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"not a regular file"* ]]
+}
+
+@test "task-brief preserves Global Constraints when plan title starts with a phase word" {
+    cat > phase-title.md <<'EOF'
+# Phase 2 Deployment Plan
+
+**Goal:** Ship safely.
+
+## Global Constraints
+- Never skip smoke checks.
+
+---
+
+## Phase 1: Setup
+
+Phase intro text that should be skipped.
+
+## Task 1: Deploy
+
+Run deploy step.
+EOF
+    run bash "$SDD/task-brief" phase-title.md 1
+    [ "$status" -eq 0 ]
+    brief="$REPO/.clavain/sdd/phase-title/task-1-brief.md"
+    grep -q "Phase 2 Deployment Plan" "$brief"
+    grep -q "Never skip smoke checks." "$brief"
+    run grep -q "Phase intro text that should be skipped." "$brief"
+    [ "$status" -eq 1 ]
+    grep -q "Run deploy step." "$brief"
+}
+
+@test "relative -C DIR ignores CDPATH and produces clean stdout" {
+    mkdir -p "$BATS_TEST_TMPDIR/decoy/relwt" "$BATS_TEST_TMPDIR/parent"
+    git worktree add -q "$BATS_TEST_TMPDIR/parent/relwt" -b wt-cdpath-branch
+    wt_root="$(cd "$BATS_TEST_TMPDIR/parent/relwt" && git rev-parse --show-toplevel)"
+    (cd "$wt_root" && printf 'cdpath\n' > cdpath.txt && git add cdpath.txt && git commit -qm "cdpath commit")
+    cd "$BATS_TEST_TMPDIR/parent"
+
+    run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/sdd-workspace" -C relwt plan-a.md
+    [ "$status" -eq 0 ]
+    [ "$output" = "$wt_root/.clavain/sdd/plan-a" ]
+
+    run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/task-brief" -C relwt plan-a.md 1
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $wt_root/.clavain/sdd/plan-a/task-1-brief.md: "*" lines" ]]
+
+    run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/review-package" -C relwt plan-a.md HEAD~1 HEAD
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $wt_root/.clavain/sdd/plan-a/review-"* ]]
 }

@@ -70,9 +70,9 @@
       },
       "declinedAtSync": {
         "skills/using-superpowers/SKILL.md": "8ca22db (mk-km4a.11): SUBAGENT-STOP, user-instruction precedence and platform adaptation declined; using-clavain is a managed router rewrite that already states user precedence, and platform tool maps are harness-specific",
-        "skills/subagent-driven-development/SKILL.md": "2ce8aa1 (mk-tgvcr): upstream 7.0.1 split the skill into references/*.md (preflight, batching, fix-loop, final-review, handling-reports, cannot-verify, resuming); Clavain keeps its 153-line single file and SKILL-compact.md. Layout change only; revisit if the references are wanted here.",
+        "skills/subagent-driven-development/SKILL.md": "2ce8aa1 (mk-tgvcr): upstream 7.0.1 split the skill into references/*.md (preflight, batching, fix-loop, final-review, handling-reports, cannot-verify, resuming); Clavain declined the upstream layout and later folded SDD into skills/executing-plans/SKILL.md and references/subagent-driven-protocol.md (see relocatedTo).",
         "skills/requesting-code-review/SKILL.md": "522986d: Clavain already omits per-task SDD review from Mandatory, code-reviewer.md uses curly-brace placeholders ({...}) so switching to [...] would mismatch it, and Clavain has no Example section.",
-        "skills/writing-plans/SKILL.md": "522986d: Clavain's plan template lives in references/plan-format.md (which already omits '(recommended)' on SDD and retains Clavain's conventional 'feat:' commit style); no changes needed in SKILL.md."
+        "skills/writing-plans/SKILL.md": "522986d: Clavain's plan template lives in references/plan-format.md (which already omits '(recommended)' on SDD and intentionally retains the ':123-145' line-range example and conventional 'feat:' commit style); no changes needed in SKILL.md."
       }
     },
     {
