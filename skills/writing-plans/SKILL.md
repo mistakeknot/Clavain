@@ -43,10 +43,9 @@ constraints, verification and escalation conditions.
 If the change adds or alters a plugin, skill, hook, tool or agent message, state
 the tokens it adds to every conversation, the tokens that load only on use, the
 tokens each hook event adds and their cap, and what starts a turn and how often.
-Label estimates, and write `UNKNOWN` for what you can't measure. For a small
-change, one sentence with the token difference is enough. Prefer loading on demand
-and no wake. Blockers, holds, approvals, corrections and anything else urgent or
-unclear still go at once.
+Label estimates, and write `UNKNOWN` for what you can't measure. Prefer
+loading on demand and no wake. Blockers, holds, approvals, corrections and anything
+else urgent or unclear still go at once.
 
 Done when each task names its interfaces, blockers, test cycle and acceptance evidence.
 
