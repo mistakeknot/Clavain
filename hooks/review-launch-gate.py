@@ -25,6 +25,7 @@ import re
 import signal
 import stat
 import sys
+import time
 
 FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
           '[stage=plan] [replaces=<clientRequestId or @n>] [approved="<where mk chose one more round>"]')
@@ -33,6 +34,7 @@ BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}
 # Same family rule as scripts/eval-skill-routing.py: any provider prefix, never gpt-6.20.
 FORBIDDEN_GPT62 = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)
+CODEX_MODEL = re.compile(r"(?:^|[/:\s])(?:gpt-|codex[/:\s])", re.I)
 DATED_MODEL = re.compile(r"^(.+)-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
 POLICY_MAX_BYTES = 1 << 20
 POLICY_SECONDS = 2  # hooks.json allows 10 for the policy and the review count together
@@ -195,7 +197,59 @@ def admit(args, call=None):
     return None
 
 
+def is_codex_target(args):
+    """True only when delegate_task explicitly targets Codex or a GPT model."""
+    target = args.get("target")
+    if isinstance(target, dict):
+        for key in ("providerInstanceId", "driverKind"):
+            val = target.get(key)
+            if isinstance(val, str) and ("codex" in val.strip().lower() or val.strip().lower() == "openai"):
+                return True
+        model = target.get("model")
+        if isinstance(model, str) and CODEX_MODEL.search(model.strip()):
+            return True
+    top_model = args.get("model")
+    return isinstance(top_model, str) and bool(CODEX_MODEL.search(top_model.strip()))
+
+
+def _record_neon_gate_fault(call_id, error):
+    """Best-effort trace when neon_helper_gate is missing, broken, or raises. Never emits private text."""
+    err_type = type(error).__name__
+    try:
+        sys.stderr.write(f"neon-helper-gate: fault error={err_type}\n")
+    except OSError:
+        pass
+    try:
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "clavain"
+        state.mkdir(parents=True, exist_ok=True)
+        if state.is_symlink():
+            raise OSError("symlink_state_dir")
+        path = state / "neon-guard.jsonl"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            rec = {
+                "schema_version": 1,
+                "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                "call_id": call_id,
+                "is_target_launch": None,
+                "decision": "allow",
+                "outcome": "allow_gate_fault",
+                "error_type": err_type,
+            }
+            os.write(fd, (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception as log_err:
+        try:
+            sys.stderr.write(f"neon-helper-gate: log_write_failed error={type(log_err).__name__}\n")
+        except OSError:
+            pass
+
+
 def main():
+    hook_started = time.monotonic()
     try:
         payload = json.load(sys.stdin)
         antigravity, args = delegate_call(payload)
@@ -212,6 +266,14 @@ def main():
                 review_reason = f"cannot check the review-round limit ({type(error).__name__})."
             if review_reason is not None:
                 reason = f"Review launch refused: {review_reason}"
+        elif reason is None and os.environ.get("CLAVAIN_NEON_HELPER_GATE", "1") != "0" and is_codex_target(args):
+            call = tool_call(payload)
+            try:
+                gate = load_script("neon_helper_gate", "neon_helper_gate.py")
+                reason = gate.check_codex_helper(args, call, hook_started=hook_started)
+            except Exception as error:
+                reason = None  # S1(a): never block a launch today's guard allows due to gate fault
+                _record_neon_gate_fault(call, error)
     if antigravity:
         print(json.dumps({"decision": "allow"} if reason is None else {"decision": "deny", "reason": reason}))
     elif reason is not None:
