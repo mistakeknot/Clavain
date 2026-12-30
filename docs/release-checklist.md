@@ -31,8 +31,8 @@ release owner; this list covers what happens after publish.
    python3 - ~/.agents/skills/clavain <installPath>/skills <<'PY'
    import os, sys
    link, new = sys.argv[1:]
-   old = os.readlink(link)  # stops here if it is an ordinary folder
-   old = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(link)), old))
+   os.readlink(link)  # stops here if it is an ordinary folder
+   old = os.path.realpath(link)  # the real folder, also when a parent folder is a link
    if not os.path.isabs(new) or not os.path.isfile(new + "/using-clavain/SKILL.md"):
        sys.exit("not the full path of a Clavain skills folder: " + new)
    os.symlink(new, link + ".new")  # stops here if one was left behind

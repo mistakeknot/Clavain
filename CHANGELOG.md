@@ -4,7 +4,9 @@
 
 ### Added
 
-- An optional check before a small or routine Codex helper starts. It refuses the launch while the Neon plan still has room, and says what to do instead. It is off until you name a plan checker in `~/.config/clavain/neon-guard.json` or `CLAVAIN_LAUNCH_CHECK_CMD`. Reviews and launches on other plans are left alone, and if the checker fails or is slow, the launch goes ahead. `CLAVAIN_NEON_HELPER_GATE=0` turns it off (PR #393). Known limits:
+- An optional check before a Codex helper starts through `delegate_task`. It acts only on launches whose task text has a readable `Launch:` ticket line that marks the work as small or routine; any other launch goes ahead. It refuses the launch when your plan checker ranks Neon High first, or says to wait because no plan has room, and says what to do instead. It is off until you name a plan checker in `~/.config/clavain/neon-guard.json` or `CLAVAIN_LAUNCH_CHECK_CMD`. Reviews and launches on other plans are left alone, and if the checker fails or is slow, the launch goes ahead (PR #393).
+  - `CLAVAIN_NEON_HELPER_GATE=0` turns it off. To remove it completely, also before going back to an older version, unset `CLAVAIN_LAUNCH_CHECK_CMD`, remove `neon-guard.json`, then move `neon-guard-used`, `neon-guard.jsonl` and the `neon-cache` folder out of `~/.local/state/clavain` (or `$XDG_STATE_HOME/clavain`).
+  - Neon can have room without ranking first. The launch then goes ahead.
   - After Neon fills up, a remembered answer can still refuse a helper for up to 120 seconds.
   - It sees only launches that pass through this hook.
   - If a plan other than Neon ranks first while Codex is below its reserve or on hold, a Codex launch still goes ahead and is logged.
