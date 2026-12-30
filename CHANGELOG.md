@@ -5,9 +5,9 @@
 ### Added
 
 - An optional check before a Codex helper starts through `delegate_task`. It acts only on launches whose task text has a readable `Launch:` ticket line that marks the work as small or routine; any other launch goes ahead. It refuses the launch when your plan checker ranks Neon High first, unless an exception in `~/.config/clavain/neon-exceptions.json` applies, or when the checker says to wait because no plan has room. It says what to do instead. It is off until you name a plan checker in `~/.config/clavain/neon-guard.json` or `CLAVAIN_LAUNCH_CHECK_CMD`. Reviews and launches on other plans are left alone, and if the checker fails or is slow, the launch goes ahead (PR #393).
-  - `CLAVAIN_NEON_HELPER_GATE=0` turns it off. To remove its setting and records, also before going back to an older version, keep this order: remove `neon-guard.json` and unset `CLAVAIN_LAUNCH_CHECK_CMD`; wait 15 seconds, because a launch that already started can still write; then move `neon-guard-used`, `neon-guard.jsonl` and the `neon-cache` folder out of `~/.local/state/clavain` (or `$XDG_STATE_HOME/clavain`). If one comes back, a session still has the variable set.
+  - `CLAVAIN_NEON_HELPER_GATE=0` turns it off for sessions that have it set. To turn it off everywhere, remove `neon-guard.json` and unset `CLAVAIN_LAUNCH_CHECK_CMD` wherever you set it. Launches that start after that go ahead. Its records stay in `~/.local/state/clavain` (or `$XDG_STATE_HOME/clavain`): `neon-guard-used`, `neon-guard.jsonl` and `neon-cache`. Without a setting they refuse nothing, and older versions don't read them. While they are there, the check logs at each Codex launch that its setting is missing.
   - Neon can have room without ranking first. The launch then goes ahead.
-  - After Neon fills up, a remembered answer can still refuse a helper for up to 120 seconds.
+  - After Neon fills up, or after you name another checker, a remembered answer can still refuse a helper for up to 120 seconds.
   - It sees only launches that pass through this hook.
   - If a plan other than Neon ranks first while Codex is below its reserve or on hold, a Codex launch still goes ahead and is logged.
 - The burn watch can read several Claude folders and deliver alerts with a command that you choose. A missing or unreadable folder is an error instead of a silent zero (PR #384).
