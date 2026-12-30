@@ -1,12 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.6.354
+
+### Added
+
+- An optional check before a Codex helper starts through `delegate_task`. It acts only on launches whose task text has a readable `Launch:` ticket line that marks the work as small or routine; any other launch goes ahead. It refuses the launch when your plan checker ranks Neon High first, unless an exception in `~/.config/clavain/neon-exceptions.json` applies, or when the checker says to wait because no plan has room. It says what to do instead. It is off until you name a plan checker in `~/.config/clavain/neon-guard.json` or `CLAVAIN_LAUNCH_CHECK_CMD`. Reviews and launches on other plans are left alone, and if the checker fails or is slow, the launch goes ahead (PR #393).
+  - `CLAVAIN_NEON_HELPER_GATE=0` turns it off for sessions that have it set. To turn it off everywhere, remove `neon-guard.json` and unset `CLAVAIN_LAUNCH_CHECK_CMD` wherever you set it. Launches that start after that go ahead. Its records stay in `~/.local/state/clavain` (or `$XDG_STATE_HOME/clavain`): `neon-guard-used`, `neon-guard.jsonl` and `neon-cache`. Without a setting they refuse nothing, and older versions don't read them. While they are there, the check logs at each Codex launch that its setting is missing.
+  - Neon can have room without ranking first. The launch then goes ahead.
+  - After Neon fills up, or after you name another checker, a remembered answer can still refuse a helper for up to 120 seconds.
+  - It sees only launches that pass through this hook.
+  - If a plan other than Neon ranks first while Codex is below its reserve or on hold, a Codex launch still goes ahead and is logged.
+- The burn watch can read several Claude folders and deliver alerts with a command that you choose. A missing or unreadable folder is an error instead of a silent zero (PR #384).
 
 ### Changed
 
-- The `land` skill no longer mentions Sonnerie, which is retired. In a T3 Code thread it uses `watch_pull_request`.
-- Kimi's health check reports an installed plugin whose list of hooks is missing or empty.
-- The release checklist moves the skills link in one step that either finishes or stops and changes nothing.
+- Plans and review requests state what a change adds to every conversation and what wakes a thread (PR #394).
+- Review requests ask for one test against the real program when a change touches a path, file name, hook input or message that another program uses (PR #382).
+- The install lists and the agent guidance no longer name fifteen companions that are being retired (PR #381). Known gap: the Codex installer's built-in lists, used only without `agent-rig.json` or `jq`, still name them.
+- The `land` skill no longer mentions Sonnerie, which is retired. In a T3 Code thread it uses `watch_pull_request` (PR #385).
+- Kimi's health check reports an installed plugin whose list of hooks is missing or empty (PR #385).
+- The release checklist moves the skills link in one step that either finishes or stops and changes nothing (PR #385). It prints the old target, as a full path, before the move.
+
+### Removed
+
+- The Elench ranking program, which was an optional preview. `dispatch.sh` refuses its options and `--neon-scan-receipt` with exit code 2 before anything starts (PR #380).
 
 ## 0.6.353
 

@@ -18,7 +18,9 @@ def swap(project_root: Path, tmp_path: Path):
     code = textwrap.dedent(block[1])
 
     def run(link: Path, new: str) -> int:
-        return subprocess.run([sys.executable, "-", str(link), new], input=code, text=True, cwd=tmp_path, capture_output=True).returncode
+        done = subprocess.run([sys.executable, "-", str(link), new], input=code, text=True, cwd=tmp_path, capture_output=True)
+        run.printed = done.stdout
+        return done.returncode
 
     return run
 
@@ -41,6 +43,41 @@ def test_swap_and_undo(swap, versions, tmp_path: Path) -> None:
         assert swap(link, target) == 0
         assert os.readlink(link) == target
         assert not os.path.lexists(f"{link}.new")
+
+
+def test_a_relative_old_target_is_printed_as_a_full_path_that_undoes_the_swap(swap, versions, tmp_path: Path) -> None:
+    link = tmp_path / "links" / "clavain"
+    link.parent.mkdir()
+    link.symlink_to(os.path.relpath(versions[0], link.parent))
+    assert swap(link, versions[1]) == 0
+    first = swap.printed.splitlines()[0]
+    assert first == f"was {versions[0]}"
+    assert swap(link, first.removeprefix("was ")) == 0
+    assert os.path.samefile(link, versions[0])
+
+
+def test_undo_finds_the_real_old_folder_when_a_parent_is_itself_a_link(swap, versions, tmp_path: Path) -> None:
+    real, seen = tmp_path / "real" / "links", tmp_path / "seen" / "links"
+    real.mkdir(parents=True)
+    seen.parent.mkdir()
+    seen.symlink_to(real)
+    for home in (real.parent, seen.parent):  # the second is where "../old" would point if taken literally
+        page = home / "old" / "using-clavain" / "SKILL.md"
+        page.parent.mkdir(parents=True)
+        page.write_text(home.name)
+    link = seen / "clavain"
+    link.symlink_to("../old")
+    assert swap(link, versions[1]) == 0
+    assert swap(link, swap.printed.splitlines()[0].removeprefix("was ")) == 0
+    assert os.path.samefile(link, real.parent / "old")
+
+
+def test_a_link_whose_old_folder_is_gone_can_still_be_moved(swap, versions, tmp_path: Path) -> None:
+    link = tmp_path / "clavain"
+    link.symlink_to(tmp_path / "gone")
+    assert swap(link, versions[1]) == 0
+    assert swap.printed.splitlines()[0] == f"was {tmp_path / 'gone'}"
+    assert os.readlink(link) == versions[1]
 
 
 @pytest.mark.parametrize("leftover", ["the new version", "an older version", "nothing"])
