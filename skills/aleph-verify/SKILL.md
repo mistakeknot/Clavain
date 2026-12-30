@@ -53,10 +53,10 @@ Before claiming any status, opening a PR, or expressing satisfaction:
 ## Red Flags — STOP
 
 Stop and run the required check whenever you are about to:
-- Claim "should work", "probably fixed", "looks good", "seems clean", "Great!", or "Done!" from confidence instead of fresh post-edit output (no "just this once" exceptions).
-- Commit, push, open a PR, or hand off without fresh post-edit verification, or substitute a linter or single-file run for the documented test suite.
-- Report a passing subset while omitting unrelated failures, or treat a delegate's self-report as verified without checking the diff and command output.
-- Trust exit `0` from a piped command without `set -o pipefail` / `PIPESTATUS[0]` and the runner's printed summary line, or accept a green run that relied on user-site packages, shared caches, or leftover temp state.
+- Use wording like "should work", "probably fixed", "looks good", "seems clean", or express satisfaction ("Great!", "Perfect!", "Done!") from confidence before running the command instead of fresh post-edit output (no "just this once" exceptions).
+- Commit, push, open a PR, or hand off without fresh post-edit verification, or substitute a linter (which does not prove compilation or runtime behavior) or single-file run for the project's documented test suite.
+- Report only a passing subset while omitting unrelated failing tests in the same suite, or treat a subagent's or delegate's self-report as verified without checking the diff and command output.
+- Trust exit `0` from a piped command without `set -o pipefail` / `PIPESTATUS[0]` and the runner's printed summary line, or accept a green run that depended on ambient user-site packages, shared caches, or leftover temp state.
 
 ## Related Skills
 

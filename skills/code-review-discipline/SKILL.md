@@ -157,7 +157,7 @@ Push back with technical reasoning, not defensiveness. Reference working tests/c
 
 ### Acknowledging & Correcting Feedback
 
-State what changed concisely (`Fixed in [location]: [brief change]`, or `You were right — checked [X] and it does [Y]; implementing now.`) instead of performative agreement (`"You're absolutely right!"`, `"Great point!"`, gratitude filler) or long apologies.
+State what changed concisely (`Fixed. [Brief description]`, `Good catch - [specific issue]. Fixed in [location].`, or `You were right - I checked [X] and it does [Y]. Implementing now.`), or just fix it and show in code. Never use `"You're absolutely right!"`, `"Great point!"`, any gratitude expression, a long apology, or defending why you pushed back.
 
 ### GitHub Thread Replies
 
@@ -167,8 +167,8 @@ Reply inline in the comment thread: `gh api repos/{owner}/{repo}/pulls/{pr}/comm
 
 ## Red Flags & Common Mistakes
 
-- **Never:** skip review ("it's simple"), review the diff inline instead of dispatching a reviewer, dump your session history into the reviewer brief (pass crafted context only), ignore Critical issues, proceed with unfixed Important issues, say "looks good" without checking, or implement before verifying.
-- **Avoid:** assuming external feedback is right without checking for breakage, batching multiple fixes before testing each individually, starting on partial items before clarifying all unclear ones, guessing past something you cannot verify (state the limit and ask), or withholding valid technical pushback to avoid sounding defensive (cite code/tests).
+- **Never:** skip review ("it's simple"), review the diff inline instead of dispatching a reviewer, dump your session history into the reviewer brief (hand it precisely crafted context only), ignore Critical issues, proceed with unfixed Important issues, say "looks good" without checking, or implement before verifying.
+- **Do not:** apply external feedback before checking whether it breaks things, batch fixes instead of testing one item at a time, start on partial items before clarifying every unclear item (items may be related), proceed on what you cannot verify (state the limitation and ask for direction), or withhold valid technical pushback to avoid looking defensive (cite code or tests).
 
 **External feedback = suggestions to evaluate, not orders to follow.**
 
