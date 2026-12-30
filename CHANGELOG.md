@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The optional check before a small or routine Codex helper now follows one rule: the helper starts only when your plan checker, run at that moment, lists Codex among its choices and doesn't rank Neon High first. Before, a helper could also start when the checker failed, was slow, or left Codex out.
+  - If the checker fails, takes over about 8 seconds, contradicts itself or can't be run, the helper is refused. The message names the fault. Launches without a readable ticket, or marked as harder work, still go ahead.
+  - The check no longer remembers an answer, so a refusal ends as soon as the checker offers Codex. It no longer writes `neon-cache`; you can delete that folder.
+  - An exception with the code `explicit_pin`, for a model that the owner named, also covers a Codex that the checker leaves out, as long as the checker says Codex is open. Every other code needs the checker to offer Codex. No exception helps when Codex is on hold or the checker fails.
+  - To turn it off everywhere, remove `neon-guard.json`, unset `CLAVAIN_LAUNCH_CHECK_CMD`, and move `neon-guard-used` and `neon-guard.jsonl` out of `~/.local/state/clavain` (or `$XDG_STATE_HOME/clavain`). Removing the setting alone no longer does it: on a machine that has used the check, a missing setting counts as a fault. `CLAVAIN_NEON_HELPER_GATE=0` still turns it off for sessions that have it set. Machines that never set a checker are not affected.
+
 ## 0.6.355
 
 ### Added
