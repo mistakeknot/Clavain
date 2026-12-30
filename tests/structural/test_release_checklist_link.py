@@ -18,7 +18,9 @@ def swap(project_root: Path, tmp_path: Path):
     code = textwrap.dedent(block[1])
 
     def run(link: Path, new: str) -> int:
-        return subprocess.run([sys.executable, "-", str(link), new], input=code, text=True, cwd=tmp_path, capture_output=True).returncode
+        done = subprocess.run([sys.executable, "-", str(link), new], input=code, text=True, cwd=tmp_path, capture_output=True)
+        run.printed = done.stdout
+        return done.returncode
 
     return run
 
@@ -41,6 +43,17 @@ def test_swap_and_undo(swap, versions, tmp_path: Path) -> None:
         assert swap(link, target) == 0
         assert os.readlink(link) == target
         assert not os.path.lexists(f"{link}.new")
+
+
+def test_a_relative_old_target_is_printed_as_a_full_path_that_undoes_the_swap(swap, versions, tmp_path: Path) -> None:
+    link = tmp_path / "links" / "clavain"
+    link.parent.mkdir()
+    link.symlink_to(os.path.relpath(versions[0], link.parent))
+    assert swap(link, versions[1]) == 0
+    first = swap.printed.splitlines()[0]
+    assert first == f"was {versions[0]}"
+    assert swap(link, first.removeprefix("was ")) == 0
+    assert os.path.samefile(link, versions[0])
 
 
 @pytest.mark.parametrize("leftover", ["the new version", "an older version", "nothing"])
