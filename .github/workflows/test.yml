@@ -105,7 +105,7 @@ jobs:
       - name: Install bats-core
         run: sudo apt-get update && sudo apt-get install -y bats
 
-      - name: Every part passed and every test ran once
+      - name: Every part passed and every Bats test ran once
         run: python3 scripts/ci-test-parts.py combine "$RUNNER_TEMP/parts" --parts-result "$PARTS_RESULT"
         env:
           PARTS_RESULT: ${{ needs.parts.result }}
