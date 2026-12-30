@@ -29,9 +29,20 @@ import time
 
 FORMAT = ('Review: bead=<id> round=<n> class=prototype|live|protected '
           '[stage=plan] [replaces=<clientRequestId or @n>] [approved="<where mk chose one more round>"]')
+# A line of its own: older copies of this hook refuse unknown fields in the header, and an old and
+# a new copy can both check one launch until a session restarts.
+AUTHORS_FORMAT = 'Authors: <plan>[,<plan>] [named="<where the owner named this model or effort>"]'
+AUTHORS = re.compile(r'Authors:\s*([^\s"]+)(?:\s+named="([^"]+)")?')
 TOKEN = re.compile(r'\s+([a-z]+)=("[^"]*"|[^\s"]+)')
 BEAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 KEYS = {"bead", "round", "class", "stage", "replaces", "approved"}
+JOB_MODELS_MAX_BYTES = 64 * 1024
+# Each provider reads only its own option; T3 ignores the others without a word.
+EFFORT_KEYS = {"claude": "effort", "codex": "reasoningEffort", "neon": "thought_level"}
+# How a provider or a model that isn't in the file shows whose it is.
+LABS = {"claude": "claude|opus|sonnet|haiku|fable", "codex": "codex|gpt", "neon": "antigravity|gemini"}
+PLAN_NAME = re.compile(r"[a-z][a-z0-9_-]*")
+SETTING_VALUE = re.compile(r"[a-z0-9.-]+/[a-z]+")
 # Same family rule as scripts/eval-skill-routing.py: any provider prefix, never gpt-6.20.
 FORBIDDEN_GPT62 = re.compile(r"(?:^|[/:\s])gpt[-_]?0*6[._-]0*2(?=$|[^0-9])", re.I)
 CODEX_MODEL = re.compile(r"(?:^|[/:\s])(?:gpt-|codex[/:\s])", re.I)
@@ -136,6 +147,25 @@ def parse_header(task):
     return fields
 
 
+def parse_authors(task):
+    """(authors, named) from the one Authors: line just below the header, or (None, None)."""
+    lines = [line.strip() for line in task.splitlines() if line.strip()][1:6]
+    found = [line for line in lines if line.startswith("Authors:")]
+    match = AUTHORS.fullmatch(found[0]) if len(found) == 1 else None
+    return (match.group(1), (match.group(2) or "").strip() or None) if match else (None, None)
+
+
+def labs(text):
+    return {lab for lab, names in LABS.items() if isinstance(text, str) and re.search(names, text.lower())}
+
+
+def provider_plans(target, all_plans):
+    """The plans that the requested provider shows. More than one when its instance and driver disagree."""
+    shown = [labs(name) or {plan for plan in all_plans if plan in name.lower()}
+             for name in (target.get("providerInstanceId"), target.get("driverKind")) if isinstance(name, str)]
+    return set().union(*([plans for plans in shown if len(plans) == 1] or shown))
+
+
 def delegate_call(payload):
     """Return (antigravity, delegate_task arguments dict or None)."""
     call = payload.get("toolCall")
@@ -172,6 +202,128 @@ def tool_call(payload):
     return hashlib.sha256(json.dumps(ids).encode("utf-8")).hexdigest()
 
 
+def load_job_models():
+    """Return (review_plans, all_plans, model_to_plan), or None when no file exists."""
+    path = Path(os.environ.get("CLAVAIN_JOB_MODELS") or Path.home() / ".config/clavain/job-models.json")
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError(f"job-models file cannot be read ({type(error).__name__}).") from None
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("job-models file is not a regular file.")
+            raw = stream.read(JOB_MODELS_MAX_BYTES + 1)
+        if len(raw) > JOB_MODELS_MAX_BYTES:
+            raise ValueError("job-models file exceeds 64 KB.")
+        data = json.loads(raw.decode("utf-8"))
+    except (json.JSONDecodeError, RecursionError):
+        raise ValueError("job-models file is not valid JSON.") from None
+    except ValueError:
+        raise
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"job-models file cannot be read ({type(error).__name__}).") from None
+    if not (isinstance(data, dict) and set(data) == {"version", "jobs"}
+            and type(data["version"]) is int and data["version"] == 1
+            and isinstance(data["jobs"], dict) and "review" in data["jobs"]):
+        raise ValueError("job-models file has the wrong shape (need version 1 and jobs.review).")
+    all_plans, model_to_plan = set(), {}
+    for job, plans in data["jobs"].items():
+        if not (isinstance(job, str) and job and job == job.strip() and isinstance(plans, dict)):
+            raise ValueError("job-models file has an invalid job entry.")
+        for plan, settings in plans.items():
+            if not (isinstance(plan, str) and PLAN_NAME.fullmatch(plan) and isinstance(settings, list)
+                    and all(isinstance(s, str) and SETTING_VALUE.fullmatch(s) for s in settings)):
+                raise ValueError("job-models file has an invalid plan or setting entry.")
+            all_plans.add(plan)
+            for s in settings:
+                if model_to_plan.setdefault(s.split("/", 1)[0], plan) != plan:
+                    raise ValueError("job-models file assigns one model to multiple plans.")
+    if not all_plans:
+        raise ValueError("job-models file has no plans.")
+    return data["jobs"]["review"], all_plans, model_to_plan
+
+
+def extract_effort(target):
+    """Return (option name, effort, error) from target.options (object or list of {id, value})."""
+    options = target.get("options")
+    if isinstance(options, dict):
+        options = [{"id": k, "value": v} for k, v in options.items()]
+    elif options is not None and not isinstance(options, list):
+        return None, None, "target.options must be an object or list of {id, value}."
+    found = [x for x in options or () if isinstance(x, dict) and x.get("id") in EFFORT_KEYS.values()]
+    if not found:
+        return None, None, None
+    if len(found) > 1:
+        return None, None, "set only one effort option."
+    value = found[0].get("value")
+    if not isinstance(value, str) or not value:
+        return None, None, "effort option must be a non-empty string."
+    return found[0]["id"], value, None
+
+
+def check_job_models(args, by, named):
+    """Check review model/effort and author separation against job-models.json, if present."""
+    try:
+        loaded = load_job_models()
+    except ValueError as error:
+        return str(error)
+    if loaded is None:
+        return None
+    review_plans, all_plans, model_to_plan = loaded
+    known = all_plans | set(EFFORT_KEYS)
+    allowed = ", ".join(s for vals in review_plans.values() for s in vals) or "none"
+    plans = ", ".join(sorted(known))
+    target = args.get("target")
+    model = target.get("model") if isinstance(target, dict) else None
+    if model is not None and args.get("model") is not None and model != args["model"]:
+        return "target.model and model disagree; set only target.model."
+    if not isinstance(model, str) or not model:
+        return f"set target.model explicitly (allowed review settings: {allowed})."
+    if not by:
+        return f"below the Review: line, add one line with who made the work (plans: {plans}):\n{AUTHORS_FORMAT}"
+    authors = by.split(",")
+    if any(p not in known for p in authors):
+        return f"Authors: {by} has an unknown plan; use comma-separated plans from: {plans}."
+    option, effort, effort_err = extract_effort(target)
+    if effort_err is not None:
+        return f"{effort_err} (allowed: {allowed})."
+    # Without a provider, T3 picks one that this check can't see.
+    if not any(isinstance(target.get(key), str) and target[key].strip() for key in ("providerInstanceId", "driverKind")):
+        return "set target.providerInstanceId explicitly."
+    provider = provider_plans(target, all_plans)
+    # named= may bring a plan that isn't listed, but two plans never show who would answer.
+    if len(provider) > 1 or not (named or provider):
+        return f"the provider doesn't show which plan it is ({plans}); set target.driverKind too, or use another provider."
+    # With named=, any spelling of a model still belongs to its plan or lab.
+    names = model_names(model) if named else {model}
+    listed = {p for m, p in model_to_plan.items() if names & (model_names(m) if named else {m})}
+    # Whatever plan the file lists a model under, it also belongs to the lab in its name.
+    reviewers = listed | labs(model) or provider
+    for plan in sorted(reviewers & set(authors)):
+        return f"the reviewer is from '{plan}', an author (Authors: {by}); another lab must review."
+    # A provider that runs only its own lab's models can't answer with another lab's; antigravity runs several.
+    own, asked = provider - {"neon"}, labs(model) or listed
+    if own and asked and not own & asked:
+        return f"this provider runs only {' or '.join(sorted(own))} models, not '{model}'."
+    wanted = sorted({EFFORT_KEYS[p] for p in provider if p in EFFORT_KEYS})
+    if option is not None and wanted and option not in wanted:
+        return f"this provider reads the option {' or '.join(wanted)}, not {option}."
+    if named:
+        return None
+    if effort is None:
+        return f"set an effort option ({', '.join(EFFORT_KEYS.values())}) in target.options (allowed: {allowed})."
+    # Only the settings of the plan that would run it: another plan's list says nothing about this one.
+    [plan] = provider
+    if not review_plans.get(plan):
+        return f"plan '{plan}' may not do reviews (allowed: {allowed}; or name the owner's choice with named=\"...\")."
+    if f"{model}/{effort}" not in review_plans[plan]:
+        return f"setting '{model}/{effort}' is not an exact match for review (allowed: {allowed}; or name the owner's choice with named=\"...\")."
+    return None
+
+
 def admit(args, call=None):
     fields = parse_header(args.get("task"))
     if fields is None:
@@ -182,6 +334,10 @@ def admit(args, call=None):
         except experiments.ExperimentRefused as refusal:
             return str(refusal)
         return f"the first line of a review task must be:\n{FORMAT}"
+    by, named = parse_authors(args["task"])
+    model_reason = check_job_models(args, by, named)
+    if model_reason is not None:
+        return model_reason
     limiter = load_script("review_round_limit", "review-round-limit.py")
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "clavain"
     reviews = Path(os.environ.get("CLAVAIN_REVIEW_RECEIPT_DIR") or state / "reviews")
@@ -191,7 +347,8 @@ def admit(args, call=None):
         limiter.admit_launch(fields["bead"], ledger, reviews, stage=fields.get("stage", "code"),
                              review_class=fields["class"], declared_round=int(fields["round"]),
                              client_request_id=request if isinstance(request, str) and request else None,
-                             replaces=fields.get("replaces"), approved=fields.get("approved"), tool_call=call)
+                             replaces=fields.get("replaces"), approved=fields.get("approved"),
+                             tool_call=call, by=by, named=named)
     except limiter.LaunchRefused as refusal:
         return str(refusal)
     return None
