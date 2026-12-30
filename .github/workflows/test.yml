@@ -14,14 +14,18 @@ on:
         default: false
 
 jobs:
-  structural-and-shell:
+  # One machine per part, all with the same setup. scripts/ci-test-parts.py
+  # decides what each part runs. Any edit to this file needs a registry change
+  # first, so keep the logic in that script.
+  parts:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [structural, shell-1, shell-2, shell-3, shell-4]
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    # 40, not 25. Green main runs now take 18.8 to 24.5 minutes (bats tier ~16
-    # min), and a PR run (#275) was cancelled twice at the 25-minute cap with no
-    # failing test. 40 restores headroom; a hung job still stops. Earlier: 25
-    # replaced 15 (mk-yajsi), and 15 replaced 5 (Sylveste-psey), for the same
-    # reason. Splitting the bats tier into its own job is the longer-term fix.
-    timeout-minutes: 40
+    # The slowest part (structural) took 8.6 to 13.2 minutes on 30 Dec 2026.
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: os/Clavain
@@ -55,6 +59,7 @@ jobs:
         run: npm install -g bats-support bats-assert
 
       - name: Tier 0 — Shell lint (shellcheck)
+        if: matrix.part == 'structural'
         run: |
           # Lint entry-point scripts (set -euo pipefail required)
           # Sourced libraries are excluded — they deliberately omit strict mode
@@ -63,34 +68,47 @@ jobs:
           find scripts/ -maxdepth 1 -name '*.sh' ! -name 'lib-*' -print0 \
             | xargs -0 shellcheck --severity=warning --shell=bash || true
 
-      - name: Tier 1 — Structural tests (pytest)
-        run: cd tests && uv run pytest structural/ -v --tb=short
+      - name: Run this part
+        run: python3 scripts/ci-test-parts.py run "$PART" --out "$RUNNER_TEMP/part"
+        env:
+          PART: ${{ matrix.part }}
 
-      - name: Task attribution and fixed worker regressions
-        run: cd tests && uv run pytest test_task_delivery.py test_flere_worker.py -v --tb=short
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: test-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/part/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
-      - name: Tier 2 — Shell tests (bats)
-        run: |
-          # Capture the suite's exit status DIRECTLY. `bats ... | tail` reports
-          # the pipe's status, which is how a red suite reads as green
-          # (Sylveste-uo7b); and `ok N ... # skip` is an omission, not a pass,
-          # so the counts come from the summarizer rather than from eyeballing
-          # the last surviving line.
-          tap_file="$RUNNER_TEMP/clavain-shell.tap"
-          summary_file="$RUNNER_TEMP/clavain-shell-summary.json"
-          suite_rc=0
-          bats tests/shell/ --recursive --tap > "$tap_file" 2>&1 || suite_rc=$?
-          cat "$tap_file"
-          report_rc=0
-          python3 scripts/suite-report.py --format tap --input "$tap_file" \
-            --exit-code "$suite_rc" \
-            --actions-skip-baseline tests/fixtures/shell-skip-baselines.json \
-            --output-json "$summary_file" || report_rc=$?
-          if [ "$report_rc" -eq 3 ]; then
-            echo "::warning::Shell coverage changed against run 34150176247; see the delta above."
-          elif [ "$report_rc" -ne 0 ]; then
-            exit 1
-          fi
+  # The check that merges rely on. always(): a skipped job would not read as a
+  # failure when a part fails, is skipped or is cancelled.
+  structural-and-shell:
+    needs: parts
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-part-*
+          path: ${{ runner.temp }}/parts
+
+      - name: Install bats-core
+        run: sudo apt-get update && sudo apt-get install -y bats
+
+      - name: Every part passed and every test ran once
+        run: python3 scripts/ci-test-parts.py combine "$RUNNER_TEMP/parts" --parts-result "$PARTS_RESULT"
+        env:
+          PARTS_RESULT: ${{ needs.parts.result }}
 
   smoke:
     if: >-
