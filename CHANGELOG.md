@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.355
+
+### Added
+
+- The review launch check can also check who reviews. It does this only when `~/.config/clavain/job-models.json` (or the file named in `CLAVAIN_JOB_MODELS`) exists. A review started through `delegate_task` must then name its provider, an exact model and an effort that the file lists for reviews. It must also have a line `Authors: <plan>[,<plan>]` below the `Review:` line, and the check refuses a reviewer that it recognises as from an author's lab (PR #388).
+  - `named="<where the owner named it>"` on the `Authors:` line allows another model or effort. The check still refuses a reviewer from an author's lab when it recognises the lab from the model's name, the file or the provider. A provider that runs several labs' models can hide the lab of a model that the check doesn't know. So whoever approves the review must check the lab of every named exception.
+  - Without the file, reviews are checked as before. If the file can't be read, is over 64 KB or isn't valid, reviews are refused and other launches go ahead.
+  - To turn this part off, move the file away. The `Review:` line is still required.
+  - It covers only reviews started from Claude sessions that run this hook. Codex and Antigravity sessions have no such check, so follow the written rules there.
+  - The authors are what the launching agent states. The check can't tell whether they are true.
+
+### Changed
+
+- In T3 Code threads, the managed instructions no longer choose the model for `delegate_task` with `ic`. They use the machine's launch check or job-models file, or else its standing rules. A model that the owner names and any stricter rule come first (PR #388).
+- Shorter wording in two skills, `aleph-verify` and `code-review-discipline`: tables of common excuses are now short rules. No rule is meant to change (PR #396).
+- `using-clavain`'s skill guide now also says what to do in hosts without a `Skill` tool, such as Codex or Neon: read the selected `SKILL.md` directly. Claude Code still uses its `Skill` tool (PR #396).
+
 ## 0.6.354
 
 ### Added
