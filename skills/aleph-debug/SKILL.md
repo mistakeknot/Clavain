@@ -48,7 +48,11 @@ Complete each phase before advancing. Keep an investigation notebook during debu
 
 ## Red Flags — STOP and Return to Phase 1
 
-Stop and return to Phase 1 if you propose a "quick fix" before investigating ("Just try changing X"), bundle multiple speculative fixes in one test run, skip the reproduction or regression test, propose a 4th fix after 3 failed attempts, or treat a timeout, retry, sleep, or skipped check as a fix (label it `WORKAROUND:` with what it hides).
+- "Quick fix for now, investigate later" / "Just try changing X"
+- Bundling multiple speculative fixes in one test run
+- Skipping the reproduction or regression test
+- Proposing a 4th fix after 3 failed attempts
+- Treating a timeout, retry, sleep, or skipped check as a fix (label it `WORKAROUND:` with what it hides)
 
 ## Closing Report Contract
 
