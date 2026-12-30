@@ -52,26 +52,11 @@ Before claiming any status, opening a PR, or expressing satisfaction:
 
 ## Red Flags — STOP
 
-- Wording like "should work", "probably fixed", "looks good", "seems clean"
-- Expressing satisfaction ("Great!", "Perfect!", "Done!") before running the command
-- Committing, pushing, opening a PR, or handing off without fresh post-edit verification
-- Reporting only a passing subset while omitting unrelated failing tests in the same suite
-- Treating a subagent's summary as verified without checking the diff and command output
-- Reading exit `0` from a piped command (`cmd | tail` / `cmd | grep`) without `set -o pipefail` / `PIPESTATUS[0]` and the runner's printed summary line
-- Accepting a green test run that depended on user-site packages, shared caches, or leftover temp state from an earlier run
-
-## Rationalization Prevention
-
-| Excuse | Reality |
-|---|---|
-| "Should work now" | Run the verification command. |
-| "I'm confident" | Confidence is not evidence. |
-| "Just this once" | No exceptions. |
-| "Linter passed" | Linter does not prove compilation or runtime behavior. |
-| "Only edited one file" | A green file is not a green suite; run the project's documented suite. |
-| "The delegate said it passed" | Verify the diff and output independently. |
-| "The pipe exited 0" | Without `set -o pipefail` (or `PIPESTATUS[0]`), pipes return the last command's status; inspect both status and printed pass/fail counts. |
-| "It passed in my shell" | Verify against declared project dependencies and clean isolated temp state, not ambient user-site packages or leftover state. |
+Stop and run the required check whenever you are about to:
+- Claim "should work", "probably fixed", "looks good", "seems clean", "Great!", or "Done!" from confidence instead of fresh post-edit output (no "just this once" exceptions).
+- Commit, push, open a PR, or hand off without fresh post-edit verification, or substitute a linter or single-file run for the documented test suite.
+- Report a passing subset while omitting unrelated failures, or treat a delegate's self-report as verified without checking the diff and command output.
+- Trust exit `0` from a piped command without `set -o pipefail` / `PIPESTATUS[0]` and the runner's printed summary line, or accept a green run that relied on user-site packages, shared caches, or leftover temp state.
 
 ## Related Skills
 
