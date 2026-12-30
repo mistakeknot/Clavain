@@ -155,22 +155,9 @@ grep -r "endpoint_name" .   # Check actual usage
 Push back with technical reasoning, not defensiveness. Reference working tests/code.
 **If uncomfortable pushing back out loud:** name that tension, then tell your partner about the issue you've seen.
 
-### Acknowledging Correct Feedback
+### Acknowledging & Correcting Feedback
 
-```
-✅ "Fixed. [Brief description of what changed]"
-✅ "Good catch - [specific issue]. Fixed in [location]."
-✅ Just fix it and show in code
-
-❌ "You're absolutely right!" / "Great point!" / any gratitude expression
-```
-
-### Correcting Your Own Pushback
-
-```
-✅ "You were right - I checked [X] and it does [Y]. Implementing now."
-❌ Long apology or defending why you pushed back
-```
+State what changed concisely (`Fixed. [Brief description]`, `Good catch - [specific issue]. Fixed in [location].`, or `You were right - I checked [X] and it does [Y]. Implementing now.`), or just fix it and show in code. Never use `"You're absolutely right!"`, `"Great point!"`, any gratitude expression, a long apology, or defending why you pushed back.
 
 ### GitHub Thread Replies
 
@@ -178,21 +165,10 @@ Reply inline in the comment thread: `gh api repos/{owner}/{repo}/pulls/{pr}/comm
 
 ---
 
-## Common Rationalizations
+## Red Flags & Common Mistakes
 
-| Excuse | Reality |
-|--------|---------|
-| "I'll just review the diff myself instead of dispatching a reviewer" | You're the coordinator; reading the diff inline burns the context you need to drive the work. Dispatch a reviewer so only findings come back. |
-| "The reviewer needs my whole session history" | Hand it precisely crafted context. History pulls it onto your reasoning instead of the work product. |
-| "The reviewer is probably right, I'll just apply it" | Check whether it breaks things before implementing. |
-| "I'll apply all the fixes, then test" | One item at a time, test each. |
-| "I understood most items; I'll start on those" | Clarify every unclear item first; items may be related. |
-| "I can't check this, but it sounds right" | State the limitation and ask for direction. |
-| "Pushing back will look defensive" | Technical correctness over comfort; cite the code or test. |
-
-## Red Flags
-
-Never: skip review ("it's simple"), ignore Critical issues, proceed with unfixed Important issues, say "looks good" without checking, implement before verifying.
+- **Never:** skip review ("it's simple"), review the diff inline instead of dispatching a reviewer, dump your session history into the reviewer brief (hand it precisely crafted context only), ignore Critical issues, proceed with unfixed Important issues, say "looks good" without checking, or implement before verifying.
+- **Do not:** apply external feedback before checking whether it breaks things, batch fixes instead of testing one item at a time, start on partial items before clarifying every unclear item (items may be related), proceed on what you cannot verify (state the limitation and ask for direction), or withhold valid technical pushback to avoid looking defensive (cite code or tests).
 
 **External feedback = suggestions to evaluate, not orders to follow.**
 

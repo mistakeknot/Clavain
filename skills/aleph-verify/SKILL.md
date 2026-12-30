@@ -55,23 +55,13 @@ Before claiming any status, opening a PR, or expressing satisfaction:
 - Wording like "should work", "probably fixed", "looks good", "seems clean"
 - Expressing satisfaction ("Great!", "Perfect!", "Done!") before running the command
 - Committing, pushing, opening a PR, or handing off without fresh post-edit verification
+- Substituting a linter (does not prove compilation or runtime behavior) or a single-file run for the project's documented test suite
 - Reporting only a passing subset while omitting unrelated failing tests in the same suite
-- Treating a subagent's summary as verified without checking the diff and command output
+- Treating a subagent's or delegate's summary as verified without checking the diff and command output
 - Reading exit `0` from a piped command (`cmd | tail` / `cmd | grep`) without `set -o pipefail` / `PIPESTATUS[0]` and the runner's printed summary line
 - Accepting a green test run that depended on user-site packages, shared caches, or leftover temp state from an earlier run
 
-## Rationalization Prevention
-
-| Excuse | Reality |
-|---|---|
-| "Should work now" | Run the verification command. |
-| "I'm confident" | Confidence is not evidence. |
-| "Just this once" | No exceptions. |
-| "Linter passed" | Linter does not prove compilation or runtime behavior. |
-| "Only edited one file" | A green file is not a green suite; run the project's documented suite. |
-| "The delegate said it passed" | Verify the diff and output independently. |
-| "The pipe exited 0" | Without `set -o pipefail` (or `PIPESTATUS[0]`), pipes return the last command's status; inspect both status and printed pass/fail counts. |
-| "It passed in my shell" | Verify against declared project dependencies and clean isolated temp state, not ambient user-site packages or leftover state. |
+Confidence is not evidence. Just this once: no exceptions — run the verification command.
 
 ## Related Skills
 
