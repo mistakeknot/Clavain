@@ -200,6 +200,11 @@
     "why": "fresh completion verification before claiming done belongs to aleph-verify"
   },
   {
+    "prompt": "What is waiting on me? List the open decisions and action items across my threads",
+    "expected": "open-asks",
+    "why": "listing asks that need the user belongs to open-asks, not to closing finished work items"
+  },
+  {
     "prompt": "Generate a PR title and description from my branch commits",
     "expected": "describe-pr",
     "why": "describe PR"
