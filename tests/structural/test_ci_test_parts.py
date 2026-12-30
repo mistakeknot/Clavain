@@ -1,4 +1,4 @@
-"""The split test run may never pass with a test missing, repeated or failed."""
+"""The split run may never pass with a Bats test missing, repeated or failed, or a failed pytest run."""
 import importlib.util
 import json
 import os
@@ -14,6 +14,11 @@ spec = importlib.util.spec_from_file_location("ci_test_parts", ROOT / "scripts/c
 parts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(parts)
 
+# What the workflow ran before the split, kept apart from the script on purpose.
+BEFORE_THE_SPLIT = [
+    "cd tests && uv run pytest structural/ -v --tb=short",
+    "cd tests && uv run pytest test_task_delivery.py test_flere_worker.py -v --tb=short",
+]
 SHELL_PARTS = [p for p in parts.PARTS if p != "structural"]
 
 
@@ -41,18 +46,11 @@ def tap(n):
     return f"1..{n}\n" + "".join(f"ok {i} case {i}\n" for i in range(1, n + 1))
 
 
-def healthy_pytest():
-    return {"exit_code": 0, "tests": {
-        "chosen": ["t.py::a", "t.py::b", "t.py::c"],
-        "finished": [["t.py::a", "passed"], ["t.py::b", "passed"], ["t.py::c", "skipped"]],
-        "deselected": ["t.py::d"], "skipped_files": []}}
-
-
 @pytest.fixture
 def records(repo):
     """What five healthy machines report."""
     head = parts.commit(repo)
-    out = [{"part": "structural", "commit": head, "pytest": {n: healthy_pytest() for n in parts.PYTEST_RUNS}}]
+    out = [{"part": "structural", "commit": head, "pytest": {n: {"exit_code": 0} for n in parts.PYTEST_RUNS}}]
     for part, files in parts.assign(parts.shell_files(repo), {}).items():
         out.append({"part": part, "commit": head,
                     "files": {f: {"exit_code": 0, "tap": tap(count(repo, f))} for f in files}})
@@ -174,36 +172,75 @@ def test_shell_parts_install_the_test_python_before_any_bats_test(repo, tmp_path
     assert len(calls) > 1 and all(c.startswith("bats ") for c in calls[1:])
 
 
-CASES = "import os, pytest\ndef test_a(): pass\ndef test_b(): {}\ndef test_c(): pass\n"
+FAKE_UV = """#!/bin/sh
+name=$(basename "$3")
+{ pwd; echo "$PWD $*"; env | sort; } > "$CALLS/$name"
+[ "$name" != "$FAIL" ]
+"""
 
 
-@pytest.mark.parametrize("body, passes", [
-    ("pass", True),
-    ("pytest.skip('why')", True),
-    ("pytest.exit('stopped early', returncode=0)", False),
-    ("os._exit(0)", False),
-    ("assert False", False),
-])
-def test_a_pytest_run_that_stops_early_fails(repo, tmp_path, monkeypatch, body, passes):
-    monkeypatch.setattr(parts, "PYTEST_RUNS", {"structural": ["test_x.py"]})
-    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
-    (repo / "tests/test_x.py").write_text(CASES.format(body))
-    assert parts.cmd_run(repo, "structural", tmp_path / "out") == (0 if passes else 1)
+@pytest.mark.parametrize("fail", ["", "structural/", "test_task_delivery.py"])
+def test_both_pytest_commands_run_as_before_the_split(repo, tmp_path, monkeypatch, fail):
+    """Same words, directory and environment. The second runs even if the first fails."""
+    calls = tmp_path / "calls"
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools/uv").write_text(FAKE_UV)
+    (tmp_path / "tools/uv").chmod(0o755)
+    fail = fail.strip("/")
+    for name, value in {"PATH": f"{tmp_path}/tools:{os.environ['PATH']}", "CALLS": str(calls), "FAIL": fail,
+                        "PYTHONPATH": "/a:/b c", "PYTEST_ADDOPTS": "-k 'x or y'"}.items():
+        monkeypatch.setenv(name, value)
+    outputs = []
+    for run in ("before", "now"):
+        calls.mkdir()
+        if run == "before":
+            for command in BEFORE_THE_SPLIT:
+                subprocess.run(["bash", "-c", command], cwd=repo)
+        else:
+            assert parts.cmd_run(repo, "structural", tmp_path / "out") == (1 if fail else 0)
+        outputs.append({f.name: f.read_text() for f in calls.iterdir()})
+        calls.rename(tmp_path / run)
+    assert outputs[0] == outputs[1]
+    assert sorted(outputs[1]) == ["structural", "test_task_delivery.py"]
+    for line in ("PYTHONPATH=/a:/b c", "PYTEST_ADDOPTS=-k 'x or y'"):
+        assert line in outputs[1]["structural"].splitlines()
+    written = json.loads((tmp_path / "out/structural.json").read_text())["pytest"]
+    assert written == {"structural": {"exit_code": int(fail == "structural")},
+                       "task-delivery": {"exit_code": int(fail == "test_task_delivery.py")}}
 
 
-@pytest.mark.parametrize("change", [
-    lambda r: r.update(exit_code=1),
-    lambda r: r.update(tests=None),
-    lambda r: r["tests"]["finished"].pop(),
-    lambda r: r["tests"]["finished"].append(["t.py::a", "passed"]),
-    lambda r: r["tests"]["finished"].append(["t.py::z", "passed"]),
-    lambda r: r["tests"]["finished"].__setitem__(1, ["t.py::a", "passed"]),
-    lambda r: r["tests"]["finished"].__setitem__(0, ["t.py::a", "failed"]),
-    lambda r: r["tests"].update(chosen=[], finished=[]),
-    lambda r: r["tests"].update(finished=[[t, "skipped"] for t in r["tests"]["chosen"]]),
-])
-def test_pytest_failure_or_incomplete_run_fails(repo, records, change):
-    change(record(records, "structural")["pytest"]["task-delivery"])
+@pytest.mark.parametrize("name", parts.PYTEST_RUNS)
+@pytest.mark.parametrize("bad", [
+    {"exit_code": 1}, {"exit_code": 5}, {"exit_code": -9}, {"exit_code": None}, {"exit_code": False},
+    {"exit_code": "0"}, {"exit_code": 0.0}, {"exit_code": 0, "more": 1}, {}, None, 0, [], "exit_code",
+], ids=repr)
+def test_a_failed_or_malformed_pytest_run_fails(repo, records, name, bad):
+    record(records, "structural")["pytest"][name] = bad
+    assert len(problems(repo, records)) == 1
+
+
+@pytest.mark.parametrize("name", parts.PYTEST_RUNS)
+def test_a_missing_pytest_run_fails(repo, records, name):
+    del record(records, "structural")["pytest"][name]
+    assert problems(repo, records) == [f"pytest {name} did not report"]
+
+
+@pytest.mark.parametrize("bad", [None, [], "structural", 0], ids=repr)
+def test_malformed_pytest_results_fail(repo, records, bad):
+    record(records, "structural")["pytest"] = bad
+    assert len(problems(repo, records)) == 1
+
+
+def test_extra_or_misplaced_pytest_results_fail(repo, records):
+    record(records, "structural")["pytest"]["another"] = {"exit_code": 0}
+    record(records, "shell-1")["pytest"] = {}
+    assert problems(repo, records) == [
+        "unknown pytest run another", "part shell-1 reported pytest results"]
+
+
+@pytest.mark.parametrize("bad", [1, None, False, "0"], ids=repr)
+def test_a_bats_file_that_did_not_exit_0_fails(repo, records, bad):
+    record(records, "shell-1")["files"]["tests/shell/f0.bats"]["exit_code"] = bad
     assert problems(repo, records)
 
 

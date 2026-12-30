@@ -13,8 +13,12 @@ from it still runs, and a stale entry changes nothing but the balance.
 
 `combine` is the check that merges rely on. It does not trust the split. It
 fails unless every part reported once, from this commit, and passed, and every
-Bats file in this checkout has one result for each of its tests, by name, and
-every pytest test that was chosen finished exactly once. Then it hands the whole suite's TAP to suite-report.py, as one unsplit run would.
+Bats file in this checkout has one result for each of its tests, by name. Then
+it hands the whole suite's TAP to suite-report.py, as one unsplit run would.
+
+pytest is not split, so it is judged as it was before the split: both commands
+must exit 0. That does not show that every pytest test ran. A run that exits 0
+early, or leaves tests out, passes here just as it did before.
 """
 from __future__ import annotations
 
@@ -35,9 +39,10 @@ PARTS = ["structural", *(f"shell-{n}" for n in range(1, SHELL_GROUPS + 1))]
 SECONDS = "tests/fixtures/shell-file-seconds.json"
 SKIP_BASELINE = "tests/fixtures/shell-skip-baselines.json"
 UNLISTED_SECONDS = 15.0
+# The commands that the workflow ran itself before the split, word for word.
 PYTEST_RUNS = {
-    "structural": ["structural/"],
-    "task-delivery": ["test_task_delivery.py", "test_flere_worker.py"],
+    "structural": "cd tests && uv run pytest structural/ -v --tb=short",
+    "task-delivery": "cd tests && uv run pytest test_task_delivery.py test_flere_worker.py -v --tb=short",
 }
 
 
@@ -107,64 +112,45 @@ def install_test_python(root: Path) -> None:
     subprocess.run(["uv", "sync", "--locked"], cwd=root / "tests", check=True)
 
 
+def passed(exit_code) -> bool:
+    """Only the integer 0. None, False and "0" are not a pass."""
+    return type(exit_code) is int and exit_code == 0
+
+
 def run_pytest(root: Path) -> dict:
+    """Run both commands, the second even if the first fails."""
     results = {}
-    for name, targets in PYTEST_RUNS.items():
-        with tempfile.TemporaryDirectory() as tmp:
-            record = Path(tmp) / "record.json"
-            env = {**os.environ, "CI_PYTEST_RECORD": str(record),
-                   "PYTHONPATH": str(Path(__file__).resolve().parent)}
-            if "PYTHONPATH" in os.environ:
-                env["CI_PYTEST_OLD_PYTHONPATH"] = os.environ["PYTHONPATH"]
-            rc = subprocess.run(
-                ["uv", "run", "pytest", "-p", "ci_pytest_record", *targets, "-v", "--tb=short"],
-                cwd=root / "tests", env=env,
-            ).returncode
-            tests = json.loads(record.read_text()) if record.exists() else None
-        results[name] = {"exit_code": rc, "tests": tests}
+    for name, command in PYTEST_RUNS.items():
+        print(f"### {command}", flush=True)
+        rc = subprocess.run(["bash", "-c", command], cwd=root).returncode
+        print(f"### pytest {name} exited {rc}", flush=True)
+        results[name] = {"exit_code": rc}
     return results
 
 
-def pytest_problems(run: dict | None) -> list[str]:
-    """Why this pytest run does not prove that every chosen test passed."""
-    if not run:
-        return ["did not report"]
-    problems = []
-    if run["exit_code"]:
-        problems.append(f"exited {run['exit_code']}")
-    if not run["tests"]:
-        return [*problems, "stopped before the end of the run"]
-    chosen = collections.Counter(run["tests"]["chosen"])
-    finished = collections.Counter(test for test, _ in run["tests"]["finished"])
-    outcomes = collections.Counter(outcome for _, outcome in run["tests"]["finished"])
-    problems += [f"{t} was chosen but did not finish" for t in chosen - finished]
-    problems += [f"{t} finished but was not chosen" for t in finished.keys() - chosen.keys()]
-    problems += [f"{t} finished {n} times" for t, n in finished.items() if n > 1]
-    problems += [f"{t} failed" for t, outcome in run["tests"]["finished"] if outcome == "failed"]
-    if not outcomes["passed"]:
-        problems.append("passed no tests")
+def pytest_problems(runs) -> list[str]:
+    """Why this record does not show both commands exiting 0."""
+    if not isinstance(runs, dict):
+        return [f"pytest results are {runs!r}, not one result for each run"]
+    problems = [f"pytest {name} did not report" for name in PYTEST_RUNS if name not in runs]
+    problems += [f"unknown pytest run {name}" for name in runs if name not in PYTEST_RUNS]
+    for name, run in runs.items():
+        if not isinstance(run, dict) or run.keys() != {"exit_code"}:
+            problems.append(f"pytest {name} reported {run!r}, not one exit status")
+        elif not passed(run["exit_code"]):
+            problems.append(f"pytest {name} exited {run['exit_code']!r}")
     return problems
-
-
-def pytest_summary(run: dict) -> str:
-    tests = run["tests"] or {"chosen": [], "finished": [], "deselected": [], "skipped_files": []}
-    outcomes = collections.Counter(outcome for _, outcome in tests["finished"])
-    return (f"{len(tests['chosen'])} chosen, {outcomes['passed']} passed, "
-            f"{outcomes['skipped']} skipped, {outcomes['failed']} failed, "
-            f"{len(tests['deselected'])} deselected, {len(tests['skipped_files'])} files skipped, "
-            f"exit {run['exit_code']}")
 
 
 def cmd_run(root: Path, part: str, out: Path) -> int:
     record = {"part": part, "commit": commit(root)}
     if part == "structural":
         results = record["pytest"] = run_pytest(root)
-        failed = [name for name, r in results.items() if pytest_problems(r)]
     else:
         install_test_python(root)
         seconds = json.loads((root / SECONDS).read_text())
         results = record["files"] = run_shell(root, assign(shell_files(root), seconds)[part])
-        failed = [name for name, r in results.items() if r["exit_code"]]
+    failed = [name for name, r in results.items() if not passed(r["exit_code"])]
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{part}.json").write_text(json.dumps(record))
     print(f"{part}: {len(results)} run, {len(failed)} failed {failed or ''}")
@@ -216,11 +202,10 @@ def combine(root: Path, records: list[dict], parts_result: str, count=bats_count
             problems.append(f"part {r.get('part')} tested {r.get('commit')}, not {head}")
 
     for r in records:
-        if r.get("part") != "structural":
-            continue
-        for name in PYTEST_RUNS:
-            run = r.get("pytest", {}).get(name)
-            problems += [f"pytest {name}: {p}" for p in pytest_problems(run)]
+        if r.get("part") == "structural":
+            problems += pytest_problems(r.get("pytest"))
+        elif "pytest" in r:
+            problems.append(f"part {r.get('part')} reported pytest results")
 
     results = collections.defaultdict(list)
     for r in records:
@@ -239,7 +224,7 @@ def combine(root: Path, records: list[dict], parts_result: str, count=bats_count
             continue
         result = results[f][0]
         status = status or result["exit_code"]
-        if result["exit_code"]:
+        if not passed(result["exit_code"]):
             problems.append(f"{f} exited {result['exit_code']}")
         parsed = report.parse_tap(result["tap"])
         want = count(root, f)
@@ -272,9 +257,6 @@ def cmd_combine(root: Path, directory: Path, parts_result: str) -> int:
     records = [json.loads(p.read_text()) for p in sorted(directory.rglob("*.json"))]
     problems, tap, status = combine(root, records, parts_result)
     print(tap)
-    for r in records:
-        for name, run in r.get("pytest", {}).items():
-            print(f"pytest {name}: {pytest_summary(run)}")
     with tempfile.TemporaryDirectory() as tmp:
         tap_file = Path(tmp) / "shell.tap"
         tap_file.write_text(tap)
@@ -292,7 +274,7 @@ def cmd_combine(root: Path, directory: Path, parts_result: str) -> int:
     for problem in problems:
         print(f"::error::{problem}")
     if not problems:
-        print(f"all {len(PARTS)} parts passed and every test is accounted for once")
+        print(f"all {len(PARTS)} parts passed: both pytest commands exited 0 and every Bats test is accounted for once")
     return 1 if problems else 0
 
 
