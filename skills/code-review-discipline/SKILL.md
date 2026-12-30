@@ -22,6 +22,7 @@ Dispatch an independent reviewer (`pollard` review agents, or a cross-lab review
 **When optional:** When stuck; before refactoring; after fixing complex bug.
 **If another program reads or writes it:** when the change touches a path, file name, hook input or message that another program uses, name that program and test the change once against it, or against a message captured from its current version, before you ask for review. A made-up example doesn't count. Prefer a local instance or a sanitized capture. Use live services only when authorized, read-only, without sending real user data. Put only the relevant redacted result in the brief. If you cannot check safely, say so in the brief.
 **Before review of risky surfaces:** when the change touches instruction files, hooks, settings, CI workflows or release scripts, run `/clavain:blast-radius` on it first and give the reviewer its writeup and the one fact it proved by running code.
+**When it adds context or wakes:** when the change adds or alters text, hook output, tool definitions, a skill body or an agent message, or anything that starts a turn, state in the brief the tokens it adds to every conversation, the tokens that load only on use, the tokens each hook event adds and their cap, and what starts a turn and how often. Label estimates, and write `UNKNOWN` for what you can't measure. Have the reviewer check it against the diff. Saving tokens never justifies a skipped check or a delayed urgent message.
 
 ### How to Request
 
