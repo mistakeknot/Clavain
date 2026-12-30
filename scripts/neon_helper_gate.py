@@ -33,7 +33,9 @@ Trust and latency design:
   AND at least one of bead or client_request_id (role alone never matches). Any code lets
   Codex start while Neon High is first, if the check offers Codex too. Only explicit_pin,
   for a model mk named, also covers a Codex that isn't offered, and only while the check
-  says Codex is open. No exception helps when Codex is on hold or the check is broken.
+  says Codex is open. It must give that model ("model": "...") and covers no other. An
+  exception that can't be logged doesn't count. No exception helps when Codex is on hold
+  or the check is broken.
 - Private mode-0600 JSONL log ($XDG_STATE_HOME/clavain/neon-guard.jsonl) holds
   allowlisted metadata only (zero prompt/message text). Log/gate/config faults trace
   error type or allowlisted code only to stderr.
@@ -177,6 +179,17 @@ def _log_path():
     return _state_dir() / "neon-guard.jsonl"
 
 
+def _present(path):
+    """False only if the path surely doesn't exist. One that can't be inspected counts as there, so it is never read as "never set up"."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def _read_regular_json(path):
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = None
@@ -233,15 +246,15 @@ def resolve_checker_config():
     Returns (status, cmd_or_None, error_code_or_None) where status is one of:
     - "ok": valid runnable checker path
     - "unconfigured": neither env var nor config file is present
-    - "invalid": setting is present but bad, absent, or not runnable
+    - "invalid": setting is present but bad, absent, or not runnable, or it can't be inspected
     """
     if "CLAVAIN_LAUNCH_CHECK_CMD" in os.environ:
         return _validate_check_cmd(os.environ.get("CLAVAIN_LAUNCH_CHECK_CMD"))
 
     cfg = _config_path()
-    if not os.path.lexists(cfg):
+    if not _present(cfg):
         return "unconfigured", None, None
-    if cfg.parent.is_symlink():
+    if os.path.islink(cfg.parent):
         return "invalid", None, "checker_config_invalid"
     data = _read_regular_json(cfg)
     if (not isinstance(data, dict)
@@ -253,31 +266,20 @@ def resolve_checker_config():
 
 
 def _has_prior_checker_use():
-    """True if this machine has previously run the guard with a configured checker."""
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    marker = _used_marker_path()
-    fd = None
-    try:
-        fd = os.open(marker, flags)
-        if stat.S_ISREG(os.fstat(fd).st_mode):
-            return True
-    except OSError:
-        pass
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+    """True if this machine has run the guard with a configured checker before, or if its records can't be read to tell."""
+    if _present(_used_marker_path()):
+        return True
 
     # Fallback for upgrades from earlier logs that predate the marker file.
     log = _log_path()
+    if not _present(log):
+        return False
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = None
     try:
         fd = os.open(log, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
-            return False
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return True
         with os.fdopen(fd, "rb") as stream:
             fd = None
             raw = stream.read(LOG_SCAN_MAX_BYTES)
@@ -291,7 +293,7 @@ def _has_prior_checker_use():
             if isinstance(rec, dict) and rec.get("advice_source") in ("live_check_plans", "cached_neon_first"):
                 return True
     except OSError:
-        pass
+        return True
     finally:
         if fd is not None:
             try:
@@ -358,7 +360,7 @@ def parse_launch_ticket(task):
 
 def load_exceptions(path):
     """Load operator-managed structured exceptions from a regular non-symlink file <= 64 KiB."""
-    if path.parent.is_symlink():
+    if os.path.islink(path.parent):
         return []
     data = _read_regular_json(path)
     if (not isinstance(data, dict)
@@ -369,11 +371,12 @@ def load_exceptions(path):
     return data["exceptions"]
 
 
-def match_exception(entries, *, bead, client_request_id, role, now_ms, codes=EXCEPTION_CODES):
+def match_exception(entries, *, bead, client_request_id, role, model, now_ms, codes=EXCEPTION_CODES):
     """Return (exception_code, rule) for the first valid unexpired matching entry, else (None, None).
 
     Each entry requires an allowlisted string code, valid rule, unexpired expires_at_ms,
     and at least one of bead or client_request_id (role alone never matches).
+    explicit_pin also requires the model that was named, and it must be the one the launch asks for.
     Malformed entries are skipped so remaining entries still count.
     """
     actual = {"bead": bead, "client_request_id": client_request_id, "role": role}
@@ -395,6 +398,8 @@ def match_exception(entries, *, bead, client_request_id, role, now_ms, codes=EXC
             allowed = entry.get("allowed_plans")
             if not isinstance(allowed, list) or not any(isinstance(p, str) and p == "codex" for p in allowed):
                 continue
+        if (code == NAMED or entry.get("model") is not None) and not (isinstance(model, str) and entry.get("model") == model):
+            continue
         primary = [k for k in ("bead", "client_request_id") if k in entry and entry[k] is not None]
         if not primary:
             continue
@@ -498,23 +503,27 @@ def run_check_plans(need, timeout_s, check_cmd):
 
 
 def _append_record(record):
-    """Best-effort private mode-0600 append. Never writes prompt/message text; traces errors to stderr."""
+    """Private mode-0600 append. True if written. Never writes prompt/message text; traces errors to stderr."""
     try:
         path = _log_path()
         parent = path.parent
         parent.mkdir(parents=True, exist_ok=True)
         if parent.is_symlink():
             _emit_stderr("neon-helper-gate: log_write_failed error=SymlinkParent")
-            return
+            return False
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
-            os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+            raw = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+            if os.write(fd, raw) != len(raw):
+                raise OSError("short write")
         finally:
             os.close(fd)
+        return True
     except Exception as error:
         _emit_stderr(f"neon-helper-gate: log_write_failed error={type(error).__name__}")
+        return False
 
 
 def _record_priority(rec):
@@ -637,7 +646,8 @@ def check_codex_helper(args, call_id=None, *, hook_started=None):
 def _broken_reason(need, code):
     return (f"Codex helper launch refused: the launch check gave no usable answer ({code}), and a {need} Codex helper starts "
             f"only when the check offers Codex. Run the launch checker (--for {need}) again. Launch again if it lists Codex "
-            "first, use another plan it lists, or hold this helper and continue other authorized work. Don't relabel the job.")
+            "first. Otherwise use another plan it lists, unless the owner named this model, or hold this helper and continue other "
+            "authorized work. Don't relabel the job.")
 
 
 def _check_codex_helper(args, call_id, hook_started):
@@ -667,7 +677,7 @@ def _check_codex_helper(args, call_id, hook_started):
                advised_first=None, exception_code=None,
                exception_rule=None, timeout_budget_ms=None, plans=None):
         elapsed_ms = round((time.monotonic() - started) * 1000.0, 3)
-        _append_record({
+        recorded = _append_record({
             "schema_version": SCHEMA_VERSION,
             "timestamp_utc": _utc_iso(now_ms),
             "call_id": call_id,
@@ -694,6 +704,9 @@ def _check_codex_helper(args, call_id, hook_started):
             "timeout_budget_ms": timeout_budget_ms,
             "check_ms": elapsed_ms,
         })
+        if outcome == "allow_proven_exception" and not recorded:
+            return ("Codex helper launch refused: a recorded exception covers it, but the pass couldn't be written to the guard's "
+                    "log, and an exception counts only when recorded. Make the log writable, then launch again.")
         return reason
 
     cfg_status, check_cmd, cfg_code = resolve_checker_config()
@@ -732,7 +745,7 @@ def _check_codex_helper(args, call_id, hook_started):
     if broken is not None:
         return finish("deny", "deny_check_broken", _broken_reason(need, broken), outage_code=broken, **seen)
 
-    who = dict(bead=bead, client_request_id=client_request_id, role=role, now_ms=_now_ms())
+    who = dict(bead=bead, client_request_id=client_request_id, role=role, model=_safe_short(target.get("model")), now_ms=_now_ms())
     entries = load_exceptions(_exceptions_path())
     exc_code, exc_rule = match_exception(entries, codes=(NAMED,), **who)
     if exc_code is None:
@@ -746,8 +759,11 @@ def _check_codex_helper(args, call_id, hook_started):
     if offered and not _is_neon_high(first):
         return finish("allow", "allow_neon_not_first", **seen)
 
-    if first:
-        use = f"Use the first plan it lists: {first['plan']}, {first['model']} at {first['effort']}."
+    if exc_code == NAMED:
+        use = "The owner named this model, so hold this helper until Codex is open. Use another plan only if the owner allows it."
+    elif first:
+        use = (f"Use the first plan it lists: {first['plan']}, {first['model']} at {first['effort']}. "
+               "If the owner named this model, hold this helper instead.")
     else:
         use = "It lists no plan now: hold this helper and continue other authorized work."
     if exc_code is not None:

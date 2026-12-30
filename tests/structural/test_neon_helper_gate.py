@@ -535,7 +535,7 @@ def test_proven_exceptions_check_codex_open_and_refuse_when_codex_held(tmp_path)
         {
             "version": 1,
             "exceptions": [
-                {"code": code, "rule": f"policy:{code}", "bead": f"proj-test{i}", "expires_at_ms": exp}
+                {"code": code, "model": "gpt-6.3-astra", "rule": f"policy:{code}", "bead": f"proj-test{i}", "expires_at_ms": exp}
                 for i, code in enumerate(codes)
             ],
         },
@@ -557,7 +557,7 @@ def test_proven_exceptions_check_codex_open_and_refuse_when_codex_held(tmp_path)
 def test_only_a_named_model_passes_when_codex_is_not_offered_and_never_when_it_is_held(tmp_path, code):
     fresh = now_ms() - 60_000
     write_exceptions(tmp_path, {"version": 1, "exceptions": [
-        {"code": code, "rule": "mk:named", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+        {"code": code, "model": "gpt-6.3-astra", "rule": "mk:named", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
     conserving = make_neon_first_payload(fresh, include_codex_choice=False)
     held = make_neon_first_payload(fresh, include_codex_choice=False,
                                    codex_plan=make_hold_plan("codex", fresh, ["below_provider_floor"]))
@@ -584,11 +584,76 @@ def test_only_a_named_model_passes_when_codex_is_not_offered_and_never_when_it_i
     assert read_events(log)[-1]["outcome"] == "deny_check_broken"
 
 
+def test_a_named_model_exception_covers_only_that_model(tmp_path):
+    """Whatever the entry or the launch leaves out never matches, whether Codex isn't offered or Neon High is first."""
+    unoffered = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False), name="unoffered.py")
+    neon_first = write_json_checker(tmp_path, make_neon_first_payload(), name="neon_first.py")
+    got = {}
+    for named in ("gpt-6.3-astra", None, "gpt-6.3", ["gpt-6.3-astra"]):
+        entry = {"code": "explicit_pin", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}
+        write_exceptions(tmp_path, {"version": 1, "exceptions": [{**entry, "model": named} if named else entry]})
+        for asked in ("gpt-6.3-astra", "gpt-6.3", None):
+            args = codex_input(f"{make_ticket()}\n\nwork")
+            args["target"]["model"] = asked
+            args["model"] = "gpt-6.3-astra"  # T3 reads target.model, so this one is no proof
+            if asked is None:
+                del args["target"]["model"]
+            for checker in (unoffered, neon_first):
+                out, _, _ = run_hook(tmp_path, args, checker=checker, tool_use_id=f"u-{len(got)}")
+                got[str(named), str(asked), checker.name] = out is None
+    allowed = {k[:2] for k, ok in got.items() if ok}
+    assert allowed == {("gpt-6.3-astra", "gpt-6.3-astra"), ("gpt-6.3", "gpt-6.3")}
+    assert sum(got.values()) == 4
+
+
+def test_an_exception_that_cannot_be_recorded_does_not_count(tmp_path):
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
+    args = codex_input(f"{make_ticket()}\n\nwork")
+    assert run_hook(tmp_path, args, checker=checker)[0] is None
+    log = log_path_for(tmp_path)
+    log.unlink()
+    log.mkdir()
+    out, err, _ = run_hook(tmp_path, args, checker=checker)
+    assert "couldn't be written" in deny_reason(out) and "log_write_failed" in err
+
+
+def test_a_held_named_model_is_told_to_wait_not_to_switch(tmp_path):
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    held = make_neon_first_payload(include_codex_choice=False, codex_plan=make_hold_plan("codex", now_ms(), ["hard_floor"]))
+    out, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, held))
+    assert "hold this helper until Codex is open" in deny_reason(out) and "Use the first plan" not in deny_reason(out)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+@pytest.mark.parametrize("blocked", ["home/.config/clavain", "home/.config", "state/clavain", "state"])
+def test_a_folder_that_cannot_be_read_is_not_read_as_never_set_up(tmp_path, blocked):
+    """Otherwise a closed folder would open Codex. Work the rule doesn't cover still starts."""
+    checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
+    cfg = write_guard_config(tmp_path, {"version": 1, "check_cmd": str(checker)})
+    args = codex_input(f"{make_ticket()}\n\nwork")
+    assert "doesn't offer Codex" in deny_reason(run_hook(tmp_path, args)[0])
+    if blocked.startswith("state"):
+        cfg.unlink()
+    folder = tmp_path / blocked
+    folder.chmod(0)
+    try:
+        out, err, _ = run_hook(tmp_path, args)
+        hard, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket(need='hard')}\n\nwork"))
+    finally:
+        folder.chmod(0o755)
+    code = "checker_config_missing" if blocked.startswith("state") else "checker_config_invalid"
+    assert code in deny_reason(out) and code in err
+    assert hard is None
+
+
 def test_named_model_entry_counts_even_after_another_matching_entry(tmp_path):
     exp = now_ms() + 3_600_000
     write_exceptions(tmp_path, {"version": 1, "exceptions": [
         {"code": "neon_full", "rule": "a:1", "bead": "proj-abc.1", "expires_at_ms": exp},
-        {"code": "explicit_pin", "rule": "mk:named", "bead": "proj-abc.1", "expires_at_ms": exp}]})
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:named", "bead": "proj-abc.1", "expires_at_ms": exp}]})
     checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
     out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker)
     assert out is None
@@ -604,10 +669,10 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
         {
             "version": 1,
             "exceptions": [
-                {"code": "explicit_pin", "rule": "ops:expired", "bead": "proj-abc.1", "expires_at_ms": now_ms() - 10_000},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:expired", "bead": "proj-abc.1", "expires_at_ms": now_ms() - 10_000},
                 {"code": "own-choice", "rule": "lead:pref", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
-                {"code": "explicit_pin", "rule": "ops:wildcard", "expires_at_ms": now_ms() + 3_600_000},
-                {"code": "explicit_pin", "rule": "ops:noexp", "bead": "proj-abc.1"},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:wildcard", "expires_at_ms": now_ms() + 3_600_000},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:noexp", "bead": "proj-abc.1"},
                 {"code": "role_restriction", "rule": "ops:role-only", "role": "implementation", "expires_at_ms": now_ms() + 3_600_000},
             ],
         },
@@ -621,7 +686,7 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
         {
             "version": 1,
             "exceptions": [
-                {"code": "explicit_pin", "rule": "ops:req-pin", "client_request_id": "req-6", "expires_at_ms": now_ms() + 3_600_000},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:req-pin", "client_request_id": "req-6", "expires_at_ms": now_ms() + 3_600_000},
             ],
         },
     )
@@ -633,7 +698,7 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
     real_exc.write_text(
         json.dumps({
             "version": 1,
-            "exceptions": [{"code": "explicit_pin", "rule": "ops:pin", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}],
+            "exceptions": [{"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:pin", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}],
         }),
         encoding="utf-8",
     )

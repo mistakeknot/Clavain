@@ -197,7 +197,7 @@ def test_malformed_huge_integers_and_unhashable_exception_codes_never_disable_ch
         "exceptions": [
             {"code": ["explicit_pin"], "rule": "bad:list", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
             {"code": {"kind": "explicit_pin"}, "rule": "bad:dict", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
-            {"code": "explicit_pin", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
+            {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
         ],
     })
     out4, err4, log = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h4")
@@ -207,8 +207,8 @@ def test_malformed_huge_integers_and_unhashable_exception_codes_never_disable_ch
         "version": 1,
         "exceptions": [
             {"code": ["explicit_pin"], "rule": "bad:list", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
-            {"code": "explicit_pin", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
-            {"code": "explicit_pin", "rule": "good:after_bad", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
+            {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
+            {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "good:after_bad", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
         ],
     })
     out5, err5, _ = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h5")
@@ -296,7 +296,7 @@ def test_dropped_non_production_env_overrides_have_no_effect(tmp_path):
     checker = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="c7.py")
     forged_exc = tmp_path / "forged-exc.json"
     forged_exc.write_text(
-        json.dumps({"version": 1, "exceptions": [{"code": "explicit_pin", "rule": "forged:1", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]}),
+        json.dumps({"version": 1, "exceptions": [{"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "forged:1", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]}),
         encoding="utf-8",
     )
     forged_log = tmp_path / "forged.jsonl"
