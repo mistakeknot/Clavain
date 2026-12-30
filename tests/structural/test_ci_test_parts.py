@@ -1,6 +1,7 @@
 """The split test run may never pass with a test missing, repeated or failed."""
 import importlib.util
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -20,12 +21,16 @@ def count(root, f):
     return (root / f).read_text().count("@test")
 
 
+def source(n):
+    return "".join(f'@test "case {i}" {{\n  true\n}}\n' for i in range(1, n + 1))
+
+
 @pytest.fixture
 def repo(tmp_path):
     (tmp_path / "tests/shell/nested").mkdir(parents=True)
     for i in range(9):
         name = f"nested/f{i}" if i == 8 else f"f{i}"
-        (tmp_path / f"tests/shell/{name}.bats").write_text("@test\n" * (i + 1))
+        (tmp_path / f"tests/shell/{name}.bats").write_text(source(i + 1))
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
         subprocess.run([*git, *args], cwd=tmp_path, check=True)
@@ -36,12 +41,18 @@ def tap(n):
     return f"1..{n}\n" + "".join(f"ok {i} case {i}\n" for i in range(1, n + 1))
 
 
+def healthy_pytest():
+    return {"exit_code": 0, "tests": {
+        "chosen": ["t.py::a", "t.py::b", "t.py::c"],
+        "finished": [["t.py::a", "passed"], ["t.py::b", "passed"], ["t.py::c", "skipped"]],
+        "deselected": ["t.py::d"], "skipped_files": []}}
+
+
 @pytest.fixture
 def records(repo):
     """What five healthy machines report."""
     head = parts.commit(repo)
-    ok = {"exit_code": 0, "tests": 5, "failures": 0, "errors": 0, "skipped": 1}
-    out = [{"part": "structural", "commit": head, "pytest": {n: dict(ok) for n in parts.PYTEST_RUNS}}]
+    out = [{"part": "structural", "commit": head, "pytest": {n: healthy_pytest() for n in parts.PYTEST_RUNS}}]
     for part, files in parts.assign(parts.shell_files(repo), {}).items():
         out.append({"part": part, "commit": head,
                     "files": {f: {"exit_code": 0, "tap": tap(count(repo, f))} for f in files}})
@@ -87,7 +98,7 @@ def test_any_result_but_success_fails(repo, records, result):
 
 
 def test_a_file_no_part_ran_fails(repo, records):
-    (repo / "tests/shell/new.bats").write_text("@test\n")
+    (repo / "tests/shell/new.bats").write_text(source(1))
     assert problems(repo, records) == ["tests/shell/new.bats has 0 sets of results, not 1"]
 
 
@@ -98,8 +109,9 @@ def test_a_file_run_by_two_groups_fails(repo, records):
 
 
 @pytest.mark.parametrize("text", [
-    "", "1..3\nok 1 a\nok 2 b\n", "1..2\nok 1 a\nok 2 b\n",
-    "1..3\nok 1 a\nok 2 b\nok 2 b\n", "1..3\nok 1 a\nok 2 b\nok 3 c\nok 3 c\n",
+    "", "1..3\nok 1 case 1\nok 2 case 2\n", "1..2\nok 1 case 1\nok 2 case 2\n",
+    "1..3\nok 1 case 1\nok 2 case 2\nok 2 case 2\n",
+    "1..3\nok 1 case 1\nok 2 case 2\nok 3 case 3\nok 3 case 3\n",
 ])
 def test_missing_or_repeated_tests_fail(repo, records, text):
     f = "tests/shell/f2.bats"
@@ -112,11 +124,86 @@ def test_results_from_another_commit_fail(repo, records):
     assert problems(repo, records)
 
 
-@pytest.mark.parametrize("change", [
-    {"exit_code": 1}, {"failures": 1}, {"errors": 1}, {"tests": 0, "skipped": 0}, {"skipped": 5},
+@pytest.mark.parametrize("text", [
+    "1..3\nok 1 case 1\nok 2 case 1\nok 3 case 3\n",  # one result stands in for another
+    "1..3\nok 1 case 1\nok 2 case 22\nok 3 case 3\n",
+    "1..3\nok 1 case 1\nok 2 other # skip why\nok 3 case 3\n",
 ])
-def test_pytest_failure_or_empty_run_fails(repo, records, change):
-    record(records, "structural")["pytest"]["task-delivery"].update(change)
+def test_a_result_under_another_name_fails(repo, records, text):
+    f = "tests/shell/f2.bats"
+    shell_only = [r for r in records if r["part"] != "structural"]
+    before = problems(repo, shell_only)
+    next(r for r in records if f in r.get("files", {}))["files"][f]["tap"] = text
+    assert len(problems(repo, shell_only)) == len(before) + 1
+
+
+def test_bats_names_are_read_as_bats_reads_them(tmp_path):
+    (tmp_path / "a.bats").write_text(
+        "@test \"plain\" {\n@test 'single' {\n  @test \"say \\\"hi\\\" { x\" { true; }\n"
+        "as_function() { # @test\n# @test \"comment\" {\n@test \"plain\" {\n"
+    )
+    assert parts.bats_names(tmp_path, "a.bats") == [
+        "plain", "single", 'say "hi" { x', "as_function", "plain"]
+
+
+def test_every_bats_test_here_has_a_readable_name():
+    for f in parts.shell_files(ROOT):
+        names = parts.bats_names(ROOT, f)
+        assert names and not [n for n in names if not n], f
+
+
+def test_files_under_linked_directories_are_found(repo):
+    (repo / "elsewhere").mkdir()
+    (repo / "elsewhere/x.bats").write_text(source(1))
+    (repo / "tests/shell/linked").symlink_to("../../elsewhere")
+    assert "tests/shell/linked/x.bats" in parts.shell_files(repo)
+
+
+def test_shell_parts_install_the_test_python_before_any_bats_test(repo, tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in ("uv", "bats"):
+        (tools / tool).write_text(f'#!/bin/sh\necho "{tool} $1 $(basename "$PWD")" >> "{tmp_path}/calls"\n')
+        (tools / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    (repo / "tests/fixtures").mkdir()
+    (repo / parts.SECONDS).write_text("{}")
+    assert parts.cmd_run(repo, "shell-1", tmp_path / "out") == 0
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls[0] == "uv sync tests"
+    assert len(calls) > 1 and all(c.startswith("bats ") for c in calls[1:])
+
+
+CASES = "import os, pytest\ndef test_a(): pass\ndef test_b(): {}\ndef test_c(): pass\n"
+
+
+@pytest.mark.parametrize("body, passes", [
+    ("pass", True),
+    ("pytest.skip('why')", True),
+    ("pytest.exit('stopped early', returncode=0)", False),
+    ("os._exit(0)", False),
+    ("assert False", False),
+])
+def test_a_pytest_run_that_stops_early_fails(repo, tmp_path, monkeypatch, body, passes):
+    monkeypatch.setattr(parts, "PYTEST_RUNS", {"structural": ["test_x.py"]})
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    (repo / "tests/test_x.py").write_text(CASES.format(body))
+    assert parts.cmd_run(repo, "structural", tmp_path / "out") == (0 if passes else 1)
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r.update(exit_code=1),
+    lambda r: r.update(tests=None),
+    lambda r: r["tests"]["finished"].pop(),
+    lambda r: r["tests"]["finished"].append(["t.py::a", "passed"]),
+    lambda r: r["tests"]["finished"].append(["t.py::z", "passed"]),
+    lambda r: r["tests"]["finished"].__setitem__(1, ["t.py::a", "passed"]),
+    lambda r: r["tests"]["finished"].__setitem__(0, ["t.py::a", "failed"]),
+    lambda r: r["tests"].update(chosen=[], finished=[]),
+    lambda r: r["tests"].update(finished=[[t, "skipped"] for t in r["tests"]["chosen"]]),
+])
+def test_pytest_failure_or_incomplete_run_fails(repo, records, change):
+    change(record(records, "structural")["pytest"]["task-delivery"])
     assert problems(repo, records)
 
 

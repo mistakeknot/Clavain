@@ -13,8 +13,8 @@ from it still runs, and a stale entry changes nothing but the balance.
 
 `combine` is the check that merges rely on. It does not trust the split. It
 fails unless every part reported once, from this commit, and passed, and every
-Bats file in this checkout has results for each of its tests exactly once. Then
-it hands the whole suite's TAP to suite-report.py, as one unsplit run would.
+Bats file in this checkout has one result for each of its tests, by name, and
+every pytest test that was chosen finished exactly once. Then it hands the whole suite's TAP to suite-report.py, as one unsplit run would.
 """
 from __future__ import annotations
 
@@ -22,10 +22,11 @@ import argparse
 import collections
 import importlib.util
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,7 +51,15 @@ def load_suite_report():
 
 
 def shell_files(root: Path) -> list[str]:
-    return sorted(str(p.relative_to(root)) for p in (root / "tests/shell").rglob("*.bats"))
+    """The files `bats --recursive` would run, found by the same command.
+
+    It follows linked directories, which Path.rglob does not.
+    """
+    found = subprocess.run(
+        ["find", "-L", "tests/shell", "-type", "f", "-name", "*.bats", "-print0"],
+        cwd=root, check=True, stdout=subprocess.PIPE, text=True,
+    ).stdout
+    return sorted(f for f in found.split("\0") if f)
 
 
 def assign(files: list[str], seconds: dict) -> dict[str, list[str]]:
@@ -89,34 +98,75 @@ def run_shell(root: Path, files: list[str]) -> dict:
     return results
 
 
+def install_test_python(root: Path) -> None:
+    """Create tests/.venv, which some Bats tests use for PyYAML.
+
+    `uv run pytest` creates it for the structural part. The runner's own Python
+    has no PyYAML, so the shell parts need it too.
+    """
+    subprocess.run(["uv", "sync", "--locked"], cwd=root / "tests", check=True)
+
+
 def run_pytest(root: Path) -> dict:
     results = {}
     for name, targets in PYTEST_RUNS.items():
         with tempfile.TemporaryDirectory() as tmp:
-            xml = Path(tmp) / "report.xml"
+            record = Path(tmp) / "record.json"
+            env = {**os.environ, "CI_PYTEST_RECORD": str(record),
+                   "PYTHONPATH": str(Path(__file__).resolve().parent)}
+            if "PYTHONPATH" in os.environ:
+                env["CI_PYTEST_OLD_PYTHONPATH"] = os.environ["PYTHONPATH"]
             rc = subprocess.run(
-                ["uv", "run", "pytest", *targets, "-v", "--tb=short", f"--junitxml={xml}"],
-                cwd=root / "tests",
+                ["uv", "run", "pytest", "-p", "ci_pytest_record", *targets, "-v", "--tb=short"],
+                cwd=root / "tests", env=env,
             ).returncode
-            counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
-            if xml.exists():
-                for suite in ET.parse(xml).getroot().iter("testsuite"):
-                    for key in counts:
-                        counts[key] += int(suite.get(key, 0))
-        results[name] = {"exit_code": rc, **counts}
+            tests = json.loads(record.read_text()) if record.exists() else None
+        results[name] = {"exit_code": rc, "tests": tests}
     return results
+
+
+def pytest_problems(run: dict | None) -> list[str]:
+    """Why this pytest run does not prove that every chosen test passed."""
+    if not run:
+        return ["did not report"]
+    problems = []
+    if run["exit_code"]:
+        problems.append(f"exited {run['exit_code']}")
+    if not run["tests"]:
+        return [*problems, "stopped before the end of the run"]
+    chosen = collections.Counter(run["tests"]["chosen"])
+    finished = collections.Counter(test for test, _ in run["tests"]["finished"])
+    outcomes = collections.Counter(outcome for _, outcome in run["tests"]["finished"])
+    problems += [f"{t} was chosen but did not finish" for t in chosen - finished]
+    problems += [f"{t} finished but was not chosen" for t in finished.keys() - chosen.keys()]
+    problems += [f"{t} finished {n} times" for t, n in finished.items() if n > 1]
+    problems += [f"{t} failed" for t, outcome in run["tests"]["finished"] if outcome == "failed"]
+    if not outcomes["passed"]:
+        problems.append("passed no tests")
+    return problems
+
+
+def pytest_summary(run: dict) -> str:
+    tests = run["tests"] or {"chosen": [], "finished": [], "deselected": [], "skipped_files": []}
+    outcomes = collections.Counter(outcome for _, outcome in tests["finished"])
+    return (f"{len(tests['chosen'])} chosen, {outcomes['passed']} passed, "
+            f"{outcomes['skipped']} skipped, {outcomes['failed']} failed, "
+            f"{len(tests['deselected'])} deselected, {len(tests['skipped_files'])} files skipped, "
+            f"exit {run['exit_code']}")
 
 
 def cmd_run(root: Path, part: str, out: Path) -> int:
     record = {"part": part, "commit": commit(root)}
     if part == "structural":
         results = record["pytest"] = run_pytest(root)
+        failed = [name for name, r in results.items() if pytest_problems(r)]
     else:
+        install_test_python(root)
         seconds = json.loads((root / SECONDS).read_text())
         results = record["files"] = run_shell(root, assign(shell_files(root), seconds)[part])
+        failed = [name for name, r in results.items() if r["exit_code"]]
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{part}.json").write_text(json.dumps(record))
-    failed = [name for name, r in results.items() if r["exit_code"]]
     print(f"{part}: {len(results)} run, {len(failed)} failed {failed or ''}")
     return 1 if failed else 0
 
@@ -127,6 +177,24 @@ def bats_count(root: Path, f: str) -> int:
             ["bats", "--count", f], cwd=root, check=True, capture_output=True, text=True
         ).stdout
     )
+
+
+# What Bats itself takes for a test (libexec/bats-core/bats-preprocess).
+BATS_TEST = re.compile(r"^[ \t]*@test[ \t]+(.*[^ \t])[ \t]+\{")
+BATS_TEST_COMMENT = re.compile(r"[ \t]*([^ \t()]+)[ \t]*\(?\)?[ \t]+\{[ \t]+#[ \t]*@test[ \t]*$")
+
+
+def bats_names(root: Path, f: str) -> list[str]:
+    """The names of a file's tests, read from the source, in the order they run."""
+    names = []
+    for line in (root / f).read_text(encoding="utf-8", errors="replace").split("\n"):
+        line = line.replace("\r", "")
+        match = BATS_TEST.search(line) or BATS_TEST_COMMENT.search(line)
+        if match:
+            name = re.sub(r"[\"']$", "", re.sub(r"^[\"']", "", match[1]))
+            # Bats puts the name in a double-quoted shell string.
+            names.append(re.sub(r'\\([\\"$`])', r"\1", name).strip())
+    return names
 
 
 def combine(root: Path, records: list[dict], parts_result: str, count=bats_count):
@@ -152,10 +220,7 @@ def combine(root: Path, records: list[dict], parts_result: str, count=bats_count
             continue
         for name in PYTEST_RUNS:
             run = r.get("pytest", {}).get(name)
-            if not run or run["exit_code"] or run["failures"] or run["errors"]:
-                problems.append(f"pytest {name} did not pass: {run}")
-            elif run["tests"] <= run["skipped"]:
-                problems.append(f"pytest {name} ran no tests: {run}")
+            problems += [f"pytest {name}: {p}" for p in pytest_problems(run)]
 
     results = collections.defaultdict(list)
     for r in records:
@@ -182,6 +247,10 @@ def combine(root: Path, records: list[dict], parts_result: str, count=bats_count
             problems.append(
                 f"{f} has {want} tests; planned {parsed.planned}, reported {len(parsed.numbers)}"
             )
+        names = bats_names(root, f)
+        if len(names) != want:
+            problems.append(f"{f} has {want} tests but {len(names)} readable names")
+            names = [None] * want
         body.append(f"# {f}")
         for line in result["tap"].splitlines():
             stripped = line.strip()
@@ -189,7 +258,11 @@ def combine(root: Path, records: list[dict], parts_result: str, count=bats_count
                 continue
             case = report.TAP_CASE.match(stripped)
             if case:
-                line = f"{case[1]} {total + int(case[2])} {case[3]}"
+                number = int(case[2])
+                name = names[number - 1] if 1 <= number <= want else None
+                if name is not None and case[3] != name and not case[3].startswith(f"{name} # skip"):
+                    problems.append(f"{f} test {number} is {name!r}; reported {case[3]!r}")
+                line = f"{case[1]} {total + number} {case[3]}"
             body.append(line)
         total += want
     return problems, "\n".join([f"1..{total}", *body]) + "\n", status
@@ -201,7 +274,7 @@ def cmd_combine(root: Path, directory: Path, parts_result: str) -> int:
     print(tap)
     for r in records:
         for name, run in r.get("pytest", {}).items():
-            print(f"pytest {name}: {run}")
+            print(f"pytest {name}: {pytest_summary(run)}")
     with tempfile.TemporaryDirectory() as tmp:
         tap_file = Path(tmp) / "shell.tap"
         tap_file.write_text(tap)
