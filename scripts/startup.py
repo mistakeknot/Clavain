@@ -442,7 +442,7 @@ def finish_context(sections, freshness, instruction_status):
                 'routing': 8, 'ownership': 9, 'task': 10}
     ordered = sorted(sections, key=lambda section: priority.get(section[0], 11))
     def with_status(status):
-        text = f'Startup snapshot: {freshness}. Instruction contract: {status}.'
+        text = f'Startup snapshot: {freshness}. Instruction contract: {status}. Run scripts/startup.py refresh or doctor explicitly for diagnostics.'
         return [(name, text if name == 'status' else value) for name, value in ordered]
     output, dropped = assemble(with_status(instruction_status))
     if 'contract' in dropped:
@@ -535,16 +535,16 @@ def bb_sections(sections):
 def render(args, current, payload, started):
     freshness, snapshot = snapshot_status(args, current)
     body, meta, instruction_status = contract(args)
-    sections = [('boundaries','Clavain startup is context only; verify live ownership, blockers, review and acceptance prerequisites before acting. Publication keeps its existing authority; missing evidence is unknown.'),
-                ('routing','Use clavain:using-clavain for substantive work; reuse valid context on resume.'),
-                ('status',f'Startup snapshot: {freshness}. Instruction contract: {instruction_status}.')]
+    sections = [('boundaries','Clavain startup is context only. Live reservations, task ownership, blockers, required review and acceptance prerequisites need fresh authoritative checks before action. Continue authorized work; publication needs its existing authority. Missing evidence is unknown.'),
+                ('routing','Use clavain:using-clavain for substantive work, then task-relevant skills from the current catalog. Reuse valid context on resume; refresh only changed or missing evidence.'),
+                ('status',f'Startup snapshot: {freshness}. Instruction contract: {instruction_status}. Run scripts/startup.py refresh or doctor explicitly for diagnostics.')]
     if body:
         sections.append(('contract',body))
     session = payload.get('session_id')
     if isinstance(session, str) and session:
-        sections.insert(2, ('session-identity', 'Session: '+clip(session,100)+
-                               ' (child dispatch: DISPATCH_SESSION_ID='+shlex.quote(clip(session,128))+
-                               '; startup writes no host env files).'))
+        sections.insert(2, ('session-identity', 'Native session identity: '+clip(session,100)+
+                               '. For child dispatch set DISPATCH_SESSION_ID='+shlex.quote(clip(session,128))+
+                               '; use this explicit identity for task attribution. Startup does not write host environment files.'))
     # Limit individual fields, keep critical state before optional diagnostics.
     tasks = task_sections(args, payload)
     sections[2:2] = tasks[:1]
@@ -559,6 +559,7 @@ def render(args, current, payload, started):
                 sections.insert(2, ('runtime-blocker', f'Runtime evidence finding ({freshness} snapshot; recheck live): '+
                                   clip(finding.get('bead_id'))+' '+clip(finding.get('message'))+' '+clip(finding.get('action'))))
     sections.extend(drift_sections(args))
+    sections.append(('diagnostics','Setup, repair, service startup, inventory refresh and cache maintenance are explicit operations. No passing-result caching or capability pruning.'))
     bb_spec = importlib.util.spec_from_file_location('bb_host', args.source/'scripts/bb-host.py')
     bb_module = importlib.util.module_from_spec(bb_spec)
     bb_spec.loader.exec_module(bb_module)
