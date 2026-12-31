@@ -1082,10 +1082,12 @@ Phase 2 intro that must not leak into Task 1.
 Second body.
 EOF
 
-    run bash "$SDD/task-brief" phased.md 1
+    err="$BATS_TEST_TMPDIR/phased.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" phased.md 1 "$err"
     [ "$status" -eq 0 ]
-    # Non-final task must not emit the last-task footer warning.
+    # Non-final task warns on stderr with the non-final cut message (not the last-task footer warning).
     [[ "$output" == "wrote $(ws phased.md)/task-1-brief.md: "*" lines" ]]
+    [ "$(cat "$err")" = 'task-brief: Task 1 brief ends before the heading "## Phase 2: Core", and the text from that heading to the next task is in no brief' ]
     brief1="$(ws phased.md)/task-1-brief.md"
     grep -q "Keep phases separate." "$brief1"
     grep -q "First body." "$brief1"
@@ -1167,4 +1169,136 @@ EOF
     [ "$status" -eq 1 ]
     run grep -q "Finish intro that must not leak." "$h1_1"
     [ "$status" -eq 1 ]
+}
+
+@test "task-brief warns on stderr when a shallower heading cuts a non-final task" {
+    cat > notes-cut.md <<'EOF'
+# Plan
+
+### Task 1: First
+
+First body.
+
+## Notes
+
+MUST keep this.
+
+### Task 2: Second
+
+Second body.
+EOF
+    err="$BATS_TEST_TMPDIR/notes-cut.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" notes-cut.md 1 "$err"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $(ws notes-cut.md)/task-1-brief.md: "*" lines" ]]
+    [ "$(wc -l < "$err" | tr -d ' ')" -eq 1 ]
+    [ "$(cat "$err")" = 'task-brief: Task 1 brief ends before the heading "## Notes", and the text from that heading to the next task is in no brief' ]
+    brief="$(ws notes-cut.md)/task-1-brief.md"
+    grep -q "First body." "$brief"
+    run grep -q "## Notes" "$brief"
+    [ "$status" -eq 1 ]
+    run grep -q "MUST keep this." "$brief"
+    [ "$status" -eq 1 ]
+}
+
+@test "task-brief warns on stderr when a phase heading cuts a non-final task" {
+    cat > phase-warn.md <<'EOF'
+# Phased
+
+## Phase 1: Setup
+
+### Task 1: One
+
+One body.
+
+## Phase 2: Build
+
+Phase 2 intro text.
+
+## Phase 2 Notes
+
+Extra intro text.
+
+### Task 2: Two
+
+Two body.
+EOF
+    err="$BATS_TEST_TMPDIR/phase-warn.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" phase-warn.md 1 "$err"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $(ws phase-warn.md)/task-1-brief.md: "*" lines" ]]
+    [ "$(wc -l < "$err" | tr -d ' ')" -eq 1 ]
+    [ "$(cat "$err")" = 'task-brief: Task 1 brief ends before the heading "## Phase 2: Build", and the text from that heading to the next task is in no brief' ]
+
+    cat > flat-phase-warn.md <<'EOF'
+# Flat Phased
+
+## Task 1: One
+
+One body.
+
+## Phase 2: Ship
+
+Ship intro text.
+
+## Task 2: Two
+
+Two body.
+EOF
+    err2="$BATS_TEST_TMPDIR/flat-phase-warn.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" flat-phase-warn.md 1 "$err2"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $(ws flat-phase-warn.md)/task-1-brief.md: "*" lines" ]]
+    [ "$(wc -l < "$err2" | tr -d ' ')" -eq 1 ]
+    [ "$(cat "$err2")" = 'task-brief: Task 1 brief ends before the heading "## Phase 2: Ship", and the text from that heading to the next task is in no brief' ]
+}
+
+@test "task-brief emits no stderr warning when no heading cuts a non-final task" {
+    cat > plain-tasks.md <<'EOF'
+# Plain
+
+## Task 1: One
+
+One body.
+
+### Sub
+
+Sub body.
+
+## Task 2: Two
+
+Two body.
+EOF
+    err="$BATS_TEST_TMPDIR/plain-tasks.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" plain-tasks.md 1 "$err"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $(ws plain-tasks.md)/task-1-brief.md: "*" lines" ]]
+    [ ! -s "$err" ]
+}
+
+@test "task-brief leaves existing brief untouched and removes temp file when write fails" {
+    mkdir -p "$BATS_TEST_TMPDIR/fail-dir"
+    out="$BATS_TEST_TMPDIR/fail-dir/brief.md"
+    orig="$BATS_TEST_TMPDIR/orig-brief.md"
+    printf 'original brief bytes\n' > "$out"
+    cp "$out" "$orig"
+
+    failbin="$BATS_TEST_TMPDIR/failbin"
+    mkdir -p "$failbin"
+    cat > "$failbin/tee" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    --) ;;
+    *) printf 'partial\n' > "$a" ;;
+  esac
+done
+exit 1
+EOF
+    chmod +x "$failbin/tee"
+
+    run env PATH="$failbin:$PATH" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -ne 0 ]
+    cmp -s "$orig" "$out"
+    [ "$(ls -A "$BATS_TEST_TMPDIR/fail-dir")" = "brief.md" ]
 }

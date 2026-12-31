@@ -360,6 +360,7 @@ lines=$(TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
             intask = 0
             stopped_at_footer = 1
           } else if (RLENGTH < level || (RLENGTH == level && is_phase_heading($0, 1))) {
+            stderr("task-brief: Task " n " brief ends before the heading \"" $0 "\", and the text from that heading to the next task is in no brief")
             intask = 0
           }
         }
