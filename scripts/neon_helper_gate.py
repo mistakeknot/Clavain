@@ -9,13 +9,13 @@ Configuration and outside-user behavior:
   1. Environment variable CLAVAIN_LAUNCH_CHECK_CMD (wins whenever present in env), or
   2. Regular non-symlink config file ~/.config/clavain/neon-guard.json (<= 64 KiB):
      {"version": 1, "check_cmd": "/abs/path/to/checker"}.
-- When no checker is configured and this machine has never run the guard with a
-  checker before (every outside user), allow immediately: start no process, write no
-  file, print nothing, and count no outage or fault.
-- If the guard has run here before with a checker and the setting is now gone, or a
-  setting is present but unusable (bad config file, absent checker, or not runnable),
-  refuse routine and small Codex helpers, allow and record every other launch, and emit
-  one line with an allowlisted reason code on stderr (never private text).
+- With no usable setting (none, a bad config file, an absent checker, or one that can't
+  run), refuse routine and small Codex helpers, whatever ran here before. The refusal
+  says how to add the setting or turn the guard off. One line on stderr gives an
+  allowlisted reason code (never private text).
+- Every other launch still starts. With no setting at all, it starts no process, writes
+  no file and prints nothing. Only launches with a Launch: ticket can be refused.
+- CLAVAIN_NEON_HELPER_GATE=0 turns the guard off (read by review-launch-gate.py).
 
 Trust and latency design:
 - Launch: ticket text supplies only the lead-claimed kind/need/bead (never authority
@@ -34,7 +34,7 @@ Trust and latency design:
   Codex start while Neon High is first, if the check offers Codex too. Only explicit_pin,
   for a model mk named, also covers a Codex that isn't offered, and only while the check
   says Codex is open. It must give that model ("model": "...") and covers no other. An
-  exception that can't be logged doesn't count. No exception helps when Codex is on hold
+  exception that can't be logged doesn't count, and one that isn't needed isn't used. No exception helps when Codex is on hold
   or the check is broken.
 - Private mode-0600 JSONL log ($XDG_STATE_HOME/clavain/neon-guard.jsonl) holds
   allowlisted metadata only (zero prompt/message text). Log/gate/config faults trace
@@ -50,7 +50,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 SCHEMA_VERSION = 1
@@ -60,7 +59,6 @@ HOOK_BUDGET_S = 8.5
 DEFAULT_TIMEOUT_S = 8.0
 MIN_TIMEOUT_S = 0.2
 FILE_MAX_BYTES = 64 * 1024
-LOG_SCAN_MAX_BYTES = 4 * 1024 * 1024
 
 NAMED = "explicit_pin"  # the exception code for a model mk named
 EXCEPTION_CODES = frozenset((
@@ -171,23 +169,8 @@ def _exceptions_path():
     return Path.home() / ".config" / "clavain" / "neon-exceptions.json"
 
 
-def _used_marker_path():
-    return _state_dir() / "neon-guard-used"
-
-
 def _log_path():
     return _state_dir() / "neon-guard.jsonl"
-
-
-def _present(path):
-    """False only if the path surely doesn't exist. One that can't be inspected counts as there, so it is never read as "never set up"."""
-    try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
-        pass
-    return True
 
 
 def _read_regular_json(path):
@@ -243,17 +226,14 @@ def resolve_checker_config():
     Precedence: CLAVAIN_LAUNCH_CHECK_CMD env var wins over ~/.config/clavain/neon-guard.json
     whenever present in the environment (no silent fallback if set to an unusable value).
 
-    Returns (status, cmd_or_None, error_code_or_None) where status is one of:
-    - "ok": valid runnable checker path
-    - "unconfigured": neither env var nor config file is present
-    - "invalid": setting is present but bad, absent, or not runnable, or it can't be inspected
+    Returns ("ok", cmd, None) for a runnable checker, else ("invalid", None, reason code).
     """
     if "CLAVAIN_LAUNCH_CHECK_CMD" in os.environ:
         return _validate_check_cmd(os.environ.get("CLAVAIN_LAUNCH_CHECK_CMD"))
 
     cfg = _config_path()
-    if not _present(cfg):
-        return "unconfigured", None, None
+    if not os.path.lexists(cfg):  # also when its folder can't be read; the code only words the message
+        return "invalid", None, "checker_config_missing"
     if os.path.islink(cfg.parent):
         return "invalid", None, "checker_config_invalid"
     data = _read_regular_json(cfg)
@@ -263,80 +243,6 @@ def resolve_checker_config():
             or not isinstance(data.get("check_cmd"), str)):
         return "invalid", None, "checker_config_invalid"
     return _validate_check_cmd(data["check_cmd"])
-
-
-def _has_prior_checker_use():
-    """True if this machine has run the guard with a configured checker before, or if its records can't be read to tell."""
-    if _present(_used_marker_path()):
-        return True
-
-    # Fallback for upgrades from earlier logs that predate the marker file.
-    log = _log_path()
-    if not _present(log):
-        return False
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = None
-    try:
-        fd = os.open(log, flags)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return True
-        with os.fdopen(fd, "rb") as stream:
-            fd = None
-            raw = stream.read(LOG_SCAN_MAX_BYTES)
-        for line in raw.decode("utf-8", errors="ignore").splitlines():
-            if not line.strip():
-                continue
-            try:
-                rec = json.loads(line)
-            except (ValueError, TypeError, OverflowError, RecursionError):
-                continue
-            if isinstance(rec, dict) and rec.get("advice_source") in ("live_check_plans", "cached_neon_first"):
-                return True
-    except OSError:
-        return True
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-    return False
-
-
-def _mark_prior_checker_use(now_ms):
-    """Best-effort one-time mode-0600 marker recording that this machine ran with a checker."""
-    marker = _used_marker_path()
-    try:
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(marker, flags)
-        try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                return
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
-
-    try:
-        parent = marker.parent
-        parent.mkdir(parents=True, exist_ok=True)
-        if parent.is_symlink() or (os.path.lexists(marker) and marker.is_symlink()):
-            return
-        fd, tmp_name = tempfile.mkstemp(dir=str(parent), prefix=".neon-guard-used-")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                fd = None
-                json.dump({"version": 1, "first_seen_utc": _utc_iso(now_ms)}, stream, sort_keys=True)
-            os.replace(tmp_name, marker)
-            tmp_name = None
-        finally:
-            if fd is not None:
-                os.close(fd)
-            if tmp_name is not None and os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-    except OSError:
-        pass
 
 
 def parse_launch_ticket(task):
@@ -503,7 +409,7 @@ def run_check_plans(need, timeout_s, check_cmd):
 
 
 def _append_record(record):
-    """Private mode-0600 append. True if written. Never writes prompt/message text; traces errors to stderr."""
+    """Private mode-0600 append. True if written to a regular file, on a line of its own. Never writes prompt/message text; traces errors to stderr."""
     try:
         path = _log_path()
         parent = path.parent
@@ -511,11 +417,13 @@ def _append_record(record):
         if parent.is_symlink():
             _emit_stderr("neon-helper-gate: log_write_failed error=SymlinkParent")
             return False
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags, 0o600)
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a regular file")
             os.fchmod(fd, 0o600)
-            raw = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+            raw = ("\n" + json.dumps(record, sort_keys=True) + "\n").encode("utf-8")  # the first newline ends a line cut short before
             if os.write(fd, raw) != len(raw):
                 raise OSError("short write")
         finally:
@@ -650,12 +558,16 @@ def _broken_reason(need, code):
             "authorized work. Don't relabel the job.")
 
 
-def _check_codex_helper(args, call_id, hook_started):
-    """The one rule, and a log line for each launch.
+def _setting_reason(need, code):
+    what = "no launch checker is set up on this computer" if code == "checker_config_missing" else "this computer's launch checker setting can't be used"
+    return (f"Codex helper launch refused: {what} ({code}), and a {need} Codex helper starts only when that checker offers Codex. "
+            'The computer\'s owner can add {"version": 1, "check_cmd": "/full/path/to/checker"} as ~/.config/clavain/neon-guard.json, '
+            "or turn this guard off by starting sessions with CLAVAIN_NEON_HELPER_GATE=0. Until then, use another plan that is open, "
+            "unless the owner named this model, or hold this helper. Don't relabel the job.")
 
-    When no checker is configured and the guard has never run here before with one,
-    returns None immediately without starting a process, writing a file, or printing.
-    """
+
+def _check_codex_helper(args, call_id, hook_started):
+    """The one rule, and a log line for each launch. With no setting, launches it doesn't cover leave no trace."""
     started = time.monotonic()
     hook_t0 = started if hook_started is None else hook_started
     now_ms = _now_ms()
@@ -710,17 +622,13 @@ def _check_codex_helper(args, call_id, hook_started):
         return reason
 
     cfg_status, check_cmd, cfg_code = resolve_checker_config()
-    if cfg_status == "unconfigured":
-        if not _has_prior_checker_use():
-            return None
-        cfg_code = "checker_config_missing"
+    if cfg_code == "checker_config_missing" and not is_target_launch:
+        return None
     if cfg_status != "ok":
         _emit_stderr(f"neon-helper-gate: config_error code={cfg_code}")
         if is_target_launch:
-            return finish("deny", "deny_check_broken", _broken_reason(need, cfg_code), outage_code=cfg_code)
+            return finish("deny", "deny_check_broken", _setting_reason(need, cfg_code), outage_code=cfg_code)
         return finish("allow", "allow_checker_config_error", outage_code=cfg_code)
-
-    _mark_prior_checker_use(now_ms)
 
     if ticket_state == "no_ticket":
         return finish("allow", "allow_no_ticket")
@@ -745,6 +653,10 @@ def _check_codex_helper(args, call_id, hook_started):
     if broken is not None:
         return finish("deny", "deny_check_broken", _broken_reason(need, broken), outage_code=broken, **seen)
 
+    offered = any(c["plan"] == "codex" for c in choices)
+    if offered and not _is_neon_high(first):
+        return finish("allow", "allow_neon_not_first", **seen)
+
     who = dict(bead=bead, client_request_id=client_request_id, role=role, model=_safe_short(target.get("model")), now_ms=_now_ms())
     entries = load_exceptions(_exceptions_path())
     exc_code, exc_rule = match_exception(entries, codes=(NAMED,), **who)
@@ -752,12 +664,9 @@ def _check_codex_helper(args, call_id, hook_started):
         exc_code, exc_rule = match_exception(entries, **who)
     seen.update(exception_code=exc_code, exception_rule=exc_rule)
 
-    offered = any(c["plan"] == "codex" for c in choices)
     named_and_open = exc_code == NAMED and _plan_state(plans, "codex") == "open"
     if (offered and exc_code is not None) or named_and_open:
         return finish("allow", "allow_proven_exception", **seen)
-    if offered and not _is_neon_high(first):
-        return finish("allow", "allow_neon_not_first", **seen)
 
     if exc_code == NAMED:
         use = "The owner named this model, so hold this helper until Codex is open. Use another plan only if the owner allows it."

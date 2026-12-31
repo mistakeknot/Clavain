@@ -248,19 +248,18 @@ def codex_input(task, *, role="implementation", req_id="req-1"):
 
 # --- Outside user: no checker configured ---
 
-def test_outside_user_no_checker_configured_allows_silently_without_files_or_processes(tmp_path):
+def test_without_a_setting_launches_the_rule_does_not_cover_start_and_leave_no_trace(tmp_path):
     state = tmp_path / "state"
-    # Even if another Clavain feature already created state/clavain/reviews, an outside user must stay silent
     (state / "clavain" / "reviews").mkdir(parents=True)
 
-    for idx, task in enumerate((f"{make_ticket()}\n\nwork", "Unticketed routine work", f"{make_ticket(need='hard')}\n\nhard")):
+    for idx, task in enumerate(("Unticketed routine work", f"{make_ticket(need='hard')}\n\nhard")):
         out, err, log = run_hook(tmp_path, codex_input(task), state_dir=state, tool_use_id=f"u-out-{idx}")
         assert out is None
         assert err == ""
         assert not log.exists(), "outside user must not create neon-guard.jsonl"
 
     out_ag, err_ag, log_ag = run_hook(
-        tmp_path, codex_input(f"{make_ticket()}\n\nwork"), state_dir=state, antigravity=True
+        tmp_path, codex_input("Unticketed work"), state_dir=state, antigravity=True
     )
     assert out_ag == {"decision": "allow"}
     assert err_ag == ""
@@ -330,53 +329,50 @@ def test_checker_configured_via_config_file_and_env_precedence(tmp_path):
     assert events[3]["outage_code"] == "checker_absent"
 
 
-# --- Previously configured machine notices missing setting & unusable settings ---
+# --- No setting, no routine or small Codex helper ---
 
-def test_previously_configured_machine_notices_missing_setting(tmp_path):
-    fresh = now_ms() - 60_000
-    checker = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="valid.py")
-    cfg_path = write_guard_config(tmp_path, {"version": 1, "check_cmd": str(checker)})
+@pytest.mark.parametrize("before", ["new computer", "used before", "old log over 4 MiB", "state is a file", "state is a dead link", "state is locked", "settings are locked"])
+def test_no_setting_refuses_whatever_ran_here_before(tmp_path, before):
+    """The guard looks only at the setting, so what is left of its records changes nothing (reviews 9 and 10)."""
+    state, home = tmp_path / "state" / "clavain", tmp_path / "home" / ".config" / "clavain"
+    home.mkdir(parents=True)
+    locked = None
+    if before in ("used before", "old log over 4 MiB"):
+        state.mkdir(parents=True)
+        (state / "neon-guard-used").write_text("{}", encoding="utf-8")
+        old = json.dumps({"advice_source": "live_check_plans"}) + "\n"
+        (state / "neon-guard.jsonl").write_text(("{}\n" * 1_500_000 if "4 MiB" in before else "") + old, encoding="utf-8")
+    elif before == "state is a file":
+        state.parent.mkdir()
+        state.write_text("x", encoding="utf-8")
+    elif before == "state is a dead link":
+        state.parent.mkdir()
+        state.symlink_to(tmp_path / "gone")
+    elif "locked" in before:
+        locked = state if before.startswith("state") else home
+        locked.mkdir(parents=True, exist_ok=True)
+        locked.chmod(0)
+    try:
+        for need in ("routine", "small"):
+            out, err, _ = run_hook(tmp_path, codex_input(f"{make_ticket(need=need)}\n\nSECRET_CANARY_MISS"))
+            reason = deny_reason(out)
+            assert "checker_config_missing" in reason and "neon-guard.json" in reason and "CLAVAIN_NEON_HELPER_GATE=0" in reason
+            assert "checker_config_missing" in err and "SECRET_CANARY_MISS" not in err and str(tmp_path) not in err
+        for task in (f"{make_ticket(need='hard')}\n\nhard", "Unticketed work"):
+            assert run_hook(tmp_path, codex_input(task))[:2] == (None, "")
+        off = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), extra_env={"CLAVAIN_NEON_HELPER_GATE": "0"})
+        assert off[:2] == (None, "")
+    finally:
+        if locked:
+            locked.chmod(0o755)
 
-    # 1. Guard runs with a valid checker -> refuses and marks machine as having used the guard
-    out1, err1, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nSECRET_CANARY_MISS"), tool_use_id="u-m1")
-    assert "gemini-4-neon at high" in deny_reason(out1)
-    assert err1 == ""
-    assert (tmp_path / "state" / "clavain" / "neon-guard-used").exists()
 
-    # 2. Setting is removed (config file deleted, env unset) -> must refuse, record own code, and emit 1 stderr line
-    cfg_path.unlink()
-    out2, err2, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nSECRET_CANARY_MISS"), tool_use_id="u-m2")
-    assert "checker_config_missing" in deny_reason(out2)
-    lines = [line for line in err2.splitlines() if line.strip()]
-    assert len(lines) == 1
-    assert "checker_config_missing" in lines[0]
-    assert "SECRET_CANARY_MISS" not in err2
-    assert str(tmp_path) not in err2
-
-    events = read_events(log)
-    assert events[1]["decision"] == "deny"
-    assert events[1]["outcome"] == "deny_check_broken"
-    assert events[1]["outage_code"] == "checker_config_missing"
-    assert "SECRET_CANARY_MISS" not in log.read_text(encoding="utf-8")
-
-    # 3. Upgrade case: even without neon-guard-used marker, prior live_check_plans log triggers missing-setting notice
-    (tmp_path / "state" / "clavain" / "neon-guard-used").unlink()
-    out3, err3, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), tool_use_id="u-m3")
-    assert "checker_config_missing" in deny_reason(out3)
-    assert "checker_config_missing" in err3
-    assert read_events(log)[2]["outcome"] == "deny_check_broken"
-
-    # 4. The rule covers routine and small helpers only: hard and unticketed launches still start, and are recorded
-    for idx, task in enumerate((f"{make_ticket(need='hard')}\n\nhard", "Unticketed work")):
-        out4, err4, _ = run_hook(tmp_path, codex_input(task), tool_use_id=f"u-m4-{idx}")
-        assert out4 is None and "checker_config_missing" in err4
-    assert [e["outcome"] for e in read_events(log)[3:]] == ["allow_checker_config_error"] * 2
-
-    # 5. Turned off as the changelog says: setting removed and both state files moved away
-    log.unlink()
-    (tmp_path / "state" / "clavain" / "neon-guard-used").unlink(missing_ok=True)
-    out5, err5, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), tool_use_id="u-m5")
-    assert out5 is None and err5 == "" and not log.exists()
+def test_a_setting_makes_the_checker_decide_and_leaves_no_marker(tmp_path):
+    checker = write_json_checker(tmp_path, make_neon_first_payload())
+    write_guard_config(tmp_path, {"version": 1, "check_cmd": str(checker)})
+    out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"))
+    assert "gemini-4-neon at high" in deny_reason(out)
+    assert [p.name for p in log.parent.iterdir()] == ["neon-guard.jsonl"]
 
 
 def test_unusable_checker_config_file_or_command_refuses_records_and_warns_stderr(tmp_path):
@@ -627,26 +623,40 @@ def test_a_held_named_model_is_told_to_wait_not_to_switch(tmp_path):
     assert "hold this helper until Codex is open" in deny_reason(out) and "Use the first plan" not in deny_reason(out)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
-@pytest.mark.parametrize("blocked", ["home/.config/clavain", "home/.config", "state/clavain", "state"])
-def test_a_folder_that_cannot_be_read_is_not_read_as_never_set_up(tmp_path, blocked):
-    """Otherwise a closed folder would open Codex. Work the rule doesn't cover still starts."""
+def test_a_named_pass_is_recorded_on_a_line_of_its_own(tmp_path):
+    """A line cut short before must not swallow it, and a pipe keeps nothing (review 10)."""
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
     checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
-    cfg = write_guard_config(tmp_path, {"version": 1, "check_cmd": str(checker)})
     args = codex_input(f"{make_ticket()}\n\nwork")
-    assert "doesn't offer Codex" in deny_reason(run_hook(tmp_path, args)[0])
-    if blocked.startswith("state"):
-        cfg.unlink()
-    folder = tmp_path / blocked
-    folder.chmod(0)
-    try:
-        out, err, _ = run_hook(tmp_path, args)
-        hard, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket(need='hard')}\n\nwork"))
-    finally:
-        folder.chmod(0o755)
-    code = "checker_config_missing" if blocked.startswith("state") else "checker_config_invalid"
-    assert code in deny_reason(out) and code in err
-    assert hard is None
+    log = log_path_for(tmp_path)
+    log.parent.mkdir(parents=True)
+    for left in ('{"outcome": "x"}', '{"outcome": "cut sho'):
+        log.write_text(left, encoding="utf-8")
+        assert run_hook(tmp_path, args, checker=checker)[0] is None
+        kept, last = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
+        assert kept == left and json.loads(last)["outcome"] == "allow_proven_exception"
+    log.unlink()
+    os.mkfifo(log)
+    for reader in (False, True):
+        fd = os.open(log, os.O_RDONLY | os.O_NONBLOCK) if reader else None
+        try:
+            assert "couldn't be written" in deny_reason(run_hook(tmp_path, args, checker=checker)[0])
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+
+@pytest.mark.parametrize("code", ["neon_full", "explicit_pin"])
+def test_an_exception_that_is_not_needed_changes_nothing(tmp_path, code):
+    """The check offers Codex, so the launch starts even if nothing can be logged (review 10)."""
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": code, "model": "gpt-6.3-astra", "rule": "mk:x", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    data = make_neon_first_payload()
+    data["advice"]["choices"] = [c for c in data["advice"]["choices"] if c["plan"] == "codex"]
+    log_path_for(tmp_path).mkdir(parents=True)
+    out, err, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, data))
+    assert out is None and "log_write_failed" in err
 
 
 def test_named_model_entry_counts_even_after_another_matching_entry(tmp_path):
