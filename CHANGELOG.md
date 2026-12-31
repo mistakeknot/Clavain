@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.356
+
+### Added
+
+- `clavain:open-asks`, a skill that lists what the user still has to do or decide, in the thread where they ask "what is waiting on me?" (PR #398). It is instructions only: no script, hook or service.
+  - It covers the current project by default, every project with `all`, or one named project. It reads T3 Code threads through the T3 thread tools, and the Beads tracker through `bd`.
+  - It only reads while it makes the list. If the user answers an ask there, it passes the answer to the thread that asked, after checking that the ask hasn't changed.
+  - Every list ends with what was read and what wasn't. On a large project it can miss asks.
+  - It needs T3 Code's thread tools. To find finished work items that are still open, use `/clavain:bead-sweep`.
+- One line in the `using-clavain` router and one in `/clavain:clavain-help` point to it.
+
 ## 0.6.355
 
 ### Added
