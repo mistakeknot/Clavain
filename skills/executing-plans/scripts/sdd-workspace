@@ -13,8 +13,8 @@
 # a plan-path marker (repo-relative in-repo, absolute outside). A workspace
 # owned by a different plan is skipped and the slug disambiguated with the
 # plan's parent-directory name, then a counter up to 100. Each candidate is
-# claimed lock-free by staging a populated .plan-path.<pid> file and atomically
-# linking it to plan-path (falling back to noclobber creation on filesystems
+# claimed lock-free by staging a populated mktemp file in .clavain/sdd/ and
+# atomically linking it to plan-path (falling back to noclobber creation on filesystems
 # without hardlinks). A non-empty directory with no marker is never adopted:
 # it is not known to be this plan's. A plan file that no longer exists
 # resolves to the workspace whose marker already names it (superpowers #2630),

@@ -497,6 +497,37 @@ EOF
     grep -q "Run deploy step." "$brief"
 }
 
+@test "task-brief keeps a level-one phase intro after the plan title out of briefs" {
+    cat > h1-phases.md <<'EOF'
+# Rollout Plan
+
+**Goal:** Ship safely.
+
+# Phase 1: Setup
+
+Phase one intro.
+
+# Global Constraints
+- Never skip smoke checks.
+
+# Phase 2: Deploy
+
+Phase two intro.
+
+## Task 1: Deploy
+
+Run deploy step.
+EOF
+    run bash "$SDD/task-brief" h1-phases.md 1
+    [ "$status" -eq 0 ]
+    brief="$REPO/.clavain/sdd/h1-phases/task-1-brief.md"
+    grep -q "Ship safely." "$brief"
+    grep -q "Never skip smoke checks." "$brief"
+    grep -q "Run deploy step." "$brief"
+    run grep -E "Phase (1|2|one|two)" "$brief"
+    [ "$status" -eq 1 ]
+}
+
 @test "relative -C DIR ignores CDPATH and produces clean stdout" {
     mkdir -p "$BATS_TEST_TMPDIR/decoy/relwt" "$BATS_TEST_TMPDIR/parent"
     git worktree add -q "$BATS_TEST_TMPDIR/parent/relwt" -b wt-cdpath-branch
