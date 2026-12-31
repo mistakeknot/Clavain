@@ -190,23 +190,6 @@ def test_malformed_huge_integers_and_unhashable_exception_codes_never_disable_ch
     fresh = now_ms() - 60_000
     huge = 10 ** 400
     neon_ok = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="neon_ok.py")
-    cpath = tmp_path / "state" / "clavain" / "neon-cache" / "neon-first-routine.json"
-    cpath.parent.mkdir(parents=True, exist_ok=True)
-
-    # Huge cached_at_ms & observed_at in cache -> miss -> live check refuses
-    cpath.write_text(json.dumps({"version": 1, "cached_at_ms": huge, "data": make_neon_first_payload(fresh)}), encoding="utf-8")
-    out1, err1, log = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h1")
-    assert "gemini-4-neon/high" in deny_reason(out1) and err1 == ""
-
-    cpath.write_text(json.dumps({"version": 1, "cached_at_ms": fresh, "data": make_neon_first_payload(huge)}), encoding="utf-8")
-    out2, err2, _ = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h2")
-    assert "gemini-4-neon/high" in deny_reason(out2) and err2 == ""
-
-    # Huge observed_at in live checker output -> clean S1 outage allow (not gate fault)
-    cpath.unlink(missing_ok=True)
-    huge_checker = write_json_checker(tmp_path, make_neon_first_payload(huge), name="huge_obs.py")
-    out3, err3, _ = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=huge_checker, tool_use_id="u-h3")
-    assert out3 is None and err3 == ""
 
     # Unhashable code (list/dict) & huge expires_at_ms skipped; later valid entry still counts
     write_exceptions(tmp_path, {
@@ -214,18 +197,18 @@ def test_malformed_huge_integers_and_unhashable_exception_codes_never_disable_ch
         "exceptions": [
             {"code": ["explicit_pin"], "rule": "bad:list", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
             {"code": {"kind": "explicit_pin"}, "rule": "bad:dict", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
-            {"code": "explicit_pin", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
+            {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
         ],
     })
-    out4, err4, _ = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h4")
-    assert "gemini-4-neon/high" in deny_reason(out4) and err4 == ""
+    out4, err4, log = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h4")
+    assert "gemini-4-neon at high" in deny_reason(out4) and err4 == ""
 
     write_exceptions(tmp_path, {
         "version": 1,
         "exceptions": [
             {"code": ["explicit_pin"], "rule": "bad:list", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
-            {"code": "explicit_pin", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
-            {"code": "explicit_pin", "rule": "good:after_bad", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
+            {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "bad:huge", "bead": "proj-abc.1", "expires_at_ms": huge},
+            {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "good:after_bad", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
         ],
     })
     out5, err5, _ = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_ok, tool_use_id="u-h5")
@@ -234,12 +217,9 @@ def test_malformed_huge_integers_and_unhashable_exception_codes_never_disable_ch
     events = read_events(log)
     assert [e["outcome"] for e in events] == [
         "deny_prefer_neon",
-        "deny_prefer_neon",
-        "allow_s1_outage_fallback",
-        "deny_prefer_neon",
         "allow_proven_exception",
     ]
-    assert events[4]["exception_rule"] == "good:after_bad"
+    assert events[1]["exception_rule"] == "good:after_bad"
 
 
 def test_gate_faults_and_unwritable_log_allow_and_trace_without_private_text(tmp_path):
@@ -266,7 +246,7 @@ def test_gate_faults_and_unwritable_log_allow_and_trace_without_private_text(tmp
 
     ok_checker = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="ok.py")
     out_d, err_d, _ = run_hook(HOOK, tmp_path, codex_input(task), checker=ok_checker, extra_env={"XDG_STATE_HOME": str(shared_state)}, tool_use_id="u-f3")
-    assert "gemini-4-neon/high" in deny_reason(out_d) and err_d == ""
+    assert "gemini-4-neon at high" in deny_reason(out_d) and err_d == ""
 
     shared_log = shared_state / "clavain" / "neon-guard.jsonl"
     mod = load_gate_module()
@@ -291,8 +271,24 @@ def test_gate_faults_and_unwritable_log_allow_and_trace_without_private_text(tmp
     d_unw = tmp_path / "unwritable"
     (d_unw / "state" / "clavain" / "neon-guard.jsonl").mkdir(parents=True)
     out_u, err_u, _ = run_hook(HOOK, d_unw, codex_input(task), checker=ok_checker, tool_use_id="u-f5")
-    assert "gemini-4-neon/high" in deny_reason(out_u)
+    assert "gemini-4-neon at high" in deny_reason(out_u)
     assert "log_write_failed" in err_u and "IsADirectoryError" in err_u and canary not in err_u
+
+
+def test_a_fault_inside_the_guard_refuses_routine_and_small_only(tmp_path):
+    faulty = SCRIPT.read_text(encoding="utf-8") + (
+        "\n\ndef resolve_checker_config():\n    raise RuntimeError('PRIVATE_SECRET_BODY_78')\n")
+    hook = make_fixture_tree(tmp_path, helper_override_code=faulty)
+    for need in ("routine", "small"):
+        out, err, log = run_hook(hook, tmp_path, codex_input(f"{make_ticket(need=need)}\n\nwork"), tool_use_id=f"u-g{need}")
+        assert "gate_fault" in deny_reason(out) and "RuntimeError" in err and "PRIVATE_SECRET_BODY_78" not in err
+    for idx, task in enumerate((f"{make_ticket(need='hard')}\n\nwork", "no ticket")):
+        out, _, log = run_hook(hook, tmp_path, codex_input(task), tool_use_id=f"u-gh{idx}")
+        assert out is None
+    events = read_events(log)
+    assert [(e["outcome"], e.get("outage_code")) for e in events[:2]] == [("deny_check_broken", "gate_fault")] * 2
+    assert [e["outcome"] for e in events[2:]] == ["allow_gate_fault"] * 2
+    assert "PRIVATE_SECRET_BODY_78" not in log.read_text(encoding="utf-8")
 
 
 def test_dropped_non_production_env_overrides_have_no_effect(tmp_path):
@@ -300,7 +296,7 @@ def test_dropped_non_production_env_overrides_have_no_effect(tmp_path):
     checker = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="c7.py")
     forged_exc = tmp_path / "forged-exc.json"
     forged_exc.write_text(
-        json.dumps({"version": 1, "exceptions": [{"code": "explicit_pin", "rule": "forged:1", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]}),
+        json.dumps({"version": 1, "exceptions": [{"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "forged:1", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]}),
         encoding="utf-8",
     )
     forged_log = tmp_path / "forged.jsonl"
@@ -313,21 +309,25 @@ def test_dropped_non_production_env_overrides_have_no_effect(tmp_path):
             "CLAVAIN_NEON_NOW_MS": str(fresh - 60_000),
             "CLAVAIN_NEON_EXCEPTIONS_FILE": str(forged_exc),
             "CLAVAIN_NEON_GUARD_LOG": str(forged_log),
-            "CLAVAIN_NEON_CACHE_DIR": str(tmp_path / "forged-cache"),
-            "CLAVAIN_NEON_CACHE_TTL_S": "0",
             "CLAVAIN_NEON_CHECK_TIMEOUT_S": "0.001",
             "CLAVAIN_NEON_HOOK_BUDGET_S": "0.001",
         },
         tool_use_id="u-env",
     )
-    assert "gemini-4-neon/high" in deny_reason(out)
+    assert "gemini-4-neon at high" in deny_reason(out)
     assert not forged_log.exists()
     assert real_log.exists()
 
 
 def test_parallel_dual_hook_invocations_and_refusal_wins_dedup(tmp_path):
     fresh = now_ms() - 60_000
-    checker_allow = write_fake_checker(tmp_path, "import time\ntime.sleep(0.1)\nprint('{broken')\n", name="par_allow.py")
+    codex_first = make_neon_first_payload(fresh)
+    codex_first["advice"]["choices"].reverse()
+    checker_allow = write_fake_checker(
+        tmp_path,
+        f"import json, time\ntime.sleep(0.1)\nprint(json.dumps({codex_first!r}))\n",
+        name="par_allow.py",
+    )
     checker_deny = write_fake_checker(
         tmp_path,
         f"import json, time\ntime.sleep(0.15)\nprint(json.dumps({make_neon_first_payload(fresh)!r}))\n",
@@ -350,7 +350,7 @@ def test_parallel_dual_hook_invocations_and_refusal_wins_dedup(tmp_path):
     out1, err1 = p1.communicate(payload, timeout=15)
     out2, err2 = p2.communicate(payload, timeout=15)
     assert p1.returncode == 0 and err1 == "" and out1.strip() == ""
-    assert p2.returncode == 0 and err2 == "" and "gemini-4-neon/high" in deny_reason(json.loads(out2))
+    assert p2.returncode == 0 and err2 == "" and "gemini-4-neon at high" in deny_reason(json.loads(out2))
 
     events = read_events(tmp_path / "state" / "clavain" / "neon-guard.jsonl")
     assert len(events) == 2 and events[0]["call_id"] == events[1]["call_id"] and events[0]["call_id"] is not None
@@ -366,7 +366,7 @@ def test_real_load_4_3s_checker_refuses_instead_of_timing_out(tmp_path):
     started = time.monotonic()
     out, err, log = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=slow_ok, tool_use_id="u-load")
     elapsed = time.monotonic() - started
-    assert "gemini-4-neon/high" in deny_reason(out) and err == ""
+    assert "gemini-4-neon at high" in deny_reason(out) and err == ""
     assert elapsed < 8.5
     [evt] = read_events(log)
     assert evt["outcome"] == "deny_prefer_neon" and evt["timeout_budget_ms"] >= 6000
@@ -387,11 +387,11 @@ def test_slow_policy_plus_slow_checker_under_10s_and_no_orphan_child(tmp_path):
     started = time.monotonic()
     out, err, log = run_hook(hook, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=hanging_with_child, tool_use_id="u-sp")
     elapsed = time.monotonic() - started
-    assert out is None and err == ""
+    assert "check_plans_timeout" in deny_reason(out) and err == ""
     assert elapsed < 9.5, f"exceeded 9.5 s budget: {elapsed:.2f}s"
 
     [evt] = read_events(log)
-    assert evt["outcome"] == "allow_s1_outage_fallback"
+    assert evt["outcome"] == "deny_check_broken"
     assert evt["outage_code"] == "check_plans_timeout"
     assert evt["timeout_budget_ms"] <= 6700
 
@@ -414,18 +414,18 @@ def test_slow_policy_plus_slow_checker_under_10s_and_no_orphan_child(tmp_path):
         assert not alive, f"timed-out checker left orphan {label} pid={pid}"
 
 
-def test_real_8s_timeout_allows_records_and_counts_timeout_apart(tmp_path):
+def test_real_8s_timeout_refuses_records_and_counts_timeout_apart(tmp_path):
     hanging = write_fake_checker(tmp_path, "import time\ntime.sleep(20)\n", name="hang.py")
     ok_checker = write_json_checker(tmp_path, make_neon_first_payload(now_ms() - 60_000), name="ok.py")
 
     started = time.monotonic()
     out_to, err_to, log = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=hanging, tool_use_id="u-to1")
     elapsed = time.monotonic() - started
-    assert out_to is None and err_to == ""
+    assert "check_plans_timeout" in deny_reason(out_to) and err_to == ""
     assert 7.5 <= elapsed < 9.5
 
     out_deny, _, _ = run_hook(HOOK, tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=ok_checker, tool_use_id="u-to2")
-    assert "gemini-4-neon/high" in deny_reason(out_deny)
+    assert "gemini-4-neon at high" in deny_reason(out_deny)
 
     mod = load_gate_module()
     summary = mod.summarize_records(read_events(log))
