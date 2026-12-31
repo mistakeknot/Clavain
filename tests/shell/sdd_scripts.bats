@@ -552,13 +552,24 @@ EOF
 @test "many simultaneous starts of one plan share one workspace" {
     mkdir -p a b
     printf '# A\n' > a/race.md; printf '# B\n' > b/race.md
+    pids=()
     for i in 1 2 3 4 5 6 7 8 9 10; do
         bash "$SDD/sdd-workspace" a/race.md > "$BATS_TEST_TMPDIR/a.$i" &
+        pids+=("$!")
         bash "$SDD/sdd-workspace" b/race.md > "$BATS_TEST_TMPDIR/b.$i" &
+        pids+=("$!")
     done
-    wait
-    [ "$(cat "$BATS_TEST_TMPDIR"/a.* | sort -u)" = "$(ws a/race.md)" ]
-    [ "$(cat "$BATS_TEST_TMPDIR"/b.* | sort -u)" = "$(ws b/race.md)" ]
+    for pid in "${pids[@]}"; do
+        wait "$pid"
+    done
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        [ "$(wc -l < "$BATS_TEST_TMPDIR/a.$i" | tr -d ' ')" -eq 1 ]
+        [ "$(cat "$BATS_TEST_TMPDIR/a.$i")" = "$(ws a/race.md)" ]
+        [ "$(wc -l < "$BATS_TEST_TMPDIR/b.$i" | tr -d ' ')" -eq 1 ]
+        [ "$(cat "$BATS_TEST_TMPDIR/b.$i")" = "$(ws b/race.md)" ]
+    done
+    [ "$(cat "$(ws a/race.md)/plan-path")" = "a/race.md" ]
+    [ "$(cat "$(ws b/race.md)/plan-path")" = "b/race.md" ]
 }
 
 @test "a start paused before it wrote plan-path does not split the progress" {
@@ -639,4 +650,252 @@ EOF
     run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/review-package" -C relwt plan-a.md HEAD~1 HEAD
     [ "$status" -eq 0 ]
     [[ "$output" == "wrote $(ws plan-a.md "$wt_root")/review-"* ]]
+}
+
+mode_of() {
+    stat -c '%04a' -- "$1" 2>/dev/null || stat -f '%04Lp' -- "$1"
+}
+
+@test "sdd-workspace refuses a folder whose plan-path names another plan" {
+    plan_hash="$(printf '%s' "plan.md" | git hash-object --stdin | cut -c1-12)"
+    other="plan-${plan_hash}.md"
+    printf '# New\n\n## Task 1: New\n\nNew text.\n' > plan.md
+    printf '# Old\n\n## Task 1: Old\n\nOld text.\n' > "$other"
+    # Earlier version gave plan-<hash>.md the folder .clavain/sdd/plan-<hash>.
+    mkdir -p ".clavain/sdd/plan-${plan_hash}"
+    printf '%s\n' "$other" > ".clavain/sdd/plan-${plan_hash}/plan-path"
+    printf 'old brief\n' > ".clavain/sdd/plan-${plan_hash}/task-1-brief.md"
+
+    run bash "$SDD/sdd-workspace" plan.md
+    [ "$status" -eq 2 ]
+    run bash "$SDD/task-brief" plan.md 1
+    [ "$status" -eq 2 ]
+    [ "$(cat ".clavain/sdd/plan-${plan_hash}/plan-path")" = "$other" ]
+    [ "$(cat ".clavain/sdd/plan-${plan_hash}/task-1-brief.md")" = "old brief" ]
+    # The original owner still keeps its folder.
+    [ "$(bash "$SDD/sdd-workspace" "$other")" = "$REPO/.clavain/sdd/plan-${plan_hash}" ]
+    # A deleted plan.md must not adopt the other plan's folder either.
+    rm plan.md
+    run bash "$SDD/sdd-workspace" plan.md
+    [ "$status" -eq 2 ]
+    # If plan.md already had a legacy workspace, it still finds that one.
+    printf '# New\n' > plan.md
+    mkdir -p ".clavain/sdd/plan"
+    printf 'plan.md\n' > ".clavain/sdd/plan/plan-path"
+    [ "$(bash "$SDD/sdd-workspace" plan.md)" = "$REPO/.clavain/sdd/plan" ]
+}
+
+@test "sdd-workspace refuses symlinked .clavain, .clavain/sdd, or workspace folders" {
+    outside="$BATS_TEST_TMPDIR/outside-ws"
+    mkdir -p "$outside"
+
+    # Symlinked .clavain (live and dangling)
+    ln -s "$outside" .clavain
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ -z "$(ls -A "$outside")" ]
+    rm .clavain
+    ln -s "$BATS_TEST_TMPDIR/dangling-clavain" .clavain
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/dangling-clavain" ]
+    rm .clavain
+
+    # Symlinked .clavain/sdd (live and dangling)
+    mkdir -p .clavain
+    ln -s "$outside" .clavain/sdd
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ -z "$(ls -A "$outside")" ]
+    rm .clavain/sdd
+    ln -s "$BATS_TEST_TMPDIR/dangling-sdd" .clavain/sdd
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/dangling-sdd" ]
+    rm .clavain/sdd
+
+    # Symlinked hashed workspace folder (live and dangling)
+    mkdir -p .clavain/sdd
+    ln -s "$outside" "$(ws plan-a.md)"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ -z "$(ls -A "$outside")" ]
+    rm "$(ws plan-a.md)"
+    ln -s "$BATS_TEST_TMPDIR/dangling-ws" "$(ws plan-a.md)"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/dangling-ws" ]
+    rm "$(ws plan-a.md)"
+
+    # Symlinked legacy workspace folder matching this plan
+    printf 'plan-a.md\n' > "$outside/plan-path"
+    ln -s "$outside" .clavain/sdd/plan-a
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+}
+
+@test "sdd-workspace refuses a non-empty workspace without a valid plan-path" {
+    mkdir -p "$(ws plan-a.md)"
+    printf 'existing\n' > "$(ws plan-a.md)/progress.md"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -e "$(ws plan-a.md)/plan-path" ]
+    [ "$(cat "$(ws plan-a.md)/progress.md")" = "existing" ]
+
+    # Empty plan-path alongside other files is still a foreign non-empty dir.
+    : > "$(ws plan-a.md)/plan-path"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -s "$(ws plan-a.md)/plan-path" ]
+    [ "$(cat "$(ws plan-a.md)/progress.md")" = "existing" ]
+
+    # Hidden file only is also non-empty.
+    mkdir -p "$(ws plan-b.md)"
+    printf 'hidden\n' > "$(ws plan-b.md)/.stray"
+    run bash "$SDD/sdd-workspace" plan-b.md
+    [ "$status" -eq 2 ]
+    [ ! -e "$(ws plan-b.md)/plan-path" ]
+}
+
+@test "sdd-workspace refuses symlinked or non-regular plan-path without following links" {
+    mkdir -p "$(ws plan-a.md)"
+
+    # Dangling symlink must be refused and its target never created.
+    ln -s "$BATS_TEST_TMPDIR/escaped-plan-path" "$(ws plan-a.md)/plan-path"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/escaped-plan-path" ]
+    rm "$(ws plan-a.md)/plan-path"
+
+    # Live symlink to an empty file must be refused and target untouched.
+    : > "$BATS_TEST_TMPDIR/empty-target"
+    ln -s "$BATS_TEST_TMPDIR/empty-target" "$(ws plan-a.md)/plan-path"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    [ ! -s "$BATS_TEST_TMPDIR/empty-target" ]
+    rm "$(ws plan-a.md)/plan-path"
+
+    # Live symlink to a file naming this plan must still be refused.
+    printf 'plan-a.md\n' > "$BATS_TEST_TMPDIR/matching-target"
+    ln -s "$BATS_TEST_TMPDIR/matching-target" "$(ws plan-a.md)/plan-path"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    rm "$(ws plan-a.md)/plan-path"
+
+    # Directory and FIFO plan-path must be refused without hanging.
+    mkdir "$(ws plan-a.md)/plan-path"
+    run bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+    rmdir "$(ws plan-a.md)/plan-path"
+
+    mkfifo "$(ws plan-a.md)/plan-path"
+    run timeout 5 bash "$SDD/sdd-workspace" plan-a.md
+    [ "$status" -eq 2 ]
+}
+
+@test "task-brief refuses read-only targets and preserves existing file modes without widening" {
+    umask 0022
+    bash "$SDD/task-brief" plan-a.md 1 >/dev/null
+    brief="$(ws plan-a.md)/task-1-brief.md"
+
+    # Read-only existing brief is refused and left unchanged.
+    printf 'keep brief\n' > "$brief"
+    chmod 0444 "$brief"
+    run bash "$SDD/task-brief" plan-a.md 1
+    [ "$status" -eq 2 ]
+    [ "$(cat "$brief")" = "keep brief" ]
+    chmod 0600 "$brief"
+
+    # Refreshing a 0600 brief keeps mode 0600 under umask 0022, and never widens tmpout.
+    wrapbin="$BATS_TEST_TMPDIR/wrapbin"
+    mkdir -p "$wrapbin"
+    real_chmod="$(command -v chmod)"
+    real_mv="$(command -v mv)"
+    cat > "$wrapbin/chmod" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$BATS_TEST_TMPDIR/chmod.log"
+exec "$real_chmod" "\$@"
+EOF
+    cat > "$wrapbin/mv" <<EOF
+#!/usr/bin/env bash
+src=""
+for a in "\$@"; do
+  case "\$a" in
+    -*) ;;
+    *) src="\$a"; break ;;
+  esac
+done
+if [ -f "\$src" ]; then
+  stat -c '%04a' -- "\$src" 2>/dev/null || stat -f '%04Lp' -- "\$src"
+fi >> "$BATS_TEST_TMPDIR/mv-mode.log"
+exec "$real_mv" "\$@"
+EOF
+    chmod +x "$wrapbin/chmod" "$wrapbin/mv"
+
+    run env PATH="$wrapbin:$PATH" bash "$SDD/task-brief" plan-a.md 1
+    [ "$status" -eq 0 ]
+    [ "$(mode_of "$brief")" = "0600" ]
+    grep -q "Do the first thing." "$brief"
+    # No chmod call widened group/other bits, and tmpout was 0600 at rename time.
+    [ "$(cat "$BATS_TEST_TMPDIR/mv-mode.log")" = "0600" ]
+    while IFS= read -r line; do
+        [[ "$line" == 0600\ * ]]
+    done < "$BATS_TEST_TMPDIR/chmod.log"
+
+    # Read-only explicit OUTFILE is refused and unchanged; 0600 and 0640 keep their modes.
+    out="$BATS_TEST_TMPDIR/explicit-brief.md"
+    printf 'keep explicit\n' > "$out"
+    chmod 0444 "$out"
+    run bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 2 ]
+    [ "$(cat "$out")" = "keep explicit" ]
+
+    chmod 0600 "$out"
+    run bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(mode_of "$out")" = "0600" ]
+    grep -q "Do the first thing." "$out"
+
+    chmod 0640 "$out"
+    run bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(mode_of "$out")" = "0640" ]
+
+    # Deleted-plan cached-brief copy to OUTFILE enforces the same rules and refuses symlink to cached.
+    rm plan-a.md
+    printf 'keep cached out\n' > "$out"
+    chmod 0444 "$out"
+    run bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 2 ]
+    [ "$(cat "$out")" = "keep cached out" ]
+
+    chmod 0600 "$out"
+    run bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(mode_of "$out")" = "0600" ]
+    grep -q "Do the first thing." "$out"
+
+    ln -s "$brief" "$BATS_TEST_TMPDIR/link-to-cached.md"
+    run bash "$SDD/task-brief" plan-a.md 1 "$BATS_TEST_TMPDIR/link-to-cached.md"
+    [ "$status" -eq 2 ]
+}
+
+@test "sdd-workspace treats leading double-slash paths the same as single-slash paths" {
+    mkdir -p "$BATS_TEST_TMPDIR/dbl"
+    printf '# D\n\n## Task 1: D\n\nD.\n' > "$BATS_TEST_TMPDIR/dbl/plan.md"
+    phys="$(cd "$BATS_TEST_TMPDIR/dbl" && pwd -P)/plan.md"
+    # Out-of-repo //path vs /path
+    single="$(bash "$SDD/sdd-workspace" "$phys")"
+    double="$(bash "$SDD/sdd-workspace" "/$phys")"
+    [ "$double" = "$single" ]
+    [ "$(cat "$single/plan-path")" = "$phys" ]
+
+    # Deleted out-of-repo //path vs /path
+    rm -rf "$BATS_TEST_TMPDIR/dbl"
+    [ "$(bash "$SDD/sdd-workspace" "/$phys")" = "$single" ]
+
+    # In-repo //path vs /path vs relative
+    rel="$(bash "$SDD/sdd-workspace" plan-a.md)"
+    [ "$(bash "$SDD/sdd-workspace" "/$REPO/plan-a.md")" = "$rel" ]
+    [ "$(cat "$rel/plan-path")" = "plan-a.md" ]
 }

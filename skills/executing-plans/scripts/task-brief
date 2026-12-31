@@ -25,6 +25,7 @@ plan=$1
 n=$2
 
 tmpout=""
+target_mode=""
 cleanup_tmpout() {
   if [ -n "$tmpout" ]; then
     rm -f -- "$tmpout"
@@ -34,15 +35,71 @@ trap cleanup_tmpout EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+file_mode() {
+  local target=$1 mode=""
+  # GNU stat (Linux, Git Bash/MSYS2), then BSD/macOS stat, then POSIX ls -ld.
+  if mode=$(stat -c '%a' -- "$target" 2>/dev/null); then
+    case "$mode" in
+      ''|*[!0-7]*) ;;
+      *) printf '%04o\n' "$(( 8#$mode & 0777 ))"; return 0 ;;
+    esac
+  fi
+  if mode=$(stat -f '%p' -- "$target" 2>/dev/null); then
+    case "$mode" in
+      ''|*[!0-7]*) ;;
+      *) printf '%04o\n' "$(( 8#$mode & 0777 ))"; return 0 ;;
+    esac
+  fi
+  local ls_out=""
+  ls_out=$(ls -ld -- "$target" 2>/dev/null) || return 1
+  mode=$(printf '%s\n' "$ls_out" | awk '
+    NR == 1 && length($1) >= 10 {
+      p = substr($1, 2, 9)
+      m = 0
+      if (substr(p,1,1) == "r") m += 256
+      if (substr(p,2,1) == "w") m += 128
+      if (substr(p,3,1) ~ /[xs]/) m += 64
+      if (substr(p,4,1) == "r") m += 32
+      if (substr(p,5,1) == "w") m += 16
+      if (substr(p,6,1) ~ /[xs]/) m += 8
+      if (substr(p,7,1) == "r") m += 4
+      if (substr(p,8,1) == "w") m += 2
+      if (substr(p,9,1) ~ /[xt]/) m += 1
+      printf "%04o\n", m
+    }
+  ')
+  case "$mode" in
+    [0-7][0-7][0-7][0-7]) printf '%s\n' "$mode"; return 0 ;;
+  esac
+  return 1
+}
+
 stage_tmpout() {
-  local target=$1 out_dir=""
+  local target=$1 out_dir="" mask=""
+  if [ -L "$target" ]; then
+    echo "task-brief: output path is a symlink or special file: $target" >&2
+    exit 2
+  fi
   if [ -d "$target" ]; then
     echo "task-brief: output path is a directory: $target" >&2
     exit 2
   fi
-  if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+  if [ -e "$target" ] && [ ! -f "$target" ]; then
     echo "task-brief: output path is a symlink or special file: $target" >&2
     exit 2
+  fi
+  if [ -e "$target" ] && [ ! -w "$target" ]; then
+    echo "task-brief: output file is not writable: $target" >&2
+    exit 2
+  fi
+  if [ -e "$target" ]; then
+    target_mode=$(file_mode "$target") || {
+      echo "task-brief: cannot determine mode of existing file: $target" >&2
+      exit 2
+    }
+  else
+    mask=$(umask)
+    target_mode=$(printf '%04o' "$(( 0666 & ~(8#$mask) ))")
   fi
   out_dir=$(dirname -- "$target")
   case "$out_dir" in
@@ -52,14 +109,28 @@ stage_tmpout() {
     echo "task-brief: output directory does not exist: $out_dir" >&2
     exit 2
   fi
-  tmpout=$(mktemp "${out_dir%/}/.task-brief.XXXXXX")
+  tmpout=$(umask 077 && mktemp "${out_dir%/}/.task-brief.XXXXXX" 2>/dev/null) || {
+    echo "task-brief: cannot create temporary file in: $out_dir" >&2
+    exit 2
+  }
+  # If an existing file is not owner-readable (e.g. 0200), tighten tmpout
+  # before writing any content so it is never more readable than the old file.
+  if [ "$(( 8#$target_mode & 0400 ))" -eq 0 ]; then
+    chmod 0200 "$tmpout"
+  fi
 }
 
 commit_tmpout() {
-  local target=$1 mask mode
-  mask=$(umask)
-  mode=$(printf '%04o' "$(( 0666 & ~(8#$mask) ))")
-  chmod "$mode" "$tmpout"
+  local target=$1
+  if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+    echo "task-brief: output path is a symlink or special file: $target" >&2
+    exit 2
+  fi
+  if [ -e "$target" ] && [ ! -w "$target" ]; then
+    echo "task-brief: output file is not writable: $target" >&2
+    exit 2
+  fi
+  chmod "$target_mode" "$tmpout"
   mv -f -- "$tmpout" "$target"
   tmpout=""
 }
@@ -71,17 +142,21 @@ if [ ! -f "$plan" ]; then
   # (superpowers #2630), serve the cached brief even after the plan file is deleted.
   if dir=$("${BASH:-bash}" "$here/sdd-workspace" "$plan" 2>/dev/null); then
     cached="$dir/task-${n}-brief.md"
-    if [ -s "$cached" ]; then
+    if [ ! -L "$cached" ] && [ -f "$cached" ] && [ -s "$cached" ]; then
       echo "task-brief: warning: $plan not found; serving cached brief" >&2
       if [ $# -eq 3 ]; then
         out=$3
+        if [ -L "$out" ]; then
+          echo "task-brief: output path is a symlink or special file: $out" >&2
+          exit 2
+        fi
         if [ -d "$out" ]; then
           echo "task-brief: output path is a directory: $out" >&2
           exit 2
         fi
         if ! [ "$out" -ef "$cached" ]; then
           stage_tmpout "$out"
-          cp -f -- "$cached" "$tmpout"
+          cat -- "$cached" > "$tmpout"
           commit_tmpout "$out"
         fi
       else
