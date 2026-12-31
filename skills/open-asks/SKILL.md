@@ -20,11 +20,20 @@ List what the user still has to do or decide, in the thread where this was calle
 
 ## 1. List before reading
 
-1. **Threads.** `t3_thread_list` with `settled: false`, `includeSubagents: false` and `limit: 15`. Add `projectId` for a named project, or `allProjects: true` for `all`; with neither, it lists the current project. Check that every row's `projectId` is in scope. Follow `nextCursor` until it is null. Note `total`. Status `waiting` can mean waiting on a helper or a check, so don't use it to find asks.
-2. **Likely asks.** `t3_thread_search` with `limit: 50`, once for each phrase: `Action needed`, `Decision needed`, `waiting on you`, `needs your approval`, plus any phrase the project's instructions require for asks. For a named project pass the same `projectId` as in step 1; for `all`, search each project. Keep a list of the hits that look like an ask to the user: thread, snippet and `messageCreatedAt`. Search is not exhaustive and shows one match per thread, so use it to choose what to read, never to rule a thread out. A hit can be in a thread that step 1 didn't list, such as a settled one; add that thread to the ones to read.
+1. **Threads.** `t3_thread_list` with `settled: false`, `includeSubagents: false` and `limit: 15`. Add `projectId` for a named project, or `allProjects: true` for `all`; with neither, it lists the current project. Check the `projectId` in the reply. Follow `nextCursor` until it is null. Note `total`.
+
+   Unless the scope is `all`, list once more with `allProjects: true` and `titleContains` set to the project's name. A project's threads can be filed under another project, even its lead thread. Add those whose title or sidebar `group` shows that they belong to this one, and say so in the report.
+
+   Status `waiting` can mean waiting on a helper or a check, so don't use it to find asks.
+2. **Likely asks.** `t3_thread_search` with `limit: 50`, once for each phrase: `Action needed`, `Decision needed`, `waiting on you`, `needs your approval`, plus any phrase the project's instructions require for asks. For a named project pass the same `projectId` as in step 1; for `all`, search each project. For threads filed elsewhere, search their `projectId` too and keep only the hits in those threads.
+
+   Then sort the hits by their snippets. Drop those that say the opposite ("No action needed", "no decision needed"), that quote an ask back, or that address another agent. Keep those that ask the user for something, and those too short to tell. For each kept hit note the thread, snippet and `messageCreatedAt`.
+
+   Search is not exhaustive and shows one match per thread, so use it to choose what to read, never to rule a thread out. A hit can be in a thread that step 1 didn't list, such as a settled one; add that thread to the ones to read.
 3. **Work items.** From the tracker's own directory, run `bd list --status open,in_progress,blocked,deferred --limit 0 --json`. Filter the output first, on the full records, and only then cut the kept ones down to the fields you need. Keep items with:
    - label `open-choice`: a recorded choice (fields below), even if its fields are missing or wrong
-   - `issue_type` `decision`, or a label the project's instructions define as waiting on the user
+   - `issue_type` `decision`
+   - a label that means waiting on the user. Take it from the project's instructions, or find it with `bd label list-all`.
 
    ```bash
    bd list --status open,in_progress,blocked,deferred --limit 0 --json | jq '
@@ -33,7 +42,7 @@ List what the user still has to do or decide, in the thread where this was calle
      | {read: $read, kept: length, items: map({id, title, issue_type, status, labels, assignee, created_at, updated_at, metadata})}'
    ```
 
-   Add the project's own labels to the `select`. Not every `decision` item waits on the user: some record a design question for agents. Read each one with `bd show` before you list it.
+   Add those labels to the `select`. Not every `decision` item waits on the user: some record a design question for agents. Read each one with `bd show` before you list it.
 
    If the tracker covers several projects and an item doesn't say which one it belongs to, list it under "Project unclear".
 
@@ -46,9 +55,9 @@ For every thread from step 1, and every one added by a search hit:
 
 Then read further back (`beforePosition`) where a search snippet looks like an ask to the user, and where the latest messages are only progress notes or short replies to other agents. Those hide earlier asks. You can stop one page after the user's last own message, since an answer to one ask can leave another unanswered, or after three more pages. If you stopped at three pages without reaching the user's message, count the thread as "newest messages only".
 
-**Search hits override those stops.** For each hit on your list, page back until you have read the message with that `messageCreatedAt`, then check it as in part 3, even when it is older than the user's last message. If you don't reach it, report that hit as not checked, with its thread and date. Don't count its thread as read back to the user's last message.
+**Search hits override those stops.** Read every kept hit, even when it is older than the user's last message, then check it as in part 3. Search gives a time but no position, so find it by halving: `t3_thread_read` with `limit: 1`, `runLimit: 1`, `maxCharsPerItem: 100` and `beforePosition` at half of `itemCount`. Compare the item's `updatedAt` with `messageCreatedAt`, halve again towards it, and read a normal page once you are close. The two times can differ by some seconds, so match the snippet. If you don't read a hit, report it as not checked, with its thread and date, and don't count its thread as read back to the user's last message.
 
-To page far back cheaply, use a larger `limit` with a small `maxCharsPerItem`. Raise `maxCharsPerItem`, or use `itemId` with `textOffset`, only for text that holds an ask.
+Raise `maxCharsPerItem`, or use `itemId` with `textOffset`, for text that holds an ask, and for every cut-off message from the user: their answer can come after a long quote.
 
 If there are too many threads to read, take those with likely asks first, then the newest. Count the rest as not read.
 
@@ -57,7 +66,7 @@ If there are too many threads to read, take those with likely asks first, then t
 Drop an ask only when you can point to what settled it:
 
 - **The user answered.** Look in later messages, here and in the thread that asked. A message with `createdBy: "agent"` is not the user, even when it says what the user wants; treat it as a lead and find the source. Card answers count too: they show as `createdBy: "user"`, and some only with `view: "activity"`.
-- **It is done.** The work item is closed with proof, the pull request is merged, or the asker says that it's done. Threads often don't say, so look up the work item (`bd show`) or pull request that the ask names. For a pull request use T3 Code's `pull_request_read` when it exists, otherwise `gh pr view`.
+- **It is done.** The work item is closed with proof, the pull request is merged, or the asker says that it's done. Threads often don't say, so look up the work item (`bd show`) or pull request that the ask names. For a pull request use T3 Code's `pull_request_read`. If it doesn't exist, or can't reach that repository, use `gh pr view`.
 - **The asker withdrew or replaced it.** Keep the newest version.
 
 A recorded choice can also lapse: `expires_at` has passed, its `lapses_if` has happened, or its `must_stay_true` no longer holds. Don't offer a lapsed choice as open. Put it under "Not sure", with why and what happens by default.
@@ -101,7 +110,7 @@ Number the rows straight through, so the user can answer "2: yes". Each row give
 
 - what to do or decide, in plain words that make sense without opening the thread
 - the options and the recommended one, for a decision
-- the full command or link, if there is one, copied exactly from the full message, since search snippets cut text off; say which machine it runs on if the source does
+- the full command or link, if there is one, copied exactly from the full message, since search snippets cut text off; for a script too long to copy, its file path or the thread instead; say which machine it runs on if the source does
 - what waits on it, or what happens without an answer
 - how long ago it was first asked
 - the thread's `link`, copied as is, and the work item id
