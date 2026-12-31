@@ -19,7 +19,7 @@ Announce mode (**Native** | **Subagent-Driven** | **Parallel Agents**), read the
 | **Subagent-Driven** | Fresh subagent + per-task review + 5-round fix loop. | [subagent-driven-protocol.md](references/subagent-driven-protocol.md), [implementer-prompt.md](implementer-prompt.md), [task-reviewer-prompt.md](task-reviewer-prompt.md), [re-review-prompt.md](re-review-prompt.md) |
 | **Parallel Agents** | 2+ independent tasks/domains, no shared state, or coordinating threads. | [parallel-agents-and-burn.md](references/parallel-agents-and-burn.md) |
 
-Native and Subagent-Driven share `.clavain/sdd/<plan-basename>/progress.md` and switch mid-flight. If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read [execution-modes.md](references/execution-modes.md); Pattern F requires [pattern-f-contracts.md](references/pattern-f-contracts.md). Use only authorized delegation and available host capabilities.
+Native and Subagent-Driven share `.clavain/sdd/<plan-basename>-<hash>/progress.md` and switch mid-flight. If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read [execution-modes.md](references/execution-modes.md); Pattern F requires [pattern-f-contracts.md](references/pattern-f-contracts.md). Use only authorized delegation and available host capabilities.
 
 ## Shared Execution & Stop Rules
 

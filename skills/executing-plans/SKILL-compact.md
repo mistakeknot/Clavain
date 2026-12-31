@@ -2,7 +2,7 @@
 
 Unified execution engine across three modes:
 - **Native** *(default)*: branch off `main`/`master` first; in-session execution running helpers by absolute path from the working tree (`scripts/task-start` / `scripts/task-done`), `references/native-execution.md`, closing plan sections, and one final independent whole-branch review. (If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read `references/execution-modes.md`; Pattern F requires `references/pattern-f-contracts.md`.)
-- **Subagent-Driven**: fresh implementer per task, per-task review, 5-round fix loop + breaker, one final independent review; shares `.clavain/sdd/<plan-basename>/progress.md` with Native.
+- **Subagent-Driven**: fresh implementer per task, per-task review, 5-round fix loop + breaker, one final independent review; shares `.clavain/sdd/<plan-basename>-<hash>/progress.md` with Native.
 - **Parallel Agents**: 2+ independent tasks/domains with no shared state, explicit model pinning, plus Coordinator Burn Discipline.
 
 ## Shared Rules & Stops

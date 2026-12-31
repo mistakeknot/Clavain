@@ -4,15 +4,15 @@
 # text never has to be pasted through the controller's context.
 #
 # Usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE]
-# Default OUTFILE: <repo-root>/.clavain/sdd/<plan-basename>/task-<N>-brief.md
+# Default OUTFILE: <repo-root>/.clavain/sdd/<plan-basename>-<hash>/task-<N>-brief.md
 # (per plan and per worktree; concurrent runs of the SAME plan in the same
 # working tree share it). -C DIR runs as if started in DIR, as in sdd-workspace.
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if [ "${1:-}" = "-C" ]; then
-  [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
-  CDPATH='' cd -- "$2"
+  { [ -d "${2:-}" ] && [ "$2" != "-" ]; } || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
+  CDPATH='' cd -P -- "$2"
   shift 2
 fi
 

@@ -18,7 +18,7 @@ the plan is long enough that later tasks would run on a compacted context.
 - Run `bash scripts/sdd-workspace PLAN_FILE` by its absolute path from the
   working tree you're executing in (never `cd` into the skill directory). It
   prints this plan's git-ignored directory,
-  `<repo-root>/.clavain/sdd/<plan-basename>/`, which holds the ledger, briefs,
+  `<repo-root>/.clavain/sdd/<plan-basename>-<hash>/`, which holds the ledger, briefs,
   test logs and review packages. Another plan's directory is never yours. The
   workspace and ledger format are shared across Native and Subagent-Driven modes, so a
   plan can change executors mid-flight.

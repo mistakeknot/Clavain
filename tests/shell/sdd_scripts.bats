@@ -22,6 +22,12 @@ setup() {
     git commit -qm fixture
 }
 
+# The workspace of the plan at LOCATION (repo-relative, or absolute outside it).
+ws() {
+    local name; name="$(basename "$1" .md)"
+    printf '%s/.clavain/sdd/%s-%s\n' "${2:-$REPO}" "$name" "$(printf '%s' "$1" | git hash-object --stdin | cut -c1-12)"
+}
+
 commit_file() {
     printf '%s\n' "$1" > "$1.txt"
     git add "$1.txt"
@@ -38,9 +44,9 @@ commit_file() {
 @test "sdd-workspace gives each plan its own directory under .clavain/sdd" {
     run bash "$SDD/sdd-workspace" plan-a.md
     [ "$status" -eq 0 ]
-    [ "$output" = "$REPO/.clavain/sdd/plan-a" ]
+    [ "$output" = "$(ws plan-a.md)" ]
     dir_b="$(bash "$SDD/sdd-workspace" plan-b.md)"
-    [ "$dir_b" = "$REPO/.clavain/sdd/plan-b" ]
+    [ "$dir_b" = "$(ws plan-b.md)" ]
     [ -d "$output" ]
     [ -d "$dir_b" ]
     [ "$(cat "$output/plan-path")" = "plan-a.md" ]
@@ -98,8 +104,8 @@ commit_file() {
     printf '# B\n\n## Task 1: Beta\n\nBeta-only requirement text.\n' > docs/beta/plan.md
     dir_alpha="$(bash "$SDD/sdd-workspace" docs/alpha/plan.md)"
     dir_beta="$(bash "$SDD/sdd-workspace" docs/beta/plan.md)"
-    [ "$dir_alpha" = "$REPO/.clavain/sdd/plan" ]
-    [ "$dir_beta" = "$REPO/.clavain/sdd/plan-beta" ]
+    [ "$dir_alpha" = "$(ws docs/alpha/plan.md)" ]
+    [ "$dir_beta" = "$(ws docs/beta/plan.md)" ]
     bash "$SDD/task-brief" docs/alpha/plan.md 1 >/dev/null
     bash "$SDD/task-brief" docs/beta/plan.md 1 >/dev/null
     grep -q "Alpha-only requirement text." "$dir_alpha/task-1-brief.md"
@@ -110,6 +116,7 @@ commit_file() {
     mkdir -p docs/alpha docs/beta
     printf '# A\n\n## Task 1: Alpha\n\nAlpha.\n' > docs/alpha/plan.md
     rel="$(bash "$SDD/sdd-workspace" docs/alpha/plan.md)"
+    [ "$rel" = "$(bash "$SDD/sdd-workspace" .//docs/./alpha//plan.md)" ]
     abs="$(bash "$SDD/sdd-workspace" "$REPO/docs/alpha/plan.md")"
     dotdot="$(cd docs/beta && bash "$SDD/sdd-workspace" ../alpha/plan.md)"
     [ "$rel" = "$abs" ]
@@ -123,18 +130,9 @@ commit_file() {
     printf 'ledger\n' > .clavain/sdd/foo/progress.md
     run bash "$SDD/sdd-workspace" foo.md
     [ "$status" -eq 0 ]
-    [ "$output" = "$REPO/.clavain/sdd/foo-repo" ]
+    [ "$output" = "$(ws foo.md)" ]
     [ ! -e .clavain/sdd/foo/plan-path ]
     [ "$(cat .clavain/sdd/foo/progress.md)" = "ledger" ]
-
-    printf '# Stray\n\n## Task 1: Stray\n\nStray.\n' > stray.md
-    mkdir -p .clavain/sdd/stray
-    printf 'abandoned\n' > .clavain/sdd/stray/.plan-path.99999
-    run bash "$SDD/sdd-workspace" stray.md
-    [ "$status" -eq 0 ]
-    [ "$output" = "$REPO/.clavain/sdd/stray-repo" ]
-    [ ! -e .clavain/sdd/stray/plan-path ]
-    [ "$(cat .clavain/sdd/stray/.plan-path.99999)" = "abandoned" ]
 }
 
 @test "an unwritable workspace base fails fast instead of looping" {
@@ -146,23 +144,27 @@ commit_file() {
     [[ "$output" == *"cannot create SDD workspace"* ]]
 }
 
-@test "a workspace owned by another plan is left alone; collisions fall back to a counter" {
-    printf '# Bar\n\n## Task 1: Bar\n\nBar.\n' > bar.md
-    mkdir -p .clavain/sdd/bar
-    printf 'elsewhere/bar.md\n' > .clavain/sdd/bar/plan-path
-    printf 'other ledger\n' > .clavain/sdd/bar/progress.md
-    run bash "$SDD/sdd-workspace" bar.md
-    [ "$output" = "$REPO/.clavain/sdd/bar-repo" ]
-    [ "$(cat .clavain/sdd/bar/plan-path)" = "elsewhere/bar.md" ]
-    [ "$(cat .clavain/sdd/bar/progress.md)" = "other ledger" ]
-
-    printf '# Baz\n\n## Task 1: Baz\n\nBaz.\n' > baz.md
-    mkdir -p .clavain/sdd/baz .clavain/sdd/baz-repo
-    printf 'one/baz.md\n' > .clavain/sdd/baz/plan-path
-    printf 'two/baz.md\n' > .clavain/sdd/baz-repo/plan-path
-    run bash "$SDD/sdd-workspace" baz.md
-    [ "$output" = "$REPO/.clavain/sdd/baz-repo-2" ]
-    [ "$(cat .clavain/sdd/baz-repo-2/plan-path)" = "baz.md" ]
+@test "a plan in progress keeps the workspace an earlier version gave it" {
+    mkdir -p docs/one docs/two docs/three docs/four
+    for d in one two three four; do printf '# P\n' > "docs/$d/plan.md"; done
+    mkdir -p .clavain/sdd/plan .clavain/sdd/plan-two .clavain/sdd/plan-three-2
+    printf 'docs/one/plan.md\n' > .clavain/sdd/plan/plan-path
+    printf 'docs/two/plan.md\n' > .clavain/sdd/plan-two/plan-path
+    printf 'docs/three/plan.md\n' > .clavain/sdd/plan-three-2/plan-path
+    printf 'ledger one\n' > .clavain/sdd/plan/progress.md
+    [ "$(bash "$SDD/sdd-workspace" docs/one/plan.md)" = "$REPO/.clavain/sdd/plan" ]
+    [ "$(bash "$SDD/sdd-workspace" docs/two/plan.md)" = "$REPO/.clavain/sdd/plan-two" ]
+    [ "$(bash "$SDD/sdd-workspace" docs/three/plan.md)" = "$REPO/.clavain/sdd/plan-three-2" ]
+    # Another plan of the same name never gets one of them.
+    [ "$(bash "$SDD/sdd-workspace" docs/four/plan.md)" = "$(ws docs/four/plan.md)" ]
+    [ "$(cat .clavain/sdd/plan/progress.md)" = "ledger one" ]
+    # A workspace made here stays, even if an earlier version later makes one.
+    mkdir .clavain/sdd/plan-four
+    printf 'docs/four/plan.md\n' > .clavain/sdd/plan-four/plan-path
+    [ "$(bash "$SDD/sdd-workspace" docs/four/plan.md)" = "$(ws docs/four/plan.md)" ]
+    # The earlier workspace is still found once the plan is deleted.
+    rm docs/two/plan.md
+    [ "$(bash "$SDD/sdd-workspace" docs/two/plan.md)" = "$REPO/.clavain/sdd/plan-two" ]
 }
 
 @test "an out-of-repo plan gets a basename slug and an absolute marker" {
@@ -170,7 +172,7 @@ commit_file() {
     printf '# R\n\n## Task 1: R\n\nR.\n' > "$BATS_TEST_TMPDIR/outside/remote-plan.md"
     outside="$(cd "$BATS_TEST_TMPDIR/outside" && pwd -P)/remote-plan.md"
     run bash "$SDD/sdd-workspace" "$BATS_TEST_TMPDIR/outside/remote-plan.md"
-    [ "$output" = "$REPO/.clavain/sdd/remote-plan" ]
+    [ "$output" = "$(ws "$outside")" ]
     [ "$(cat "$output/plan-path")" = "$outside" ]
 }
 
@@ -179,7 +181,7 @@ commit_file() {
     git worktree add -q "$BATS_TEST_TMPDIR/wt" -b wt-feature
     wt_root="$(cd "$BATS_TEST_TMPDIR/wt" && git rev-parse --show-toplevel)"
     wt_dir="$(cd "$wt_root" && bash "$SDD/sdd-workspace" plan-a.md)"
-    [ "$wt_dir" = "$wt_root/.clavain/sdd/plan-a" ]
+    [ "$wt_dir" = "$(ws plan-a.md "$wt_root")" ]
     [ "$wt_dir" != "$main_dir" ]
     printf 'y\n' > "$wt_dir/artifact.md"
     [ -z "$(cd "$wt_root" && git status --porcelain)" ]
@@ -189,8 +191,8 @@ commit_file() {
     printf '# P\n\n## Task 1: One\n\n```md\n## Task 2: fenced\n```\n\nOne body.\n\n## Task 10: Ten\n\nTen body.\n' > fenced.md
     run bash "$SDD/task-brief" fenced.md 1
     [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $REPO/.clavain/sdd/fenced/task-1-brief.md: "*" lines" ]]
-    brief="$REPO/.clavain/sdd/fenced/task-1-brief.md"
+    [[ "$output" == "wrote $(ws fenced.md)/task-1-brief.md: "*" lines" ]]
+    brief="$(ws fenced.md)/task-1-brief.md"
     grep -q "One body." "$brief"
     grep -q "## Task 2: fenced" "$brief"
     run grep -q "Ten body." "$brief"
@@ -205,14 +207,14 @@ commit_file() {
     chmod -x "$BATS_TEST_TMPDIR/stripped/"*
     run bash "$BATS_TEST_TMPDIR/stripped/task-brief" plan-b.md 1
     [ "$status" -eq 0 ]
-    [ -f "$REPO/.clavain/sdd/plan-b/task-1-brief.md" ]
+    [ -f "$(ws plan-b.md)/task-1-brief.md" ]
 }
 
 @test "review-package writes a per-range diff under the plan's workspace" {
     commit_file c1
     run bash "$SDD/review-package" plan-a.md HEAD~1 HEAD
     [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $REPO/.clavain/sdd/plan-a/review-"*".diff: 1 commit(s), "* ]]
+    [[ "$output" == "wrote $(ws plan-a.md)/review-"*".diff: 1 commit(s), "* ]]
     run bash "$SDD/review-package" plan-a.md HEAD~1 HEAD "$BATS_TEST_TMPDIR/explicit.diff"
     [ "$status" -eq 0 ]
     grep -q "^## Diff" "$BATS_TEST_TMPDIR/explicit.diff"
@@ -237,9 +239,9 @@ commit_file() {
     base="$(git rev-parse HEAD)"
     run bash "$EP/task-start" plan-a.md 1
     [ "$status" -eq 0 ]
-    [ "${lines[0]}" = "brief: $REPO/.clavain/sdd/plan-a/task-1-brief.md" ]
+    [ "${lines[0]}" = "brief: $(ws plan-a.md)/task-1-brief.md" ]
     [ "${lines[1]}" = "base: $base" ]
-    [ -s "$REPO/.clavain/sdd/plan-a/task-1-brief.md" ]
+    [ -s "$(ws plan-a.md)/task-1-brief.md" ]
 }
 
 @test "task-done records a passing task with its range and result" {
@@ -249,10 +251,10 @@ commit_file() {
     run bash "$EP/task-done" plan-a.md 1 "$base" -- sh -c 'echo "Ran 3 tests"; echo OK'
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK"* ]]
-    ledger="$REPO/.clavain/sdd/plan-a/progress.md"
+    ledger="$(ws plan-a.md)/progress.md"
     [ "$(head -n 1 "$ledger")" = "# SDD ledger — plan: plan-a.md" ]
     grep -qF "Task 1: complete (commits ${base:0:7}..${head:0:7}, tests: sh -c 'echo \"Ran 3 tests\"; echo OK' → exit 0 — OK (log: task-1-tests.log))" "$ledger"
-    [ -s "$REPO/.clavain/sdd/plan-a/task-1-tests.log" ]
+    [ -s "$(ws plan-a.md)/task-1-tests.log" ]
 }
 
 @test "task-done refuses to record a failing task" {
@@ -261,7 +263,7 @@ commit_file() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAILED"* ]]
     [[ "$output" == *"NOT recorded"* ]]
-    run grep -qs "Task 2: complete" "$REPO/.clavain/sdd/plan-a/progress.md"
+    run grep -qs "Task 2: complete" "$(ws plan-a.md)/progress.md"
     [ "$status" -ne 0 ]
     run bash "$EP/task-done" plan-a.md 2 "$base" sh -c true
     [ "$status" -eq 2 ]
@@ -277,7 +279,7 @@ commit_file() {
     commit_file t1
     run bash "$BATS_TEST_TMPDIR/pkg/executing-plans/scripts/task-done" plan-b.md 1 "$base" -- true
     [ "$status" -eq 0 ]
-    grep -qF "tests: true → exit 0 (no output), log: task-1-tests.log)" "$REPO/.clavain/sdd/plan-b/progress.md"
+    grep -qF "tests: true → exit 0 (no output), log: task-1-tests.log)" "$(ws plan-b.md)/progress.md"
 }
 
 @test "sdd-repo --with-commit refuses a git repository with no commits yet" {
@@ -298,13 +300,13 @@ commit_file() {
     cd "$BATS_TEST_TMPDIR"
     run bash "$SDD/sdd-workspace" -C "$wt_root" plan-a.md
     [ "$status" -eq 0 ]
-    [ "$output" = "$wt_root/.clavain/sdd/plan-a" ]
+    [ "$output" = "$(ws plan-a.md "$wt_root")" ]
     run bash "$SDD/task-brief" -C "$wt_root" plan-a.md 1
     [ "$status" -eq 0 ]
-    [ -f "$wt_root/.clavain/sdd/plan-a/task-1-brief.md" ]
+    [ -f "$(ws plan-a.md "$wt_root")/task-1-brief.md" ]
     run bash "$SDD/review-package" -C "$wt_root" plan-a.md HEAD~1 HEAD
     [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $wt_root/.clavain/sdd/plan-a/review-"* ]]
+    [[ "$output" == "wrote $(ws plan-a.md "$wt_root")/review-"* ]]
     run bash "$SDD/sdd-workspace" -C "$BATS_TEST_TMPDIR/no-such-dir" plan-a.md
     [ "$status" -eq 2 ]
 }
@@ -376,7 +378,7 @@ Final step.
 Closing check outside briefs.
 EOF
     bash "$SDD/task-brief" flex.md A1 >/dev/null
-    brief_a1="$REPO/.clavain/sdd/flex/task-A1-brief.md"
+    brief_a1="$(ws flex.md)/task-A1-brief.md"
     grep -q "Must stay deterministic." "$brief_a1"
     run grep -q "For agentic workers" "$brief_a1"
     [ "$status" -eq 1 ]
@@ -385,12 +387,12 @@ EOF
     [ "$status" -eq 1 ]
 
     bash "$SDD/task-brief" flex.md 6 >/dev/null
-    brief_6="$REPO/.clavain/sdd/flex/task-6-brief.md"
+    brief_6="$(ws flex.md)/task-6-brief.md"
     grep -q "Six step." "$brief_6"
     grep -q "Six-B step." "$brief_6"
 
     bash "$SDD/task-brief" flex.md 6b >/dev/null
-    brief_6b="$REPO/.clavain/sdd/flex/task-6b-brief.md"
+    brief_6b="$(ws flex.md)/task-6b-brief.md"
     grep -q "Six-B step." "$brief_6b"
     run grep -q "Six step." "$brief_6b"
     [ "$status" -eq 1 ]
@@ -398,7 +400,7 @@ EOF
     run bash "$SDD/task-brief" flex.md 2.1
     [ "$status" -eq 0 ]
     [[ "$output" == *"Post-Plan Verification"* ]]
-    brief_last="$REPO/.clavain/sdd/flex/task-2.1-brief.md"
+    brief_last="$(ws flex.md)/task-2.1-brief.md"
     grep -q "Final step." "$brief_last"
     run grep -q "Closing check outside briefs." "$brief_last"
     [ "$status" -eq 1 ]
@@ -489,7 +491,7 @@ Run deploy step.
 EOF
     run bash "$SDD/task-brief" phase-title.md 1
     [ "$status" -eq 0 ]
-    brief="$REPO/.clavain/sdd/phase-title/task-1-brief.md"
+    brief="$(ws phase-title.md)/task-1-brief.md"
     grep -q "Phase 2 Deployment Plan" "$brief"
     grep -q "Never skip smoke checks." "$brief"
     run grep -q "Phase intro text that should be skipped." "$brief"
@@ -520,7 +522,7 @@ Run deploy step.
 EOF
     run bash "$SDD/task-brief" h1-phases.md 1
     [ "$status" -eq 0 ]
-    brief="$REPO/.clavain/sdd/h1-phases/task-1-brief.md"
+    brief="$(ws h1-phases.md)/task-1-brief.md"
     grep -q "Ship safely." "$brief"
     grep -q "Never skip smoke checks." "$brief"
     grep -q "Run deploy step." "$brief"
@@ -545,31 +547,78 @@ EOF
     # Once deleted, each spelling still finds the same workspace.
     rm beta/plan.md
     [ "$(bash "$SDD/sdd-workspace" link/../plan.md)" = "$link_dir" ]
-    [ "$(bash "$SDD/sdd-workspace" beta/gone/../plan.md)" = "$link_dir" ]
 }
 
-@test "a start that loses the claim race joins the same workspace" {
+@test "many simultaneous starts of one plan share one workspace" {
+    mkdir -p a b
+    printf '# A\n' > a/race.md; printf '# B\n' > b/race.md
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        bash "$SDD/sdd-workspace" a/race.md > "$BATS_TEST_TMPDIR/a.$i" &
+        bash "$SDD/sdd-workspace" b/race.md > "$BATS_TEST_TMPDIR/b.$i" &
+    done
+    wait
+    [ "$(cat "$BATS_TEST_TMPDIR"/a.* | sort -u)" = "$(ws a/race.md)" ]
+    [ "$(cat "$BATS_TEST_TMPDIR"/b.* | sort -u)" = "$(ws b/race.md)" ]
+}
+
+@test "a start paused before it wrote plan-path does not split the progress" {
     printf '# Race\n' > race.md
-    # Deterministic race: this copy lets a second start claim and fill the
-    # workspace right after the first start's marker check.
-    mkdir racing && cp "$SDD"/* racing/
-    awk -v real="$SDD/sdd-workspace" '
-      /^  if \[ -d "\$cand" \]; then$/ && !done {
-        print "  bash \"" real "\" race.md >/dev/null; echo ledger > \"$cand/progress.md\""
-        done = 1
-      }
-      { print }
-      END { exit !done }' "$SDD/sdd-workspace" > racing/sdd-workspace
-    first=$(bash racing/sdd-workspace race.md)
-    [ "$first" = "$(bash "$SDD/sdd-workspace" race.md)" ]
-    grep -q ledger "$first/progress.md"
+    # What a second start finds at that moment: the directory, no plan-path
+    # yet or an empty one. No hard links or locks are involved.
+    mkdir -p "$(ws race.md)"
+    [ "$(bash "$SDD/sdd-workspace" race.md)" = "$(ws race.md)" ]
+    : > "$(ws race.md)/plan-path"
+    [ "$(bash "$SDD/sdd-workspace" race.md)" = "$(ws race.md)" ]
+    [ "$(cat "$(ws race.md)/plan-path")" = "race.md" ]
+}
+
+@test "a deleted plan's unclear path is refused, not matched to another plan" {
+    mkdir -p beta/sub real
+    printf '# Root\n\n## Task 1: A\n\nroot text\n' > plan.md
+    printf '# Beta\n\n## Task 1: B\n\nbeta text\n' > beta/plan.md
+    printf '# Real\n\n## Task 1: R\n\nreal text\n' > real/plan.md
+    ln -s beta/sub link; ln -s real alias
+    for p in plan.md link/../plan.md alias/plan.md; do bash "$SDD/task-brief" "$p" 1; done
+    root_dir=$(bash "$SDD/sdd-workspace" plan.md)
+    base=$(git rev-parse HEAD)
+    rmdir beta/sub; rm -r real
+    for p in link/../plan.md "$REPO/link/../plan.md" gone/../plan.md alias/plan.md; do
+        run bash "$SDD/sdd-workspace" "$p"
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"unclear"* ]]
+        run bash "$EP/task-start" "$p" 1
+        [ "$status" -eq 2 ]
+        run bash "$EP/task-done" "$p" 1 "$base" -- true
+        [ "$status" -eq 2 ]
+    done
+    [ ! -e "$root_dir/progress.md" ]
+    # The plain paths still work, before and after deletion.
+    [ "$(bash "$SDD/sdd-workspace" beta/plan.md)" = "$(ws beta/plan.md)" ]
+    [ "$(bash "$SDD/sdd-workspace" real/plan.md)" = "$(ws real/plan.md)" ]
+}
+
+@test "-C DIR follows a symlink and .. to the checkout git would use" {
+    git worktree add -q "$BATS_TEST_TMPDIR/linked" -b linked-branch
+    wt_root="$(cd "$BATS_TEST_TMPDIR/linked" && git rev-parse --show-toplevel)"
+    mkdir "$wt_root/sub"
+    (cd "$wt_root" && commit_file linked-change)
+    ln -s "$wt_root/sub" wtlink
+    for d in wtlink/.. "$REPO/wtlink/.."; do
+        [ "$(git -C "$d" rev-parse --show-toplevel)" = "$wt_root" ]
+        [ "$(bash "$SDD/sdd-workspace" -C "$d" plan-a.md)" = "$(ws plan-a.md "$wt_root")" ]
+        run bash "$SDD/task-brief" -C "$d" plan-a.md 1
+        [[ "$output" == "wrote $(ws plan-a.md "$wt_root")/"* ]]
+        run bash "$SDD/review-package" -C "$d" plan-a.md HEAD~1 HEAD
+        [[ "$output" == "wrote $(ws plan-a.md "$wt_root")/"* ]]
+    done
+    [ ! -e "$REPO/.clavain" ]
 }
 
 @test "task-brief reads a plan whose file name contains an equals sign" {
     printf '# P\n\n## Task 1: A\n\nequals text\n' > p=q.md
     run bash "$SDD/task-brief" p=q.md 1 </dev/null
     [ "$status" -eq 0 ]
-    grep -q "equals text" "$REPO/.clavain/sdd/p=q/task-1-brief.md"
+    grep -q "equals text" "$(ws p=q.md)/task-1-brief.md"
 }
 
 @test "relative -C DIR ignores CDPATH and produces clean stdout" {
@@ -581,13 +630,13 @@ EOF
 
     run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/sdd-workspace" -C relwt plan-a.md
     [ "$status" -eq 0 ]
-    [ "$output" = "$wt_root/.clavain/sdd/plan-a" ]
+    [ "$output" = "$(ws plan-a.md "$wt_root")" ]
 
     run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/task-brief" -C relwt plan-a.md 1
     [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $wt_root/.clavain/sdd/plan-a/task-1-brief.md: "*" lines" ]]
+    [[ "$output" == "wrote $(ws plan-a.md "$wt_root")/task-1-brief.md: "*" lines" ]]
 
     run env CDPATH="$BATS_TEST_TMPDIR/decoy" bash "$SDD/review-package" -C relwt plan-a.md HEAD~1 HEAD
     [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $wt_root/.clavain/sdd/plan-a/review-"* ]]
+    [[ "$output" == "wrote $(ws plan-a.md "$wt_root")/review-"* ]]
 }
