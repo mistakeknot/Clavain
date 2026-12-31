@@ -568,10 +568,10 @@ def test_only_a_named_model_passes_when_codex_is_not_offered_and_never_when_it_i
         out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), tool_use_id=f"u-n{idx}",
                                checker=write_json_checker(tmp_path, payload, exit_code=exit_code, name=f"n{idx}.py"))
         if out is not None:
-            assert "doesn't offer Codex" in deny_reason(out)
+            assert ("check_plans_contradictory" if payload is odd else "doesn't offer Codex") in deny_reason(out)
         outcomes.append(read_events(log)[-1]["outcome"])
     named = ["allow_proven_exception"] * 2 if code == "explicit_pin" else ["deny_exception_codex_held"] * 2
-    assert outcomes == named + ["deny_exception_codex_held"] * 3
+    assert outcomes == named + ["deny_exception_codex_held"] * 2 + ["deny_check_broken"]
 
     # A broken check is refused even for a named model
     broken = write_fake_checker(tmp_path, "raise SystemExit(3)", name="broken.py")
@@ -654,6 +654,7 @@ def test_an_exception_that_is_not_needed_changes_nothing(tmp_path, code):
         {"code": code, "model": "gpt-6.3-astra", "rule": "mk:x", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
     data = make_neon_first_payload()
     data["advice"]["choices"] = [c for c in data["advice"]["choices"] if c["plan"] == "codex"]
+    data["advice"]["not_now"]["neon"] = "it wrote the work"
     log_path_for(tmp_path).mkdir(parents=True)
     out, err, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, data))
     assert out is None and "log_write_failed" in err
@@ -797,7 +798,6 @@ def test_no_plan_offered_refuses_whatever_the_check_says_about_codex(tmp_path):
         make_hold_plan("codex", None, ["not_configured"]),
         make_hold_plan("codex", now_ms() - 3_600_000, ["stale"]),
         make_hold_plan("codex", None, ["check_failed:CalledProcessError"], omit_observed_at=True),
-        make_hold_plan("codex", fresh, []),
         make_hold_plan("codex", fresh, ["unrecognized_probe_fault"]),
         make_open_plan("codex", fresh, 35.0),
     ]
@@ -899,10 +899,23 @@ BROKEN = {
     "row_name_not_text": lambda p: p["advice"]["choices"][0].update(check=None),
     "row_that_is_not_there": lambda p: p["advice"]["choices"][0].update(check="codex:x"),
     "own_state_held_beside_the_row": lambda p: (p["advice"]["choices"][0].update(check="codex:x"),
-                                                 p["plans"].update({"codex:x": {"state": "open"}}), p["plans"]["codex"].update(state="hold")),
+                                                 p["plans"].update({"codex:x": dict(p["plans"]["codex"])}), p["plans"]["codex"].update(state="hold", reasons=["hard_floor"])),
     "own_row_missing_beside_the_row": lambda p: (p["advice"]["choices"][0].update(check="codex:x"),
                                                   p["plans"].update({"codex:x": p["plans"].pop("codex")})),
     "not_now_missing": lambda p: p["advice"].pop("not_now"),
+    "row_names_another_plan": lambda p: p["plans"]["codex"].update(plan="claude"),
+    "row_names_no_plan": lambda p: p["plans"]["codex"].pop("plan"),
+    "two_rows_for_one_plan": lambda p: p["plans"].update({"neon:x": dict(p["plans"]["neon"])}),
+    "row_not_an_object": lambda p: p["plans"].update(neon="open"),
+    "open_with_a_reason_to_hold": lambda p: p["plans"]["codex"].update(reasons=["hard_floor"]),
+    "hold_without_a_reason": lambda p: p["plans"].update({"claude:opus": {"plan": "claude", "state": "hold", "reasons": []}}),
+    "reasons_missing": lambda p: p["plans"]["codex"].pop("reasons"),
+    "offered_twice": lambda p: p["advice"]["choices"].append(dict(p["advice"]["choices"][0])),
+    "offer_without_its_row_name": lambda p: p["advice"]["choices"][0].pop("check"),
+    "another_plans_model": lambda p: p["advice"]["choices"][0].update(model="gemini-4-neon"),
+    "effort_unknown": lambda p: p["advice"]["choices"][1].update(effort="High"),
+    "said_to_hold_but_open": lambda p: (p["advice"]["choices"].pop(), p["advice"]["not_now"].update(neon="the check says hold")),
+    "plan_neither_offered_nor_ruled_out": lambda p: p["advice"]["choices"].pop(),
 }
 
 
@@ -933,6 +946,95 @@ def test_no_exception_opens_a_held_codex_that_points_at_another_plan(tmp_path, n
     out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket(bead='mk-test.1')}\n\nwork"), checker=write_json_checker(tmp_path, payload))
     assert "check_plans_contradictory" in deny_reason(out)
     assert read_events(log)[-1]["decision"] == "deny"
+
+
+def _held(order=("neon", "codex", "claude")):
+    """Codex on hold, Neon offered, Claude open but kept for harder work: what the real check prints then."""
+    fresh = now_ms() - 60_000
+    rows = {"neon": make_open_plan("neon", fresh), "codex": make_hold_plan("codex", fresh, ["hard_floor"]), "claude": make_open_plan("claude", fresh)}
+    return {
+        "advice": {"kind": "routine", "by": [], "why": "Neon first",
+                   "choices": [{"plan": "neon", "check": "neon", "model": "gemini-4-neon", "effort": "high"}],
+                   "not_now": {"codex": "the check says hold", "claude": "conserving"}},
+        "plans": {"claude:opus" if p == "claude" else p: rows[p] for p in order},
+    }
+
+
+@pytest.mark.parametrize("code", ["explicit_pin", "neon_full"])
+@pytest.mark.parametrize("swapped", ["rows", "rows, offered", "states", "plan names"])
+def test_no_exception_opens_a_held_codex_whose_row_was_swapped(tmp_path, swapped, code):
+    """Fix check 12: with the rows of Codex and Claude swapped, Claude's open state stood in for Codex's hold."""
+    payload = _held()
+    rows = payload["plans"]
+    if swapped.startswith("rows"):
+        rows["codex"], rows["claude:opus"] = rows["claude:opus"], rows["codex"]
+    if swapped == "rows, offered":
+        payload["advice"]["not_now"].pop("codex")
+        payload["advice"]["choices"].append({"plan": "codex", "check": "codex", "model": "gpt-6.3-astra", "effort": "high"})
+    if swapped == "states":
+        rows["codex"]["state"], rows["claude:opus"]["state"] = "open", "hold"
+    if swapped == "plan names":
+        rows["codex"]["plan"], rows["claude:opus"]["plan"] = "claude", "codex"
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": code, "rule": "mk:x", "bead": "mk-test.1", "model": "gpt-6.3-astra", "expires_at_ms": 4_000_000_000_000}]})
+    call = codex_input(f"{make_ticket(bead='mk-test.1')}\n\nwork")
+    out, _, _ = run_hook(tmp_path, call, checker=write_json_checker(tmp_path, _held(), name="sound.py"), tool_use_id="u-1")
+    assert "doesn't offer Codex" in deny_reason(out)
+    out, _, log = run_hook(tmp_path, call, checker=write_json_checker(tmp_path, payload), tool_use_id="u-2")
+    assert "check_plans_contradictory" in deny_reason(out)
+    assert read_events(log)[-1]["outcome"] == "deny_check_broken"
+
+
+def test_a_held_codex_stays_held_after_any_single_damage():
+    """Each value the guard uses is dropped, changed, or swapped with each other value of the answer."""
+    gate = load_gate_module()
+    sound = _held()
+    assert gate.read_answer(sound, "routine", 0) == ([{"plan": "neon", "model": "gemini-4-neon", "effort": "high"}],
+                                                      {"neon": "open", "codex": "hold", "claude": "open"})
+
+    def places(value, at=()):
+        for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
+            yield at + (key,)
+            yield from places(value[key], at + (key,))
+
+    def parent(answer, at):
+        for key in at[:-1]:
+            answer = answer[key]
+        return answer
+
+    tried = 0
+    spots = list(places(sound))
+    changes = [("drop", None)] + [("set", v) for v in (None, "", "open", "hold", "neon", "codex", "claude", "high", 0, True, [], ["x"], {}, "conserving")]
+    changes += [("swap", other) for other in spots]
+    for at in spots:
+        for how, value in changes:
+            answer = json.loads(json.dumps(sound))
+            if how == "drop":
+                del parent(answer, at)[at[-1]]
+            elif how == "set":
+                parent(answer, at)[at[-1]] = value
+            elif at[: len(value)] == value or value[: len(at)] == at:
+                continue
+            else:
+                a, b = parent(answer, at), parent(answer, value)
+                a[at[-1]], b[value[-1]] = b[value[-1]], a[at[-1]]
+            for returncode in (0, 1):
+                got = gate.read_answer(answer, "routine", returncode)
+                assert got is None or got[1].get("codex") != "open", (at, how, value)
+            tried += 1
+    assert tried > 1000
+
+
+def test_a_repeated_key_makes_the_answer_unreadable(tmp_path):
+    """json.loads keeps the last of two equal keys, so an open copy could hide a held Codex."""
+    held = json.dumps(make_hold_plan("codex", 1, ["hard_floor"]))
+    payload = _edited(lambda p: None)
+    row = json.dumps(payload["plans"]["codex"])
+    text = json.dumps(payload)
+    assert text.count(row) == 1
+    text = text.replace(f'"codex": {row}', f'"codex": {held}, "codex": {row}')
+    out, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_fake_checker(tmp_path, f"print({text!r})"))
+    assert "check_plans_bad_json" in deny_reason(out)
 
 
 def test_neon_high_first_counts_whatever_its_model_is_called(tmp_path):

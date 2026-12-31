@@ -24,8 +24,9 @@ Trust and latency design:
   time already spent in review-launch-gate.py; checker cap 8.0 s) kills the entire
   checker process group on timeout so no orphan child processes survive.
 - One rule for a new routine or small Codex helper: it starts only when the launch check,
-  run now, offers Codex and doesn't list Neon High first. The guard reads the check's
-  list of choices. It never works out why Codex is missing from it, and remembers nothing.
+  run now, offers Codex and doesn't list Neon High first. read_answer checks the whole
+  answer once, and only what it returns is used. The guard never works out why Codex
+  isn't offered, and remembers nothing.
 - A check that breaks, times out, contradicts itself or isn't set up properly offers
   nothing, so the helper is refused (mk, 30 December 2026, mk-hz9gs).
 - Recorded exceptions come only from operator-managed ~/.config/clavain/neon-exceptions.json
@@ -96,6 +97,11 @@ LAUNCH_LINE_RE = re.compile(
     r"why=(?P<why>advice|[a-z][a-z0-9]*-asked|review-rule|plan-full|own-choice) id=(?P<id>[0-9a-f]{8})"
 )
 RULE_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
+PLAN_RE = re.compile(r"[a-z][a-z0-9_-]*")
+MODEL_RE = re.compile(r"[a-z0-9.-]+")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "persistent", "max", "ultra")
+LABS = {"neon": "gemini-", "codex": "gpt-", "claude": "claude-"}  # no plan offers a model that is named like another plan's
+SAYS_HOLD = "the check says hold"  # the check's own words for a plan that isn't open
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 TOP_LINES = 6
 
@@ -314,29 +320,66 @@ def match_exception(entries, *, bead, client_request_id, role, model, now_ms, co
     return None, None
 
 
-def read_choices(data, need, returncode):
-    """Return the plans the check offers, best first, or None if its answer is broken or contradicts itself."""
-    if not isinstance(data, dict) or not isinstance(data.get("advice"), dict) or not isinstance(data.get("plans"), dict):
+def read_answer(data, need, returncode):
+    """Check the whole answer once. Return (choices, states), or None if any part of it is broken or contradicts another.
+
+    choices: the plans offered, best first. states: {plan: "open" or "hold"}, one for each plan the check looked at.
+    Everything after this uses only these two, never the answer itself.
+    """
+    advice, rows = (data.get("advice"), data.get("plans")) if isinstance(data, dict) else (None, None)
+    if not isinstance(advice, dict) or not isinstance(rows, dict):
         return None
-    advice, plans = data["advice"], data["plans"]
-    choices, not_now = advice.get("choices"), advice.get("not_now")
-    if not isinstance(choices, list) or not isinstance(not_now, dict) or advice.get("kind") != need or returncode != (0 if choices else 1):
+    offers, not_now = advice.get("choices"), advice.get("not_now")
+    if not isinstance(offers, list) or not isinstance(not_now, dict) or advice.get("kind") != need or returncode != (0 if offers else 1):
         return None
-    for c in choices:
-        if not isinstance(c, dict) or not all(isinstance(c.get(k), str) and c[k] for k in ("plan", "model", "effort")):
+
+    states, names = {}, {}  # names: the key of each plan's row, such as "codex" or "claude:opus"
+    for name, row in rows.items():
+        if not isinstance(row, dict):
             return None
-        plan, check = c["plan"], c.get("check", c["plan"])  # check: the row of plans behind this choice, such as "codex" or "claude:opus"
-        if plan in not_now or not isinstance(check, str) or check.partition(":")[0] != plan:
+        plan, state, reasons = row.get("plan"), row.get("state"), row.get("reasons")
+        if not _matches(PLAN_RE, plan) or plan in states or name.partition(":")[0] != plan or (plan == "codex" and name != "codex"):
             return None
-        if _plan_state(plans, check) != "open" or ((plan == "codex" or plan in plans) and _plan_state(plans, plan) != "open"):
+        if state not in ("open", "hold") or not isinstance(reasons, list) or not all(isinstance(r, str) and r for r in reasons):
             return None
-    return choices
+        if (state == "open") != (not reasons):  # a hold always has a reason, and an open plan has none
+            return None
+        states[plan], names[plan] = state, name
+
+    choices = []
+    for offer in offers:
+        if not isinstance(offer, dict):
+            return None
+        plan, model, effort = offer.get("plan"), offer.get("model"), offer.get("effort")
+        if not _matches(PLAN_RE, plan) or not _matches(MODEL_RE, model) or not isinstance(effort, str) or effort not in EFFORTS:
+            return None
+        if states.get(plan) != "open" or offer.get("check") != names[plan] or any(c["plan"] == plan for c in choices):
+            return None
+        if any(model.startswith(lab) for other, lab in LABS.items() if other != plan):
+            return None
+        choices.append({"plan": plan, "model": model, "effort": effort})
+
+    offered = {c["plan"] for c in choices}
+    for plan, why in not_now.items():
+        if not _matches(PLAN_RE, plan) or plan in offered or not isinstance(why, str) or not why:
+            return None
+        if why == SAYS_HOLD and states.get(plan) != "hold":
+            return None
+    if any(plan not in offered and plan not in not_now for plan in states):  # each plan looked at is offered or ruled out
+        return None
+    return choices, states
 
 
-def _plan_state(plans, name):
-    row = plans.get(name) if isinstance(plans, dict) else None
-    state = row.get("state") if isinstance(row, dict) else None
-    return state if state in ("open", "hold") else None
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _no_repeats(pairs):
+    """json.loads silently keeps the last of two equal keys. Here a repeated key makes the answer unreadable."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("repeated key")
+    return found
 
 
 def _terminate_process_group(proc):
@@ -356,7 +399,7 @@ def _terminate_process_group(proc):
 def run_check_plans(need, timeout_s, check_cmd):
     """Run configured checker --for <need> --json in its own process group.
 
-    Kills the entire process group on timeout. Returns (choices, plans, None),
+    Kills the entire process group on timeout. Returns (choices, states, None),
     or (None, None, code) when the check gave no usable answer.
     """
     if timeout_s < MIN_TIMEOUT_S:
@@ -399,12 +442,12 @@ def run_check_plans(need, timeout_s, check_cmd):
         return None, None, f"check_plans_exit_{proc.returncode}"
 
     try:
-        data = json.loads(stdout)
+        data = json.loads(stdout, object_pairs_hook=_no_repeats)
     except (ValueError, TypeError, OverflowError, RecursionError):
         return None, None, "check_plans_bad_json"
 
-    choices = read_choices(data, need, proc.returncode)
-    return (None, None, "check_plans_contradictory") if choices is None else (choices, data["plans"], None)
+    answer = read_answer(data, need, proc.returncode)
+    return (None, None, "check_plans_contradictory") if answer is None else (*answer, None)
 
 
 def _append_record(record):
@@ -591,7 +634,7 @@ def _check_codex_helper(args, call_id, hook_started):
 
     def finish(decision, outcome, reason=None, *, outage_code=None, advice_source=None,
                advised_first=None, exception_code=None,
-               exception_rule=None, timeout_budget_ms=None, plans=None):
+               exception_rule=None, timeout_budget_ms=None, states=None):
         elapsed_ms = round((time.monotonic() - started) * 1000.0, 3)
         recorded = _append_record({
             "schema_version": SCHEMA_VERSION,
@@ -613,8 +656,8 @@ def _check_codex_helper(args, call_id, hook_started):
             "outage_code": outage_code,
             "advice_source": advice_source,
             "advised_first": advised_first,
-            "neon_state": _plan_state(plans, "neon"),
-            "codex_state": _plan_state(plans, "codex"),
+            "neon_state": (states or {}).get("neon"),
+            "codex_state": (states or {}).get("codex"),
             "exception_code": exception_code,
             "exception_rule": exception_rule,
             "timeout_budget_ms": timeout_budget_ms,
@@ -646,13 +689,13 @@ def _check_codex_helper(args, call_id, hook_started):
         return finish("allow", "allow_non_target_claimed")
 
     timeout_s = _compute_timeout_s(hook_t0)
-    choices, plans, broken = run_check_plans(need, timeout_s, check_cmd)
+    choices, states, broken = run_check_plans(need, timeout_s, check_cmd)
     first = choices[0] if choices else None
     seen = dict(
         advice_source="live_check_plans",
         advised_first=f"{first['plan']}:{first['model']}/{first['effort']}" if first else None,
         timeout_budget_ms=int(round(timeout_s * 1000.0)),
-        plans=plans,
+        states=states,
     )
     if broken is not None:
         return finish("deny", "deny_check_broken", _broken_reason(need, broken), outage_code=broken, **seen)
@@ -668,8 +711,8 @@ def _check_codex_helper(args, call_id, hook_started):
         exc_code, exc_rule = match_exception(entries, **who)
     seen.update(exception_code=exc_code, exception_rule=exc_rule)
 
-    named_and_open = exc_code == NAMED and _plan_state(plans, "codex") == "open"
-    if (offered and exc_code is not None) or named_and_open:  # read_choices lets Codex be offered only while its own state is open
+    named_and_open = exc_code == NAMED and states.get("codex") == "open"
+    if (offered and exc_code is not None) or named_and_open:  # read_answer lets a plan be offered only while its own state is open
         return finish("allow", "allow_proven_exception", **seen)
 
     if exc_code == NAMED:
