@@ -7,7 +7,7 @@ description: Use when the user asks what is waiting on them, or to list their op
 
 List what the user still has to do or decide, in the thread where this was called. An ask is open only if a specific action or answer from the user is still needed. It covers T3 Code threads and the Beads tracker.
 
-**Scope:** the current project. With `all`, every project. With a project name, that project.
+**Scope:** the current project. With `all`, every project. With a project name, that project: find its id with `t3_project_list` (follow `nextCursor`). If no project, or more than one, fits the name, ask which one is meant.
 
 ## Rules
 
@@ -20,22 +20,35 @@ List what the user still has to do or decide, in the thread where this was calle
 
 ## 1. List before reading
 
-1. **Threads.** `t3_thread_list` with `settled: false`, `includeSubagents: false`, `limit: 15`, and `allProjects: true` for `all`. Follow `nextCursor` until it is null. Note `total`. Status `waiting` can mean waiting on a helper or a check, so don't use it to find asks.
-2. **Likely asks.** `t3_thread_search` with `limit: 50`, once for each phrase: `Action needed`, `Decision needed`, `waiting on you`, `needs your approval`, plus any phrase the project's instructions require for asks. For another project pass its `projectId`; for `all`, search each project. Search is not exhaustive and shows one match per thread, so use it to choose what to read, never to rule a thread out.
-3. **Work items.** From the tracker's own directory, run `bd list --status open,in_progress,blocked,deferred --limit 0 --json` and reduce the output to id, title, status, labels, assignee, dates and metadata before you read it. Keep these:
+1. **Threads.** `t3_thread_list` with `settled: false`, `includeSubagents: false` and `limit: 15`. Add `projectId` for a named project, or `allProjects: true` for `all`; with neither, it lists the current project. Check that every row's `projectId` is in scope. Follow `nextCursor` until it is null. Note `total`. Status `waiting` can mean waiting on a helper or a check, so don't use it to find asks.
+2. **Likely asks.** `t3_thread_search` with `limit: 50`, once for each phrase: `Action needed`, `Decision needed`, `waiting on you`, `needs your approval`, plus any phrase the project's instructions require for asks. For a named project pass the same `projectId` as in step 1; for `all`, search each project. Keep a list of the hits that look like an ask to the user: thread, snippet and `messageCreatedAt`. Search is not exhaustive and shows one match per thread, so use it to choose what to read, never to rule a thread out. A hit can be in a thread that step 1 didn't list, such as a settled one; add that thread to the ones to read.
+3. **Work items.** From the tracker's own directory, run `bd list --status open,in_progress,blocked,deferred --limit 0 --json`. Filter the output first, on the full records, and only then cut the kept ones down to the fields you need. Keep items with:
    - label `open-choice`: a recorded choice (fields below), even if its fields are missing or wrong
-   - type `decision`, or a label the project's instructions define as waiting on the user
+   - `issue_type` `decision`, or a label the project's instructions define as waiting on the user
+
+   ```bash
+   bd list --status open,in_progress,blocked,deferred --limit 0 --json | jq '
+     length as $read
+     | map(select(.issue_type == "decision" or ((.labels // []) | index("open-choice"))))
+     | {read: $read, kept: length, items: map({id, title, issue_type, status, labels, assignee, created_at, updated_at, metadata})}'
+   ```
+
+   Add the project's own labels to the `select`. Not every `decision` item waits on the user: some record a design question for agents. Read each one with `bd show` before you list it.
 
    If the tracker covers several projects and an item doesn't say which one it belongs to, list it under "Project unclear".
 
 ## 2. Read the threads
 
-For every thread from step 1:
+For every thread from step 1, and every one added by a search hit:
 
 1. `t3_thread_read` with `limit: 4`, `maxCharsPerItem: 700`. Note `pendingRequestCount`.
 2. If that count is above 0, `t3_pending_request` with `action: "list"`, then `action: "read"` for each id. These are open question cards. If the count is higher than the number of cards, something else is waiting, such as a permission prompt. List it as "open this thread to see it".
 
-Then read further back (`beforePosition`) where a search snippet looks like an ask to the user, and where the latest messages are only progress notes or short replies to other agents. Those hide earlier asks. Stop one page after the user's last own message, since an answer to one ask can leave another unanswered, or after three more pages. If you stopped at three pages without reaching the user's message, count the thread as "newest messages only". Raise `maxCharsPerItem`, or use `itemId` with `textOffset`, only for text that holds an ask.
+Then read further back (`beforePosition`) where a search snippet looks like an ask to the user, and where the latest messages are only progress notes or short replies to other agents. Those hide earlier asks. You can stop one page after the user's last own message, since an answer to one ask can leave another unanswered, or after three more pages. If you stopped at three pages without reaching the user's message, count the thread as "newest messages only".
+
+**Search hits override those stops.** For each hit on your list, page back until you have read the message with that `messageCreatedAt`, then check it as in part 3, even when it is older than the user's last message. If you don't reach it, report that hit as not checked, with its thread and date. Don't count its thread as read back to the user's last message.
+
+To page far back cheaply, use a larger `limit` with a small `maxCharsPerItem`. Raise `maxCharsPerItem`, or use `itemId` with `textOffset`, only for text that holds an ask.
 
 If there are too many threads to read, take those with likely asks first, then the newest. Count the rest as not read.
 
@@ -44,9 +57,10 @@ If there are too many threads to read, take those with likely asks first, then t
 Drop an ask only when you can point to what settled it:
 
 - **The user answered.** Look in later messages, here and in the thread that asked. A message with `createdBy: "agent"` is not the user, even when it says what the user wants; treat it as a lead and find the source. Card answers count too: they show as `createdBy: "user"`, and some only with `view: "activity"`.
-- **It is done.** The work item is closed with proof, the pull request is merged, or the asker says that it's done. Threads often don't say, so look up the work item (`bd show`) or pull request (`gh pr view`) that the ask names.
+- **It is done.** The work item is closed with proof, the pull request is merged, or the asker says that it's done. Threads often don't say, so look up the work item (`bd show`) or pull request that the ask names. For a pull request use T3 Code's `pull_request_read` when it exists, otherwise `gh pr view`.
 - **The asker withdrew or replaced it.** Keep the newest version.
-- **It lapsed.** For an `open-choice`, `expires_at` has passed. Put it under "Not sure", with what happens by default.
+
+A recorded choice can also lapse: `expires_at` has passed, its `lapses_if` has happened, or its `must_stay_true` no longer holds. Don't offer a lapsed choice as open. Put it under "Not sure", with why and what happens by default.
 
 Work that is already approved is not an open decision. List it only if the user still has to do something, such as run a command. If you can't tell whether an ask is settled, keep it under "Not sure" and say why.
 
@@ -66,9 +80,12 @@ An `open-choice` item is the record for its question. Use its values as they are
 | `metadata.open_choice.recommend` | position of the recommended option, counted from 0; may be null |
 | `metadata.open_choice.if_nothing` | what happens without an answer |
 | `metadata.open_choice.expires_at` | when it lapses |
-| `metadata.open_choice.project`, `source`, `work` | project, where it was asked, and the related work item |
+| `metadata.open_choice.project`, `source` | the project, and where it was asked |
+| `metadata.open_choice.lapses_if` | optional: an event that ends the offer early |
+| `metadata.open_choice.must_stay_true` | optional: what the offer relies on, such as a price, version or approval |
+| `metadata.open_choice.work` | optional: the related work item |
 
-If fields are missing or wrong, still list the item and say so. Don't create, repair or close records.
+Check `lapses_if` and `must_stay_true` before you list the choice. If you can't check one, say so in the row. A missing optional field is not an error. If any other field is missing or wrong, still list the item and say so. Don't create, repair or close records.
 
 ## 5. Report
 
@@ -91,7 +108,7 @@ Number the rows straight through, so the user can answer "2: yes". Each row give
 
 End with what was covered, always:
 
-> Checked: 12 of 14 unsettled threads in this project, 9 back to your last message and 3 newest messages only (names); the work tracker. Not checked: 2 threads (read failed: "Example · Search"; not reached: "Example · Docs"), settled, archived and helper threads, and permission prompts, which the tools don't list.
+> Checked: 12 of 14 unsettled threads in this project, 9 back to your last message and 3 newest messages only (names); 5 of 6 search hits; the work tracker (240 items read, 4 kept). Not checked: 2 threads (read failed: "Example · Search"; not reached: "Example · Docs"), 1 search hit ("Example · Billing", 3 May), other settled, archived and helper threads, and permission prompts, which the tools don't list.
 
 After a partial check with no results, write "I found nothing in what I could read", then the same lines.
 
@@ -101,4 +118,23 @@ Example row:
 
 ## When the user answers here
 
-Send the owning thread the user's exact words and the question they answer, once. The owner records the answer and acts on it. If the user answers several, send each owner only its own part. Don't answer the card, do the work or close the item yourself. Before you send, check that the ask is still open. An answer covers only what was asked.
+Pass each answer on to the thread that owns the ask, once. Don't answer the card, do the work or close the item yourself.
+
+Before you send, read the ask again at its source (the message, card or work item) and compare it with the row the user answered:
+
+- it is still open and has not lapsed (part 3)
+- the question's wording, and the options and their order, are unchanged
+- the same thread still owns it
+
+If anything differs, or you can't tell, don't send. Tell the user what changed and ask again. Also stop if it isn't clear which row or option the answer means.
+
+Never pass on a secret. If the answer contains one, don't send any of it; tell the user, and let them give it to the owner in the owner's own secure way.
+
+Then send, with `t3_thread_send`:
+
+- the question, as the owner worded it, with its work item id if it has one
+- the user's exact words that answer it, and nothing they said about other asks
+- where the user said it: this thread's `link`, and the `itemId` and time of the user's own message. Get them with `t3_thread_read` on this thread, from the message with `createdBy: "user"`. If you can't find that message, don't send; tell the user.
+- that you are an agent passing this on, so the owner should check that message before acting
+
+An answer covers only what was asked. The owner checks it, records it and acts on it.

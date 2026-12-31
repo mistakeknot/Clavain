@@ -29,6 +29,7 @@ Routes compose across phases. Fixing a bug requires `clavain:aleph-debug` for re
 | Repository upkeep (lint-first cleanup, baselines, docs-pins drift, opt-in fleet CVE remediation) | `clavain:gardener` | Manual `upstreams.json` cherry-pick or opt-in CVE sweep with owner sign-off |
 | Profile or run controlled experiments | `interlab:aleph-lab` | `profile` mode + metric-tracked experiment loop |
 | Choose next work | `clavain:aleph-beads` | `internext:next-work` where installed |
+| The user asks what is waiting on them, across threads and work items | `clavain:open-asks` (read-only list in this thread) | `clavain:aleph-beads` for the tracker |
 | Operate portfolio agency | `clavain:remontoire` | Only for portfolio operations |
 | Requirements are vague or a plan has open branches | `/clavain:grill-me` (invoke only when the user asks; asks the whole open frontier per round) | `clavain:brainstorm` for design capture |
 | Judge what a change could break elsewhere (any PR touching instruction files, hooks, settings, CI or release scripts gets this before review) | `/clavain:blast-radius` | `clavain:code-review-discipline` |
