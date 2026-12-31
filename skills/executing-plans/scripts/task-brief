@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Extract one task's full text from an implementation plan, preceded by the
-# plan header, into a file the implementer reads in one call, so the task
-# text never has to be pasted through the controller's context.
+# plan header when present, into a file the implementer reads in one call, so
+# the task text never has to be pasted through the controller's context.
 #
 # Usage: task-brief [-C DIR] PLAN_FILE TASK_NUMBER [OUTFILE]
 # Default OUTFILE: <repo-root>/.clavain/sdd/<plan-basename>-<hash>/task-<N>-brief.md
@@ -41,13 +41,13 @@ file_mode() {
   if mode=$(stat -c '%a' -- "$target" 2>/dev/null); then
     case "$mode" in
       ''|*[!0-7]*) ;;
-      *) printf '%04o\n' "$(( 8#$mode & 0777 ))"; return 0 ;;
+      *) printf '%04o\n' "$(( 8#$mode & 07777 ))"; return 0 ;;
     esac
   fi
   if mode=$(stat -f '%p' -- "$target" 2>/dev/null); then
     case "$mode" in
       ''|*[!0-7]*) ;;
-      *) printf '%04o\n' "$(( 8#$mode & 0777 ))"; return 0 ;;
+      *) printf '%04o\n' "$(( 8#$mode & 07777 ))"; return 0 ;;
     esac
   fi
   local ls_out=""
@@ -59,12 +59,15 @@ file_mode() {
       if (substr(p,1,1) == "r") m += 256
       if (substr(p,2,1) == "w") m += 128
       if (substr(p,3,1) ~ /[xs]/) m += 64
+      if (substr(p,3,1) ~ /[sS]/) m += 2048
       if (substr(p,4,1) == "r") m += 32
       if (substr(p,5,1) == "w") m += 16
       if (substr(p,6,1) ~ /[xs]/) m += 8
+      if (substr(p,6,1) ~ /[sS]/) m += 1024
       if (substr(p,7,1) == "r") m += 4
       if (substr(p,8,1) == "w") m += 2
       if (substr(p,9,1) ~ /[xt]/) m += 1
+      if (substr(p,9,1) ~ /[tT]/) m += 512
       printf "%04o\n", m
     }
   ')
@@ -214,19 +217,21 @@ fi
 # valid Task heading; Pass 2 prepends the plan header — everything above the
 # first Task heading or phase/chunk grouping heading, trimmed of trailing `---`
 # rules, under a label and without the controller-only `> **For agentic workers:**`
-# blockquote — and bounds only the final task at non-fenced non-Task
-# headings of equal or shallower depth.
+# blockquote — stops a non-final task before any shallower non-fenced heading
+# or equal-depth phase/chunk grouping heading, and bounds the final task at
+# any non-fenced non-Task heading of equal or shallower depth.
 # The plan path goes through ENVIRON, not -v, which would mangle the
 # backslashes of a Windows path.
 stage_tmpout "$out"
 
 rc=0
+lines=0
 # awk reads a bare "name=value.md" operand as an assignment, so give it a path.
 case "$plan" in
   /*|[A-Za-z]:/*) plan_file=$plan ;;
   *) plan_file=./$plan ;;
 esac
-TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
+lines=$(TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
   function stderr(msg) {
     print msg | "cat >&2"
   }
@@ -279,6 +284,10 @@ TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
       return substr(id, 1, RLENGTH)
     }
     return ""
+  }
+
+  function is_phase_heading(line, allow_h1) {
+    return line ~ (allow_h1 ? "^#+" : "^##+") "[ \t]+(Chunk|Phase|Wave|Stage|Part|Milestone|Batch|Group)([ \t]+[0-9IVXivxA-Za-z]+|[ \t]*(:|—|–|-))"
   }
 
   function emit_preamble(    s, e, i) {
@@ -344,12 +353,14 @@ TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
         if ($0 ~ /^#+[ \t]+[^ \t]+[ \t]+[A-Za-z0-9.]*[0-9]/ && shaped < 5) {
           shaped_heading[++shaped] = $0
         }
-        if (intask && (task_start_line == last_task_line || FNR > last_task_line) && $0 ~ /^#+[ \t]+[^ \t]/) {
+        if (intask && $0 ~ /^#+[ \t]+[^ \t]/) {
           match($0, /^#+/)
-          if (RLENGTH <= level) {
+          if ((task_start_line == last_task_line || FNR > last_task_line) && RLENGTH <= level) {
             stderr("task-brief: Task " n " is the plan'\''s last task; its brief ends before the plan-level heading \"" $0 "\", and the plan from that heading on is in no brief")
             intask = 0
             stopped_at_footer = 1
+          } else if (RLENGTH < level || (RLENGTH == level && is_phase_heading($0, 1))) {
+            intask = 0
           }
         }
       }
@@ -358,7 +369,7 @@ TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
     if (!seen_task) {
       if (!f2["in"] && $0 ~ /^#+[ \t]+Global Constraints([ \t]*$|[ \t]*(:|—|–|-))/) {
         in_phase_intro = 0
-      } else if (!f2["in"] && $0 ~ (seen_h1 ? "^#+" : "^##+") "[ \t]+(Chunk|Phase|Wave|Stage|Part|Milestone|Batch|Group)([ \t]+[0-9IVXivxA-Za-z]+|[ \t]*(:|—|–|-))") {
+      } else if (!f2["in"] && is_phase_heading($0, seen_h1)) {
         in_phase_intro = 1
       }
       # The first level-one heading is the plan title, even when it starts with
@@ -410,7 +421,7 @@ TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
       for (i = 1; i <= shaped; i++) stderr("  " shaped_heading[i])
     }
   }
-' "$plan_file" "$plan_file" > "$tmpout" || rc=$?
+' "$plan_file" "$plan_file" | tee -- "$tmpout" | wc -l | tr -d ' \t\r') || rc=$?
 
 if [ "$rc" -ne 0 ]; then
   rm -f -- "$tmpout"
@@ -425,4 +436,4 @@ fi
 
 commit_tmpout "$out"
 
-echo "wrote ${out}: $(wc -l < "$out" | tr -d ' ') lines"
+echo "wrote ${out}: ${lines} lines"
