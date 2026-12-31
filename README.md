@@ -115,7 +115,7 @@ hooks, customization, and routing. Advanced permission handoffs are covered in
 
 ### Skills (23)
 
-[Workflow playbooks](docs/component-reference.md#all-skills-22).
+[Workflow playbooks](docs/component-reference.md#all-skills-23).
 
 ### Agents (4)
 
