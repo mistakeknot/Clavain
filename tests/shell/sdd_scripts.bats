@@ -528,6 +528,50 @@ EOF
     [ "$status" -eq 1 ]
 }
 
+@test "a plan reached through a symlink and .. gets its real plan's workspace" {
+    mkdir -p beta/sub
+    printf '# Root\n\n## Task 1: A\n\nroot text\n' > plan.md
+    printf '# Beta\n\n## Task 1: B\n\nbeta text\n' > beta/plan.md
+    ln -s beta/sub link
+    grep -q "beta text" link/../plan.md
+    root_dir=$(bash "$SDD/sdd-workspace" plan.md)
+    link_dir=$(bash "$SDD/sdd-workspace" link/../plan.md)
+    [ "$root_dir" != "$link_dir" ]
+    [ "$link_dir" = "$(bash "$SDD/sdd-workspace" beta/plan.md)" ]
+    bash "$SDD/task-brief" plan.md 1
+    bash "$SDD/task-brief" link/../plan.md 1
+    grep -q "root text" "$root_dir/task-1-brief.md"
+    grep -q "beta text" "$link_dir/task-1-brief.md"
+    # Once deleted, each spelling still finds the same workspace.
+    rm beta/plan.md
+    [ "$(bash "$SDD/sdd-workspace" link/../plan.md)" = "$link_dir" ]
+    [ "$(bash "$SDD/sdd-workspace" beta/gone/../plan.md)" = "$link_dir" ]
+}
+
+@test "a start that loses the claim race joins the same workspace" {
+    printf '# Race\n' > race.md
+    # Deterministic race: this copy lets a second start claim and fill the
+    # workspace right after the first start's marker check.
+    mkdir racing && cp "$SDD"/* racing/
+    awk -v real="$SDD/sdd-workspace" '
+      /^  if \[ -d "\$cand" \]; then$/ && !done {
+        print "  bash \"" real "\" race.md >/dev/null; echo ledger > \"$cand/progress.md\""
+        done = 1
+      }
+      { print }
+      END { exit !done }' "$SDD/sdd-workspace" > racing/sdd-workspace
+    first=$(bash racing/sdd-workspace race.md)
+    [ "$first" = "$(bash "$SDD/sdd-workspace" race.md)" ]
+    grep -q ledger "$first/progress.md"
+}
+
+@test "task-brief reads a plan whose file name contains an equals sign" {
+    printf '# P\n\n## Task 1: A\n\nequals text\n' > p=q.md
+    run bash "$SDD/task-brief" p=q.md 1 </dev/null
+    [ "$status" -eq 0 ]
+    grep -q "equals text" "$REPO/.clavain/sdd/p=q/task-1-brief.md"
+}
+
 @test "relative -C DIR ignores CDPATH and produces clean stdout" {
     mkdir -p "$BATS_TEST_TMPDIR/decoy/relwt" "$BATS_TEST_TMPDIR/parent"
     git worktree add -q "$BATS_TEST_TMPDIR/parent/relwt" -b wt-cdpath-branch

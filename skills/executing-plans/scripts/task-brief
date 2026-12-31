@@ -146,6 +146,11 @@ fi
 stage_tmpout "$out"
 
 rc=0
+# awk reads a bare "name=value.md" operand as an assignment, so give it a path.
+case "$plan" in
+  /*|[A-Za-z]:/*) plan_file=$plan ;;
+  *) plan_file=./$plan ;;
+esac
 TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
   function stderr(msg) {
     print msg | "cat >&2"
@@ -330,7 +335,7 @@ TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
       for (i = 1; i <= shaped; i++) stderr("  " shaped_heading[i])
     }
   }
-' "$plan" "$plan" > "$tmpout" || rc=$?
+' "$plan_file" "$plan_file" > "$tmpout" || rc=$?
 
 if [ "$rc" -ne 0 ]; then
   rm -f -- "$tmpout"

@@ -71,55 +71,43 @@ base="$root/.clavain/sdd"
 # Normalize the plan path (physical directory, so relative/absolute/../
 # spellings of one plan compare equal) and express it as the marker value:
 # repo-relative when the plan lives under the repo root, absolute otherwise.
-# Collapse lexical . and .. segments, then walk up to the deepest existing ancestor
-# so deleted plans under removed subdirectories still resolve their claimed workspace.
+# Follow the path one step at a time while its directories exist, so that
+# "link/.." means what the filesystem says and not what the spelling suggests;
+# only the part below the first missing directory is collapsed as text. A plan
+# deleted along with its directory therefore still resolves its workspace.
 case "$plan" in
   /*|[A-Za-z]:/*) raw_abs=$plan ;;
   *) raw_abs="$(pwd -P)/$plan" ;;
 esac
-
-IFS=/ read -r -a raw_parts <<< "$raw_abs"
-parts=()
-for seg in "${raw_parts[@]}"; do
-  case "$seg" in
-    ""|.) continue ;;
-    ..) if [ ${#parts[@]} -gt 0 ]; then unset "parts[$((${#parts[@]} - 1))]"; fi ;;
-    *) parts+=("$seg") ;;
-  esac
-done
-
-lex_abs=""
-for seg in "${parts[@]+"${parts[@]}"}"; do
-  case "$lex_abs" in
-    ""|[A-Za-z]:) lex_abs="${lex_abs}${lex_abs:+/}$seg" ;;
-    *) lex_abs="$lex_abs/$seg" ;;
-  esac
-done
-[ -n "$lex_abs" ] || lex_abs="/"
-case "$raw_abs" in
-  [A-Za-z]:/*) ;;
-  *) [ "${lex_abs#/}" != "$lex_abs" ] || lex_abs="/$lex_abs" ;;
+plan_base=${raw_abs##*/}
+cur=/
+rest=${raw_abs%/*}
+case "$rest" in
+  [A-Za-z]:*) cur="${rest%%:*}:/"; rest=${rest#*:} ;;
 esac
 
-plan_base=${lex_abs##*/}
-probe=${lex_abs%/*}
-[ -n "$probe" ] || probe="/"
-tail=""
-while [ ! -d "$probe" ]; do
-  seg=${probe##*/}
-  tail="${seg}${tail:+/$tail}"
-  parent_probe=${probe%/*}
-  [ -n "$parent_probe" ] || parent_probe="/"
-  [ "$parent_probe" = "$probe" ] && break
-  probe=$parent_probe
+missing=()
+while [ -n "$rest" ]; do
+  rest=${rest#/}
+  seg=${rest%%/*}
+  rest=${rest#"$seg"}
+  case "$seg" in ""|.) continue ;; esac
+  if [ ${#missing[@]} -gt 0 ]; then
+    if [ "$seg" = ".." ]; then
+      unset "missing[$((${#missing[@]} - 1))]"
+    else
+      missing+=("$seg")
+    fi
+  elif [ -d "${cur%/}/$seg" ]; then
+    cur=$(CDPATH='' cd -P -- "${cur%/}/$seg" && pwd -P)
+  else
+    missing+=("$seg")
+  fi
 done
-[ -d "$probe" ] || { echo "no such plan file: $plan" >&2; exit 2; }
-
-probe_phys=$(CDPATH='' cd -- "$probe" && pwd -P)
-[ "$probe_phys" = "/" ] && probe_phys=""
-plan_dir="${probe_phys}${tail:+/$tail}"
-[ -n "$plan_dir" ] || plan_dir="/"
+plan_dir=${cur%/}
+for seg in "${missing[@]+"${missing[@]}"}"; do plan_dir="$plan_dir/$seg"; done
 plan_abs="$plan_dir/$plan_base"
+[ -n "$plan_dir" ] || plan_dir=/
 case "$plan_abs" in
   "$root"/*) plan_id=${plan_abs#"$root"/} ;;
   *)         plan_id=$plan_abs ;;
@@ -219,6 +207,9 @@ claim_candidate() {
   if [ -d "$cand" ]; then
     for entry in "$cand"/* "$cand"/.[!.]* "$cand"/..?*; do
       if [ -e "$entry" ] || [ -L "$entry" ]; then
+        # Another start for this plan may have claimed and filled it since the
+        # marker check above; the marker is always written first.
+        marker_matches "$cand" && { dir=$cand; return 0; }
         return 1
       fi
     done
