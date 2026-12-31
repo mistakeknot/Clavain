@@ -10,6 +10,8 @@ Two sides: requesting reviews and receiving feedback. Technical correctness over
 
 **Used by another program:** if the change touches a path, file name, hook input or message that another program reads or writes, name that program and test once against it, or against a message captured from its current version. No made-up example. Prefer a local instance or a sanitized capture. Use live services only when authorized, read-only, without sending real user data. Put only the relevant redacted result in the brief. If you cannot check safely, say so in the brief.
 
+**Adds context or wakes:** if the change adds or alters text, hook output, tool definitions, a skill body or an agent message, or anything that starts a turn, state in the brief the tokens it adds to every conversation, the tokens that load only on use, the tokens each hook event adds and their cap, and what starts a turn and how often. Label estimates, and write `UNKNOWN` for what you can't measure. Have the reviewer check it against the diff. Saving tokens never justifies a skipped check or a delayed urgent message.
+
 1. Get git SHAs: `BASE_SHA=$(git merge-base origin/main HEAD)` (or the commit before the work; never assume `HEAD~1`), `HEAD_SHA=$(git rev-parse HEAD)`
 2. Classify tier via `scripts/clavain_verify_tier.py` against `config/fleet-policy.yaml` (`v1.3` Wave B pin; ratified `v1.4` enables native T3 `delegate_task` cross-lab review for T3-owned work) and dispatch an independent cross-lab / `pollard` reviewer (`scripts/clavain_review_gate.py`, template `code-reviewer.md`, never forbidden `gpt-6.2-*`)
 3. Act on feedback: fix Critical immediately, fix Important before proceeding, note Minor for later

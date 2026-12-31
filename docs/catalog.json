@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-26T06:24:18Z",
+  "generated": "2026-12-30T22:39:46Z",
   "counts": {
-    "skills": 22,
+    "skills": 23,
     "agents": 4,
     "commands": 54,
     "hooks": 22,
@@ -65,6 +65,10 @@
     {
       "name": "lane",
       "description": "Manage thematic Beads work lanes, tags, velocity, and starvation."
+    },
+    {
+      "name": "open-asks",
+      "description": "Use when the user asks what is waiting on them, or to list their open action items, decisions, approvals or unanswered questions across threads. Finds and checks them read-only, then lists them in this thread. Current project by default, `all` for every project. To find finished work items still open, use /clavain:bead-sweep."
     },
     {
       "name": "pr-comment-resolver",

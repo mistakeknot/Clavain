@@ -1,12 +1,71 @@
 # Changelog
 
-## Unreleased
+## 0.6.357
 
 ### Changed
 
-- The `land` skill no longer mentions Sonnerie, which is retired. In a T3 Code thread it uses `watch_pull_request`.
-- Kimi's health check reports an installed plugin whose list of hooks is missing or empty.
-- The release checklist moves the skills link in one step that either finishes or stops and changes nothing.
+- The optional check before a small or routine Codex helper now follows one rule: the helper starts only when your plan checker, run at that moment, lists Codex among its choices and doesn't rank Neon High first. Before, a helper could also start when the checker failed, was slow, or left Codex out.
+  - If the checker fails, takes over about 8 seconds, gives an answer that the guard sees as broken, or can't be run, the helper is refused. The message names the fault. Each entry under `plans` must name its own plan and give its `state` and `reasons` (none for an open plan), and must fit the advice. Launches without a readable ticket, or marked as harder work, still go ahead.
+  - The guard no longer remembers an answer: the last refusal is forgotten, and each launch is checked afresh. It no longer writes `neon-cache`; you can delete that folder.
+  - An exception with the code `explicit_pin`, for a model that the owner named, must now give that model, for example `"model": "gpt-6.3-astra"`, and covers no other. Older entries without it stop counting. It also covers a Codex that the checker leaves out, as long as the checker says Codex is open. Every other code needs the checker to offer Codex. No exception helps when Codex is on hold, the checker fails or the pass can't be written to the log.
+  - **A computer without a checker now refuses these helpers too.** This affects you only if your launches start with a `Launch:` ticket marked routine or small. Launches without a ticket are not affected. To set a checker, save `{"version": 1, "check_cmd": "/full/path/to/checker"}` as `~/.config/clavain/neon-guard.json`, or set `CLAVAIN_LAUNCH_CHECK_CMD` to its path. If that variable is set, even to nothing, it counts instead of the file. To turn the guard off, start your sessions with `CLAVAIN_NEON_HELPER_GATE=0`. Removing the setting no longer turns it off. The guard no longer writes or reads `neon-guard-used`; you can delete that file.
+  - **Known limits:**
+    - Some answers that contradict themselves still get through, as in 0.6.355. The guard believes that Codex is open even if the same answer has `hard_floor_now` or `prior_hard_floor` true, `provider_floor_ok` false, or a pace hold. It believes an open Codex entry even if the answer says that no Codex model is configured. It believes the order of the choices even if the explanation gives another order.
+    - A valid answer that uses the effort name `auto`, for any plan, is refused as broken. 0.6.355 allowed it.
+    - A checker that takes longer than about 8 seconds always means a refusal, even if its answer would have allowed the helper.
+
+## 0.6.356
+
+### Added
+
+- `clavain:open-asks`, a skill that lists what the user still has to do or decide, in the thread where they ask "what is waiting on me?" (PR #398). It is instructions only: no script, hook or service.
+  - It covers the current project by default, every project with `all`, or one named project. It reads T3 Code threads through the T3 thread tools, and the Beads tracker through `bd`.
+  - It only reads while it makes the list. If the user answers an ask there, it passes the answer to the thread that asked, after checking that the ask hasn't changed.
+  - Every list ends with what was read and what wasn't. On a large project it can miss asks.
+  - It needs T3 Code's thread tools. To find finished work items that are still open, use `/clavain:bead-sweep`.
+- One line in the `using-clavain` router and one in `/clavain:clavain-help` point to it.
+
+## 0.6.355
+
+### Added
+
+- The review launch check can also check who reviews. It does this only when `~/.config/clavain/job-models.json` (or the file named in `CLAVAIN_JOB_MODELS`) exists. A review started through `delegate_task` must then name its provider, an exact model and an effort that the file lists for reviews. It must also have a line `Authors: <plan>[,<plan>]` below the `Review:` line, and the check refuses a reviewer that it recognises as from an author's lab (PR #388).
+  - `named="<where the owner named it>"` on the `Authors:` line allows another model or effort. The check still refuses a reviewer from an author's lab when it recognises the lab from the model's name, the file or the provider. A provider that runs several labs' models can hide the lab of a model that the check doesn't know. So whoever approves the review must check the lab of every named exception.
+  - Without the file, reviews are checked as before. If the file can't be read, is over 64 KB or isn't valid, reviews are refused and other launches go ahead.
+  - To turn this part off, move the file away. The `Review:` line is still required.
+  - It covers only reviews started from Claude sessions that run this hook. Codex and Antigravity sessions have no such check, so follow the written rules there.
+  - The authors are what the launching agent states. The check can't tell whether they are true.
+
+### Changed
+
+- In T3 Code threads, the managed instructions no longer choose the model for `delegate_task` with `ic`. They use the machine's launch check or job-models file, or else its standing rules. A model that the owner names and any stricter rule come first (PR #388).
+- Shorter wording in two skills, `aleph-verify` and `code-review-discipline`: tables of common excuses are now short rules. No rule is meant to change (PR #396).
+- `using-clavain`'s skill guide now also says what to do in hosts without a `Skill` tool, such as Codex or Neon: read the selected `SKILL.md` directly. Claude Code still uses its `Skill` tool (PR #396).
+
+## 0.6.354
+
+### Added
+
+- An optional check before a Codex helper starts through `delegate_task`. It acts only on launches whose task text has a readable `Launch:` ticket line that marks the work as small or routine; any other launch goes ahead. It refuses the launch when your plan checker ranks Neon High first, unless an exception in `~/.config/clavain/neon-exceptions.json` applies, or when the checker says to wait because no plan has room. It says what to do instead. It is off until you name a plan checker in `~/.config/clavain/neon-guard.json` or `CLAVAIN_LAUNCH_CHECK_CMD`. Reviews and launches on other plans are left alone, and if the checker fails or is slow, the launch goes ahead (PR #393).
+  - `CLAVAIN_NEON_HELPER_GATE=0` turns it off for sessions that have it set. To turn it off everywhere, remove `neon-guard.json` and unset `CLAVAIN_LAUNCH_CHECK_CMD` wherever you set it. Launches that start after that go ahead. Its records stay in `~/.local/state/clavain` (or `$XDG_STATE_HOME/clavain`): `neon-guard-used`, `neon-guard.jsonl` and `neon-cache`. Without a setting they refuse nothing, and older versions don't read them. While they are there, the check logs at each Codex launch that its setting is missing.
+  - Neon can have room without ranking first. The launch then goes ahead.
+  - After Neon fills up, or after you name another checker, a remembered answer can still refuse a helper for up to 120 seconds.
+  - It sees only launches that pass through this hook.
+  - If a plan other than Neon ranks first while Codex is below its reserve or on hold, a Codex launch still goes ahead and is logged.
+- The burn watch can read several Claude folders and deliver alerts with a command that you choose. A missing or unreadable folder is an error instead of a silent zero (PR #384).
+
+### Changed
+
+- Plans and review requests state what a change adds to every conversation and what wakes a thread (PR #394).
+- Review requests ask for one test against the real program when a change touches a path, file name, hook input or message that another program uses (PR #382).
+- The install lists and the agent guidance no longer name fifteen companions that are being retired (PR #381). Known gap: the Codex installer's built-in lists, used only without `agent-rig.json` or `jq`, still name them.
+- The `land` skill no longer mentions Sonnerie, which is retired. In a T3 Code thread it uses `watch_pull_request` (PR #385).
+- Kimi's health check reports an installed plugin whose list of hooks is missing or empty (PR #385).
+- The release checklist moves the skills link in one step that either finishes or stops and changes nothing (PR #385). It prints the old target, as a full path, before the move.
+
+### Removed
+
+- The Elench ranking program, which was an optional preview. `dispatch.sh` refuses its options and `--neon-scan-receipt` with exit code 2 before anything starts (PR #380).
 
 ## 0.6.353
 
