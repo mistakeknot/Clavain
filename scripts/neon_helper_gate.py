@@ -34,8 +34,8 @@ Trust and latency design:
   Codex start while Neon High is first, if the check offers Codex too. Only explicit_pin,
   for a model mk named, also covers a Codex that isn't offered, and only while the check
   says Codex is open. It must give that model ("model": "...") and covers no other. An
-  exception that can't be logged doesn't count, and one that isn't needed isn't used. No exception helps when Codex is on hold
-  or the check is broken.
+  exception that can't be logged doesn't count, and one that isn't needed isn't used.
+  No exception helps when Codex is on hold or the check is broken.
 - Private mode-0600 JSONL log ($XDG_STATE_HOME/clavain/neon-guard.jsonl) holds
   allowlisted metadata only (zero prompt/message text). Log/gate/config faults trace
   error type or allowlisted code only to stderr.
@@ -145,7 +145,6 @@ def _is_neon_high(choice):
     return (
         isinstance(choice, dict)
         and choice.get("plan") == "neon"
-        and choice.get("model") == "gemini-4-neon"
         and choice.get("effort") == "high"
     )
 
@@ -232,7 +231,7 @@ def resolve_checker_config():
         return _validate_check_cmd(os.environ.get("CLAVAIN_LAUNCH_CHECK_CMD"))
 
     cfg = _config_path()
-    if not os.path.lexists(cfg):  # also when its folder can't be read; the code only words the message
+    if not os.path.lexists(cfg):  # also when its folder can't be read
         return "invalid", None, "checker_config_missing"
     if os.path.islink(cfg.parent):
         return "invalid", None, "checker_config_invalid"
@@ -321,15 +320,15 @@ def read_choices(data, need, returncode):
         return None
     advice, plans = data["advice"], data["plans"]
     choices, not_now = advice.get("choices"), advice.get("not_now")
-    if not isinstance(choices, list) or advice.get("kind") != need or returncode != (0 if choices else 1):
+    if not isinstance(choices, list) or not isinstance(not_now, dict) or advice.get("kind") != need or returncode != (0 if choices else 1):
         return None
     for c in choices:
         if not isinstance(c, dict) or not all(isinstance(c.get(k), str) and c[k] for k in ("plan", "model", "effort")):
             return None
-        if isinstance(not_now, dict) and c["plan"] in not_now:
+        plan, check = c["plan"], c.get("check", c["plan"])  # check: the row of plans behind this choice, such as "codex" or "claude:opus"
+        if plan in not_now or not isinstance(check, str) or check.partition(":")[0] != plan:
             return None
-        key = c["check"] if isinstance(c.get("check"), str) and c["check"] in plans else c["plan"]
-        if _plan_state(plans, key) != "open":
+        if _plan_state(plans, check) != "open" or ((plan == "codex" or plan in plans) and _plan_state(plans, plan) != "open"):
             return None
     return choices
 
@@ -559,11 +558,16 @@ def _broken_reason(need, code):
 
 
 def _setting_reason(need, code):
-    what = "no launch checker is set up on this computer" if code == "checker_config_missing" else "this computer's launch checker setting can't be used"
-    return (f"Codex helper launch refused: {what} ({code}), and a {need} Codex helper starts only when that checker offers Codex. "
-            'The computer\'s owner can add {"version": 1, "check_cmd": "/full/path/to/checker"} as ~/.config/clavain/neon-guard.json, '
-            "or turn this guard off by starting sessions with CLAVAIN_NEON_HELPER_GATE=0. Until then, use another plan that is open, "
-            "unless the owner named this model, or hold this helper. Don't relabel the job.")
+    if "CLAVAIN_LAUNCH_CHECK_CMD" in os.environ:
+        what = "CLAVAIN_LAUNCH_CHECK_CMD is set for this session, but it doesn't give a launch checker that can run"
+        fix = ("start sessions with the full path of a working checker in it. Or start them without it, so that "
+               "~/.config/clavain/neon-guard.json counts")
+    else:
+        what = "~/.config/clavain/neon-guard.json is missing, can't be read, or doesn't give a launch checker that can run"
+        fix = 'make it a plain, readable file (no link, and not in a linked folder) with {"version": 1, "check_cmd": "/full/path/to/checker"}, for a checker that can run'
+    return (f"Codex helper launch refused: {what} ({code}). A {need} Codex helper starts only when that checker offers Codex. "
+            f"The computer's owner can {fix}. To turn this guard off instead, start sessions with CLAVAIN_NEON_HELPER_GATE=0. "
+            "Until then, use another plan that is open, unless the owner named this model, or hold this helper. Don't relabel the job.")
 
 
 def _check_codex_helper(args, call_id, hook_started):
@@ -665,7 +669,7 @@ def _check_codex_helper(args, call_id, hook_started):
     seen.update(exception_code=exc_code, exception_rule=exc_rule)
 
     named_and_open = exc_code == NAMED and _plan_state(plans, "codex") == "open"
-    if (offered and exc_code is not None) or named_and_open:
+    if (offered and exc_code is not None) or named_and_open:  # read_choices lets Codex be offered only while its own state is open
         return finish("allow", "allow_proven_exception", **seen)
 
     if exc_code == NAMED:

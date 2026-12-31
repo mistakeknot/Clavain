@@ -895,6 +895,14 @@ BROKEN = {
     "offered_but_held": lambda p: p["plans"]["codex"].update(state="hold"),
     "offered_without_a_row": lambda p: p["plans"].pop("codex"),
     "state_unknown": lambda p: p["plans"]["codex"].update(state=["open"]),
+    "another_plans_row": lambda p: p["advice"]["choices"][0].update(check="neon"),
+    "row_name_not_text": lambda p: p["advice"]["choices"][0].update(check=None),
+    "row_that_is_not_there": lambda p: p["advice"]["choices"][0].update(check="codex:x"),
+    "own_state_held_beside_the_row": lambda p: (p["advice"]["choices"][0].update(check="codex:x"),
+                                                 p["plans"].update({"codex:x": {"state": "open"}}), p["plans"]["codex"].update(state="hold")),
+    "own_row_missing_beside_the_row": lambda p: (p["advice"]["choices"][0].update(check="codex:x"),
+                                                  p["plans"].update({"codex:x": p["plans"].pop("codex")})),
+    "not_now_missing": lambda p: p["advice"].pop("not_now"),
 }
 
 
@@ -907,6 +915,48 @@ def test_contradictory_answers_refuse(tmp_path, name):
     out, err, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker, tool_use_id="u-b")
     assert "check_plans_contradictory" in deny_reason(out) and err == ""
     assert read_events(log)[-1]["outcome"] == "deny_check_broken"
+
+
+@pytest.mark.parametrize("code", ["explicit_pin", "neon_full"])
+@pytest.mark.parametrize("neon_first", [True, False])
+def test_no_exception_opens_a_held_codex_that_points_at_another_plan(tmp_path, neon_first, code):
+    """Review 11: the Codex choice named Neon's row, so Neon's open state stood in for Codex's hold."""
+    payload = make_neon_first_payload()
+    if not neon_first:
+        payload["advice"]["choices"].reverse()
+    next(c for c in payload["advice"]["choices"] if c["plan"] == "codex")["check"] = "neon"
+    payload["plans"]["codex"].update(state="hold")
+    cfg = tmp_path / "home" / ".config" / "clavain"
+    cfg.mkdir(parents=True)
+    (cfg / "neon-exceptions.json").write_text(json.dumps({"version": 1, "exceptions": [
+        {"code": code, "rule": "mk:x", "bead": "mk-test.1", "model": "gpt-6.3-astra", "expires_at_ms": 4_000_000_000_000}]}), encoding="utf-8")
+    out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket(bead='mk-test.1')}\n\nwork"), checker=write_json_checker(tmp_path, payload))
+    assert "check_plans_contradictory" in deny_reason(out)
+    assert read_events(log)[-1]["decision"] == "deny"
+
+
+def test_neon_high_first_counts_whatever_its_model_is_called(tmp_path):
+    payload = make_neon_first_payload()
+    payload["advice"]["choices"][0]["model"] = "gemini-5-neon"
+    out, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, payload))
+    assert "gemini-5-neon at high" in deny_reason(out)
+
+
+def test_the_refusal_names_the_setting_that_counts(tmp_path):
+    """Review 11: with the variable set, adding or mending the file changes nothing."""
+    write_guard_config(tmp_path, {"version": 1, "check_cmd": str(write_json_checker(tmp_path, _edited(lambda p: None)))})
+    call = codex_input(f"{make_ticket()}\n\nwork")
+    assert run_hook(tmp_path, call)[0] is None
+    for value in ("", "/gone/checker"):
+        reason = deny_reason(run_hook(tmp_path, call, extra_env={"CLAVAIN_LAUNCH_CHECK_CMD": value})[0])
+        assert "CLAVAIN_LAUNCH_CHECK_CMD is set" in reason and "start them without it" in reason and "CLAVAIN_NEON_HELPER_GATE=0" in reason
+    folder = tmp_path / "home" / ".config" / "clavain"
+    folder.chmod(0)
+    try:
+        reason = deny_reason(run_hook(tmp_path, call)[0])
+    finally:
+        folder.chmod(0o755)
+    assert "neon-guard.json is missing, can't be read" in reason and "CLAVAIN_LAUNCH_CHECK_CMD" not in reason
 
 
 def test_failed_checks_refuse_and_name_the_fault(tmp_path):
