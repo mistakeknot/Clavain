@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.357
+
+### Changed
+
+- The optional check before a small or routine Codex helper now follows one rule: the helper starts only when your plan checker, run at that moment, lists Codex among its choices and doesn't rank Neon High first. Before, a helper could also start when the checker failed, was slow, or left Codex out.
+  - If the checker fails, takes over about 8 seconds, gives an answer that the guard sees as broken, or can't be run, the helper is refused. The message names the fault. Each entry under `plans` must name its own plan and give its `state` and `reasons` (none for an open plan), and must fit the advice. Launches without a readable ticket, or marked as harder work, still go ahead.
+  - The guard no longer remembers an answer: the last refusal is forgotten, and each launch is checked afresh. It no longer writes `neon-cache`; you can delete that folder.
+  - An exception with the code `explicit_pin`, for a model that the owner named, must now give that model, for example `"model": "gpt-6.3-astra"`, and covers no other. Older entries without it stop counting. It also covers a Codex that the checker leaves out, as long as the checker says Codex is open. Every other code needs the checker to offer Codex. No exception helps when Codex is on hold, the checker fails or the pass can't be written to the log.
+  - **A computer without a checker now refuses these helpers too.** This affects you only if your launches start with a `Launch:` ticket marked routine or small. Launches without a ticket are not affected. To set a checker, save `{"version": 1, "check_cmd": "/full/path/to/checker"}` as `~/.config/clavain/neon-guard.json`, or set `CLAVAIN_LAUNCH_CHECK_CMD` to its path. If that variable is set, even to nothing, it counts instead of the file. To turn the guard off, start your sessions with `CLAVAIN_NEON_HELPER_GATE=0`. Removing the setting no longer turns it off. The guard no longer writes or reads `neon-guard-used`; you can delete that file.
+  - **Known limits:**
+    - Some answers that contradict themselves still get through, as in 0.6.355. The guard believes that Codex is open even if the same answer has `hard_floor_now` or `prior_hard_floor` true, `provider_floor_ok` false, or a pace hold. It believes an open Codex entry even if the answer says that no Codex model is configured. It believes the order of the choices even if the explanation gives another order.
+    - A valid answer that uses the effort name `auto`, for any plan, is refused as broken. 0.6.355 allowed it.
+    - A checker that takes longer than about 8 seconds always means a refusal, even if its answer would have allowed the helper.
+
 ## 0.6.356
 
 ### Added

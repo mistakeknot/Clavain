@@ -17,8 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "hooks" / "review-launch-gate.py"
 SCRIPT = ROOT / "scripts" / "neon_helper_gate.py"
 
-MAX_AGE_MS = 900_000  # 15 minutes
-
 
 def now_ms():
     return int(time.time() * 1000)
@@ -126,6 +124,13 @@ def make_neon_first_payload(observed_at=None, need="routine", codex_plan=None, i
     }
 
 
+def no_choice_payload(neon, codex, need="routine"):
+    return {
+        "advice": {"kind": need, "by": [], "choices": [], "why": None, "not_now": {"neon": "hold", "codex": "not now"}},
+        "plans": {"neon": neon, "codex": codex},
+    }
+
+
 def write_guard_config(tmp_path, config_obj, *, home_dir=None):
     home = home_dir or (tmp_path / "home")
     cfg = home / ".config" / "clavain"
@@ -153,10 +158,6 @@ def write_exceptions(tmp_path, exceptions_obj, *, home_dir=None):
 
 def log_path_for(tmp_path, state_dir=None):
     return (state_dir or (tmp_path / "state")) / "clavain" / "neon-guard.jsonl"
-
-
-def cache_path_for(tmp_path, need="routine", state_dir=None):
-    return (state_dir or (tmp_path / "state")) / "clavain" / "neon-cache" / f"neon-first-{need}.json"
 
 
 def run_hook(
@@ -247,19 +248,18 @@ def codex_input(task, *, role="implementation", req_id="req-1"):
 
 # --- Outside user: no checker configured ---
 
-def test_outside_user_no_checker_configured_allows_silently_without_files_or_processes(tmp_path):
+def test_without_a_setting_launches_the_rule_does_not_cover_start_and_leave_no_trace(tmp_path):
     state = tmp_path / "state"
-    # Even if another Clavain feature already created state/clavain/reviews, an outside user must stay silent
     (state / "clavain" / "reviews").mkdir(parents=True)
 
-    for idx, task in enumerate((f"{make_ticket()}\n\nwork", "Unticketed routine work", f"{make_ticket(need='hard')}\n\nhard")):
+    for idx, task in enumerate(("Unticketed routine work", f"{make_ticket(need='hard')}\n\nhard")):
         out, err, log = run_hook(tmp_path, codex_input(task), state_dir=state, tool_use_id=f"u-out-{idx}")
         assert out is None
         assert err == ""
         assert not log.exists(), "outside user must not create neon-guard.jsonl"
 
     out_ag, err_ag, log_ag = run_hook(
-        tmp_path, codex_input(f"{make_ticket()}\n\nwork"), state_dir=state, antigravity=True
+        tmp_path, codex_input("Unticketed work"), state_dir=state, antigravity=True
     )
     assert out_ag == {"decision": "allow"}
     assert err_ag == ""
@@ -277,11 +277,10 @@ def test_checker_configured_via_config_file_and_env_precedence(tmp_path):
     write_guard_config(tmp_path, {"version": 1, "check_cmd": str(py_checker)})
 
     out1, err1, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), tool_use_id="u-cfg1")
-    assert "gemini-4-neon/high" in deny_reason(out1)
+    assert "gemini-4-neon at high" in deny_reason(out1)
     assert err1 == ""
 
     # 2. Config file pointing to non-.py executable script (mode 0755) -> runs directly and allows Codex-first
-    cache_path_for(tmp_path, "routine").unlink(missing_ok=True)
     codex_first = {
         "advice": {
             "kind": "routine",
@@ -306,7 +305,7 @@ def test_checker_configured_via_config_file_and_env_precedence(tmp_path):
     out3, err3, _ = run_hook(
         tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=py_checker, tool_use_id="u-cfg3"
     )
-    assert "gemini-4-neon/high" in deny_reason(out3)
+    assert "gemini-4-neon at high" in deny_reason(out3)
     assert err3 == ""
 
     # 4. Invalid/absent CLAVAIN_LAUNCH_CHECK_CMD wins over valid neon-guard.json (no silent fallback)
@@ -316,7 +315,7 @@ def test_checker_configured_via_config_file_and_env_precedence(tmp_path):
         checker=tmp_path / "does_not_exist.py",
         tool_use_id="u-cfg4",
     )
-    assert out4 is None
+    assert "checker_absent" in deny_reason(out4)
     assert len(err4.strip().splitlines()) == 1
     assert "checker_absent" in err4
 
@@ -325,49 +324,58 @@ def test_checker_configured_via_config_file_and_env_precedence(tmp_path):
         "deny_prefer_neon",
         "allow_neon_not_first",
         "deny_prefer_neon",
-        "allow_checker_config_error",
+        "deny_check_broken",
     ]
     assert events[3]["outage_code"] == "checker_absent"
 
 
-# --- Previously configured machine notices missing setting & unusable settings ---
+# --- No setting, no routine or small Codex helper ---
 
-def test_previously_configured_machine_notices_missing_setting(tmp_path):
-    fresh = now_ms() - 60_000
-    checker = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="valid.py")
-    cfg_path = write_guard_config(tmp_path, {"version": 1, "check_cmd": str(checker)})
+@pytest.mark.parametrize("before", ["new computer", "used before", "old log over 4 MiB", "state is a file", "state is a dead link", "state is locked", "settings are locked"])
+def test_no_setting_refuses_whatever_ran_here_before(tmp_path, before):
+    """The guard looks only at the setting, so what is left of its records changes nothing (reviews 9 and 10)."""
+    state, home = tmp_path / "state" / "clavain", tmp_path / "home" / ".config" / "clavain"
+    home.mkdir(parents=True)
+    locked = None
+    if before in ("used before", "old log over 4 MiB"):
+        state.mkdir(parents=True)
+        (state / "neon-guard-used").write_text("{}", encoding="utf-8")
+        old = json.dumps({"advice_source": "live_check_plans"}) + "\n"
+        (state / "neon-guard.jsonl").write_text(("{}\n" * 1_500_000 if "4 MiB" in before else "") + old, encoding="utf-8")
+    elif before == "state is a file":
+        state.parent.mkdir()
+        state.write_text("x", encoding="utf-8")
+    elif before == "state is a dead link":
+        state.parent.mkdir()
+        state.symlink_to(tmp_path / "gone")
+    elif "locked" in before:
+        locked = state if before.startswith("state") else home
+        locked.mkdir(parents=True, exist_ok=True)
+        locked.chmod(0)
+    try:
+        for need in ("routine", "small"):
+            out, err, _ = run_hook(tmp_path, codex_input(f"{make_ticket(need=need)}\n\nSECRET_CANARY_MISS"))
+            reason = deny_reason(out)
+            assert "checker_config_missing" in reason and "neon-guard.json" in reason and "CLAVAIN_NEON_HELPER_GATE=0" in reason
+            assert "checker_config_missing" in err and "SECRET_CANARY_MISS" not in err and str(tmp_path) not in err
+        for task in (f"{make_ticket(need='hard')}\n\nhard", "Unticketed work"):
+            assert run_hook(tmp_path, codex_input(task))[:2] == (None, "")
+        off = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), extra_env={"CLAVAIN_NEON_HELPER_GATE": "0"})
+        assert off[:2] == (None, "")
+    finally:
+        if locked:
+            locked.chmod(0o755)
 
-    # 1. Guard runs with a valid checker -> refuses and marks machine as having used the guard
-    out1, err1, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nSECRET_CANARY_MISS"), tool_use_id="u-m1")
-    assert "gemini-4-neon/high" in deny_reason(out1)
-    assert err1 == ""
-    assert (tmp_path / "state" / "clavain" / "neon-guard-used").exists()
 
-    # 2. Setting is removed (config file deleted, env unset) -> must allow, record own code, and emit 1 stderr line
-    cfg_path.unlink()
-    out2, err2, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nSECRET_CANARY_MISS"), tool_use_id="u-m2")
-    assert out2 is None
-    lines = [line for line in err2.splitlines() if line.strip()]
-    assert len(lines) == 1
-    assert "checker_config_missing" in lines[0]
-    assert "SECRET_CANARY_MISS" not in err2
-    assert str(tmp_path) not in err2
-
-    events = read_events(log)
-    assert events[1]["decision"] == "allow"
-    assert events[1]["outcome"] == "allow_checker_config_error"
-    assert events[1]["outage_code"] == "checker_config_missing"
-    assert "SECRET_CANARY_MISS" not in log.read_text(encoding="utf-8")
-
-    # 3. Upgrade case: even without neon-guard-used marker, prior live_check_plans log triggers missing-setting notice
-    (tmp_path / "state" / "clavain" / "neon-guard-used").unlink()
-    out3, err3, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), tool_use_id="u-m3")
-    assert out3 is None
-    assert "checker_config_missing" in err3
-    assert read_events(log)[2]["outcome"] == "allow_checker_config_error"
+def test_a_setting_makes_the_checker_decide_and_leaves_no_marker(tmp_path):
+    checker = write_json_checker(tmp_path, make_neon_first_payload())
+    write_guard_config(tmp_path, {"version": 1, "check_cmd": str(checker)})
+    out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"))
+    assert "gemini-4-neon at high" in deny_reason(out)
+    assert [p.name for p in log.parent.iterdir()] == ["neon-guard.jsonl"]
 
 
-def test_unusable_checker_config_file_or_command_allows_records_and_warns_stderr(tmp_path):
+def test_unusable_checker_config_file_or_command_refuses_records_and_warns_stderr(tmp_path):
     fresh = now_ms() - 60_000
     good_checker = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="good.py")
     nonexec_bin = write_json_checker(tmp_path, make_neon_first_payload(fresh), name="not_exec_bin", mode=0o644)
@@ -450,15 +458,15 @@ def test_unusable_checker_config_file_or_command_allows_records_and_warns_stderr
                 extra_env=extra_env,
                 tool_use_id=f"u-{name}",
             )
-            assert out is None, f"case {name} must allow; got {out}"
+            assert expected_code in deny_reason(out), f"case {name} must refuse; got {out}"
             err_lines = [line for line in err.splitlines() if line.strip()]
             assert len(err_lines) == 1, f"case {name} expected 1 stderr line; got {err!r}"
             assert expected_code in err_lines[0], f"case {name} expected {expected_code} in {err_lines[0]!r}"
             assert canary not in err
             assert str(tmp_path) not in err
             [evt] = read_events(log)
-            assert evt["decision"] == "allow"
-            assert evt["outcome"] == "allow_checker_config_error"
+            assert evt["decision"] == "deny"
+            assert evt["outcome"] == "deny_check_broken"
             assert evt["outage_code"] == expected_code
             assert canary not in log.read_text(encoding="utf-8")
     finally:
@@ -473,7 +481,7 @@ def test_refuses_routine_and_small_codex_helpers_when_fresh_advice_lists_neon_fi
         task = f"{make_ticket(kind=kind, need=need)}\n\nSECRET_PROMPT_CANARY_42 do {kind} work"
         out, err, log = run_hook(tmp_path, codex_input(task, req_id=f"req-{kind}"), checker=checker)
         reason = deny_reason(out)
-        assert "gemini-4-neon/high" in reason
+        assert "gemini-4-neon at high" in reason
         assert "neon" in reason.lower()
         assert err == ""
 
@@ -492,7 +500,7 @@ def test_ticket_text_is_not_authority_and_accepts_requester_asked_why(tmp_path):
         out, err, log = run_hook(
             tmp_path, codex_input(task, req_id=f"req-lie-{why}"), checker=checker, tool_use_id=f"u-why-{why}"
         )
-        assert "gemini-4-neon/high" in deny_reason(out)
+        assert "gemini-4-neon at high" in deny_reason(out)
         assert err == ""
 
     events = read_events(log)
@@ -523,7 +531,7 @@ def test_proven_exceptions_check_codex_open_and_refuse_when_codex_held(tmp_path)
         {
             "version": 1,
             "exceptions": [
-                {"code": code, "rule": f"policy:{code}", "bead": f"proj-test{i}", "expires_at_ms": exp}
+                {"code": code, "model": "gpt-6.3-astra", "rule": f"policy:{code}", "bead": f"proj-test{i}", "expires_at_ms": exp}
                 for i, code in enumerate(codes)
             ],
         },
@@ -535,54 +543,132 @@ def test_proven_exceptions_check_codex_open_and_refuse_when_codex_held(tmp_path)
         assert out is None, f"expected allow for proven exception {code}; got {out}"
         assert err == ""
 
-    # Valid exception + Neon first + Codex freshly held -> MUST REFUSE (reserves never skipped)
-    p_codex_held = make_neon_first_payload(
-        fresh,
-        codex_plan=make_hold_plan("codex", fresh, ["below_provider_floor", "hard_floor"]),
-        include_codex_choice=False,
-    )
-    out_held, _, _ = run_hook(
-        tmp_path,
-        codex_input(f"{make_ticket(bead='proj-test0')}\n\nwork"),
-        checker=write_json_checker(tmp_path, p_codex_held, name="exc_held.py"),
-        tool_use_id="u-e-held",
-    )
-    reason_held = deny_reason(out_held)
-    assert "codex" in reason_held.lower() and "reserve" in reason_held.lower()
-
-    # Valid exception + Neon first + Codex open (conserving / not in choices) -> ALLOW
-    p_codex_conserving = make_neon_first_payload(
-        fresh, codex_plan=make_open_plan("codex", fresh, 30.0), include_codex_choice=False
-    )
-    out_cons, _, _ = run_hook(
-        tmp_path,
-        codex_input(f"{make_ticket(bead='proj-test0')}\n\nwork"),
-        checker=write_json_checker(tmp_path, p_codex_conserving, name="exc_cons.py"),
-        tool_use_id="u-e-cons",
-    )
-    assert out_cons is None
-
-    # Valid exception + Neon first + Codex reading failed -> S1(a) outage allow
-    p_codex_fail = make_neon_first_payload(
-        fresh,
-        codex_plan=make_hold_plan("codex", None, ["check_failed:CalledProcessError"], omit_observed_at=True),
-        include_codex_choice=False,
-    )
-    out_fail, _, _ = run_hook(
-        tmp_path,
-        codex_input(f"{make_ticket(bead='proj-test0')}\n\nwork"),
-        checker=write_json_checker(tmp_path, p_codex_fail, name="exc_fail.py"),
-        tool_use_id="u-e-fail",
-    )
-    assert out_fail is None
-
     events = read_events(log)
-    assert [e["exception_code"] for e in events[:6]] == codes
-    assert all(e["outcome"] == "allow_proven_exception" for e in events[:6])
-    assert events[6]["outcome"] == "deny_exception_codex_held" and events[6]["codex_state"] == "full"
-    assert events[7]["outcome"] == "allow_proven_exception" and events[7]["codex_reason"] == "conserving"
-    assert events[8]["outcome"] == "allow_s1_outage_fallback" and events[8]["outage_code"] == "codex_check_failed"
+    assert [e["exception_code"] for e in events] == codes
+    assert all(e["outcome"] == "allow_proven_exception" for e in events)
     assert "PROMPT_SECRET_" not in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("code", ["explicit_pin", "neon_full", "project_restriction"])
+def test_only_a_named_model_passes_when_codex_is_not_offered_and_never_when_it_is_held(tmp_path, code):
+    fresh = now_ms() - 60_000
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": code, "model": "gpt-6.3-astra", "rule": "mk:named", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    conserving = make_neon_first_payload(fresh, include_codex_choice=False)
+    held = make_neon_first_payload(fresh, include_codex_choice=False,
+                                   codex_plan=make_hold_plan("codex", fresh, ["below_provider_floor"]))
+    # The check says nothing about Codex at all, or gives it a state the guard doesn't know: never "open"
+    absent = make_neon_first_payload(fresh, include_codex_choice=False)
+    del absent["plans"]["codex"]
+    odd = make_neon_first_payload(fresh, include_codex_choice=False)
+    odd["plans"]["codex"]["state"] = "probably"
+    nothing = no_choice_payload(make_hold_plan("neon", fresh, ["below_provider_floor"]), make_open_plan("codex", fresh, 30.0))
+    outcomes = []
+    for idx, (payload, exit_code) in enumerate(((conserving, 0), (nothing, 1), (held, 0), (absent, 0), (odd, 0))):
+        out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), tool_use_id=f"u-n{idx}",
+                               checker=write_json_checker(tmp_path, payload, exit_code=exit_code, name=f"n{idx}.py"))
+        if out is not None:
+            assert ("check_plans_contradictory" if payload is odd else "doesn't offer Codex") in deny_reason(out)
+        outcomes.append(read_events(log)[-1]["outcome"])
+    named = ["allow_proven_exception"] * 2 if code == "explicit_pin" else ["deny_exception_codex_held"] * 2
+    assert outcomes == named + ["deny_exception_codex_held"] * 2 + ["deny_check_broken"]
+
+    # A broken check is refused even for a named model
+    broken = write_fake_checker(tmp_path, "raise SystemExit(3)", name="broken.py")
+    out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=broken, tool_use_id="u-nb")
+    assert "check_plans_exit_3" in deny_reason(out)
+    assert read_events(log)[-1]["outcome"] == "deny_check_broken"
+
+
+def test_a_named_model_exception_covers_only_that_model(tmp_path):
+    """Whatever the entry or the launch leaves out never matches, whether Codex isn't offered or Neon High is first."""
+    unoffered = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False), name="unoffered.py")
+    neon_first = write_json_checker(tmp_path, make_neon_first_payload(), name="neon_first.py")
+    got = {}
+    for named in ("gpt-6.3-astra", None, "gpt-6.3", ["gpt-6.3-astra"]):
+        entry = {"code": "explicit_pin", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}
+        write_exceptions(tmp_path, {"version": 1, "exceptions": [{**entry, "model": named} if named else entry]})
+        for asked in ("gpt-6.3-astra", "gpt-6.3", None):
+            args = codex_input(f"{make_ticket()}\n\nwork")
+            args["target"]["model"] = asked
+            args["model"] = "gpt-6.3-astra"  # T3 reads target.model, so this one is no proof
+            if asked is None:
+                del args["target"]["model"]
+            for checker in (unoffered, neon_first):
+                out, _, _ = run_hook(tmp_path, args, checker=checker, tool_use_id=f"u-{len(got)}")
+                got[str(named), str(asked), checker.name] = out is None
+    allowed = {k[:2] for k, ok in got.items() if ok}
+    assert allowed == {("gpt-6.3-astra", "gpt-6.3-astra"), ("gpt-6.3", "gpt-6.3")}
+    assert sum(got.values()) == 4
+
+
+def test_an_exception_that_cannot_be_recorded_does_not_count(tmp_path):
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
+    args = codex_input(f"{make_ticket()}\n\nwork")
+    assert run_hook(tmp_path, args, checker=checker)[0] is None
+    log = log_path_for(tmp_path)
+    log.unlink()
+    log.mkdir()
+    out, err, _ = run_hook(tmp_path, args, checker=checker)
+    assert "couldn't be written" in deny_reason(out) and "log_write_failed" in err
+
+
+def test_a_held_named_model_is_told_to_wait_not_to_switch(tmp_path):
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    held = make_neon_first_payload(include_codex_choice=False, codex_plan=make_hold_plan("codex", now_ms(), ["hard_floor"]))
+    out, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, held))
+    assert "hold this helper until Codex is open" in deny_reason(out) and "Use the first plan" not in deny_reason(out)
+
+
+def test_a_named_pass_is_recorded_on_a_line_of_its_own(tmp_path):
+    """A line cut short before must not swallow it, and a pipe keeps nothing (review 10)."""
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:astra", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
+    args = codex_input(f"{make_ticket()}\n\nwork")
+    log = log_path_for(tmp_path)
+    log.parent.mkdir(parents=True)
+    for left in ('{"outcome": "x"}', '{"outcome": "cut sho'):
+        log.write_text(left, encoding="utf-8")
+        assert run_hook(tmp_path, args, checker=checker)[0] is None
+        kept, last = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
+        assert kept == left and json.loads(last)["outcome"] == "allow_proven_exception"
+    log.unlink()
+    os.mkfifo(log)
+    for reader in (False, True):
+        fd = os.open(log, os.O_RDONLY | os.O_NONBLOCK) if reader else None
+        try:
+            assert "couldn't be written" in deny_reason(run_hook(tmp_path, args, checker=checker)[0])
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+
+@pytest.mark.parametrize("code", ["neon_full", "explicit_pin"])
+def test_an_exception_that_is_not_needed_changes_nothing(tmp_path, code):
+    """The check offers Codex, so the launch starts even if nothing can be logged (review 10)."""
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": code, "model": "gpt-6.3-astra", "rule": "mk:x", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    data = make_neon_first_payload()
+    data["advice"]["choices"] = [c for c in data["advice"]["choices"] if c["plan"] == "codex"]
+    data["advice"]["not_now"]["neon"] = "it wrote the work"
+    log_path_for(tmp_path).mkdir(parents=True)
+    out, err, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, data))
+    assert out is None and "log_write_failed" in err
+
+
+def test_named_model_entry_counts_even_after_another_matching_entry(tmp_path):
+    exp = now_ms() + 3_600_000
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "neon_full", "rule": "a:1", "bead": "proj-abc.1", "expires_at_ms": exp},
+        {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "mk:named", "bead": "proj-abc.1", "expires_at_ms": exp}]})
+    checker = write_json_checker(tmp_path, make_neon_first_payload(include_codex_choice=False))
+    out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker)
+    assert out is None
+    assert read_events(log)[0]["exception_rule"] == "mk:named"
 
 
 def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tmp_path):
@@ -594,16 +680,16 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
         {
             "version": 1,
             "exceptions": [
-                {"code": "explicit_pin", "rule": "ops:expired", "bead": "proj-abc.1", "expires_at_ms": now_ms() - 10_000},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:expired", "bead": "proj-abc.1", "expires_at_ms": now_ms() - 10_000},
                 {"code": "own-choice", "rule": "lead:pref", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000},
-                {"code": "explicit_pin", "rule": "ops:wildcard", "expires_at_ms": now_ms() + 3_600_000},
-                {"code": "explicit_pin", "rule": "ops:noexp", "bead": "proj-abc.1"},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:wildcard", "expires_at_ms": now_ms() + 3_600_000},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:noexp", "bead": "proj-abc.1"},
                 {"code": "role_restriction", "rule": "ops:role-only", "role": "implementation", "expires_at_ms": now_ms() + 3_600_000},
             ],
         },
     )
     out1, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork", req_id="req-6"), checker=checker, tool_use_id="u-x1")
-    assert "gemini-4-neon/high" in deny_reason(out1)
+    assert "gemini-4-neon at high" in deny_reason(out1)
 
     # client_request_id + expiry (no bead) matches and allows
     write_exceptions(
@@ -611,7 +697,7 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
         {
             "version": 1,
             "exceptions": [
-                {"code": "explicit_pin", "rule": "ops:req-pin", "client_request_id": "req-6", "expires_at_ms": now_ms() + 3_600_000},
+                {"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:req-pin", "client_request_id": "req-6", "expires_at_ms": now_ms() + 3_600_000},
             ],
         },
     )
@@ -623,7 +709,7 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
     real_exc.write_text(
         json.dumps({
             "version": 1,
-            "exceptions": [{"code": "explicit_pin", "rule": "ops:pin", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}],
+            "exceptions": [{"code": "explicit_pin", "model": "gpt-6.3-astra", "rule": "ops:pin", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}],
         }),
         encoding="utf-8",
     )
@@ -634,10 +720,10 @@ def test_exceptions_require_expiry_and_bead_or_request_id_and_reject_symlinks(tm
     out3, _, _ = run_hook(
         tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker, home_dir=home2, tool_use_id="u-x3"
     )
-    assert "gemini-4-neon/high" in deny_reason(out3)
+    assert "gemini-4-neon at high" in deny_reason(out3)
 
 
-def test_allows_when_fresh_advice_not_neon_first_and_distinct_plan_reasons(tmp_path):
+def test_allows_only_when_the_check_offers_codex_and_neon_is_not_first(tmp_path):
     fresh = now_ms() - 60_000
 
     p_full = {
@@ -683,277 +769,69 @@ def test_allows_when_fresh_advice_not_neon_first_and_distinct_plan_reasons(tmp_p
             checker=write_json_checker(tmp_path, payload, name=f"c4_{idx}.py"),
             tool_use_id=f"u-4-{idx}",
         )
-        assert out is None
+        if payload is p_outranked:
+            assert "claude-opus-5-6 at low" in deny_reason(out)
+        else:
+            assert out is None
         assert err == ""
 
     events = read_events(log)
-    assert [(e["outcome"], e["neon_state"], e["neon_reason"], e["codex_state"], e["codex_reason"]) for e in events] == [
-        ("allow_neon_not_first", "full", "below_provider_floor", "open", "advised_first"),
-        ("allow_neon_not_first", "held", "neon_not_available", "open", "advised_first"),
-        ("allow_s1_outage_fallback", "reading_failed", "check_failed", "open", "advised_first"),
-        ("allow_codex_not_offered", "open", "outranked", "open", "conserving"),
+    assert [(e["outcome"], e["neon_state"], e["codex_state"]) for e in events] == [
+        ("allow_neon_not_first", "hold", "open"),
+        ("allow_neon_not_first", "hold", "open"),
+        ("allow_neon_not_first", "hold", "open"),
+        ("deny_codex_not_offered", "open", "open"),
     ]
 
 
-def test_no_choices_refuses_only_on_fresh_codex_non_open_and_mixed_failures(tmp_path):
+def test_no_plan_offered_refuses_whatever_the_check_says_about_codex(tmp_path):
+    """The guard no longer works out why Codex isn't offered, so no reason or reading age can let one through."""
     fresh = now_ms() - 60_000
-    base_adv = {"kind": "routine", "by": [], "choices": [], "why": None, "not_now": {"neon": "the check says hold", "codex": "the check says hold"}}
-
-    # 1. Neon fresh hold, Codex failed -> ALLOW + outage
-    p1 = {"advice": base_adv, "plans": {"neon": make_hold_plan("neon", fresh, ["below_provider_floor"]), "codex": make_hold_plan("codex", None, ["check_failed:CalledProcessError"], omit_observed_at=True)}}
-    out1, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p1, exit_code=1, name="nc1.py"), tool_use_id="u-nc1")
-    assert out1 is None
-
-    # 2. Neon failed, Codex fresh non-open -> REFUSE wait with next step
-    p2 = {"advice": base_adv, "plans": {"neon": make_hold_plan("neon", None, ["check_failed:RuntimeError"], omit_observed_at=True), "codex": make_hold_plan("codex", fresh, ["below_provider_floor", "hard_floor"])}}
-    out2, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p2, exit_code=1, name="nc2.py"), tool_use_id="u-nc2")
-    reason2 = deny_reason(out2)
-    assert "wait" in reason2.lower() and ("hold" in reason2.lower() or "yield" in reason2.lower())
-
-    # 3. Codex undated hold -> ALLOW + outage
-    p3 = {"advice": base_adv, "plans": {"neon": make_hold_plan("neon", fresh, ["below_provider_floor"]), "codex": make_hold_plan("codex", None, ["account_held:acct01"])}}
-    out3, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p3, exit_code=1, name="nc3.py"), tool_use_id="u-nc3")
-    assert out3 is None
-
-    # 4. Codex dated hold with EMPTY or UNKNOWN reasons -> ALLOW + outage (never refuse without known reserve reason)
-    p4_empty = {"advice": base_adv, "plans": {"neon": make_hold_plan("neon", fresh, ["below_provider_floor"]), "codex": make_hold_plan("codex", fresh, [])}}
-    out4, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p4_empty, exit_code=1, name="nc4.py"), tool_use_id="u-nc4")
-    assert out4 is None
-
-    p5_unk = {"advice": base_adv, "plans": {"neon": make_hold_plan("neon", fresh, ["below_provider_floor"]), "codex": make_hold_plan("codex", fresh, ["below_provider_floor", "unrecognized_probe_fault"])}}
-    out5, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p5_unk, exit_code=1, name="nc5.py"), tool_use_id="u-nc5")
-    assert out5 is None
-
-    # 5. Exception path consistent on empty/unknown Codex hold reasons -> ALLOW + outage
-    write_exceptions(tmp_path, {"version": 1, "exceptions": [{"code": "explicit_pin", "rule": "ops:g2", "bead": "proj-abc.1", "expires_at_ms": now_ms() + 3_600_000}]})
-    p6 = make_neon_first_payload(fresh, codex_plan=make_hold_plan("codex", fresh, []), include_codex_choice=False)
-    out6, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p6, name="nc6.py"), tool_use_id="u-nc6")
-    assert out6 is None
-
-    p7 = make_neon_first_payload(fresh, codex_plan=make_hold_plan("codex", fresh, ["unknown_reason"]), include_codex_choice=False)
-    out7, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, p7, name="nc7.py"), tool_use_id="u-nc7")
-    assert out7 is None
-
-    events = read_events(log)
-    assert [e["outcome"] for e in events] == [
-        "allow_s1_outage_fallback",
-        "deny_advice_wait",
-        "allow_s1_outage_fallback",
-        "allow_s1_outage_fallback",
-        "allow_s1_outage_fallback",
-        "allow_s1_outage_fallback",
-        "allow_s1_outage_fallback",
+    neon = make_hold_plan("neon", fresh, ["below_provider_floor"])
+    retained_floor = make_hold_plan("codex", fresh, ["missing:codex:five_hour"])
+    retained_floor.update(prior_hard_floor=True, hard_floor_now=False)
+    paced = make_hold_plan("codex", fresh, ["pace_hold"])
+    paced.update(percent_left=30.0, pace_hold={"held": True})
+    rows = [
+        retained_floor,
+        paced,
+        make_hold_plan("codex", None, ["not_configured"]),
+        make_hold_plan("codex", now_ms() - 3_600_000, ["stale"]),
+        make_hold_plan("codex", None, ["check_failed:CalledProcessError"], omit_observed_at=True),
+        make_hold_plan("codex", fresh, ["unrecognized_probe_fault"]),
+        make_open_plan("codex", fresh, 35.0),
     ]
-    assert (events[3]["codex_state"], events[3]["codex_reason"]) == ("reading_failed", "empty_hold_reasons")
-    assert (events[4]["codex_state"], events[4]["codex_reason"]) == ("reading_failed", "unknown_hold_reason")
-    assert (events[5]["codex_state"], events[5]["codex_reason"]) == ("reading_failed", "empty_hold_reasons")
-    assert (events[6]["codex_state"], events[6]["codex_reason"]) == ("reading_failed", "unknown_hold_reason")
+    # An unrelated exception must not help any of them
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": "neon_full", "rule": "ops:full", "bead": "proj-exc.1", "expires_at_ms": now_ms() + 3_600_000}]})
+    for idx, row in enumerate(rows):
+        checker = write_json_checker(tmp_path, no_choice_payload(neon, row), exit_code=1, name=f"nc{idx}.py")
+        for bead in ("proj-abc.1", "proj-exc.1"):
+            out, err, log = run_hook(tmp_path, codex_input(f"{make_ticket(bead=bead)}\n\nwork"), checker=checker,
+                                     tool_use_id=f"u-{idx}-{bead}")
+            assert "lists no plan now" in deny_reason(out) and err == ""
+    assert [e["outcome"] for e in read_events(log)] == ["deny_advice_wait", "deny_exception_codex_held"] * len(rows)
 
 
-# --- Item 6 (Finding 1): Warm cache + live non-Neon-first answer clears cache even on outages ---
-
-def test_warm_cache_and_live_non_neon_first_clears_cache_including_outages(tmp_path):
-    fresh = now_ms() - 60_000
-    calls_file = tmp_path / "calls.txt"
-    payload = make_neon_first_payload(fresh)
-    counting_neon = write_fake_checker(
-        tmp_path,
-        f"import json; from pathlib import Path\n"
-        f"p = Path({str(calls_file)!r})\n"
-        f"p.write_text((p.read_text() if p.exists() else '') + 'x')\n"
-        f"print(json.dumps({payload!r}))\n",
-        name="counting_neon.py",
-    )
-
-    # 1. Cold call caches Neon-first; warm call reuses cache; forged allow cache rejected; TTL expiry refreshes
-    out1, _, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=counting_neon, tool_use_id="u-c1")
-    assert "gemini-4-neon/high" in deny_reason(out1)
-    assert len(calls_file.read_text()) == 1
-
-    out2, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=counting_neon, tool_use_id="u-c2")
-    assert "gemini-4-neon/high" in deny_reason(out2)
-    assert len(calls_file.read_text()) == 1
-
-    cpath = cache_path_for(tmp_path, "routine")
-    forged = {
-        "advice": {"kind": "routine", "by": [], "choices": [{"plan": "codex", "check": "codex", "model": "gpt-6.3-astra", "effort": "high"}], "why": "forged", "not_now": {"neon": "hold"}},
-        "plans": {"codex": make_open_plan("codex", fresh, 50.0)},
-    }
-    cpath.write_text(json.dumps({"version": 1, "cached_at_ms": now_ms(), "data": forged}), encoding="utf-8")
-    out3, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=counting_neon, tool_use_id="u-c3")
-    assert "gemini-4-neon/high" in deny_reason(out3)
-    assert len(calls_file.read_text()) == 2
-
-    wrapper = json.loads(cpath.read_text(encoding="utf-8"))
-    wrapper["cached_at_ms"] = now_ms() - 125_000
-    cpath.write_text(json.dumps(wrapper), encoding="utf-8")
-    out4, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=counting_neon, tool_use_id="u-c4")
-    assert "gemini-4-neon/high" in deny_reason(out4)
-    assert len(calls_file.read_text()) == 3
-
-    # 2. Reviewer's exact Finding 1 cases:
-    # Exception launch bypasses warm cache and gets a live outage answer where Neon is freshly FULL
-    # while Codex is (a) failed, (b) undated, or (c) open/not offered.
-    # Each MUST clear the warm cache so the next ordinary launch is NOT refused from the old cache!
-    write_exceptions(
-        tmp_path,
-        {
-            "version": 1,
-            "exceptions": [{"code": "explicit_pin", "rule": "ops:cache-clear", "bead": "proj-exc.1", "expires_at_ms": now_ms() + 3_600_000}],
-        },
-    )
-    outage_cases = [
-        (
-            "codex_failed",
-            {
-                "advice": {"kind": "routine", "by": [], "choices": [], "why": None, "not_now": {"neon": "the check says hold", "codex": "the check says hold"}},
-                "plans": {
-                    "neon": make_hold_plan("neon", fresh, ["below_provider_floor", "hard_floor"]),
-                    "codex": make_hold_plan("codex", None, ["check_failed:CalledProcessError"], omit_observed_at=True),
-                },
-            },
-        ),
-        (
-            "codex_undated",
-            {
-                "advice": {"kind": "routine", "by": [], "choices": [], "why": None, "not_now": {"neon": "the check says hold", "codex": "the check says hold"}},
-                "plans": {
-                    "neon": make_hold_plan("neon", fresh, ["below_provider_floor"]),
-                    "codex": make_hold_plan("codex", None, ["account_held:acct01"]),
-                },
-            },
-        ),
-        (
-            "codex_not_offered",
-            {
-                "advice": {
-                    "kind": "routine",
-                    "by": [],
-                    "choices": [],
-                    "why": None,
-                    "not_now": {
-                        "neon": "the check says hold",
-                        "codex": "conserving, so its strongest model is kept for required reviews and hard architecture decisions",
-                    },
-                },
-                "plans": {
-                    "neon": make_hold_plan("neon", fresh, ["below_provider_floor"]),
-                    "codex": make_open_plan("codex", fresh, 35.0),
-                },
-            },
-        ),
-    ]
-
-    for label, live_outage_payload in outage_cases:
-        case_state = tmp_path / f"state_{label}"
-        case_cache = cache_path_for(tmp_path, "routine", state_dir=case_state)
-
-        # Populate warm Neon-first cache
-        out_warm, _, _ = run_hook(
-            tmp_path,
-            codex_input(f"{make_ticket(bead='proj-ord.1')}\n\nwork"),
-            checker=counting_neon,
-            state_dir=case_state,
-            tool_use_id=f"u-{label}-warm",
-        )
-        assert "gemini-4-neon/high" in deny_reason(out_warm)
-        assert case_cache.exists()
-
-        # Exception launch runs live and gets outage where Neon is freshly full
-        live_checker = write_json_checker(tmp_path, live_outage_payload, exit_code=1, name=f"live_{label}.py")
-        out_exc, _, _ = run_hook(
-            tmp_path,
-            codex_input(f"{make_ticket(bead='proj-exc.1')}\n\nwork"),
-            checker=live_checker,
-            state_dir=case_state,
-            tool_use_id=f"u-{label}-exc",
-        )
-        assert out_exc is None
-        assert not case_cache.exists(), f"live non-Neon-first outage ({label}) must clear warm cache"
-
-        # Next ordinary launch MUST NOT be refused from the old cache
-        out_next, _, case_log = run_hook(
-            tmp_path,
-            codex_input(f"{make_ticket(bead='proj-ord.2')}\n\nwork"),
-            checker=live_checker,
-            state_dir=case_state,
-            tool_use_id=f"u-{label}-next",
-        )
-        assert out_next is None, f"next ordinary launch after {label} must not be refused from stale cache"
-        case_events = read_events(case_log)
-        assert case_events[-1]["advice_source"] == "live_check_plans"
-        assert case_events[-1]["outcome"] == "allow_s1_outage_fallback"
+def test_every_launch_runs_the_check_live(tmp_path):
+    """An answer is never remembered: the next launch follows what the check says then."""
+    answer = tmp_path / "answer.json"
+    calls = tmp_path / "calls"
+    checker = write_fake_checker(
+        tmp_path, f"from pathlib import Path\nopen({str(calls)!r}, 'a').write('x')\nprint(Path({str(answer)!r}).read_text())")
+    offered = make_neon_first_payload()
+    offered["advice"]["choices"].reverse()
+    outs = []
+    for idx, payload in enumerate((make_neon_first_payload(), offered, make_neon_first_payload(include_codex_choice=False), offered)):
+        answer.write_text(json.dumps(payload), encoding="utf-8")
+        outs.append(run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker, tool_use_id=f"u-l{idx}")[0])
+    assert [o is None for o in outs] == [False, True, False, True]
+    assert calls.read_text() == "xxxx"
+    assert not (tmp_path / "state" / "clavain" / "neon-cache").exists()
 
 
-# --- Item 7 (Findings 2 & 3): neon_usage_low_or_unknown reason & separate summary counts ---
-
-def test_neon_usage_low_or_unknown_has_visible_reason_and_summary_splits_outcomes(tmp_path):
-    fresh = now_ms() - 60_000
-
-    # 1. Live record for neon_usage_low_or_unknown: clean reason & outage_code (no doubled neon_neon_ prefix)
-    p_low_or_unk = {
-        "advice": {
-            "kind": "routine",
-            "by": [],
-            "choices": [{"plan": "codex", "check": "codex", "model": "gpt-6.3-astra", "effort": "high", "percent_left": 50.0}],
-            "why": "Neon held",
-            "not_now": {"neon": "the check says hold"},
-        },
-        "plans": {
-            "neon": make_hold_plan("neon", None, ["neon_usage_low_or_unknown:neon"]),
-            "codex": make_open_plan("codex", fresh, 50.0),
-        },
-    }
-    out_lu, err_lu, log = run_hook(
-        tmp_path,
-        codex_input(f"{make_ticket()}\n\nwork"),
-        checker=write_json_checker(tmp_path, p_low_or_unk, name="low_unk.py"),
-        tool_use_id="u-lu1",
-    )
-    assert out_lu is None and err_lu == ""
-
-    # 2. Contrast with another failed reading (check_failed)
-    p_other_fail = {
-        "advice": p_low_or_unk["advice"],
-        "plans": {
-            "neon": make_hold_plan("neon", None, ["check_failed:RuntimeError"], omit_observed_at=True),
-            "codex": make_open_plan("codex", fresh, 50.0),
-        },
-    }
-    out_of, _, _ = run_hook(
-        tmp_path,
-        codex_input(f"{make_ticket()}\n\nwork"),
-        checker=write_json_checker(tmp_path, p_other_fail, name="other_fail.py"),
-        tool_use_id="u-of1",
-    )
-    assert out_of is None
-
-    # 3. Also test choices=[] where Codex failed and Neon had neon_usage_low_or_unknown
-    p_mixed_lu = {
-        "advice": {"kind": "routine", "by": [], "choices": [], "why": None, "not_now": {"neon": "the check says hold", "codex": "the check says hold"}},
-        "plans": {
-            "neon": make_hold_plan("neon", None, ["neon_usage_low_or_unknown:neon"]),
-            "codex": make_hold_plan("codex", None, ["check_failed:CalledProcessError"], omit_observed_at=True),
-        },
-    }
-    out_mlu, _, _ = run_hook(
-        tmp_path,
-        codex_input(f"{make_ticket()}\n\nwork"),
-        checker=write_json_checker(tmp_path, p_mixed_lu, exit_code=1, name="mixed_lu.py"),
-        tool_use_id="u-mlu1",
-    )
-    assert out_mlu is None
-
-    events = read_events(log)
-    assert events[0]["neon_state"] == "reading_failed"
-    assert events[0]["neon_reason"] == "neon_usage_low_or_unknown"
-    assert events[0]["outage_code"] == "neon_usage_low_or_unknown"
-    assert events[1]["neon_reason"] == "check_failed"
-    assert events[1]["outage_code"] == "neon_check_failed"
-    assert events[2]["neon_reason"] == "neon_usage_low_or_unknown"
-    assert "neon_usage_low_or_unknown" in events[2]["outage_code"]
-
-    # 4. Summary separates Neon refusals, allowed exceptions, held-Codex refusals, and neon_usage_low_or_unknown
+def test_summary_splits_outcomes_including_rows_from_older_versions():
+    # Summary separates Neon refusals, allowed exceptions, held-Codex refusals, and neon_usage_low_or_unknown
     mod = load_gate_module()
     records = [
         {"call_id": "c1", "is_target_launch": True, "decision": "deny", "outcome": "deny_prefer_neon"},
@@ -968,23 +846,27 @@ def test_neon_usage_low_or_unknown_has_visible_reason_and_summary_splits_outcome
         {"call_id": "c9", "is_target_launch": True, "decision": "allow", "outcome": "allow_s1_outage_fallback", "outage_code": "neon_check_failed", "neon_reason": "check_failed"},
         {"call_id": "c10", "is_target_launch": None, "decision": "allow", "outcome": "allow_gate_fault", "error_type": "RuntimeError"},
         {"call_id": "c11", "is_target_launch": True, "decision": "allow", "outcome": "allow_checker_config_error", "outage_code": "checker_config_missing"},
+        {"call_id": "c13", "is_target_launch": True, "decision": "deny", "outcome": "deny_codex_not_offered"},
+        {"call_id": "c14", "is_target_launch": True, "decision": "deny", "outcome": "deny_check_broken", "outage_code": "check_plans_bad_json"},
         {"call_id": "c12", "is_target_launch": False, "decision": "allow", "outcome": "allow_non_target_claimed"},
     ]
     summary = mod.summarize_records(records)
     assert "neon_or_exception_total" not in summary, "summary must not add Neon refusals, exceptions, and held-Codex refusals into one number"
-    assert summary["target_total"] == 10
-    assert summary["evaluated_total"] == 6
+    assert summary["target_total"] == 12
+    assert summary["evaluated_total"] == 7
     assert summary["deny_prefer_neon_total"] == 1
     assert summary["allow_proven_exception_total"] == 1
     assert summary["deny_exception_codex_held_total"] == 1
     assert summary["allow_neon_not_first_total"] == 1
     assert summary["allow_codex_not_offered_total"] == 1
     assert summary["deny_advice_wait_total"] == 1
-    assert summary["target_outage_total"] == 4
-    assert summary["outage_total"] == 5
+    assert summary["deny_codex_not_offered_total"] == 1
+    assert summary["deny_check_broken_total"] == 1
+    assert summary["target_outage_total"] == 5
+    assert summary["outage_total"] == 6
     assert summary["timeout_total"] == 1
     assert summary["neon_usage_low_or_unknown_total"] == 1
-    assert summary["other_failed_reading_total"] == 1
+    assert summary["other_failed_reading_total"] == 2
     assert summary["gate_fault_total"] == 1
     assert summary["config_error_total"] == 1
     assert summary["outage_by_reason"]["neon_usage_low_or_unknown"] == 1
@@ -993,28 +875,210 @@ def test_neon_usage_low_or_unknown_has_visible_reason_and_summary_splits_outcome
     assert summary["outage_by_reason"]["checker_config_missing"] == 1
 
 
-# --- Freshness boundary, S1 outages, fast paths, Antigravity & kill switch ---
+# --- Broken checks, fast paths, Antigravity & kill switch ---
 
-def test_exact_freshness_boundary_and_s1_outage_fallbacks(tmp_path):
-    mod = load_gate_module()
-    fixed_now = 1_798_571_520_000
-    assert mod.validate_advice_payload(make_neon_first_payload(fixed_now - (MAX_AGE_MS - 1)), "routine", fixed_now, 0)[0] == "ok"
-    assert mod.validate_advice_payload(make_neon_first_payload(fixed_now - MAX_AGE_MS), "routine", fixed_now, 0)[:2] == ("outage", "advice_stale")
+def _edited(edit, **kwargs):
+    payload = make_neon_first_payload(**kwargs)
+    payload["advice"]["choices"].reverse()  # Codex first: only the damage below may refuse it
+    edit(payload)
+    return payload
 
-    now = now_ms()
+
+BROKEN = {
+    "plans_missing": lambda p: p.pop("plans"),
+    "advice_null": lambda p: p.update(advice=None),
+    "choices_not_a_list": lambda p: p["advice"].update(choices={"plan": "codex"}),
+    "other_kind": lambda p: p["advice"].update(kind="small"),
+    "choice_not_an_object": lambda p: p["advice"]["choices"].insert(0, "codex"),
+    "choice_without_model": lambda p: p["advice"]["choices"][0].pop("model"),
+    "offered_and_not_now": lambda p: p["advice"]["not_now"].update(codex="the check says hold"),
+    "offered_but_held": lambda p: p["plans"]["codex"].update(state="hold"),
+    "offered_without_a_row": lambda p: p["plans"].pop("codex"),
+    "state_unknown": lambda p: p["plans"]["codex"].update(state=["open"]),
+    "another_plans_row": lambda p: p["advice"]["choices"][0].update(check="neon"),
+    "row_name_not_text": lambda p: p["advice"]["choices"][0].update(check=None),
+    "row_that_is_not_there": lambda p: p["advice"]["choices"][0].update(check="codex:x"),
+    "own_state_held_beside_the_row": lambda p: (p["advice"]["choices"][0].update(check="codex:x"),
+                                                 p["plans"].update({"codex:x": dict(p["plans"]["codex"])}), p["plans"]["codex"].update(state="hold", reasons=["hard_floor"])),
+    "own_row_missing_beside_the_row": lambda p: (p["advice"]["choices"][0].update(check="codex:x"),
+                                                  p["plans"].update({"codex:x": p["plans"].pop("codex")})),
+    "not_now_missing": lambda p: p["advice"].pop("not_now"),
+    "row_names_another_plan": lambda p: p["plans"]["codex"].update(plan="claude"),
+    "row_names_no_plan": lambda p: p["plans"]["codex"].pop("plan"),
+    "two_rows_for_one_plan": lambda p: p["plans"].update({"neon:x": dict(p["plans"]["neon"])}),
+    "row_not_an_object": lambda p: p["plans"].update(neon="open"),
+    "open_with_a_reason_to_hold": lambda p: p["plans"]["codex"].update(reasons=["hard_floor"]),
+    "hold_without_a_reason": lambda p: p["plans"].update({"claude:opus": {"plan": "claude", "state": "hold", "reasons": []}}),
+    "reasons_missing": lambda p: p["plans"]["codex"].pop("reasons"),
+    "offered_twice": lambda p: p["advice"]["choices"].append(dict(p["advice"]["choices"][0])),
+    "offer_without_its_row_name": lambda p: p["advice"]["choices"][0].pop("check"),
+    "another_plans_model": lambda p: p["advice"]["choices"][0].update(model="gemini-4-neon"),
+    "effort_unknown": lambda p: p["advice"]["choices"][1].update(effort="High"),
+    "said_to_hold_but_open": lambda p: (p["advice"]["choices"].pop(), p["advice"]["not_now"].update(neon="the check says hold")),
+    "plan_neither_offered_nor_ruled_out": lambda p: p["advice"]["choices"].pop(),
+}
+
+
+@pytest.mark.parametrize("name", BROKEN)
+def test_contradictory_answers_refuse(tmp_path, name):
+    ok, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"),
+                        checker=write_json_checker(tmp_path, _edited(lambda p: None), name="ok.py"), tool_use_id="u-ok")
+    assert ok is None, "the undamaged answer must allow, or this test proves nothing"
+    checker = write_json_checker(tmp_path, _edited(BROKEN[name]), name="broken.py")
+    out, err, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker, tool_use_id="u-b")
+    assert "check_plans_contradictory" in deny_reason(out) and err == ""
+    assert read_events(log)[-1]["outcome"] == "deny_check_broken"
+
+
+@pytest.mark.parametrize("code", ["explicit_pin", "neon_full"])
+@pytest.mark.parametrize("neon_first", [True, False])
+def test_no_exception_opens_a_held_codex_that_points_at_another_plan(tmp_path, neon_first, code):
+    """Review 11: the Codex choice named Neon's row, so Neon's open state stood in for Codex's hold."""
+    payload = make_neon_first_payload()
+    if not neon_first:
+        payload["advice"]["choices"].reverse()
+    next(c for c in payload["advice"]["choices"] if c["plan"] == "codex")["check"] = "neon"
+    payload["plans"]["codex"].update(state="hold")
+    cfg = tmp_path / "home" / ".config" / "clavain"
+    cfg.mkdir(parents=True)
+    (cfg / "neon-exceptions.json").write_text(json.dumps({"version": 1, "exceptions": [
+        {"code": code, "rule": "mk:x", "bead": "mk-test.1", "model": "gpt-6.3-astra", "expires_at_ms": 4_000_000_000_000}]}), encoding="utf-8")
+    out, _, log = run_hook(tmp_path, codex_input(f"{make_ticket(bead='mk-test.1')}\n\nwork"), checker=write_json_checker(tmp_path, payload))
+    assert "check_plans_contradictory" in deny_reason(out)
+    assert read_events(log)[-1]["decision"] == "deny"
+
+
+def _held(order=("neon", "codex", "claude")):
+    """Codex on hold, Neon offered, Claude open but kept for harder work: what the real check prints then."""
+    fresh = now_ms() - 60_000
+    rows = {"neon": make_open_plan("neon", fresh), "codex": make_hold_plan("codex", fresh, ["hard_floor"]), "claude": make_open_plan("claude", fresh)}
+    return {
+        "advice": {"kind": "routine", "by": [], "why": "Neon first",
+                   "choices": [{"plan": "neon", "check": "neon", "model": "gemini-4-neon", "effort": "high"}],
+                   "not_now": {"codex": "the check says hold", "claude": "conserving"}},
+        "plans": {"claude:opus" if p == "claude" else p: rows[p] for p in order},
+    }
+
+
+@pytest.mark.parametrize("code", ["explicit_pin", "neon_full"])
+@pytest.mark.parametrize("swapped", ["rows", "rows, offered", "states", "plan names"])
+def test_no_exception_opens_a_held_codex_whose_row_was_swapped(tmp_path, swapped, code):
+    """Fix check 12: with the rows of Codex and Claude swapped, Claude's open state stood in for Codex's hold."""
+    payload = _held()
+    rows = payload["plans"]
+    if swapped.startswith("rows"):
+        rows["codex"], rows["claude:opus"] = rows["claude:opus"], rows["codex"]
+    if swapped == "rows, offered":
+        payload["advice"]["not_now"].pop("codex")
+        payload["advice"]["choices"].append({"plan": "codex", "check": "codex", "model": "gpt-6.3-astra", "effort": "high"})
+    if swapped == "states":
+        rows["codex"]["state"], rows["claude:opus"]["state"] = "open", "hold"
+    if swapped == "plan names":
+        rows["codex"]["plan"], rows["claude:opus"]["plan"] = "claude", "codex"
+    write_exceptions(tmp_path, {"version": 1, "exceptions": [
+        {"code": code, "rule": "mk:x", "bead": "mk-test.1", "model": "gpt-6.3-astra", "expires_at_ms": 4_000_000_000_000}]})
+    call = codex_input(f"{make_ticket(bead='mk-test.1')}\n\nwork")
+    out, _, _ = run_hook(tmp_path, call, checker=write_json_checker(tmp_path, _held(), name="sound.py"), tool_use_id="u-1")
+    assert "doesn't offer Codex" in deny_reason(out)
+    out, _, log = run_hook(tmp_path, call, checker=write_json_checker(tmp_path, payload), tool_use_id="u-2")
+    assert "check_plans_contradictory" in deny_reason(out)
+    assert read_events(log)[-1]["outcome"] == "deny_check_broken"
+
+
+def test_a_held_codex_stays_held_after_any_single_damage():
+    """Each value the guard uses is dropped, changed, or swapped with each other value of the answer."""
+    gate = load_gate_module()
+    sound = _held()
+    assert gate.read_answer(sound, "routine", 0) == ([{"plan": "neon", "model": "gemini-4-neon", "effort": "high"}],
+                                                      {"neon": "open", "codex": "hold", "claude": "open"})
+
+    def places(value, at=()):
+        for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
+            yield at + (key,)
+            yield from places(value[key], at + (key,))
+
+    def parent(answer, at):
+        for key in at[:-1]:
+            answer = answer[key]
+        return answer
+
+    tried = 0
+    spots = list(places(sound))
+    changes = [("drop", None)] + [("set", v) for v in (None, "", "open", "hold", "neon", "codex", "claude", "high", 0, True, [], ["x"], {}, "conserving")]
+    changes += [("swap", other) for other in spots]
+    for at in spots:
+        for how, value in changes:
+            answer = json.loads(json.dumps(sound))
+            if how == "drop":
+                del parent(answer, at)[at[-1]]
+            elif how == "set":
+                parent(answer, at)[at[-1]] = value
+            elif at[: len(value)] == value or value[: len(at)] == at:
+                continue
+            else:
+                a, b = parent(answer, at), parent(answer, value)
+                a[at[-1]], b[value[-1]] = b[value[-1]], a[at[-1]]
+            for returncode in (0, 1):
+                got = gate.read_answer(answer, "routine", returncode)
+                assert got is None or got[1].get("codex") != "open", (at, how, value)
+            tried += 1
+    assert tried > 1000
+
+
+def test_a_repeated_key_makes_the_answer_unreadable(tmp_path):
+    """json.loads keeps the last of two equal keys, so an open copy could hide a held Codex."""
+    held = json.dumps(make_hold_plan("codex", 1, ["hard_floor"]))
+    payload = _edited(lambda p: None)
+    row = json.dumps(payload["plans"]["codex"])
+    text = json.dumps(payload)
+    assert text.count(row) == 1
+    text = text.replace(f'"codex": {row}', f'"codex": {held}, "codex": {row}')
+    out, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_fake_checker(tmp_path, f"print({text!r})"))
+    assert "check_plans_bad_json" in deny_reason(out)
+
+
+def test_neon_high_first_counts_whatever_its_model_is_called(tmp_path):
+    payload = make_neon_first_payload()
+    payload["advice"]["choices"][0]["model"] = "gemini-5-neon"
+    out, _, _ = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=write_json_checker(tmp_path, payload))
+    assert "gemini-5-neon at high" in deny_reason(out)
+
+
+def test_the_refusal_names_the_setting_that_counts(tmp_path):
+    """Review 11: with the variable set, adding or mending the file changes nothing."""
+    write_guard_config(tmp_path, {"version": 1, "check_cmd": str(write_json_checker(tmp_path, _edited(lambda p: None)))})
+    call = codex_input(f"{make_ticket()}\n\nwork")
+    assert run_hook(tmp_path, call)[0] is None
+    for value in ("", "/gone/checker"):
+        reason = deny_reason(run_hook(tmp_path, call, extra_env={"CLAVAIN_LAUNCH_CHECK_CMD": value})[0])
+        assert "CLAVAIN_LAUNCH_CHECK_CMD is set" in reason and "start them without it" in reason and "CLAVAIN_NEON_HELPER_GATE=0" in reason
+    folder = tmp_path / "home" / ".config" / "clavain"
+    folder.chmod(0)
+    try:
+        reason = deny_reason(run_hook(tmp_path, call)[0])
+    finally:
+        folder.chmod(0o755)
+    assert "neon-guard.json is missing, can't be read" in reason and "CLAVAIN_LAUNCH_CHECK_CMD" not in reason
+
+
+def test_failed_checks_refuse_and_name_the_fault(tmp_path):
+    codex_first = _edited(lambda p: None)
     checkers = [
         ("check_plans_exit_3", write_fake_checker(tmp_path, "import sys; print('{\"advice\": null}'); sys.exit(3)", "exit3.py")),
         ("check_plans_bad_json", write_fake_checker(tmp_path, "print('{broken')", "bad.py")),
-        ("advice_stale", write_json_checker(tmp_path, make_neon_first_payload(now - MAX_AGE_MS - 5_000), name="stale.py")),
-        ("advice_future_dated", write_json_checker(tmp_path, make_neon_first_payload(now + 60_000), name="future.py")),
-        ("check_plans_contradictory", write_json_checker(tmp_path, make_neon_first_payload(now - 60_000), exit_code=1, name="badexit.py")),
+        ("check_plans_bad_json", write_fake_checker(tmp_path, "pass", "empty.py")),
+        ("check_plans_bad_json", write_fake_checker(tmp_path, "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')", "bytes.py")),
+        ("check_plans_contradictory", write_fake_checker(tmp_path, "print('[]')", "list.py")),
+        ("check_plans_contradictory", write_json_checker(tmp_path, codex_first, exit_code=1, name="badexit.py")),
     ]
-    for idx, (expected_code, checker) in enumerate(checkers):
+    for idx, (code, checker) in enumerate(checkers):
         out, err, log = run_hook(tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=checker, tool_use_id=f"u-s1-{idx}")
-        assert out is None and err == "", f"S1 outage {expected_code} must allow silently"
+        reason = deny_reason(out)
+        assert code in reason and "use another plan" in reason and err == ""
 
     events = read_events(log)
     assert [e["outage_code"] for e in events] == [c[0] for c in checkers]
+    assert {e["outcome"] for e in events} == {"deny_check_broken"}
 
 
 def test_non_target_fast_path_antigravity_and_kill_switch(tmp_path):
@@ -1053,7 +1117,7 @@ def test_non_target_fast_path_antigravity_and_kill_switch(tmp_path):
         out_ag, _, _ = run_hook(
             tmp_path, codex_input(f"{make_ticket()}\n\nwork"), checker=neon_checker, antigravity=True, lazy=lazy
         )
-        assert "gemini-4-neon/high" in deny_reason(out_ag, antigravity=True)
+        assert "gemini-4-neon at high" in deny_reason(out_ag, antigravity=True)
 
     # Off switch CLAVAIN_NEON_HELPER_GATE=0 disables only this check; GPT 6.2 & review guards remain active
     off = {"CLAVAIN_NEON_HELPER_GATE": "0"}

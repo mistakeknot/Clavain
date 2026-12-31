@@ -9,13 +9,13 @@ Configuration and outside-user behavior:
   1. Environment variable CLAVAIN_LAUNCH_CHECK_CMD (wins whenever present in env), or
   2. Regular non-symlink config file ~/.config/clavain/neon-guard.json (<= 64 KiB):
      {"version": 1, "check_cmd": "/abs/path/to/checker"}.
-- When no checker is configured and this machine has never run the guard with a
-  checker before (every outside user), allow immediately: start no process, write no
-  file, print nothing, and count no outage or fault.
-- If the guard has run here before with a checker and the setting is now gone, or a
-  setting is present but unusable (bad config file, absent checker, or not runnable),
-  still allow, record allow_checker_config_error with its allowlisted reason code,
-  and emit one line on stderr (never private text).
+- With no usable setting (none, a bad config file, an absent checker, or one that can't
+  run), refuse routine and small Codex helpers, whatever ran here before. The refusal
+  says how to add the setting or turn the guard off. One line on stderr gives an
+  allowlisted reason code (never private text).
+- Every other launch still starts. With no setting at all, it starts no process, writes
+  no file and prints nothing. Only launches with a Launch: ticket can be refused.
+- CLAVAIN_NEON_HELPER_GATE=0 turns the guard off (read by review-launch-gate.py).
 
 Trust and latency design:
 - Launch: ticket text supplies only the lead-claimed kind/need/bead (never authority
@@ -23,16 +23,20 @@ Trust and latency design:
 - Fixed dynamic hook budget (8.5 s total inside hooks.json's 10 s cap, subtracting
   time already spent in review-launch-gate.py; checker cap 8.0 s) kills the entire
   checker process group on timeout so no orphan child processes survive.
-- Refusal-only 120 s cache ($XDG_STATE_HOME/clavain/neon-cache/neon-first-<need>.json,
-  bounded by observed_at < 15 min) caches ONLY verified neon-high-first results, is
-  consulted ONLY when no operator exception matches, and is cleared on any live
-  answer that is not Neon-high-first (including when that answer counts as an outage).
-- Proven exceptions come only from operator-managed ~/.config/clavain/neon-exceptions.json
+- One rule for a new routine or small Codex helper: it starts only when the launch check,
+  run now, offers Codex and doesn't list Neon High first. read_answer checks the whole
+  answer once, and only what it returns is used. The guard never works out why Codex
+  isn't offered, and remembers nothing.
+- A check that breaks, times out, contradicts itself or isn't set up properly offers
+  nothing, so the helper is refused (mk, 30 December 2026, mk-hz9gs).
+- Recorded exceptions come only from operator-managed ~/.config/clavain/neon-exceptions.json
   (non-symlink regular file <= 64 KiB). Each entry requires an unexpired expires_at_ms
-  AND at least one of bead or client_request_id (role alone never matches). Valid
-  exceptions still verify Codex is freshly open in live checker output.
-- S1(a): any launch-check outage, timeout, or stale/missing reading allows and records
-  (never blocks for lack of evidence). Verified fresh Codex non-open readings refuse.
+  AND at least one of bead or client_request_id (role alone never matches). Any code lets
+  Codex start while Neon High is first, if the check offers Codex too. Only explicit_pin,
+  for a model mk named, also covers a Codex that isn't offered, and only while the check
+  says Codex is open. It must give that model ("model": "...") and covers no other. An
+  exception that can't be logged doesn't count, and one that isn't needed isn't used.
+  No exception helps when Codex is on hold or the check is broken.
 - Private mode-0600 JSONL log ($XDG_STATE_HOME/clavain/neon-guard.jsonl) holds
   allowlisted metadata only (zero prompt/message text). Log/gate/config faults trace
   error type or allowlisted code only to stderr.
@@ -47,26 +51,23 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 SCHEMA_VERSION = 1
-MAX_AGE_MS = 15 * 60 * 1000  # 15 minutes
 MIN_EPOCH_MS = 0
 MAX_EPOCH_MS = 253_402_300_799_999  # 9999-12-31T23:59:59.999Z
 HOOK_BUDGET_S = 8.5
 DEFAULT_TIMEOUT_S = 8.0
 MIN_TIMEOUT_S = 0.2
-CACHE_TTL_MS = 120_000
 FILE_MAX_BYTES = 64 * 1024
-LOG_SCAN_MAX_BYTES = 4 * 1024 * 1024
 
+NAMED = "explicit_pin"  # the exception code for a model mk named
 EXCEPTION_CODES = frozenset((
     "neon_full",
     "neon_unavailable",
     "reviewer_independence",
     "role_restriction",
-    "explicit_pin",
+    NAMED,
     "project_restriction",
 ))
 DEFAULT_NEEDS = {
@@ -79,54 +80,11 @@ DEFAULT_NEEDS = {
 TARGET_NEEDS = frozenset(("routine", "small"))
 NON_TARGET_NEEDS = frozenset(("hard", "security", "decision"))
 
-FULL_REASONS = frozenset((
-    "below_provider_floor",
-    "hard_floor",
-    "prior_hard_floor",
-    "login_at_reserve",
-    "refused",
-))
-HOLD_REASONS = frozenset((
-    "neon_not_available",
-    "account_held",
-    "account_disabled",
-    "account_not_ready",
-    "usage_restricted",
-    "extra_usage_not_rejected",
-    "approval_expired",
-))
-FAILURE_REASONS = frozenset((
-    "check_failed",
-    "samples_kept_changing",
-    "unknown_plan",
-    "bb_unavailable",
-    "missing_evidence",
-    "conflicting_evidence",
-    "incomplete_pool",
-    "unexpected_accounts",
-    "login_unknown",
-    "windows_unclear",
-    "older_than_saved_reading",
-    "account_status_unknown",
-    "model_limits_unreadable",
-    "plan_tiers_differ_or_unknown",
-    "neon_usage_low_or_unknown",
-    "in_flight_unknown",
-    "missing",
-    "invalid",
-    "stale",
-    "future_dated",
-    "expired_or_bad_reset",
-    "t3_report_unreadable",
-    "t3_report_unclear",
-    "extra_usage_undated",
-    "extra_usage_stale",
-    "extra_usage_future_dated",
-))
 OUTAGE_OUTCOMES = frozenset((
     "allow_s1_outage_fallback",
     "allow_gate_fault",
     "allow_checker_config_error",
+    "deny_check_broken",
 ))
 
 ROLE_PREFIX_RE = re.compile(r"Act as the [a-z]+ sub-agent for this task\.")
@@ -139,6 +97,11 @@ LAUNCH_LINE_RE = re.compile(
     r"why=(?P<why>advice|[a-z][a-z0-9]*-asked|review-rule|plan-full|own-choice) id=(?P<id>[0-9a-f]{8})"
 )
 RULE_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
+PLAN_RE = re.compile(r"[a-z][a-z0-9_-]*")
+MODEL_RE = re.compile(r"[a-z0-9.-]+")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "persistent", "max", "ultra")
+LABS = {"neon": "gemini-", "codex": "gpt-", "claude": "claude-"}  # no plan offers a model that is named like another plan's
+SAYS_HOLD = "the check says hold"  # the check's own words for a plan that isn't open
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 TOP_LINES = 6
 
@@ -188,15 +151,8 @@ def _is_neon_high(choice):
     return (
         isinstance(choice, dict)
         and choice.get("plan") == "neon"
-        and choice.get("model") == "gemini-4-neon"
         and choice.get("effort") == "high"
     )
-
-
-def _neon_outage_code(reason):
-    if isinstance(reason, str) and reason.startswith("neon_"):
-        return reason
-    return f"neon_{reason}"
 
 
 def _emit_stderr(msg):
@@ -216,14 +172,6 @@ def _config_path():
 
 def _exceptions_path():
     return Path.home() / ".config" / "clavain" / "neon-exceptions.json"
-
-
-def _used_marker_path():
-    return _state_dir() / "neon-guard-used"
-
-
-def _cache_path(need):
-    return _state_dir() / "neon-cache" / f"neon-first-{need}.json"
 
 
 def _log_path():
@@ -283,18 +231,15 @@ def resolve_checker_config():
     Precedence: CLAVAIN_LAUNCH_CHECK_CMD env var wins over ~/.config/clavain/neon-guard.json
     whenever present in the environment (no silent fallback if set to an unusable value).
 
-    Returns (status, cmd_or_None, error_code_or_None) where status is one of:
-    - "ok": valid runnable checker path
-    - "unconfigured": neither env var nor config file is present
-    - "invalid": setting is present but bad, absent, or not runnable
+    Returns ("ok", cmd, None) for a runnable checker, else ("invalid", None, reason code).
     """
     if "CLAVAIN_LAUNCH_CHECK_CMD" in os.environ:
         return _validate_check_cmd(os.environ.get("CLAVAIN_LAUNCH_CHECK_CMD"))
 
     cfg = _config_path()
-    if not os.path.lexists(cfg):
-        return "unconfigured", None, None
-    if cfg.parent.is_symlink():
+    if not os.path.lexists(cfg):  # also when its folder can't be read
+        return "invalid", None, "checker_config_missing"
+    if os.path.islink(cfg.parent):
         return "invalid", None, "checker_config_invalid"
     data = _read_regular_json(cfg)
     if (not isinstance(data, dict)
@@ -303,91 +248,6 @@ def resolve_checker_config():
             or not isinstance(data.get("check_cmd"), str)):
         return "invalid", None, "checker_config_invalid"
     return _validate_check_cmd(data["check_cmd"])
-
-
-def _has_prior_checker_use():
-    """True if this machine has previously run the guard with a configured checker."""
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    marker = _used_marker_path()
-    fd = None
-    try:
-        fd = os.open(marker, flags)
-        if stat.S_ISREG(os.fstat(fd).st_mode):
-            return True
-    except OSError:
-        pass
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-    # Fallback for upgrades from earlier logs that predate the marker file.
-    log = _log_path()
-    fd = None
-    try:
-        fd = os.open(log, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
-            return False
-        with os.fdopen(fd, "rb") as stream:
-            fd = None
-            raw = stream.read(LOG_SCAN_MAX_BYTES)
-        for line in raw.decode("utf-8", errors="ignore").splitlines():
-            if not line.strip():
-                continue
-            try:
-                rec = json.loads(line)
-            except (ValueError, TypeError, OverflowError, RecursionError):
-                continue
-            if isinstance(rec, dict) and rec.get("advice_source") in ("live_check_plans", "cached_neon_first"):
-                return True
-    except OSError:
-        pass
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-    return False
-
-
-def _mark_prior_checker_use(now_ms):
-    """Best-effort one-time mode-0600 marker recording that this machine ran with a checker."""
-    marker = _used_marker_path()
-    try:
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(marker, flags)
-        try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                return
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
-
-    try:
-        parent = marker.parent
-        parent.mkdir(parents=True, exist_ok=True)
-        if parent.is_symlink() or (os.path.lexists(marker) and marker.is_symlink()):
-            return
-        fd, tmp_name = tempfile.mkstemp(dir=str(parent), prefix=".neon-guard-used-")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                fd = None
-                json.dump({"version": 1, "first_seen_utc": _utc_iso(now_ms)}, stream, sort_keys=True)
-            os.replace(tmp_name, marker)
-            tmp_name = None
-        finally:
-            if fd is not None:
-                os.close(fd)
-            if tmp_name is not None and os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-    except OSError:
-        pass
 
 
 def parse_launch_ticket(task):
@@ -411,7 +271,7 @@ def parse_launch_ticket(task):
 
 def load_exceptions(path):
     """Load operator-managed structured exceptions from a regular non-symlink file <= 64 KiB."""
-    if path.parent.is_symlink():
+    if os.path.islink(path.parent):
         return []
     data = _read_regular_json(path)
     if (not isinstance(data, dict)
@@ -422,11 +282,12 @@ def load_exceptions(path):
     return data["exceptions"]
 
 
-def match_exception(entries, *, bead, client_request_id, role, now_ms):
+def match_exception(entries, *, bead, client_request_id, role, model, now_ms, codes=EXCEPTION_CODES):
     """Return (exception_code, rule) for the first valid unexpired matching entry, else (None, None).
 
     Each entry requires an allowlisted string code, valid rule, unexpired expires_at_ms,
     and at least one of bead or client_request_id (role alone never matches).
+    explicit_pin also requires the model that was named, and it must be the one the launch asks for.
     Malformed entries are skipped so remaining entries still count.
     """
     actual = {"bead": bead, "client_request_id": client_request_id, "role": role}
@@ -435,7 +296,7 @@ def match_exception(entries, *, bead, client_request_id, role, now_ms):
             continue
         code = entry.get("code")
         rule = entry.get("rule")
-        if not isinstance(code, str) or code not in EXCEPTION_CODES:
+        if not isinstance(code, str) or code not in codes:
             continue
         if not isinstance(rule, str) or not RULE_RE.fullmatch(rule):
             continue
@@ -448,6 +309,8 @@ def match_exception(entries, *, bead, client_request_id, role, now_ms):
             allowed = entry.get("allowed_plans")
             if not isinstance(allowed, list) or not any(isinstance(p, str) and p == "codex" for p in allowed):
                 continue
+        if (code == NAMED or entry.get("model") is not None) and not (isinstance(model, str) and entry.get("model") == model):
+            continue
         primary = [k for k in ("bead", "client_request_id") if k in entry and entry[k] is not None]
         if not primary:
             continue
@@ -457,246 +320,66 @@ def match_exception(entries, *, bead, client_request_id, role, now_ms):
     return None, None
 
 
-def _reason_code(raw):
-    if not isinstance(raw, str):
-        return None
-    head = raw.split(":", 1)[0]
-    if head in FULL_REASONS or head in HOLD_REASONS or head in FAILURE_REASONS:
-        return head
-    return None
+def read_answer(data, need, returncode):
+    """Check the whole answer once. Return (choices, states), or None if any part of it is broken or contradicts another.
 
-
-def _not_now_reason(plan_name, advice):
-    not_now = advice.get("not_now") if isinstance(advice, dict) else None
-    msg = not_now.get(plan_name) if isinstance(not_now, dict) else None
-    if not isinstance(msg, str):
-        return "not_offered"
-    low = msg.lower()
-    if low.startswith("conserving"):
-        return "conserving"
-    if low.startswith("kept for hard work"):
-        return "kept_for_hard"
-    if "job-models.json" in low or "not this lab's own model" in low or "does not know the limits" in low:
-        return "not_configured"
-    if "cannot read its quota" in low:
-        return "cannot_read_quota"
-    if "wrote the work" in low:
-        return "reviewer_independence"
-    return "not_offered"
-
-
-def classify_plan(plan_name, plans, advice, now_ms):
-    """Classify one plan (neon or codex) into allowlisted state and reason codes."""
-    info = plans.get(plan_name) if isinstance(plans, dict) else None
-    if info is None:
-        nn = _not_now_reason(plan_name, advice)
-        if nn in ("not_configured", "reviewer_independence"):
-            return {"state": "not_checked", "reason": nn, "observed_at": None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": False}
-        return {"state": "reading_failed", "reason": "missing_plan", "observed_at": None,
-                "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-    if not isinstance(info, dict):
-        return {"state": "reading_failed", "reason": "bad_plan_entry", "observed_at": None,
-                "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-
-    pstate = info.get("state")
-    raw_reasons = info.get("reasons")
-    if raw_reasons is None:
-        codes = []
-    elif isinstance(raw_reasons, list) and all(isinstance(r, str) for r in raw_reasons):
-        codes = [_reason_code(r) for r in raw_reasons]
-    else:
-        return {"state": "reading_failed", "reason": "bad_reasons", "observed_at": None,
-                "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-
-    has_obs = "observed_at" in info and info.get("observed_at") is not None
-    obs = info.get("observed_at") if has_obs else None
-    if has_obs:
-        if not _valid_epoch_ms(obs):
-            return {"state": "reading_failed", "reason": "bad_timestamp", "observed_at": None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-        if obs > now_ms:
-            return {"state": "reading_failed", "reason": "future_dated", "observed_at": obs,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-        if now_ms - obs >= MAX_AGE_MS:
-            return {"state": "reading_failed", "reason": "stale", "observed_at": obs,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-
-    if pstate == "open":
-        if not has_obs:
-            return {"state": "reading_failed", "reason": "missing_timestamp", "observed_at": None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-        choices = advice.get("choices") if isinstance(advice, dict) and isinstance(advice.get("choices"), list) else []
-        idx = next((i for i, c in enumerate(choices) if isinstance(c, dict) and c.get("plan") == plan_name), None)
-        if idx == 0:
-            reason = "advised_first"
-        elif idx is not None:
-            reason = "outranked" if plan_name == "neon" else "advised_alternative"
-        else:
-            reason = _not_now_reason(plan_name, advice)
-        return {"state": "open", "reason": reason, "observed_at": obs,
-                "fresh_open": True, "fresh_non_open": False, "reading_failed": False}
-
-    if pstate == "hold":
-        fail_code = next((c for c in codes if c in FAILURE_REASONS), None)
-        if fail_code is not None:
-            return {"state": "reading_failed", "reason": fail_code, "observed_at": obs if has_obs else None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-        if not codes:
-            return {"state": "reading_failed", "reason": "empty_hold_reasons", "observed_at": obs if has_obs else None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-        if any(c is None for c in codes):
-            return {"state": "reading_failed", "reason": "unknown_hold_reason", "observed_at": obs if has_obs else None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-        full_code = next((c for c in codes if c in FULL_REASONS), None)
-        hold_code = next((c for c in codes if c in HOLD_REASONS), None)
-        if has_obs:
-            if full_code is not None:
-                return {"state": "full", "reason": full_code, "observed_at": obs,
-                        "fresh_open": False, "fresh_non_open": True, "reading_failed": False}
-            return {"state": "held", "reason": hold_code, "observed_at": obs,
-                    "fresh_open": False, "fresh_non_open": True, "reading_failed": False}
-        # Undated hold (e.g. early return): never counts as fresh_non_open
-        if hold_code is not None:
-            return {"state": "held", "reason": hold_code, "observed_at": None,
-                    "fresh_open": False, "fresh_non_open": False, "reading_failed": False}
-        return {"state": "full", "reason": full_code, "observed_at": None,
-                "fresh_open": False, "fresh_non_open": False, "reading_failed": False}
-
-    return {"state": "reading_failed", "reason": "bad_plan_state", "observed_at": None,
-            "fresh_open": False, "fresh_non_open": False, "reading_failed": True}
-
-
-def validate_advice_payload(data, need, now_ms, returncode):
-    """Validate checker --for <need> --json payload.
-
-    Returns (status, payload_or_code, advised_first_str, observed_at_ms) where status is:
-    - "ok": payload is first choice dict
-    - "wait": verified fresh Codex non-open reading with 0 choices
-    - "outage": payload is outage_code string (S1(a) fallback applies)
+    choices: the plans offered, best first. states: {plan: "open" or "hold"}, one for each plan the check looked at.
+    Everything after this uses only these two, never the answer itself.
     """
-    if not isinstance(data, dict) or not isinstance(data.get("advice"), dict):
-        return "outage", "check_plans_bad_json", None, None
-    advice = data["advice"]
-    choices = advice.get("choices")
-    plans = data.get("plans")
-    not_now = advice.get("not_now")
-    if not isinstance(choices, list) or (plans is not None and not isinstance(plans, dict)):
-        return "outage", "check_plans_bad_json", None, None
-    if advice.get("kind") != need:
-        return "outage", "check_plans_contradictory", None, None
-    if (len(choices) > 0 and returncode != 0) or (len(choices) == 0 and returncode != 1):
-        return "outage", "check_plans_contradictory", None, None
-
-    if not choices:
-        if not isinstance(plans, dict):
-            return "outage", "check_plans_bad_json", None, None
-        codex_info = classify_plan("codex", plans, advice, now_ms)
-        neon_info = classify_plan("neon", plans, advice, now_ms)
-        if codex_info["fresh_non_open"]:
-            return "wait", None, None, codex_info["observed_at"]
-        if codex_info["reading_failed"]:
-            if codex_info["reason"] == "future_dated":
-                return "outage", "advice_future_dated", None, codex_info["observed_at"]
-            if codex_info["reason"] == "stale":
-                return "outage", "advice_stale", None, codex_info["observed_at"]
-            if codex_info["reason"] == "bad_timestamp":
-                return "outage", "advice_bad_timestamp", None, None
-            if neon_info["reading_failed"]:
-                if neon_info["reason"] == "neon_usage_low_or_unknown":
-                    return "outage", "codex_failed_neon_usage_low_or_unknown", None, None
-                return "outage", "codex_and_neon_check_failed", None, None
-            return "outage", f"codex_{codex_info['reason']}", None, None
-        if codex_info["fresh_open"]:
-            if neon_info["reading_failed"]:
-                return "outage", _neon_outage_code(neon_info["reason"]), None, codex_info["observed_at"]
-            return "outage", "no_choices_codex_open", None, codex_info["observed_at"]
-        return "outage", "codex_reading_undated", None, None
-
-    if not isinstance(plans, dict):
-        return "outage", "check_plans_contradictory", None, None
-
-    observed_ats = []
-    for c in choices:
-        if not isinstance(c, dict):
-            return "outage", "check_plans_contradictory", None, None
-        plan, model, effort = c.get("plan"), c.get("model"), c.get("effort")
-        if not all(isinstance(x, str) and x for x in (plan, model, effort)):
-            return "outage", "check_plans_contradictory", None, None
-        if isinstance(not_now, dict) and plan in not_now:
-            return "outage", "check_plans_contradictory", None, None
-        check_key = c.get("check") if isinstance(c.get("check"), str) and c.get("check") in plans else plan
-        info = plans.get(check_key)
-        if not isinstance(info, dict) or info.get("state") != "open":
-            return "outage", "check_plans_contradictory", None, None
-        obs = info.get("observed_at")
-        if not _valid_epoch_ms(obs):
-            return "outage", "advice_bad_timestamp", None, None
-        observed_ats.append(obs)
-
-    first = choices[0]
-    advised_first = f"{first['plan']}:{first['model']}/{first['effort']}"
-    obs = min(observed_ats)
-    if obs > now_ms:
-        return "outage", "advice_future_dated", advised_first, obs
-    if now_ms - obs >= MAX_AGE_MS:
-        return "outage", "advice_stale", advised_first, obs
-    return "ok", first, advised_first, obs
-
-
-def _read_cached_neon_first(need, now_ms):
-    """Read refusal-only cached neon-high-first advice. Never returns an allow; bad/non-neon entries miss."""
-    try:
-        wrapper = _read_regular_json(_cache_path(need))
-        if not isinstance(wrapper, dict) or type(wrapper.get("version")) is not int or wrapper["version"] != 1:
-            return None
-        cached_at = wrapper.get("cached_at_ms")
-        if not _valid_epoch_ms(cached_at) or cached_at > now_ms or now_ms - cached_at >= CACHE_TTL_MS:
-            return None
-        raw_data = wrapper.get("data")
-        status, payload, advised_first, obs_ms = validate_advice_payload(raw_data, need, now_ms, returncode=0)
-        if status != "ok" or not _is_neon_high(payload):
-            return None  # refusal-only invariant: non-neon entries never short-circuit live checks
-        return advised_first, obs_ms, raw_data
-    except (ValueError, TypeError, OverflowError, KeyError):
+    advice, rows = (data.get("advice"), data.get("plans")) if isinstance(data, dict) else (None, None)
+    if not isinstance(advice, dict) or not isinstance(rows, dict):
+        return None
+    offers, not_now = advice.get("choices"), advice.get("not_now")
+    if not isinstance(offers, list) or not isinstance(not_now, dict) or advice.get("kind") != need or returncode != (0 if offers else 1):
         return None
 
+    states, names = {}, {}  # names: the key of each plan's row, such as "codex" or "claude:opus"
+    for name, row in rows.items():
+        if not isinstance(row, dict):
+            return None
+        plan, state, reasons = row.get("plan"), row.get("state"), row.get("reasons")
+        if not _matches(PLAN_RE, plan) or plan in states or name.partition(":")[0] != plan or (plan == "codex" and name != "codex"):
+            return None
+        if state not in ("open", "hold") or not isinstance(reasons, list) or not all(isinstance(r, str) and r for r in reasons):
+            return None
+        if (state == "open") != (not reasons):  # a hold always has a reason, and an open plan has none
+            return None
+        states[plan], names[plan] = state, name
 
-def _write_cached_neon_first(need, now_ms, raw_data):
-    """Best-effort atomic mode-0600 write of verified neon-high-first payload."""
-    try:
-        target = _cache_path(need)
-        parent = target.parent
-        parent.mkdir(parents=True, exist_ok=True)
-        if parent.is_symlink() or (target.exists() and target.is_symlink()):
-            return
-        fd, tmp_name = tempfile.mkstemp(dir=str(parent), prefix=f".neon-first-{need}-")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                fd = None
-                json.dump({"version": 1, "cached_at_ms": now_ms, "data": raw_data}, stream, sort_keys=True)
-            os.replace(tmp_name, target)
-            tmp_name = None
-        finally:
-            if fd is not None:
-                os.close(fd)
-            if tmp_name is not None and os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-    except OSError:
-        pass
+    choices = []
+    for offer in offers:
+        if not isinstance(offer, dict):
+            return None
+        plan, model, effort = offer.get("plan"), offer.get("model"), offer.get("effort")
+        if not _matches(PLAN_RE, plan) or not _matches(MODEL_RE, model) or not isinstance(effort, str) or effort not in EFFORTS:
+            return None
+        if states.get(plan) != "open" or offer.get("check") != names[plan] or any(c["plan"] == plan for c in choices):
+            return None
+        if any(model.startswith(lab) for other, lab in LABS.items() if other != plan):
+            return None
+        choices.append({"plan": plan, "model": model, "effort": effort})
+
+    offered = {c["plan"] for c in choices}
+    for plan, why in not_now.items():
+        if not _matches(PLAN_RE, plan) or plan in offered or not isinstance(why, str) or not why:
+            return None
+        if why == SAYS_HOLD and states.get(plan) != "hold":
+            return None
+    if any(plan not in offered and plan not in not_now for plan in states):  # each plan looked at is offered or ruled out
+        return None
+    return choices, states
 
 
-def _clear_cached_neon_first(need):
-    """Remove warm refusal cache when a live check returns a non-Neon-first answer."""
-    try:
-        target = _cache_path(need)
-        parent = target.parent
-        if parent.is_symlink() or target.is_symlink():
-            return
-        target.unlink(missing_ok=True)
-    except OSError:
-        pass
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _no_repeats(pairs):
+    """json.loads silently keeps the last of two equal keys. Here a repeated key makes the answer unreadable."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("repeated key")
+    return found
 
 
 def _terminate_process_group(proc):
@@ -714,14 +397,13 @@ def _terminate_process_group(proc):
 
 
 def run_check_plans(need, timeout_s, check_cmd):
-    """Run configured checker --for <need> --json in its own process group and validate output.
+    """Run configured checker --for <need> --json in its own process group.
 
-    Samples wall clock AFTER subprocess completion so readings taken inside the checker
-    are never falsely marked future-dated. Kills the entire process group on timeout.
-    Returns (status, payload_or_code, advised_first_str, observed_at_ms, raw_data, post_now_ms).
+    Kills the entire process group on timeout. Returns (choices, states, None),
+    or (None, None, code) when the check gave no usable answer.
     """
     if timeout_s < MIN_TIMEOUT_S:
-        return "outage", "hook_budget_exhausted", None, None, None, _now_ms()
+        return None, None, "hook_budget_exhausted"
     argv = ([sys.executable, "-B", check_cmd] if check_cmd.endswith(".py") else [check_cmd]) + [
         "--for", need, "--json",
     ]
@@ -733,17 +415,18 @@ def run_check_plans(need, timeout_s, check_cmd):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
             start_new_session=True,
         )
         stdout, _stderr = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         if proc is not None:
             _terminate_process_group(proc)
-        return "outage", "check_plans_timeout", None, None, None, _now_ms()
+        return None, None, "check_plans_timeout"
     except OSError:
         if proc is not None:
             _terminate_process_group(proc)
-        return "outage", "check_plans_unavailable", None, None, None, _now_ms()
+        return None, None, "check_plans_unavailable"
     finally:
         if proc is not None:
             for stream in (proc.stdout, proc.stderr):
@@ -753,39 +436,44 @@ def run_check_plans(need, timeout_s, check_cmd):
                     except OSError:
                         pass
 
-    post_now_ms = _now_ms()
     if proc.returncode not in (0, 1):
         if not Path(check_cmd).exists():
-            return "outage", "check_plans_unavailable", None, None, None, post_now_ms
-        return "outage", f"check_plans_exit_{proc.returncode}", None, None, None, post_now_ms
+            return None, None, "check_plans_unavailable"
+        return None, None, f"check_plans_exit_{proc.returncode}"
 
     try:
-        data = json.loads(stdout)
-    except (ValueError, TypeError, OverflowError):
-        return "outage", "check_plans_bad_json", None, None, None, post_now_ms
+        data = json.loads(stdout, object_pairs_hook=_no_repeats)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None, None, "check_plans_bad_json"
 
-    status, payload, advised_first, obs_ms = validate_advice_payload(data, need, post_now_ms, proc.returncode)
-    return status, payload, advised_first, obs_ms, data, post_now_ms
+    answer = read_answer(data, need, proc.returncode)
+    return (None, None, "check_plans_contradictory") if answer is None else (*answer, None)
 
 
 def _append_record(record):
-    """Best-effort private mode-0600 append. Never writes prompt/message text; traces errors to stderr."""
+    """Private mode-0600 append. True if written to a regular file, on a line of its own. Never writes prompt/message text; traces errors to stderr."""
     try:
         path = _log_path()
         parent = path.parent
         parent.mkdir(parents=True, exist_ok=True)
         if parent.is_symlink():
             _emit_stderr("neon-helper-gate: log_write_failed error=SymlinkParent")
-            return
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            return False
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags, 0o600)
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a regular file")
             os.fchmod(fd, 0o600)
-            os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+            raw = ("\n" + json.dumps(record, sort_keys=True) + "\n").encode("utf-8")  # the first newline ends a line cut short before
+            if os.write(fd, raw) != len(raw):
+                raise OSError("short write")
         finally:
             os.close(fd)
+        return True
     except Exception as error:
         _emit_stderr(f"neon-helper-gate: log_write_failed error={type(error).__name__}")
+        return False
 
 
 def _record_priority(rec):
@@ -837,7 +525,7 @@ def summarize_records(records):
         if (r.get("is_target_launch") is True and r.get("outcome") in OUTAGE_OUTCOMES)
         or r.get("outcome") in ("allow_gate_fault", "allow_checker_config_error")
     ]
-    s1_target_outages = [r for r in target_outages if r.get("outcome") == "allow_s1_outage_fallback"]
+    s1_target_outages = [r for r in target_outages if r.get("outcome") in ("allow_s1_outage_fallback", "deny_check_broken")]
     timeouts = [r for r in s1_target_outages if r.get("outage_code") == "check_plans_timeout"]
     neon_low_or_unknown = [
         r for r in s1_target_outages
@@ -864,6 +552,8 @@ def summarize_records(records):
     deny_exception_codex_held = [r for r in evaluated if r.get("outcome") == "deny_exception_codex_held"]
     allow_neon_not_first = [r for r in evaluated if r.get("outcome") == "allow_neon_not_first"]
     allow_codex_not_offered = [r for r in evaluated if r.get("outcome") == "allow_codex_not_offered"]
+    deny_codex_not_offered = [r for r in evaluated if r.get("outcome") == "deny_codex_not_offered"]
+    deny_check_broken = [r for r in targets if r.get("outcome") == "deny_check_broken"]
     deny_advice_wait = [r for r in evaluated if r.get("outcome") == "deny_advice_wait"]
 
     return {
@@ -874,6 +564,8 @@ def summarize_records(records):
         "deny_exception_codex_held_total": len(deny_exception_codex_held),
         "allow_neon_not_first_total": len(allow_neon_not_first),
         "allow_codex_not_offered_total": len(allow_codex_not_offered),
+        "deny_codex_not_offered_total": len(deny_codex_not_offered),
+        "deny_check_broken_total": len(deny_check_broken),
         "deny_advice_wait_total": len(deny_advice_wait),
         "target_outage_total": len(target_outages),
         "outage_total": len(outages),
@@ -886,22 +578,43 @@ def summarize_records(records):
     }
 
 
-def _plan_meta(raw_data, now_ms):
-    if not isinstance(raw_data, dict):
-        return None, None
-    plans = raw_data.get("plans")
-    advice = raw_data.get("advice")
-    if not isinstance(plans, dict):
-        return None, None
-    return classify_plan("neon", plans, advice, now_ms), classify_plan("codex", plans, advice, now_ms)
-
-
 def check_codex_helper(args, call_id=None, *, hook_started=None):
-    """Return a refusal reason string, or None to allow.
+    """Return a refusal reason string, or None to allow. A fault in the guard itself refuses like a broken check."""
+    try:
+        return _check_codex_helper(args, call_id, hook_started)
+    except Exception as error:
+        ticket_state, fields = parse_launch_ticket(args.get("task"))
+        if ticket_state != "matched" or fields["need"] not in TARGET_NEEDS or fields["kind"] in ("review", "fix-check"):
+            raise  # the hook records it and allows: this rule covers only routine and small helpers
+        _emit_stderr(f"neon-helper-gate: fault error={type(error).__name__}")
+        _append_record({"schema_version": SCHEMA_VERSION, "timestamp_utc": _utc_iso(_now_ms()), "call_id": call_id,
+                        "bead": fields["bead"], "need": fields["need"], "is_target_launch": True, "decision": "deny",
+                        "outcome": "deny_check_broken", "outage_code": "gate_fault"})
+        return _broken_reason(fields["need"], "gate_fault")
 
-    When no checker is configured and the guard has never run here before with one,
-    returns None immediately without starting a process, writing a file, or printing.
-    """
+
+def _broken_reason(need, code):
+    return (f"Codex helper launch refused: the launch check gave no usable answer ({code}), and a {need} Codex helper starts "
+            f"only when the check offers Codex. Run the launch checker (--for {need}) again. Launch again if it lists Codex "
+            "first. Otherwise use another plan it lists, unless the owner named this model, or hold this helper and continue other "
+            "authorized work. Don't relabel the job.")
+
+
+def _setting_reason(need, code):
+    if "CLAVAIN_LAUNCH_CHECK_CMD" in os.environ:
+        what = "CLAVAIN_LAUNCH_CHECK_CMD is set for this session, but it doesn't give a launch checker that can run"
+        fix = ("start sessions with the full path of a working checker in it. Or start them without it, so that "
+               "~/.config/clavain/neon-guard.json counts")
+    else:
+        what = "~/.config/clavain/neon-guard.json is missing, can't be read, or doesn't give a launch checker that can run"
+        fix = 'make it a plain, readable file (no link, and not in a linked folder) with {"version": 1, "check_cmd": "/full/path/to/checker"}, for a checker that can run'
+    return (f"Codex helper launch refused: {what} ({code}). A {need} Codex helper starts only when that checker offers Codex. "
+            f"The computer's owner can {fix}. To turn this guard off instead, start sessions with CLAVAIN_NEON_HELPER_GATE=0. "
+            "Until then, use another plan that is open, unless the owner named this model, or hold this helper. Don't relabel the job.")
+
+
+def _check_codex_helper(args, call_id, hook_started):
+    """The one rule, and a log line for each launch. With no setting, launches it doesn't cover leave no trace."""
     started = time.monotonic()
     hook_t0 = started if hook_started is None else hook_started
     now_ms = _now_ms()
@@ -917,13 +630,13 @@ def check_codex_helper(args, call_id=None, *, hook_started=None):
     need = fields.get("need")
     why_claimed = fields.get("why")
     kind_need_overridden = bool(kind in DEFAULT_NEEDS and need is not None and need != DEFAULT_NEEDS[kind])
-    is_target_launch = bool(ticket_state == "matched" and need in TARGET_NEEDS)
+    is_target_launch = bool(ticket_state == "matched" and need in TARGET_NEEDS and kind not in ("review", "fix-check"))
 
     def finish(decision, outcome, reason=None, *, outage_code=None, advice_source=None,
-               advised_first=None, observed_at_ms=None, exception_code=None,
-               exception_rule=None, timeout_budget_ms=None, neon_info=None, codex_info=None):
+               advised_first=None, exception_code=None,
+               exception_rule=None, timeout_budget_ms=None, states=None):
         elapsed_ms = round((time.monotonic() - started) * 1000.0, 3)
-        _append_record({
+        recorded = _append_record({
             "schema_version": SCHEMA_VERSION,
             "timestamp_utc": _utc_iso(now_ms),
             "call_id": call_id,
@@ -943,29 +656,26 @@ def check_codex_helper(args, call_id=None, *, hook_started=None):
             "outage_code": outage_code,
             "advice_source": advice_source,
             "advised_first": advised_first,
-            "advice_observed_at_utc": _utc_iso(observed_at_ms),
-            "neon_state": neon_info["state"] if neon_info else None,
-            "neon_reason": neon_info["reason"] if neon_info else None,
-            "codex_state": codex_info["state"] if codex_info else None,
-            "codex_reason": codex_info["reason"] if codex_info else None,
+            "neon_state": (states or {}).get("neon"),
+            "codex_state": (states or {}).get("codex"),
             "exception_code": exception_code,
             "exception_rule": exception_rule,
             "timeout_budget_ms": timeout_budget_ms,
             "check_ms": elapsed_ms,
         })
+        if outcome == "allow_proven_exception" and not recorded:
+            return ("Codex helper launch refused: a recorded exception covers it, but the pass couldn't be written to the guard's "
+                    "log, and an exception counts only when recorded. Make the log writable, then launch again.")
         return reason
 
     cfg_status, check_cmd, cfg_code = resolve_checker_config()
-    if cfg_status == "unconfigured":
-        if not _has_prior_checker_use():
-            return None
-        _emit_stderr("neon-helper-gate: config_error code=checker_config_missing")
-        return finish("allow", "allow_checker_config_error", outage_code="checker_config_missing")
+    if cfg_code == "checker_config_missing" and not is_target_launch:
+        return None
     if cfg_status != "ok":
         _emit_stderr(f"neon-helper-gate: config_error code={cfg_code}")
+        if is_target_launch:
+            return finish("deny", "deny_check_broken", _setting_reason(need, cfg_code), outage_code=cfg_code)
         return finish("allow", "allow_checker_config_error", outage_code=cfg_code)
-
-    _mark_prior_checker_use(now_ms)
 
     if ticket_state == "no_ticket":
         return finish("allow", "allow_no_ticket")
@@ -978,154 +688,47 @@ def check_codex_helper(args, call_id=None, *, hook_started=None):
     if need in NON_TARGET_NEEDS or need not in TARGET_NEEDS:
         return finish("allow", "allow_non_target_claimed")
 
-    # Check operator-managed exceptions BEFORE cache lookup so proven exceptions always run live
-    exc_code, exc_rule = match_exception(
-        load_exceptions(_exceptions_path()),
-        bead=bead,
-        client_request_id=client_request_id,
-        role=role,
-        now_ms=now_ms,
-    )
-
-    if exc_code is None:
-        cached = _read_cached_neon_first(need, now_ms)
-        if cached is not None:
-            advised_first, obs_ms, cached_raw = cached
-            neon_info, codex_info = _plan_meta(cached_raw, now_ms)
-            return finish(
-                "deny",
-                "deny_prefer_neon",
-                f"Codex helper launch refused: fresh launch advice lists Neon High (gemini-4-neon/high) first for {need} work "
-                "and no proven exception applies. Use Neon High (gemini-4-neon/high) instead, or record a verified exception "
-                "in neon-exceptions.json (ticket why= claims and personal preference do not qualify).",
-                advice_source="cached_neon_first",
-                advised_first=advised_first,
-                observed_at_ms=obs_ms,
-                neon_info=neon_info,
-                codex_info=codex_info,
-            )
-
     timeout_s = _compute_timeout_s(hook_t0)
-    budget_ms = int(round(timeout_s * 1000.0))
-    status, payload, advised_first, obs_ms, raw_data, post_now_ms = run_check_plans(need, timeout_s, check_cmd)
-    neon_info, codex_info = _plan_meta(raw_data, post_now_ms)
-
-    if status == "outage":
-        if raw_data is not None:
-            _clear_cached_neon_first(need)
-        return finish(
-            "allow",
-            "allow_s1_outage_fallback",
-            outage_code=payload,
-            advice_source="live_check_plans",
-            advised_first=advised_first,
-            observed_at_ms=obs_ms,
-            timeout_budget_ms=budget_ms,
-            neon_info=neon_info,
-            codex_info=codex_info,
-        )
-
-    if status == "wait":
-        _clear_cached_neon_first(need)
-        neon_note = " (Neon reading also failed)" if neon_info and neon_info["reading_failed"] else ""
-        return finish(
-            "deny",
-            "deny_advice_wait",
-            f"Codex helper launch refused: launch check returned wait and Codex does not currently clear its reserve{neon_note}. "
-            f"Do not retry Codex now or substitute inline; hold this helper, continue unrelated authorized work or yield, "
-            f"and re-run the configured launch checker (--for {need}) once fresh readings show an open plan (starting a new attempt with one new selection).",
-            advice_source="live_check_plans",
-            observed_at_ms=obs_ms,
-            timeout_budget_ms=budget_ms,
-            neon_info=neon_info,
-            codex_info=codex_info,
-        )
-
-    if not _is_neon_high(payload):
-        _clear_cached_neon_first(need)
-        if neon_info is not None and neon_info["reading_failed"]:
-            return finish(
-                "allow",
-                "allow_s1_outage_fallback",
-                outage_code=_neon_outage_code(neon_info["reason"]),
-                advice_source="live_check_plans",
-                advised_first=advised_first,
-                observed_at_ms=obs_ms,
-                timeout_budget_ms=budget_ms,
-                neon_info=neon_info,
-                codex_info=codex_info,
-            )
-        choices = raw_data.get("advice", {}).get("choices", []) if isinstance(raw_data, dict) else []
-        codex_offered = any(isinstance(c, dict) and c.get("plan") == "codex" for c in choices)
-        outcome = "allow_neon_not_first" if codex_offered else "allow_codex_not_offered"
-        return finish(
-            "allow",
-            outcome,
-            advice_source="live_check_plans",
-            advised_first=advised_first,
-            observed_at_ms=obs_ms,
-            timeout_budget_ms=budget_ms,
-            neon_info=neon_info,
-            codex_info=codex_info,
-        )
-
-    _write_cached_neon_first(need, post_now_ms, raw_data)
-
-    if exc_code is not None:
-        if codex_info is not None and codex_info["fresh_open"]:
-            return finish(
-                "allow",
-                "allow_proven_exception",
-                advice_source="live_check_plans",
-                advised_first=advised_first,
-                observed_at_ms=obs_ms,
-                exception_code=exc_code,
-                exception_rule=exc_rule,
-                timeout_budget_ms=budget_ms,
-                neon_info=neon_info,
-                codex_info=codex_info,
-            )
-        if codex_info is not None and codex_info["fresh_non_open"]:
-            return finish(
-                "deny",
-                "deny_exception_codex_held",
-                f"Codex helper launch refused: exception {exc_code} matched, but Codex does not currently clear its reserve "
-                f"({codex_info['reason']}). Do not retry Codex now or substitute inline; hold this helper until fresh "
-                f"launch checker (--for {need}) readings show Codex open, or use Neon High (gemini-4-neon/high) if Codex is not strictly required.",
-                advice_source="live_check_plans",
-                advised_first=advised_first,
-                observed_at_ms=obs_ms,
-                exception_code=exc_code,
-                exception_rule=exc_rule,
-                timeout_budget_ms=budget_ms,
-                neon_info=neon_info,
-                codex_info=codex_info,
-            )
-        outage_reason = f"codex_{codex_info['reason']}" if codex_info and codex_info["reading_failed"] else "codex_reading_undated"
-        return finish(
-            "allow",
-            "allow_s1_outage_fallback",
-            outage_code=outage_reason,
-            advice_source="live_check_plans",
-            advised_first=advised_first,
-            observed_at_ms=obs_ms,
-            exception_code=exc_code,
-            exception_rule=exc_rule,
-            timeout_budget_ms=budget_ms,
-            neon_info=neon_info,
-            codex_info=codex_info,
-        )
-
-    return finish(
-        "deny",
-        "deny_prefer_neon",
-        f"Codex helper launch refused: fresh launch advice lists Neon High (gemini-4-neon/high) first for {need} work "
-        "and no proven exception applies. Use Neon High (gemini-4-neon/high) instead, or record a verified exception "
-        "in neon-exceptions.json (ticket why= claims and personal preference do not qualify).",
+    choices, states, broken = run_check_plans(need, timeout_s, check_cmd)
+    first = choices[0] if choices else None
+    seen = dict(
         advice_source="live_check_plans",
-        advised_first=advised_first,
-        observed_at_ms=obs_ms,
-        timeout_budget_ms=budget_ms,
-        neon_info=neon_info,
-        codex_info=codex_info,
+        advised_first=f"{first['plan']}:{first['model']}/{first['effort']}" if first else None,
+        timeout_budget_ms=int(round(timeout_s * 1000.0)),
+        states=states,
     )
+    if broken is not None:
+        return finish("deny", "deny_check_broken", _broken_reason(need, broken), outage_code=broken, **seen)
+
+    offered = any(c["plan"] == "codex" for c in choices)
+    if offered and not _is_neon_high(first):
+        return finish("allow", "allow_neon_not_first", **seen)
+
+    who = dict(bead=bead, client_request_id=client_request_id, role=role, model=_safe_short(target.get("model")), now_ms=_now_ms())
+    entries = load_exceptions(_exceptions_path())
+    exc_code, exc_rule = match_exception(entries, codes=(NAMED,), **who)
+    if exc_code is None:
+        exc_code, exc_rule = match_exception(entries, **who)
+    seen.update(exception_code=exc_code, exception_rule=exc_rule)
+
+    named_and_open = exc_code == NAMED and states.get("codex") == "open"
+    if (offered and exc_code is not None) or named_and_open:  # read_answer lets a plan be offered only while its own state is open
+        return finish("allow", "allow_proven_exception", **seen)
+
+    if exc_code == NAMED:
+        use = "The owner named this model, so hold this helper until Codex is open. Use another plan only if the owner allows it."
+    elif first:
+        use = (f"Use the first plan it lists: {first['plan']}, {first['model']} at {first['effort']}. "
+               "If the owner named this model, hold this helper instead.")
+    else:
+        use = "It lists no plan now: hold this helper and continue other authorized work."
+    if exc_code is not None:
+        outcome, why = "deny_exception_codex_held", (
+            f"the launch check doesn't offer Codex for {need} work now, and the recorded exception ({exc_code}) doesn't cover that")
+    elif offered:
+        outcome, why = "deny_prefer_neon", f"the launch check lists Neon High first for {need} work, and no recorded exception applies"
+    else:
+        outcome, why = "deny_codex_not_offered" if first else "deny_advice_wait", (
+            f"the launch check doesn't offer Codex for {need} work now")
+    return finish("deny", outcome, f"Codex helper launch refused: {why}. {use} Run the launch checker (--for {need}) "
+                  "again before the next launch. Don't relabel the job.", **seen)
