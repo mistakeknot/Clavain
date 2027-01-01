@@ -305,26 +305,32 @@ def _run_claude_capture(mode: str, model: str) -> list[str]:
             ]
 
             if mode == "resume":
-                t1 = subprocess.run(
-                    [*common, "--output-format", "json", "--", "Read note.txt and reply ok."],
-                    cwd=str(work),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
+                try:
+                    t1 = subprocess.run(
+                        [*common, "--output-format", "json", "--", "Read note.txt and reply ok."],
+                        cwd=str(work),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                    )
+                except subprocess.TimeoutExpired:
+                    return ["claude resume turn 1 timed out after 90s"]
                 if t1.returncode != 0:
                     return [f"claude resume turn 1 failed (rc={t1.returncode}): {t1.stderr[:300]}"]
                 sid = json.loads(t1.stdout)["session_id"]
                 time.sleep(1.5)
-                t2 = subprocess.run(
-                    [*common, "--resume", sid, "--output-format", "json", "--", "Now reply ok again."],
-                    cwd=str(work),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
+                try:
+                    t2 = subprocess.run(
+                        [*common, "--resume", sid, "--output-format", "json", "--", "Now reply ok again."],
+                        cwd=str(work),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                    )
+                except subprocess.TimeoutExpired:
+                    return ["claude resume turn 2 timed out after 90s"]
                 if t2.returncode != 0:
                     return [f"claude resume turn 2 failed (rc={t2.returncode}): {t2.stderr[:300]}"]
             else:
@@ -468,17 +474,25 @@ def _run_codex_capture(mode: str, model: str) -> list[str]:
                 "CODEX_HOME": str(chome),
                 "OPENAI_API_KEY": "loopback-dummy",
             }
-            base_flags = ["-c", "mcp_servers={}", "-c", 'sandbox_mode="read-only"']
+            base_flags = [
+                "-c", "mcp_servers={}",
+                "-c", 'sandbox_mode="read-only"',
+                "-c", "features.plugins=false",
+                "-c", "analytics.enabled=false",
+            ]
 
             if mode == "resume":
-                t1 = subprocess.run(
-                    ["codex", "exec", *base_flags, "--skip-git-repo-check", "--json", "Check models and reply ok."],
-                    cwd=str(work),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                try:
+                    t1 = subprocess.run(
+                        ["codex", "exec", *base_flags, "--skip-git-repo-check", "--json", "Check models and reply ok."],
+                        cwd=str(work),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                except subprocess.TimeoutExpired:
+                    return ["codex exec turn 1 timed out after 60s"]
                 if t1.returncode != 0:
                     return [f"codex exec turn 1 failed (rc={t1.returncode}): {t1.stderr[:300]}"]
                 sid = None
@@ -492,14 +506,17 @@ def _run_codex_capture(mode: str, model: str) -> list[str]:
                 if not sid:
                     return ["codex exec turn 1 emitted no thread_id"]
                 time.sleep(1.5)
-                t2 = subprocess.run(
-                    ["codex", "exec", "resume", *base_flags, "--skip-git-repo-check", "--json", sid, "Now reply ok again."],
-                    cwd=str(work),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                try:
+                    t2 = subprocess.run(
+                        ["codex", "exec", "resume", *base_flags, "--skip-git-repo-check", "--json", sid, "Now reply ok again."],
+                        cwd=str(work),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                except subprocess.TimeoutExpired:
+                    return ["codex exec resume turn 2 timed out after 60s"]
                 if t2.returncode != 0:
                     return [f"codex exec resume turn 2 failed (rc={t2.returncode}): {t2.stderr[:300]}"]
             else:
