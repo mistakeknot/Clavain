@@ -2450,9 +2450,8 @@ def _pf_declared_files(item: PFItem) -> list[str]:
 
 
 def _pf_scope(run: PFRun) -> str:
-    """interlock's pre-edit hook reserves under the checkout's absolute path,
-    so that is the default scope: the orchestrator and the hooks then contend
-    in one key, not two (a directory-name scope never met the hook's rows)."""
+    """The checkout's absolute path by default, so that all runs in one checkout
+    contend in one key."""
     return run.reservation_scope or os.path.abspath(run.repo)
 
 
@@ -2472,7 +2471,7 @@ def _pf_jget(obj, *names):
 
 def _pf_ic_json(run: PFRun, ic_bin: str, args: list[str]) -> tuple[int, object, str]:
     """ic [--db X] coordination <args> --json, run in the repo so ic resolves
-    the same store interlock's hooks use there."""
+    the same store as an agent working there."""
     cmd = [ic_bin]
     cwd = run.repo
     if run.reservation_db:
@@ -2505,7 +2504,7 @@ def pf_reserve(
     run: PFRun, item: PFItem, files: list[str], run_id: str, ic_bin: str, res: PFItemResult,
 ) -> list[str] | None:
     """Reserve every declared path for the item, exclusively, through ic
-    coordination (the store interlock's hooks reserve in). A conflict with any
+    coordination. A conflict with any
     other owner releases the partial set and waits; None after the run's
     timeout. Nothing is reserved while the item waits."""
     scope = _pf_scope(run)

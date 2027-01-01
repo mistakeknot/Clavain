@@ -47,7 +47,7 @@ curation_groups:
     context: "Sprint lifecycle — clavain orchestrates, interphase gates, pollard reviews, interstat measures"
   coordination-stack:
     plugins: [clavain, intermux]
-    context: "Multi-agent file coordination — ic coordination reserves files, intermux monitors agents"
+    context: "Several agents in one repository — clavain gives each its own worktree, intermux monitors agents"
   doc-lifecycle:
     plugins: [interwatch, interdoc]
     context: "Document maintenance — detect drift, manage AGENTS.md"
@@ -75,4 +75,4 @@ disambiguation_hints:
     hint: "interwatch detects doc drift; interdoc writes AGENTS.md"
   - plugins: [clavain, intermux]
     domain: coordination
-    hint: "ic coordination reserves files for editing; intermux monitors active agent sessions"
+    hint: "clavain says who edits where (one worktree per agent); intermux monitors active agent sessions"

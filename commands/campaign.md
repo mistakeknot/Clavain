@@ -160,7 +160,7 @@ For each feature in the current phase:
    - `open`/`in_progress` → feature incomplete. AskUserQuestion: "Feature $feature_id not closed after dispatch. Retry, skip, or abort campaign?"
 
 **Parallelism within a phase:**
-- If ALL features in the phase have complexity <= 2 AND the phase has <= 3 features: dispatch via parallel Agent tool calls (each agent runs `/route` for one feature).
+- If ALL features in the phase have complexity <= 2 AND the phase has <= 3 features: dispatch via parallel Agent tool calls (each agent runs `/route` for one feature). Do this only if you know that their files don't overlap, and give each agent its own list, or if each agent has its own worktree.
 - Otherwise: dispatch sequentially (one `/route` at a time) to avoid context pressure and allow checkpointing.
 
 ### 6c: Phase Completion

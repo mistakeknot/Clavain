@@ -8,7 +8,7 @@ completion, verification and authority rules.
 Dispatch tasks to Codex agents for parallelization.
 
 1. **Classify tasks:** Independent (parallel → Codex) | Sequential (ordered dispatch) | Exploratory (Claude subagent)
-2. **Batch:** Independent tasks in same batch run in parallel; max 5 agents/batch
+2. **Batch:** Independent tasks in same batch run in parallel; max 5 agents/batch. Tasks that touch the same file aren't independent: combine them or run them one after another
 3. **Per batch** via `clavain:interserve`:
    - Write prompt files to `/tmp/codex-task-<name>.md` (goal, files, build/test commands, verdict suffix)
    - Dispatch independent tasks in parallel Bash calls; wait for completion

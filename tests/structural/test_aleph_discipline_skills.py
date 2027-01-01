@@ -89,7 +89,6 @@ ALEPH_WAVE_S1 = {
         ],
         "required_refs": [
             "references/cli-reference.md",
-            "references/file-coordination.md",
             "references/troubleshooting.md",
             "references/worktree-safety.md",
         ],
