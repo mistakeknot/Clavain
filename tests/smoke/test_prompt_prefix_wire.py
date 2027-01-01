@@ -22,6 +22,7 @@ import argparse
 import http.server
 import json
 import os
+import select
 import shutil
 import socketserver
 import subprocess
@@ -34,6 +35,67 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tests" / "structural"))
 from prompt_prefix_helpers import compare_claude_prefix, compare_codex_prefix  # noqa: E402
+
+
+class _LineReader:
+    """Deadline-bounded line reader over an unbuffered binary pipe fd.
+
+    Avoids TextIOWrapper's internal read-ahead buffer (which can hide already-buffered
+    lines from select.select) while guaranteeing reads never block past `deadline`.
+    """
+
+    def __init__(self, stream) -> None:
+        self._fd = stream.fileno()
+        self._buf = bytearray()
+        self._eof = False
+
+    def readline(self, deadline: float) -> str | None:
+        """Return next UTF-8 line, `""` on EOF, or `None` on timeout."""
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl != -1:
+                raw = bytes(self._buf[: nl + 1])
+                del self._buf[: nl + 1]
+                return raw.decode("utf-8", errors="replace")
+            if self._eof:
+                if self._buf:
+                    raw = bytes(self._buf)
+                    self._buf.clear()
+                    return raw.decode("utf-8", errors="replace")
+                return ""
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready, _, _ = select.select([self._fd], [], [], remaining)
+            if not ready:
+                return None
+            chunk = os.read(self._fd, 4096)
+            if not chunk:
+                self._eof = True
+                continue
+            self._buf.extend(chunk)
+
+
+def _stop_process(proc: subprocess.Popen) -> None:
+    """Close stdin and ensure a child CLI process is terminated before returning."""
+    try:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    except OSError:
+        pass
+    if proc.poll() is not None:
+        return
+    try:
+        proc.wait(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
 
 
 def _claude_sse(msg_id: str, model: str, blocks: list[dict], stop_reason: str) -> bytes:
@@ -273,35 +335,32 @@ def _run_claude_capture(mode: str, model: str) -> list[str]:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
+                    bufsize=0,
                 )
                 assert proc.stdin and proc.stdout
-
-                def wait_result() -> bool:
-                    deadline = time.time() + 60.0
-                    while time.time() < deadline:
-                        line = proc.stdout.readline()
-                        if not line:
-                            return False
-                        try:
-                            if json.loads(line).get("type") == "result":
-                                return True
-                        except ValueError:
-                            continue
-                    return False
-
-                proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Read note.txt and reply ok."}}) + "\n")
-                proc.stdin.flush()
-                ok1 = wait_result()
-                time.sleep(1.5)
-                proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Now reply ok again."}}) + "\n")
-                proc.stdin.flush()
-                ok2 = wait_result()
-                proc.stdin.close()
+                reader = _LineReader(proc.stdout)
                 try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                    def wait_result() -> bool:
+                        deadline = time.monotonic() + 60.0
+                        while True:
+                            line = reader.readline(deadline)
+                            if line is None or line == "":
+                                return False
+                            try:
+                                if json.loads(line).get("type") == "result":
+                                    return True
+                            except ValueError:
+                                continue
+
+                    proc.stdin.write((json.dumps({"type": "user", "message": {"role": "user", "content": "Read note.txt and reply ok."}}) + "\n").encode("utf-8"))
+                    proc.stdin.flush()
+                    ok1 = wait_result()
+                    time.sleep(1.5)
+                    proc.stdin.write((json.dumps({"type": "user", "message": {"role": "user", "content": "Now reply ok again."}}) + "\n").encode("utf-8"))
+                    proc.stdin.flush()
+                    ok2 = wait_result()
+                finally:
+                    _stop_process(proc)
                 if not (ok1 and ok2):
                     return [f"claude stream-json did not complete both turns (ok1={ok1}, ok2={ok2})"]
         finally:
@@ -451,47 +510,43 @@ def _run_codex_capture(mode: str, model: str) -> list[str]:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
+                    bufsize=0,
                 )
                 assert proc.stdin and proc.stdout
-
-                def send_rpc(obj: dict) -> None:
-                    proc.stdin.write(json.dumps(obj) + "\n")
-                    proc.stdin.flush()
-
-                def read_until(pred, timeout_s: float = 30.0):
-                    deadline = time.time() + timeout_s
-                    while time.time() < deadline:
-                        line = proc.stdout.readline()
-                        if not line:
-                            return None
-                        try:
-                            ev = json.loads(line)
-                        except ValueError:
-                            continue
-                        if pred(ev):
-                            return ev
-                    return None
-
-                send_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "clavain-wire-test", "version": "1.0"}, "capabilities": {"experimentalApi": True}}})
-                read_until(lambda e: e.get("id") == 1)
-                send_rpc({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-                send_rpc({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {"cwd": str(work), "model": model, "approvalPolicy": "never", "sandbox": "read-only"}})
-                th = read_until(lambda e: e.get("id") == 2)
-                tid = ((th or {}).get("result") or {}).get("thread", {}).get("id")
-                if not tid:
-                    proc.kill()
-                    return ["codex app-server thread/start returned no thread id"]
-                send_rpc({"jsonrpc": "2.0", "id": 3, "method": "turn/start", "params": {"threadId": tid, "input": [{"type": "text", "text": "Check models and reply ok."}]}})
-                ok1 = read_until(lambda e: e.get("method") == "turn/completed") is not None
-                time.sleep(1.5)
-                send_rpc({"jsonrpc": "2.0", "id": 4, "method": "turn/start", "params": {"threadId": tid, "input": [{"type": "text", "text": "Now reply ok again."}]}})
-                ok2 = read_until(lambda e: e.get("method") == "turn/completed") is not None
-                proc.stdin.close()
+                reader = _LineReader(proc.stdout)
                 try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                    def send_rpc(obj: dict) -> None:
+                        proc.stdin.write((json.dumps(obj) + "\n").encode("utf-8"))
+                        proc.stdin.flush()
+
+                    def read_until(pred, timeout_s: float = 30.0):
+                        deadline = time.monotonic() + timeout_s
+                        while True:
+                            line = reader.readline(deadline)
+                            if line is None or line == "":
+                                return None
+                            try:
+                                ev = json.loads(line)
+                            except ValueError:
+                                continue
+                            if pred(ev):
+                                return ev
+
+                    send_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "clavain-wire-test", "version": "1.0"}, "capabilities": {"experimentalApi": True}}})
+                    read_until(lambda e: e.get("id") == 1)
+                    send_rpc({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+                    send_rpc({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {"cwd": str(work), "model": model, "approvalPolicy": "never", "sandbox": "read-only"}})
+                    th = read_until(lambda e: e.get("id") == 2)
+                    tid = ((th or {}).get("result") or {}).get("thread", {}).get("id")
+                    if not tid:
+                        return ["codex app-server thread/start returned no thread id"]
+                    send_rpc({"jsonrpc": "2.0", "id": 3, "method": "turn/start", "params": {"threadId": tid, "input": [{"type": "text", "text": "Check models and reply ok."}]}})
+                    ok1 = read_until(lambda e: e.get("method") == "turn/completed") is not None
+                    time.sleep(1.5)
+                    send_rpc({"jsonrpc": "2.0", "id": 4, "method": "turn/start", "params": {"threadId": tid, "input": [{"type": "text", "text": "Now reply ok again."}]}})
+                    ok2 = read_until(lambda e: e.get("method") == "turn/completed") is not None
+                finally:
+                    _stop_process(proc)
                 if not (ok1 and ok2):
                     return [f"codex app-server did not complete both turns (ok1={ok1}, ok2={ok2})"]
         finally:

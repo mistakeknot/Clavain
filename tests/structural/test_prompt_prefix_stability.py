@@ -1,20 +1,23 @@
 """Prompt-prefix stability tests for Claude and Codex consecutive turns.
 
 Verifies two invariants:
-1. Clavain's own SessionStart / UserPromptSubmit hooks and skill catalog
-   frontmatter produce deterministic, byte-identical output across repeated runs
-   and wall-clock ticks.
+1. Clavain's own SessionStart / UserPromptSubmit hooks produce deterministic,
+   byte-identical output across repeated runs, wall-clock ticks, and distinct
+   PYTHONHASHSEED values, and shipped SKILL.md frontmatters contain static
+   metadata with no shell-expansion markers.
 2. Serialized wire-prefix comparators for Claude Messages API and Codex
-   Responses API accept legitimate append-only turn progression (including
-   Anthropic's rolling `cache_control` cursor and `defer_loading: true` tool
-   loads) and fail loudly on any mutation to the opening (`system`, non-deferred
-   `tools`, `instructions`, `additional_tools`, `prompt_cache_key`, or earlier
-   messages/input items).
+   Responses API preserve exact JSON object key order (`sort_keys=False`),
+   accept legitimate append-only turn progression (including Anthropic's rolling
+   `cache_control` cursor and `defer_loading: true` tool loads), and fail loudly
+   on any mutation or key reordering in the opening (`system`, non-deferred or
+   existing deferred `tools`, `instructions`, `additional_tools`,
+   `prompt_cache_key`, or earlier messages/input items).
 """
 
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 import os
 import subprocess
@@ -25,13 +28,13 @@ from pathlib import Path
 import pytest
 
 from prompt_prefix_helpers import (
-    canonical_json,
     compare_claude_prefix,
     compare_codex_prefix,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
 STARTUP_SCRIPT = ROOT / "scripts" / "startup.py"
+GEN_CATALOG_SCRIPT = ROOT / "scripts" / "gen-catalog.py"
 SESSION_START_HOOK = ROOT / "hooks" / "session-start.sh"
 CONTEXT_GATEWAY_HOOK = ROOT / "hooks" / "context-gateway.sh"
 SKILLS_DIR = ROOT / "skills"
@@ -61,6 +64,13 @@ def _make_git_project(tmp_path: Path) -> Path:
     )
     (proj / "README.md").write_text("# sample\n", encoding="utf-8")
     return proj
+
+
+def _reverse_dict_keys(d: dict) -> dict:
+    """Return a shallow copy of `d` with keys in reverse insertion order."""
+    items = list(d.items())
+    assert len(items) >= 2, "need at least 2 keys to reorder"
+    return dict(reversed(items))
 
 
 def _claude_turn1_body(session_start_ctx: str) -> dict:
@@ -156,7 +166,13 @@ def _codex_turn1_body() -> dict:
     return {
         "model": "gpt-6.3-astra",
         "instructions": "",
-        "tools": [],
+        "tools": [
+            {
+                "type": "function",
+                "name": "sample_top_tool",
+                "parameters": {"type": "object", "properties": {}},
+            }
+        ],
         "prompt_cache_key": "session-cache-1",
         "reasoning": {"effort": "high"},
         "parallel_tool_calls": True,
@@ -232,20 +248,20 @@ def _codex_turn2_steady(turn1: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 1. Real Clavain startup hooks & skill catalog determinism
+# 1. Real Clavain startup hooks & shipped SKILL.md frontmatter checks
 # ---------------------------------------------------------------------------
 
 
-def test_startup_render_is_byte_identical_across_wall_clock_tick(tmp_path):
+def test_startup_render_is_byte_identical_across_tick_and_hash_seed(tmp_path):
+    """Runs real scripts/startup.py render across a 1.1s tick and distinct PYTHONHASHSEEDs."""
     home = tmp_path / "home"
     home.mkdir()
     proj = _make_git_project(tmp_path)
-    env = _scrub_env(home)
 
     r1 = subprocess.run(
         [sys.executable, "-B", str(STARTUP_SCRIPT), "render", "--project", str(proj), "--telemetry"],
         cwd=str(proj),
-        env=env,
+        env=_scrub_env(home, {"PYTHONHASHSEED": "1"}),
         capture_output=True,
         text=True,
         timeout=15,
@@ -255,13 +271,13 @@ def test_startup_render_is_byte_identical_across_wall_clock_tick(tmp_path):
     r2 = subprocess.run(
         [sys.executable, "-B", str(STARTUP_SCRIPT), "render", "--project", str(proj), "--telemetry"],
         cwd=str(proj),
-        env=env,
+        env=_scrub_env(home, {"PYTHONHASHSEED": "2"}),
         capture_output=True,
         text=True,
         timeout=15,
     )
     assert r2.returncode == 0, r2.stderr
-    assert r1.stdout == r2.stdout, "startup.py render changed across consecutive invocations"
+    assert r1.stdout == r2.stdout, "startup.py render changed across tick / hash seed"
 
     p1 = json.loads(r1.stdout)
     ctx = p1["hookSpecificOutput"]["additionalContext"]
@@ -278,16 +294,16 @@ def test_startup_render_is_byte_identical_across_wall_clock_tick(tmp_path):
     assert any("messages[1]" in d for d in diffs), diffs
 
 
-def test_session_start_hook_is_byte_identical_across_invocations(tmp_path):
+def test_session_start_hook_is_byte_identical_across_hash_seeds(tmp_path):
+    """Runs real hooks/session-start.sh twice with distinct PYTHONHASHSEED values."""
     home = tmp_path / "home"
     home.mkdir()
     proj = _make_git_project(tmp_path)
-    env = _scrub_env(home, {"CLAUDE_PROJECT_DIR": str(proj)})
 
     r1 = subprocess.run(
         ["bash", str(SESSION_START_HOOK)],
         cwd=str(proj),
-        env=env,
+        env=_scrub_env(home, {"CLAUDE_PROJECT_DIR": str(proj), "PYTHONHASHSEED": "1"}),
         capture_output=True,
         text=True,
         timeout=15,
@@ -295,7 +311,7 @@ def test_session_start_hook_is_byte_identical_across_invocations(tmp_path):
     r2 = subprocess.run(
         ["bash", str(SESSION_START_HOOK)],
         cwd=str(proj),
-        env=env,
+        env=_scrub_env(home, {"CLAUDE_PROJECT_DIR": str(proj), "PYTHONHASHSEED": "2"}),
         capture_output=True,
         text=True,
         timeout=15,
@@ -325,25 +341,32 @@ def test_context_gateway_hook_is_silent_by_default(tmp_path):
         assert res.stdout == ""
 
 
-def test_skill_catalog_serialization_is_deterministic():
-    def read_catalog() -> str:
-        entries = []
-        for skill_md in sorted(SKILLS_DIR.glob("*/SKILL.md")):
-            text = skill_md.read_text(encoding="utf-8")
-            lines = text.splitlines()
-            assert lines and lines[0].strip() == "---", f"missing frontmatter in {skill_md}"
-            end = lines.index("---", 1)
-            entries.append((skill_md.parent.name, "\n".join(lines[1:end])))
-        return canonical_json(entries)
+def test_skill_frontmatters_parse_cleanly_and_contain_no_shell_expansion():
+    """Exercises scripts/gen-catalog.py's frontmatter parser on every shipped skill.
 
-    first = read_catalog()
-    second = read_catalog()
-    assert first == second
-    assert len(json.loads(first)) > 0
+    Verifies that every skills/*/SKILL.md has static name/description metadata
+    without shell command-substitution markers (`$(...)` or backticks in `name`)
+    that could vary across turns or environments.
+    """
+    spec = importlib.util.spec_from_file_location("gen_catalog", GEN_CATALOG_SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    skill_files = sorted(SKILLS_DIR.glob("*/SKILL.md"))
+    assert skill_files, "expected at least one shipped skill"
+    for skill_md in skill_files:
+        fm = mod.parse_frontmatter(skill_md)
+        name = fm.get("name", "")
+        desc = fm.get("description", "")
+        assert name, f"missing frontmatter name in {skill_md}"
+        assert desc, f"missing frontmatter description in {skill_md}"
+        assert "$(" not in name and "`" not in name, f"dynamic marker in skill name: {skill_md}"
+        assert "$(" not in desc, f"command substitution marker in skill description: {skill_md}"
 
 
 # ---------------------------------------------------------------------------
-# 2. Claude serialized prefix comparator + planted-mutation controls
+# 2. Claude serialized prefix comparator + planted-mutation & key-reorder controls
 # ---------------------------------------------------------------------------
 
 
@@ -361,10 +384,26 @@ def test_claude_detects_system_mutation():
     assert any("system" in d for d in diffs), diffs
 
 
+def test_claude_detects_system_block_key_reorder():
+    t1 = _claude_turn1_body("ctx")
+    t2 = _claude_turn2_steady(t1)
+    t2["system"][0] = _reverse_dict_keys(t2["system"][0])
+    diffs = compare_claude_prefix(t1, t2)
+    assert any("system" in d for d in diffs), diffs
+
+
 def test_claude_detects_non_deferred_tool_schema_mutation():
     t1 = _claude_turn1_body("ctx")
     t2 = _claude_turn2_steady(t1)
     t2["tools"][0]["description"] = "Read a file (updated description)."
+    diffs = compare_claude_prefix(t1, t2)
+    assert any("tools (non-deferred)" in d for d in diffs), diffs
+
+
+def test_claude_detects_non_deferred_tool_key_reorder():
+    t1 = _claude_turn1_body("ctx")
+    t2 = _claude_turn2_steady(t1)
+    t2["tools"][0] = _reverse_dict_keys(t2["tools"][0])
     diffs = compare_claude_prefix(t1, t2)
     assert any("tools (non-deferred)" in d for d in diffs), diffs
 
@@ -392,14 +431,22 @@ def test_claude_detects_tool_search_fallback_defer_loading_flip():
     assert any("tools (deferred)" in d for d in diffs), diffs
 
 
-def test_claude_detects_existing_deferred_tool_mutation():
+def test_claude_detects_existing_deferred_tool_mutation_and_key_reorder():
     t1 = _claude_turn1_body("ctx")
-    t2 = _claude_turn2_steady(t1)
-    for tool in t2["tools"]:
+    t2_mut = _claude_turn2_steady(t1)
+    for tool in t2_mut["tools"]:
         if tool["name"] == "DeferredToolPlaceholder":
             tool["description"] = "altered"
-    diffs = compare_claude_prefix(t1, t2)
-    assert any("tools (deferred) schema changed: DeferredToolPlaceholder" in d for d in diffs), diffs
+    diffs_mut = compare_claude_prefix(t1, t2_mut)
+    assert any("tools (deferred) schema changed: DeferredToolPlaceholder" in d for d in diffs_mut), diffs_mut
+
+    t2_reord = _claude_turn2_steady(t1)
+    t2_reord["tools"] = [
+        _reverse_dict_keys(tool) if tool["name"] == "DeferredToolPlaceholder" else tool
+        for tool in t2_reord["tools"]
+    ]
+    diffs_reord = compare_claude_prefix(t1, t2_reord)
+    assert any("tools (deferred) schema changed: DeferredToolPlaceholder" in d for d in diffs_reord), diffs_reord
 
 
 @pytest.mark.parametrize("msg_index", [0, 1])
@@ -414,6 +461,22 @@ def test_claude_detects_opening_message_mutation(msg_index):
     assert any(f"messages[{msg_index}]" in d for d in diffs), diffs
 
 
+def test_claude_detects_opening_message_key_reorder():
+    t1 = _claude_turn1_body("ctx")
+
+    # Top-level message key reorder (role/content swapped)
+    t2_top = _claude_turn2_steady(t1)
+    t2_top["messages"][0] = _reverse_dict_keys(t2_top["messages"][0])
+    diffs_top = compare_claude_prefix(t1, t2_top)
+    assert any("messages[0]" in d for d in diffs_top), diffs_top
+
+    # Nested content-block key reorder (type/text swapped)
+    t2_blk = _claude_turn2_steady(t1)
+    t2_blk["messages"][0]["content"][0] = _reverse_dict_keys(t2_blk["messages"][0]["content"][0])
+    diffs_blk = compare_claude_prefix(t1, t2_blk)
+    assert any("messages[0]" in d for d in diffs_blk), diffs_blk
+
+
 def test_claude_detects_message_shrink():
     t1 = _claude_turn1_body("ctx")
     t2 = copy.deepcopy(t1)
@@ -423,7 +486,7 @@ def test_claude_detects_message_shrink():
 
 
 # ---------------------------------------------------------------------------
-# 3. Codex serialized prefix comparator + planted-mutation controls
+# 3. Codex serialized prefix comparator + planted-mutation & key-reorder controls
 # ---------------------------------------------------------------------------
 
 
@@ -449,12 +512,15 @@ def test_codex_detects_prompt_cache_key_mutation():
     assert any("prompt_cache_key" in d for d in diffs), diffs
 
 
-def test_codex_detects_top_level_tools_mutation():
+def test_codex_detects_top_level_tools_mutation_and_key_reorder():
     t1 = _codex_turn1_body()
-    t2 = _codex_turn2_steady(t1)
-    t2["tools"] = [{"type": "function", "name": "extra"}]
-    diffs = compare_codex_prefix(t1, t2)
-    assert any("tools" in d for d in diffs), diffs
+    t2_mut = _codex_turn2_steady(t1)
+    t2_mut["tools"].append({"type": "function", "name": "extra"})
+    assert any("tools" in d for d in compare_codex_prefix(t1, t2_mut))
+
+    t2_reord = _codex_turn2_steady(t1)
+    t2_reord["tools"][0] = _reverse_dict_keys(t2_reord["tools"][0])
+    assert any("tools" in d for d in compare_codex_prefix(t1, t2_reord))
 
 
 @pytest.mark.parametrize(
@@ -476,6 +542,19 @@ def test_codex_detects_opening_input_mutation(idx, label):
     assert any(f"input[{idx}]" in d for d in diffs), diffs
 
 
+def test_codex_detects_additional_tools_and_input_key_reorder():
+    t1 = _codex_turn1_body()
+
+    t2_tool = _codex_turn2_steady(t1)
+    sub = t2_tool["input"][0]["tools"][0]["tools"][0]
+    t2_tool["input"][0]["tools"][0]["tools"][0] = _reverse_dict_keys(sub)
+    assert any("input[0]" in d for d in compare_codex_prefix(t1, t2_tool))
+
+    t2_agents = _codex_turn2_steady(t1)
+    t2_agents["input"][3] = _reverse_dict_keys(t2_agents["input"][3])
+    assert any("input[3]" in d for d in compare_codex_prefix(t1, t2_agents))
+
+
 def test_codex_detects_input_shrink():
     t1 = _codex_turn1_body()
     t2 = copy.deepcopy(t1)
@@ -487,3 +566,35 @@ def test_codex_detects_input_shrink():
 def test_empty_prev_payloads_are_rejected():
     assert any("prev messages is empty" in d for d in compare_claude_prefix({}, {}))
     assert any("prev input is empty" in d for d in compare_codex_prefix({}, {}))
+
+
+def test_wire_line_reader_honors_deadline_and_multi_line_bursts():
+    wire_path = ROOT / "tests" / "smoke" / "test_prompt_prefix_wire.py"
+    spec = importlib.util.spec_from_file_location("test_prompt_prefix_wire", wire_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    r_fd, w_fd = os.pipe()
+    r_file = os.fdopen(r_fd, "rb", buffering=0)
+    try:
+        reader = mod._LineReader(r_file)
+        # 1. Silent pipe times out cleanly instead of hanging.
+        t0 = time.monotonic()
+        assert reader.readline(t0 + 0.12) is None
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0, f"readline blocked past deadline: {elapsed:.2f}s"
+
+        # 2. Multi-line burst written at once returns both lines without blocking.
+        os.write(w_fd, b'{"a":1}\n{"b":2}\n')
+        assert reader.readline(time.monotonic() + 1.0) == '{"a":1}\n'
+        assert reader.readline(time.monotonic() + 1.0) == '{"b":2}\n'
+
+        # 3. Closed write end yields EOF ("").
+        os.close(w_fd)
+        w_fd = -1
+        assert reader.readline(time.monotonic() + 1.0) == ""
+    finally:
+        r_file.close()
+        if w_fd != -1:
+            os.close(w_fd)
