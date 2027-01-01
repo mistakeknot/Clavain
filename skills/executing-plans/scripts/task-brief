@@ -217,9 +217,8 @@ fi
 # valid Task heading; Pass 2 prepends the plan header — everything above the
 # first Task heading or phase/chunk grouping heading, trimmed of trailing `---`
 # rules, under a label and without the controller-only `> **For agentic workers:**`
-# blockquote — stops a non-final task before any shallower non-fenced heading
-# or equal-depth phase/chunk grouping heading, and bounds the final task at
-# any non-fenced non-Task heading of equal or shallower depth.
+# blockquote — and bounds only the final task at non-fenced non-Task
+# headings of equal or shallower depth.
 # The plan path goes through ENVIRON, not -v, which would mangle the
 # backslashes of a Windows path.
 stage_tmpout "$out"
@@ -286,10 +285,6 @@ lines=$(TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
     return ""
   }
 
-  function is_phase_heading(line, allow_h1) {
-    return line ~ (allow_h1 ? "^#+" : "^##+") "[ \t]+(Chunk|Phase|Wave|Stage|Part|Milestone|Batch|Group)([ \t]+[0-9IVXivxA-Za-z]+|[ \t]*(:|—|–|-))"
-  }
-
   function emit_preamble(    s, e, i) {
     s = 1
     while (s <= pre_len && pre[s] ~ /^[ \t]*$/) s++
@@ -353,15 +348,12 @@ lines=$(TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
         if ($0 ~ /^#+[ \t]+[^ \t]+[ \t]+[A-Za-z0-9.]*[0-9]/ && shaped < 5) {
           shaped_heading[++shaped] = $0
         }
-        if (intask && $0 ~ /^#+[ \t]+[^ \t]/) {
+        if (intask && (task_start_line == last_task_line || FNR > last_task_line) && $0 ~ /^#+[ \t]+[^ \t]/) {
           match($0, /^#+/)
-          if ((task_start_line == last_task_line || FNR > last_task_line) && RLENGTH <= level) {
+          if (RLENGTH <= level) {
             stderr("task-brief: Task " n " is the plan'\''s last task; its brief ends before the plan-level heading \"" $0 "\", and the plan from that heading on is in no brief")
             intask = 0
             stopped_at_footer = 1
-          } else if (RLENGTH < level || (RLENGTH == level && is_phase_heading($0, 1))) {
-            stderr("task-brief: Task " n " brief ends before the heading \"" $0 "\", and the text from that heading to the next task is in no brief")
-            intask = 0
           }
         }
       }
@@ -370,7 +362,7 @@ lines=$(TASK_BRIEF_PLAN="$plan" awk -v n="$n" '
     if (!seen_task) {
       if (!f2["in"] && $0 ~ /^#+[ \t]+Global Constraints([ \t]*$|[ \t]*(:|—|–|-))/) {
         in_phase_intro = 0
-      } else if (!f2["in"] && is_phase_heading($0, seen_h1)) {
+      } else if (!f2["in"] && $0 ~ (seen_h1 ? "^#+" : "^##+") "[ \t]+(Chunk|Phase|Wave|Stage|Part|Milestone|Batch|Group)([ \t]+[0-9IVXivxA-Za-z]+|[ \t]*(:|—|–|-))") {
         in_phase_intro = 1
       }
       # The first level-one heading is the plan title, even when it starts with

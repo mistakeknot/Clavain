@@ -1045,235 +1045,51 @@ EOF
     [ "$(tail -n 1 "$BATS_TEST_TMPDIR/ls-chmod.log")" = "7755" ]
 }
 
-@test "task-brief ends a task before the next phase heading without cutting subsections or fences" {
-    cat > phased.md <<'EOF'
-# Phased Plan
-
-## Global Constraints
-- Keep phases separate.
-
-## Phase 1: Setup
-
-Phase 1 intro that belongs in no brief.
-
-### Task 1: First
-
-First body.
-
-#### Implementation
-Keep this subsection.
-
-#### Phase 1 details
-Keep this phase-named subsection of Task 1.
-
-```md
-## Phase 2: Fenced heading
-Fenced phase intro.
-```
-
-After fence in Task 1.
-
-## Phase 2: Core
-
-Phase 2 intro that must not leak into Task 1.
-
-### Task 2: Second
-
-Second body.
-EOF
-
-    err="$BATS_TEST_TMPDIR/phased.err"
-    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" phased.md 1 "$err"
-    [ "$status" -eq 0 ]
-    # Non-final task warns on stderr with the non-final cut message (not the last-task footer warning).
-    [[ "$output" == "wrote $(ws phased.md)/task-1-brief.md: "*" lines" ]]
-    [ "$(cat "$err")" = 'task-brief: Task 1 brief ends before the heading "## Phase 2: Core", and the text from that heading to the next task is in no brief' ]
-    brief1="$(ws phased.md)/task-1-brief.md"
-    grep -q "Keep phases separate." "$brief1"
-    grep -q "First body." "$brief1"
-    grep -q "Keep this subsection." "$brief1"
-    grep -q "Keep this phase-named subsection of Task 1." "$brief1"
-    grep -q "## Phase 2: Fenced heading" "$brief1"
-    grep -q "After fence in Task 1." "$brief1"
-    run grep -q "Phase 1 intro that belongs in no brief." "$brief1"
-    [ "$status" -eq 1 ]
-    run grep -q "## Phase 2: Core" "$brief1"
-    [ "$status" -eq 1 ]
-    run grep -q "Phase 2 intro that must not leak into Task 1." "$brief1"
-    [ "$status" -eq 1 ]
-    run grep -q "Second body." "$brief1"
-    [ "$status" -eq 1 ]
-
-    # Same-depth phase and task headings (## Phase 2 after ## Task 1)
-    cat > flat-phased.md <<'EOF'
-# Flat Phased Plan
-
-## Phase 1: Alpha
-
-Alpha intro.
-
-## Task 1: One
-
-One body.
-
-### Phase 1 Notes
-Keep deeper phase-named subsection.
-
-## Phase 2: Beta
-
-Beta intro that must not leak.
-
-## Task 2: Two
-
-Two body.
-EOF
-    run bash "$SDD/task-brief" flat-phased.md 1
-    [ "$status" -eq 0 ]
-    flat1="$(ws flat-phased.md)/task-1-brief.md"
-    grep -q "One body." "$flat1"
-    grep -q "Keep deeper phase-named subsection." "$flat1"
-    run grep -q "## Phase 2: Beta" "$flat1"
-    [ "$status" -eq 1 ]
-    run grep -q "Beta intro that must not leak." "$flat1"
-    [ "$status" -eq 1 ]
-
-    # Level-one phase headings (# Phase 2 after ## Task 1)
-    cat > h1-between.md <<'EOF'
-# Big Plan
-
-# Phase 1: Start
-
-Start intro.
-
-## Task 1: Begin
-
-Begin body.
-
-### Details
-Keep details.
-
-# Phase 2: Finish
-
-Finish intro that must not leak.
-
-## Task 2: End
-
-End body.
-EOF
-    run bash "$SDD/task-brief" h1-between.md 1
-    [ "$status" -eq 0 ]
-    h1_1="$(ws h1-between.md)/task-1-brief.md"
-    grep -q "Begin body." "$h1_1"
-    grep -q "Keep details." "$h1_1"
-    run grep -q "# Phase 2: Finish" "$h1_1"
-    [ "$status" -eq 1 ]
-    run grep -q "Finish intro that must not leak." "$h1_1"
-    [ "$status" -eq 1 ]
-}
-
-@test "task-brief warns on stderr when a shallower heading cuts a non-final task" {
-    cat > notes-cut.md <<'EOF'
+@test "task-brief keeps non-Task headings inside a non-final task with no cut warning" {
+    cat > keep-headings.md <<'EOF'
 # Plan
 
-### Task 1: First
+### Task 1: Aggregate records
 
-First body.
+Compute totals.
 
-## Notes
+### Group-by columns
 
-MUST keep this.
+Task 1 must group by region and date.
 
-### Task 2: Second
+### Batch size
 
-Second body.
+Flush every 500 records.
+
+### Phase 2: Core
+
+Keep same-depth phase-word text inside Task 1.
+
+## Phase 2: Clustering
+
+Keep shallower phase-word text inside Task 1.
+
+### Task 2: Export
+
+Write CSV.
 EOF
-    err="$BATS_TEST_TMPDIR/notes-cut.err"
-    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" notes-cut.md 1 "$err"
+    err="$BATS_TEST_TMPDIR/keep-headings.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" keep-headings.md 1 "$err"
     [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $(ws notes-cut.md)/task-1-brief.md: "*" lines" ]]
-    [ "$(wc -l < "$err" | tr -d ' ')" -eq 1 ]
-    [ "$(cat "$err")" = 'task-brief: Task 1 brief ends before the heading "## Notes", and the text from that heading to the next task is in no brief' ]
-    brief="$(ws notes-cut.md)/task-1-brief.md"
-    grep -q "First body." "$brief"
-    run grep -q "## Notes" "$brief"
-    [ "$status" -eq 1 ]
-    run grep -q "MUST keep this." "$brief"
-    [ "$status" -eq 1 ]
-}
-
-@test "task-brief warns on stderr when a phase heading cuts a non-final task" {
-    cat > phase-warn.md <<'EOF'
-# Phased
-
-## Phase 1: Setup
-
-### Task 1: One
-
-One body.
-
-## Phase 2: Build
-
-Phase 2 intro text.
-
-## Phase 2 Notes
-
-Extra intro text.
-
-### Task 2: Two
-
-Two body.
-EOF
-    err="$BATS_TEST_TMPDIR/phase-warn.err"
-    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" phase-warn.md 1 "$err"
-    [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $(ws phase-warn.md)/task-1-brief.md: "*" lines" ]]
-    [ "$(wc -l < "$err" | tr -d ' ')" -eq 1 ]
-    [ "$(cat "$err")" = 'task-brief: Task 1 brief ends before the heading "## Phase 2: Build", and the text from that heading to the next task is in no brief' ]
-
-    cat > flat-phase-warn.md <<'EOF'
-# Flat Phased
-
-## Task 1: One
-
-One body.
-
-## Phase 2: Ship
-
-Ship intro text.
-
-## Task 2: Two
-
-Two body.
-EOF
-    err2="$BATS_TEST_TMPDIR/flat-phase-warn.err"
-    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" flat-phase-warn.md 1 "$err2"
-    [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $(ws flat-phase-warn.md)/task-1-brief.md: "*" lines" ]]
-    [ "$(wc -l < "$err2" | tr -d ' ')" -eq 1 ]
-    [ "$(cat "$err2")" = 'task-brief: Task 1 brief ends before the heading "## Phase 2: Ship", and the text from that heading to the next task is in no brief' ]
-}
-
-@test "task-brief emits no stderr warning when no heading cuts a non-final task" {
-    cat > plain-tasks.md <<'EOF'
-# Plain
-
-## Task 1: One
-
-One body.
-
-### Sub
-
-Sub body.
-
-## Task 2: Two
-
-Two body.
-EOF
-    err="$BATS_TEST_TMPDIR/plain-tasks.err"
-    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" plain-tasks.md 1 "$err"
-    [ "$status" -eq 0 ]
-    [[ "$output" == "wrote $(ws plain-tasks.md)/task-1-brief.md: "*" lines" ]]
+    [[ "$output" == "wrote $(ws keep-headings.md)/task-1-brief.md: "*" lines" ]]
     [ ! -s "$err" ]
+    brief="$(ws keep-headings.md)/task-1-brief.md"
+    grep -q "Compute totals." "$brief"
+    grep -q "### Group-by columns" "$brief"
+    grep -q "Task 1 must group by region and date." "$brief"
+    grep -q "### Batch size" "$brief"
+    grep -q "Flush every 500 records." "$brief"
+    grep -q "### Phase 2: Core" "$brief"
+    grep -q "Keep same-depth phase-word text inside Task 1." "$brief"
+    grep -q "## Phase 2: Clustering" "$brief"
+    grep -q "Keep shallower phase-word text inside Task 1." "$brief"
+    run grep -q "Write CSV." "$brief"
+    [ "$status" -eq 1 ]
 }
 
 @test "task-brief leaves existing brief untouched and removes temp file when write fails" {
