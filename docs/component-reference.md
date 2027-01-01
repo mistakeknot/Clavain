@@ -216,7 +216,7 @@ This routes to the right skill, agent, or command for each task. You don't need 
 
 The following tables enumerate the source tree for this revision.
 
-### All skills (22)
+### All skills (23)
 
 | Component | Description |
 |---|---|
@@ -234,6 +234,7 @@ The following tables enumerate the source tree for this revision.
 | [gardener](../skills/gardener/SKILL.md) | Use for repository upkeep — lint-first cleanup, shrink-only baselines, one-dependency-family commits, docs-pins checks, and opt-in fleet CVE / dependency remediation campaigns. |
 | [land](../skills/land/SKILL.md) | Finish verified work across three modes — trunk-land (verify, evidence checklist, commit/push or finish branch/worktree), quick-ship (one-shot commit, push, close beads, sync when already verified), and pr-full-stop ("full stop" — own a change end to end to a merge-ready pull request, then stop; never merges). |
 | [lane](../skills/lane/SKILL.md) | Manage thematic Beads work lanes, tags, velocity, and starvation. |
+| [open-asks](../skills/open-asks/SKILL.md) | Use when the user asks what is waiting on them, or to list their open action items, decisions, approvals or unanswered questions across threads. Finds and checks them read-only, then lists them in this thread. Current project by default, `all` for every project. To find finished work items still open, use /clavain:bead-sweep. |
 | [pr-comment-resolver](../skills/pr-comment-resolver/SKILL.md) | Resolve PR review comments with verified code changes and per-comment outcomes. |
 | [project-onboard](../skills/project-onboard/SKILL.md) | Set up a Sylveste project, new or existing — introspect, create repo, scaffold docs/automation/observability, seed vision, PRD, and roadmap. |
 | [refactor-safely](../skills/refactor-safely/SKILL.md) | Use for multi-file structural refactoring — duplication detection, behavior-preserving staged extraction, and simplicity review (use aleph-tdd when only writing a failing or characterization test). |

@@ -215,7 +215,7 @@ FAKE
 }
 
 @test "a TERM-signalled run is receipted once as failed with the signal status" {
-    FAKE_PIDFILE="$T/claude.pid" FAKE_SLEEP=30 governed >/dev/null 2>&1 &
+    FAKE_PIDFILE="$T/claude.pid" FAKE_SLEEP=5 governed >/dev/null 2>&1 &
     pid=$!
     for _ in $(seq 1 50); do [ -s "$T/claude.pid" ] && break; sleep 0.2; done
     [ -s "$T/claude.pid" ]
@@ -224,7 +224,7 @@ FAKE
     wait "$pid" || true
     [ "$(wc -l < "$T/state/receipts.jsonl")" -eq 1 ]
     [ "$(jq -r .outcome "$T/state/receipts.jsonl")" = failed ]
-    [ "$(jq -r .exit_code "$T/state/receipts.jsonl")" -ne 0 ]
+    [ "$(jq -r .exit_code "$T/state/receipts.jsonl")" -eq 143 ]
 }
 
 @test "without flock no receipt is written, nothing is corrupted and the status is preserved" {

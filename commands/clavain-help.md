@@ -95,6 +95,7 @@ This is a selection of the most useful commands. For every command, see the [ful
 | `/clavain:deepen` | Rewrite an ask as a deeper version, not a bigger one |
 | `/clavain:campaign` | Orchestrate epic execution across phases |
 | `/clavain:bead-sweep` | Find stale beads already implemented |
+| `/clavain:open-asks` | List what is waiting on you across threads |
 | `/clavain:reflect` | Capture sprint learnings |
 | `/clavain:describe-pr` | PR title + description from branch commits |
 | `/clavain:clavain-init` | Scaffold .clavain/ in the current project |

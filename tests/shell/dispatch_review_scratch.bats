@@ -905,7 +905,10 @@ touch "$T/codex.started"
 exec sleep 60
 EOF
     chmod +x "$T/bin/codex"
-    PATH="$T/bin:$PATH" setsid bash "$DISPATCH" --role-resolved --role cross-lab-review \
+    # A background job in a non-interactive shell starts with SIGINT ignored, and
+    # bash cannot trap a signal ignored at entry. Restore the default, or the INT
+    # case never delivers anything and passes when codex's sleep runs out.
+    PATH="$T/bin:$PATH" env --default-signal=INT setsid bash "$DISPATCH" --role-resolved --role cross-lab-review \
         --to codex --model gpt-6.2-sol --resolved-route-json "$ROUTE_JSON" \
         --review-scratch --producer-identity claude-sonnet-5-5 "${RECEIPT_FLAGS[@]}" -C "$R" \
         --prompt-file "$T/prompt.md" -o "$OUT" >"$T/run.out" 2>&1 &
@@ -915,7 +918,13 @@ EOF
     [ -n "$(scratch_dirs)" ]
     kill -"$sig" -- -"$pid"
     for i in $(seq 1 200); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    ! kill -0 "$pid" 2>/dev/null
+    # The signal must end the run, not the 60 s sleep. `! kill -0` alone checks
+    # nothing: errexit ignores a negated command.
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL -- -"$pid"
+        echo "dispatch was still running 20 s after SIG$sig"
+        return 1
+    fi
     wait "$pid" && SIG_RC=0 || SIG_RC=$?
 }
 

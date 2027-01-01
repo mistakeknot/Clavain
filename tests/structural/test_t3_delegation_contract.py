@@ -17,9 +17,8 @@ COMPACT = "skills/delegate-work/SKILL-compact.md"
 DIRECTION = {
     CONTRACT: "through `delegate_task`, not `scripts/dispatch.sh`",
     CANON: "through `delegate_task`, not `scripts/dispatch.sh`",
-    SKILL: "with `delegate_task`, run the resolved role through it, not `dispatch.sh`",
-    COMPACT: "where `delegate_task` is available, resolve the role, "
-             "then use `delegate_task` instead of `dispatch.sh`",
+    SKILL: "with `delegate_task`, use it instead of `dispatch.sh` (no `ic` resolve)",
+    COMPACT: "where `delegate_task` is available, use `delegate_task` instead of `dispatch.sh` (no `ic` resolve)",
 }
 
 
@@ -43,10 +42,15 @@ def test_contract_and_canon_carry_the_same_rule():
     "where `delegate_task` is available",
     "replaces the launch step in every packaged instruction or example",
     "except for enrolled measured work",
-    "Resolve the role first",
+    "Don't resolve with `ic`",
+    "job-models file",
     "explicitly in `target`",
     '`role="review"`',
     "`Review: bead=<id> round=<n> class=prototype|live|protected`",
+    "`Authors: <plans>`",
+    "Launch every review role",
+    "stricter rules win",
+    "using the names `orchestrator_capabilities` lists",
     "The task ID is attribution, not a receipt",
     "count failed rounds there",
     "do not fall back to `dispatch.sh`",

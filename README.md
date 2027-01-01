@@ -14,7 +14,7 @@ policy and optional store header each host sees before you dispatch work.
 
 ## What you get
 
-Clavain includes 22 skills, 4 agents, and 54 commands.
+Clavain includes 23 skills, 4 agents, and 54 commands.
 
 - A guided path from feature idea to tested, reviewed code.
 - Standalone commands for planning, debugging, review, and finishing a change.
@@ -113,9 +113,9 @@ optional Codex delegation, and authorization setup. The
 hooks, customization, and routing. Advanced permission handoffs are covered in
 [scoped delegation tokens](docs/delegation-tokens.md).
 
-### Skills (22)
+### Skills (23)
 
-[Workflow playbooks](docs/component-reference.md#all-skills-22).
+[Workflow playbooks](docs/component-reference.md#all-skills-23).
 
 ### Agents (4)
 

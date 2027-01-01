@@ -3,17 +3,26 @@
 # short-lived artifacts: task briefs, implementer reports, review packages,
 # and the progress ledger. Print the plan directory's absolute path.
 #
-# One directory per plan (.clavain/sdd/<plan-basename>/) so a follow-up
+# One directory per plan (.clavain/sdd/<plan-basename>-<hash>/) so a follow-up
 # plan in the same working tree can never read or overwrite another plan's
 # artifacts. A stale ledger misread as current progress makes controllers
 # skip whole task sequences — plan-scoping removes that failure structurally.
 #
-# Basename slugs collide when two plans share a filename (docs/alpha/plan.md
-# vs docs/beta/plan.md), so each workspace records its owning plan's path in
-# a plan-path marker (repo-relative in-repo, absolute outside). A workspace
-# owned by a different plan is skipped and the slug disambiguated with the
-# plan's parent-directory name, then a counter. A non-empty directory with no
-# marker is never adopted: it is not known to be this plan's.
+# The directory is <plan-basename>-<hash>, where the hash is of the plan's own
+# location (repo-relative in-repo, absolute outside). Two plans that share a
+# filename (docs/alpha/plan.md vs docs/beta/plan.md) therefore never share a
+# workspace, and every start of one plan gets the same one without having to
+# claim a name first. plan-path inside it records and verifies that location,
+# so a folder owned by another plan or an unclaimed non-empty folder is never
+# adopted.
+#
+# Earlier versions used <plan-basename>[-<parent>[-<n>]] and told plans apart
+# by plan-path alone. A plan with such a workspace keeps it; none are created.
+#
+# A plan file that no longer exists resolves to the workspace it already has
+# (superpowers #2630), so the tasks after the one that deleted it still
+# complete and review. If its path is no longer clear (".." after a missing
+# directory, or a broken symlink), stop: guessing could pick another plan's.
 #
 # The workspace lives in the working tree (not under .git/) because Claude Code
 # treats .git/ as a protected path and denies agent writes there — which blocks
@@ -24,74 +33,259 @@
 # Single source of truth for the workspace location, so task-brief and
 # review-package cannot drift to different directories.
 #
-# Usage: sdd-workspace PLAN_FILE
+# The repository is the current directory's (see sdd-repo). -C DIR runs as
+# if started in DIR, the way git -C does: a caller working on another
+# checkout or worktree needs no `cd DIR ;` prefix, a compound that harnesses
+# cannot allowlist because DIR differs on every run (superpowers #1799).
+#
+# Usage: sdd-workspace [-C DIR] PLAN_FILE
 set -euo pipefail
 
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ "${1:-}" = "-C" ]; then
+  { [ -d "${2:-}" ] && [ "$2" != "-" ] && CDPATH='' cd -P -- "$2" 2>/dev/null; } \
+    || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
+  shift 2
+fi
+
 if [ $# -ne 1 ]; then
-  echo "usage: sdd-workspace PLAN_FILE" >&2
+  echo "usage: sdd-workspace [-C DIR] PLAN_FILE" >&2
   exit 2
 fi
 
+tmp_marker=""
+cleanup_tmp_marker() {
+  if [ -n "$tmp_marker" ]; then
+    rm -f -- "$tmp_marker"
+  fi
+}
+trap cleanup_tmp_marker EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 plan=$1
-[ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+[ ! -e "$plan" ] || [ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
 
 slug=$(basename -- "$plan" .md)
-[ -n "$slug" ] && [ "$slug" != "." ] && [ "$slug" != ".." ] \
-  || { echo "cannot derive a workspace name from: $plan" >&2; exit 2; }
+if [ -z "$slug" ] || [ "$slug" = "." ] || [ "$slug" = ".." ]; then
+  echo "cannot derive a workspace name from: $plan" >&2
+  exit 2
+fi
 
 # Physical path, spelled the way pwd -P spells the plan path below: on Git
 # Bash, rev-parse prints C:/Users/... while pwd prints /c/Users/..., and the
-# repo-relative marker check needs both in the same form.
-toplevel=$(git rev-parse --show-toplevel) || exit
-root=$(CDPATH='' cd -- "$toplevel" && pwd -P) || exit
-base="$root/.clavain/sdd"
+# repo-relative marker check needs both in the same form. Two steps, so a
+# failing sdd-repo stops the script instead of handing cd an empty path.
+# Invoke via bash rather than direct exec: some extractors (Python zipfile)
+# strip Unix exec bits when unpacking marketplace packages (superpowers #2040).
+toplevel=$("${BASH:-bash}" "$here/sdd-repo")
+root=$(CDPATH='' cd -- "$toplevel" && pwd -P)
+clavain_dir="${root%/}/.clavain"
+base="$clavain_dir/sdd"
 
-# Normalize the plan path (physical directory, so relative/absolute/../
-# spellings of one plan compare equal) and express it as the marker value:
-# repo-relative when the plan lives under the repo root, absolute otherwise.
-plan_dir=$(CDPATH='' cd -- "$(dirname -- "$plan")" && pwd -P)
-plan_abs="$plan_dir/$(basename -- "$plan")"
+for d in "$clavain_dir" "$base"; do
+  if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+    echo "cannot create SDD workspace: $d is a symlink or not a directory" >&2
+    exit 2
+  fi
+done
+
+# The plan's location: its physical directory (cd -P, so that "link/.." means
+# what the filesystem says), repo-relative when it lies under the repo root.
+# All spellings of one plan compare equal. For a deleted plan, start from the
+# deepest directory that still exists.
+case "$plan" in
+  /*|[A-Za-z]:/*) ;;
+  *) plan="./$plan" ;;
+esac
+plan_dir=$(dirname -- "$plan")
+rest=$(basename -- "$plan")
+while [ ! -d "$plan_dir" ]; do
+  seg=$(basename -- "$plan_dir")
+  if [ "$seg" = ".." ] || [ -e "$plan_dir" ] || [ -L "$plan_dir" ]; then
+    echo "no such plan file, and its path is unclear: $plan (use the path without '..' or symlinks)" >&2
+    exit 2
+  fi
+  [ "$seg" = "." ] || rest="$seg/$rest"
+  plan_dir=$(dirname -- "$plan_dir")
+done
+plan_dir=$(CDPATH='' cd -P -- "$plan_dir" 2>/dev/null && pwd -P) \
+  || { echo "cannot access plan directory: $plan_dir" >&2; exit 2; }
+# POSIX lets cd/pwd preserve a leading "//"; on Linux and macOS it means "/".
+# On Windows (Git Bash/MSYS2/Cygwin), "//host/share" is a UNC path, so keep it.
+if ! command -v cygpath >/dev/null 2>&1; then
+  while [ "${plan_dir#//}" != "$plan_dir" ]; do
+    plan_dir="${plan_dir#/}"
+  done
+fi
+plan_abs="${plan_dir%/}/$rest"
 case "$plan_abs" in
   "$root"/*) plan_id=${plan_abs#"$root"/} ;;
   *)         plan_id=$plan_abs ;;
 esac
 
-# True when the workspace at $1 is (or becomes) this plan's: an existing
-# marker must name this plan; a missing or empty directory is claimed by
-# writing one. A failed write is fatal, never "owned by another plan", so the
-# disambiguation loop below cannot spin on an unwritable base.
-owns() {
-  if [ -e "$1/plan-path" ]; then
-    [ "$(cat "$1/plan-path")" = "$plan_id" ]
-  elif [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; then
-    return 1
-  else
-    { mkdir -p "$1" && printf '%s\n' "$plan_id" > "$1/plan-path"; } \
-      || { echo "cannot create SDD workspace: $1" >&2; exit 2; }
-  fi
+# On Windows (Git Bash, MSYS2, Cygwin) print C:/Users/... rather than
+# /c/Users/... or /tmp/...: the caller may be PowerShell or another native
+# tool, which can't resolve MSYS paths, and bash accepts this form too.
+# Only the printed path changes; the plan-path markers above keep pwd -P's
+# spelling, so existing workspaces still match their plans.
+print_dir() {
+  CDPATH='' cd -- "$1"
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$PWD"; else pwd; fi
 }
 
-dir="$base/$slug"
-if ! owns "$dir"; then
-  parent=$(basename "$plan_dir")
-  dir="$base/$slug-$parent"
-  if ! owns "$dir"; then
-    n=2
-    while ! owns "$base/$slug-$parent-$n"; do
-      n=$((n + 1))
-      [ "$n" -le 100 ] || { echo "no free SDD workspace for: $plan" >&2; exit 2; }
-    done
-    dir="$base/$slug-$parent-$n"
+marker_matches() {
+  local marker
+  marker=$(cat -- "$1" && printf x) || return 1
+  [ "$marker" = "${plan_id}"$'\nx' ] || [ "$marker" = "${plan_id}x" ]
+}
+
+is_owned_by_this_plan() {
+  local d=$1
+  [ ! -L "$d" ] && [ -d "$d" ] \
+    && [ ! -L "$d/plan-path" ] && [ -f "$d/plan-path" ] && [ -r "$d/plan-path" ] && [ -s "$d/plan-path" ] \
+    && marker_matches "$d/plan-path"
+}
+
+# Returns 0 if $dir/plan-path already belongs to $plan_id; returns 1 if it is
+# missing or empty; exits 2 on symlink, non-regular, unreadable, or other plan.
+check_plan_path() {
+  local p="$dir/plan-path"
+  if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
+    echo "SDD workspace plan-path is a symlink or not a regular file: $p" >&2
+    exit 2
   fi
+  if [ -f "$p" ]; then
+    if [ ! -r "$p" ]; then
+      echo "SDD workspace plan-path is not readable: $p" >&2
+      exit 2
+    fi
+    if [ -s "$p" ]; then
+      if marker_matches "$p"; then
+        return 0
+      fi
+      echo "SDD workspace $dir belongs to another plan: $(cat -- "$p")" >&2
+      exit 2
+    fi
+  fi
+  return 1
+}
+
+# Returns 0 if $dir/plan-path already belongs to $plan_id; returns 1 if $dir is
+# empty (or holds only a 0-byte regular plan-path) and needs plan-path written;
+# exits 2 on any refusal (symlink, non-regular, unreadable, foreign, non-empty).
+verify_dir_claimable() {
+  local entries
+  if check_plan_path; then
+    return 0
+  fi
+  if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
+    echo "cannot create SDD workspace: $dir is not a writable directory" >&2
+    exit 2
+  fi
+  entries=$(ls -A -- "$dir" && printf x) || {
+    echo "cannot read SDD workspace: $dir" >&2
+    exit 2
+  }
+  if [ "$entries" != "x" ] && ! { [ -f "$dir/plan-path" ] && [ "$entries" = $'plan-path\nx' ]; }; then
+    # A concurrent start of this plan may have finished plan-path (and even
+    # written artifacts) between our check and ls -A.
+    if check_plan_path; then
+      return 0
+    fi
+    echo "SDD workspace $dir is not empty and has no valid plan-path" >&2
+    exit 2
+  fi
+  return 1
+}
+
+hash=$(printf '%s' "$plan_id" | git hash-object --stdin)
+dir="$base/$slug-${hash:0:12}"
+found_existing=false
+if is_owned_by_this_plan "$dir"; then
+  found_existing=true
+elif [ -d "$base" ]; then
+  parent=$(basename -- "$(dirname -- "$plan_abs")")
+  for old in "$base/$slug" "$base/$slug-$parent" "$base/$slug-$parent"-{2..100}; do
+    if [ -f "$old/plan-path" ] && [ ! -L "$old/plan-path" ] && [ -r "$old/plan-path" ] && marker_matches "$old/plan-path"; then
+      if [ -L "$old" ]; then
+        echo "cannot use SDD workspace: $old is a symlink" >&2
+        exit 2
+      fi
+      dir=$old
+      found_existing=true
+      break
+    fi
+  done
 fi
+
+if [ ! -f "$plan" ] && [ "$found_existing" = false ]; then
+  if [ -L "$dir" ] || [ -e "$dir" ]; then
+    echo "SDD workspace $dir does not belong to plan: $plan" >&2
+    exit 2
+  fi
+  echo "no such plan file: $plan" >&2
+  exit 2
+fi
+
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+  echo "cannot create SDD workspace: $dir is a symlink or not a directory" >&2
+  exit 2
+fi
+
+if [ -d "$dir" ]; then
+  verify_dir_claimable || true
+fi
+
+for d in "$clavain_dir" "$base"; do
+  if [ ! -d "$d" ]; then
+    mkdir -- "$d" 2>/dev/null || true
+  fi
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    echo "cannot create SDD workspace: $d is not a real directory" >&2
+    exit 2
+  fi
+done
 
 # Create-only: a repo may commit its own .gitignore here (e.g. to version
 # progress.md ledgers); overwriting it would revert that on every run.
-if [ -e "$base/.gitignore" ] || [ -L "$base/.gitignore" ]; then
-  # Git ignores a symlinked .gitignore, so a symlink cannot hide the workspace.
-  { [ -f "$base/.gitignore" ] && [ ! -L "$base/.gitignore" ]; } \
-    || { echo "$base/.gitignore exists but is not a regular file" >&2; exit 2; }
-else
-  printf '*\n' > "$base/.gitignore"
+if [ ! -e "$base/.gitignore" ] && [ ! -L "$base/.gitignore" ]; then
+  (set -C; printf '*\n' > "$base/.gitignore") 2>/dev/null || true
 fi
-CDPATH='' cd -- "$dir" && pwd
+# Git ignores a symlinked .gitignore, so a symlink cannot hide the workspace.
+if [ -L "$base/.gitignore" ] || { [ -e "$base/.gitignore" ] && [ ! -f "$base/.gitignore" ]; }; then
+  echo "$base/.gitignore exists but is not a regular file" >&2
+  exit 2
+fi
+if [ ! -f "$base/.gitignore" ]; then
+  echo "cannot create SDD workspace: failed to create $base/.gitignore" >&2
+  exit 2
+fi
+
+if [ ! -d "$dir" ]; then
+  mkdir -- "$dir" 2>/dev/null || true
+fi
+if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -w "$dir" ]; then
+  echo "cannot create SDD workspace: $dir is not a writable directory" >&2
+  exit 2
+fi
+
+if ! verify_dir_claimable; then
+  # Stage plan-path in $base (not $dir) so $dir is never non-empty without
+  # plan-path during a start in progress, and rename never follows symlinks.
+  tmp_marker=$(umask 077 && mktemp "$base/.plan-path.XXXXXX" 2>/dev/null) \
+    || { echo "cannot create SDD workspace: failed to stage plan-path in $base" >&2; exit 2; }
+  printf '%s\n' "$plan_id" > "$tmp_marker"
+  mask=$(umask)
+  chmod "$(printf '%04o' "$(( 0666 & ~(8#$mask) ))")" "$tmp_marker"
+  if ! check_plan_path; then
+    if mv -f -- "$tmp_marker" "$dir/plan-path" 2>/dev/null; then
+      tmp_marker=""
+    elif ! check_plan_path; then
+      echo "cannot create SDD workspace: failed to write $dir/plan-path" >&2
+      exit 2
+    fi
+  fi
+fi
+
+print_dir "$dir"

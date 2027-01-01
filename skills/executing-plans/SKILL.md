@@ -19,7 +19,7 @@ Announce mode (**Native** | **Subagent-Driven** | **Parallel Agents**), read the
 | **Subagent-Driven** | Fresh subagent + per-task review + 5-round fix loop. | [subagent-driven-protocol.md](references/subagent-driven-protocol.md), [implementer-prompt.md](implementer-prompt.md), [task-reviewer-prompt.md](task-reviewer-prompt.md), [re-review-prompt.md](re-review-prompt.md) |
 | **Parallel Agents** | 2+ independent tasks/domains, no shared state, or coordinating threads. | [parallel-agents-and-burn.md](references/parallel-agents-and-burn.md) |
 
-Native and Subagent-Driven share `.clavain/sdd/<plan-basename>/progress.md` and switch mid-flight. If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read [execution-modes.md](references/execution-modes.md); Pattern F requires [pattern-f-contracts.md](references/pattern-f-contracts.md). Use only authorized delegation and available host capabilities.
+Native and Subagent-Driven share `.clavain/sdd/<plan-basename>-<hash>/progress.md` and switch mid-flight. If `.exec.yaml` or `.claude/clodex-toggle.flag` exists, read [execution-modes.md](references/execution-modes.md); Pattern F requires [pattern-f-contracts.md](references/pattern-f-contracts.md). Use only authorized delegation and available host capabilities.
 
 ## Shared Execution & Stop Rules
 
@@ -31,17 +31,17 @@ Per task: mark progress, implement with `clavain:aleph-tdd` for behavior changes
 
 ## Mode A: Native Execution (Default)
 
-Implement every task in-session, keep the ledger with `bash scripts/task-start` / `bash scripts/task-done`, then run one independent whole-branch review. Read [native-execution.md](references/native-execution.md) before Task 1.
+Branch off `main`/`master` first. Run helpers by absolute path from the working tree (`task-start`/`task-done`), finish closing sections, then run final review. Read [native-execution.md](references/native-execution.md) before Task 1.
 
 ## Mode B: Subagent-Driven Development
 
 Fresh implementer + task review per task + final independent review. Full setup, status rules, breaker details, and red flags: [subagent-driven-protocol.md](references/subagent-driven-protocol.md).
 
-1. **Setup:** Isolated worktree (never main/master without consent). `bash scripts/sdd-workspace PLAN_FILE` → `<workspace>/progress.md` (`# SDD ledger — plan: <plan file path>`); after compaction trust ledger + `git log`. Run a pre-flight scan table before Task 1.
+1. **Setup:** Isolated worktree (never main/master without consent). Run helpers by absolute path from the working tree: `bash scripts/sdd-workspace PLAN_FILE` → `<workspace>/progress.md` (`# SDD ledger — plan: <plan file path>`); after compaction trust ledger + `git log`. Run a pre-flight scan table before Task 1.
 2. **Seats:** Explicit routed model (`routine-execution` / `deep-execution`, reviewers `validation` + `--producer-identity` from the producer's receipt; stronger seat for rounds 4–5 and final review). Never run implementers in parallel or nest subagents; pass artifacts as files.
 3. **Per Task:** `BASE=$(git rev-parse HEAD)` → `bash scripts/task-brief PLAN_FILE N` → [implementer-prompt.md](implementer-prompt.md) (batch small same-shape edits) → handle status (never retry `BLOCKED` unchanged) → `bash scripts/review-package PLAN_FILE BASE HEAD` (never `HEAD~1`) + [task-reviewer-prompt.md](task-reviewer-prompt.md) with verbatim Global Constraints. **Never tell a reviewer what not to flag.**
 4. **Fix Loop (max 5 rounds):** On spec ❌, Critical/Important, or confirmed ⚠️ gap (defer Minors; rule first on plan-mandated findings). Rounds 1–3 resume implementer; rounds 4–5 fresh stronger seat. **Never fix code yourself.** Each round ends with scoped [re-review-prompt.md](re-review-prompt.md) (`FIX_BASE..HEAD`) + ledger line. After round 5, adjudicate open findings (park isolated issues or rule on smallest load-bearing unblock). Ledger `Task <N>: complete (...)` and close tracker item. **Never advance with an open Critical or Important finding that is neither fixed nor parked.**
-5. **Final Review & Finish:** `bash scripts/review-package PLAN_FILE MERGE_BASE HEAD` → `clavain:code-review-discipline`'s [code-reviewer.md](../code-review-discipline/code-reviewer.md) on the strongest independent seat (if unavailable: ledger `Final review: blocked (<reason>)`, keep gate open). **ONE** fix dispatch + **ONE** scoped re-review; residual Critical/Important escalates verbatim to a human blocker. Report every `Ruling:` line with cost if wrong, delete this plan's workspace, then `clavain:land`.
+5. **Final Review & Finish:** Finish closing sections, then `bash scripts/review-package PLAN_FILE MERGE_BASE HEAD` → `clavain:code-review-discipline`'s [code-reviewer.md](../code-review-discipline/code-reviewer.md) on strongest independent seat (if unavailable: ledger `Final review: blocked (<reason>)`, keep gate open). **ONE** fix dispatch + **ONE** scoped re-review; residual Critical/Important escalates verbatim to a human blocker. Report every `Ruling:` with cost if wrong, delete its workspace, then `clavain:land`.
 
 ## Mode C: Parallel Agents & Coordinator Burn Discipline
 

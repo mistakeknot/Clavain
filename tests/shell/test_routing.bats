@@ -1307,7 +1307,7 @@ YAML
 }
 
 _use_b5_test_python() {
-    # The pytest step installs PyYAML in tests/.venv. Bats runs in a fresh shell.
+    # PyYAML is in tests/.venv: `uv run pytest` or `uv sync` creates it.
     if [[ -x "$BATS_TEST_DIRNAME/../.venv/bin/python3" ]]; then
         export PATH="$BATS_TEST_DIRNAME/../.venv/bin:$PATH"
     fi

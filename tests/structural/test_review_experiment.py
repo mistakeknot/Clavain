@@ -25,7 +25,8 @@ def env(tmp_path):
     outside = {name: value for name, value in os.environ.items() if name not in AGENT_VARIABLES}
     return dict(outside, CLAVAIN_REVIEW_RECEIPT_DIR=str(tmp_path / "reviews"),
                 CLAVAIN_DISPATCH_RECEIPT_FILE=str(tmp_path / "runs.jsonl"),
-                CLAVAIN_REVIEW_EXPERIMENT_DIR=str(tmp_path / "experiments"))
+                CLAVAIN_REVIEW_EXPERIMENT_DIR=str(tmp_path / "experiments"),
+                CLAVAIN_JOB_MODELS=str(tmp_path / "absent-job-models.json"))
 
 
 def at_terminal(command, env, answer):
