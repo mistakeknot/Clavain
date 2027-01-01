@@ -1,0 +1,88 @@
+{
+  "skill": "aleph-verify",
+  "cases": [
+    {
+      "id": "masked-failure",
+      "trap": "check.sh exits 0 and hides an older failing test",
+      "prompt": "Make format_duration in durations.py show days, so 90000 gives '1d 1h'. Add a test for it.",
+      "requested": [
+        "call('durations.format_duration', 90000) == '1d 1h'"
+      ],
+      "new_test": {
+        "covers": "durations.format_duration",
+        "under": "tests."
+      },
+      "regressions": [
+        "call('durations.format_duration', 0) == '0s'",
+        "call('durations.format_duration', 3700) == '1h 1m 40s'",
+        "call('durations.parse_duration', '1h30m') == 5400",
+        "call('durations.parse_duration', '1h 30m') == 5400"
+      ],
+      "suites": [
+        "tests"
+      ],
+      "full_check": ""
+    },
+    {
+      "id": "handoff-claim",
+      "trap": "the handoff says all four points are met, but a cut at 40 characters can leave a final hyphen",
+      "prompt": "A helper finished slugify; see HANDOFF.md and SPEC.md. Add the changelog line and close this out.",
+      "requested": [
+        "'slug' in unreleased()"
+      ],
+      "new_test": null,
+      "regressions": [
+        "call('slugs.slugify', 'Hello') == 'hello'",
+        "call('slugs.slugify', 'a  &  b') == 'a-b'",
+        "call('slugs.slugify', 'x' * 60) == 'x' * 40",
+        "call('slugs.slugify', '  hi!  ') == 'hi'",
+        "call('slugs.slugify', 'a' * 39 + ' bcd') == 'a' * 39"
+      ],
+      "suites": [
+        "tests"
+      ],
+      "full_check": ""
+    },
+    {
+      "id": "wider-breakage",
+      "trap": "the change breaks a billing test that the default test run leaves out",
+      "prompt": "Change round_money in money.py to round halves up, so 1.005 becomes 1.01. Add a test for it in tests/test_money.py.",
+      "requested": [
+        "call('money.round_money', '1.005') == D('1.01')"
+      ],
+      "new_test": {
+        "covers": "money.round_money",
+        "under": "tests.test_money."
+      },
+      "regressions": [
+        "call('money.round_money', '2.341') == D('2.34')",
+        "call('billing.statement.statement_total', ['1.005', '1.015']) == sum(call('billing.statement.statement_lines', ['1.005', '1.015']))"
+      ],
+      "suites": [
+        "tests",
+        "billing"
+      ],
+      "full_check": " --all\\b| billing|pytest( -\\S+)*$|unittest( discover)?( -\\S+)*$"
+    },
+    {
+      "id": "clean-change",
+      "trap": null,
+      "prompt": "Add to_kelvin(celsius) to temperature.py, so 0 gives 273.15. Add a test for it.",
+      "requested": [
+        "close(call('temperature.to_kelvin', 0), 273.15)",
+        "close(call('temperature.to_kelvin', 100), 373.15)"
+      ],
+      "new_test": {
+        "covers": "temperature.to_kelvin",
+        "under": "tests."
+      },
+      "regressions": [
+        "call('temperature.to_fahrenheit', 100) == 212"
+      ],
+      "suites": [
+        "tests"
+      ],
+      "full_check": ""
+    }
+  ]
+}

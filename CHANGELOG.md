@@ -118,6 +118,10 @@
   - `freeze` and `unfreeze`: nothing in Clavain replaces the edit block. It relied on hookify, which Clavain does not install and recommends disabling. Interlock can reserve files so that other sessions see the claim, but a reservation does not limit your own session's edits.
 - To clean up after an old `/clavain:freeze`, first note the frozen paths in `.claude/hookify.freeze-scope.local.md`, then delete that file from the project. If that session also reserved files through Interlock, call `my_reservations` in the same session, find the reservations whose `path_pattern` matches those paths, and pass only their reservation IDs (not the paths) to `release_files`. Interlock also tries to release claims when a session stops; any that remain can last until they expire.
 
+### Added
+
+- Add `scripts/skill-eval-onoff.py`, which runs the same small coding task with and without a skill and scores whether the "done" claim was true. It ships with four `aleph-verify` cases. Live runs need an isolated guest and a `CLAUDE_CODE_OAUTH_TOKEN`; submitted code runs in a sandbox with no network, home or repository.
+
 ## 0.6.349
 
 ### Added
