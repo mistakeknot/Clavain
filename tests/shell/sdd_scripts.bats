@@ -899,3 +899,222 @@ EOF
     [ "$(bash "$SDD/sdd-workspace" "/$REPO/plan-a.md")" = "$rel" ]
     [ "$(cat "$rel/plan-path")" = "plan-a.md" ]
 }
+
+@test "task-brief prints exact line count for write-only 0200 target without making it readable" {
+    ref="$BATS_TEST_TMPDIR/ref-brief.md"
+    bash "$SDD/task-brief" plan-a.md 1 "$ref" >/dev/null
+    expected_lines="$(wc -l < "$ref" | tr -d ' ')"
+
+    out="$BATS_TEST_TMPDIR/write-only-brief.md"
+    printf 'old secret\n' > "$out"
+    chmod 0200 "$out"
+
+    wrapbin="$BATS_TEST_TMPDIR/wrap0200"
+    mkdir -p "$wrapbin"
+    real_chmod="$(command -v chmod)"
+    real_mv="$(command -v mv)"
+    cat > "$wrapbin/chmod" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$BATS_TEST_TMPDIR/chmod-0200.log"
+exec "$real_chmod" "\$@"
+EOF
+    cat > "$wrapbin/mv" <<EOF
+#!/usr/bin/env bash
+src=""
+for a in "\$@"; do
+  case "\$a" in
+    -*) ;;
+    *) src="\$a"; break ;;
+  esac
+done
+if [ -f "\$src" ]; then
+  stat -c '%04a' -- "\$src" 2>/dev/null || stat -f '%04Lp' -- "\$src"
+fi >> "$BATS_TEST_TMPDIR/mv-0200.log"
+exec "$real_mv" "\$@"
+EOF
+    chmod +x "$wrapbin/chmod" "$wrapbin/mv"
+
+    run env PATH="$wrapbin:$PATH" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$output" = "wrote $out: $expected_lines lines" ]
+    [ "$(mode_of "$out")" = "0200" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/mv-0200.log")" = "0200" ]
+    while IFS= read -r m; do
+        [ "$(( 8#$m & 0444 ))" -eq 0 ]
+    done < "$BATS_TEST_TMPDIR/chmod-0200.log"
+
+    chmod 0600 "$out"
+    cmp -s "$ref" "$out"
+}
+
+@test "task-brief preserves setuid, setgid, and sticky bits across GNU stat, BSD stat, and ls fallback" {
+    out="$BATS_TEST_TMPDIR/special-brief.md"
+    printf 'old\n' > "$out"
+
+    # Real filesystem check (GNU stat on Linux) for setuid+setgid+sticky (7644) and sticky+write-only (1200).
+    chmod 7644 "$out"
+    if [ "$(mode_of "$out")" = "7644" ]; then
+        run bash "$SDD/task-brief" plan-a.md 1 "$out"
+        [ "$status" -eq 0 ]
+        [ "$(mode_of "$out")" = "7644" ]
+    fi
+
+    chmod 1200 "$out"
+    if [ "$(mode_of "$out")" = "1200" ]; then
+        ref="$BATS_TEST_TMPDIR/ref-special.md"
+        bash "$SDD/task-brief" plan-a.md 1 "$ref" >/dev/null
+        expected_lines="$(wc -l < "$ref" | tr -d ' ')"
+        run bash "$SDD/task-brief" plan-a.md 1 "$out"
+        [ "$status" -eq 0 ]
+        [ "$output" = "wrote $out: $expected_lines lines" ]
+        [ "$(mode_of "$out")" = "1200" ]
+        chmod 0600 "$out"
+    fi
+
+    # Deterministic checks for all three file_mode branches via shimmed stat/ls and logged chmod.
+    real_chmod="$(command -v chmod)"
+
+    # 1. GNU stat (-c %a) returning 7644
+    gnu_bin="$BATS_TEST_TMPDIR/gnu-bin"
+    mkdir -p "$gnu_bin"
+    cat > "$gnu_bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then
+  printf '7644\n'
+  exit 0
+fi
+exit 1
+EOF
+    cat > "$gnu_bin/chmod" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$BATS_TEST_TMPDIR/gnu-chmod.log"
+exec "$real_chmod" 0644 "\$2"
+EOF
+    chmod +x "$gnu_bin/stat" "$gnu_bin/chmod"
+    chmod 0644 "$out"
+    run env PATH="$gnu_bin:$PATH" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(tail -n 1 "$BATS_TEST_TMPDIR/gnu-chmod.log")" = "7644" ]
+
+    # 2. BSD stat (-f %p) returning 107644 (regular file + 7644)
+    bsd_bin="$BATS_TEST_TMPDIR/bsd-bin"
+    mkdir -p "$bsd_bin"
+    cat > "$bsd_bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-f" ]; then
+  printf '107644\n'
+  exit 0
+fi
+exit 1
+EOF
+    cat > "$bsd_bin/chmod" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$BATS_TEST_TMPDIR/bsd-chmod.log"
+exec "$real_chmod" 0644 "\$2"
+EOF
+    chmod +x "$bsd_bin/stat" "$bsd_bin/chmod"
+    run env PATH="$bsd_bin:$PATH" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(tail -n 1 "$BATS_TEST_TMPDIR/bsd-chmod.log")" = "7644" ]
+
+    # 3. POSIX ls -ld fallback: uppercase S/T (no exec -> 7644) and lowercase s/t (with exec -> 7755)
+    ls_bin="$BATS_TEST_TMPDIR/ls-bin"
+    mkdir -p "$ls_bin"
+    cat > "$ls_bin/stat" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+    cat > "$ls_bin/ls" <<'EOF'
+#!/usr/bin/env bash
+shift $(( $# - 1 ))
+printf '%s 1 user group 0 Jan  1 00:00 %s\n' "$FAKE_LS_MODE" "$1"
+EOF
+    cat > "$ls_bin/chmod" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$BATS_TEST_TMPDIR/ls-chmod.log"
+exec "$real_chmod" 0644 "\$2"
+EOF
+    chmod +x "$ls_bin/stat" "$ls_bin/ls" "$ls_bin/chmod"
+
+    run env PATH="$ls_bin:$PATH" FAKE_LS_MODE="-rwSr-Sr-T" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(tail -n 1 "$BATS_TEST_TMPDIR/ls-chmod.log")" = "7644" ]
+
+    run env PATH="$ls_bin:$PATH" FAKE_LS_MODE="-rwsr-sr-t" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -eq 0 ]
+    [ "$(tail -n 1 "$BATS_TEST_TMPDIR/ls-chmod.log")" = "7755" ]
+}
+
+@test "task-brief keeps non-Task headings inside a non-final task with no cut warning" {
+    cat > keep-headings.md <<'EOF'
+# Plan
+
+### Task 1: Aggregate records
+
+Compute totals.
+
+### Group-by columns
+
+Task 1 must group by region and date.
+
+### Batch size
+
+Flush every 500 records.
+
+### Phase 2: Core
+
+Keep same-depth phase-word text inside Task 1.
+
+## Phase 2: Clustering
+
+Keep shallower phase-word text inside Task 1.
+
+### Task 2: Export
+
+Write CSV.
+EOF
+    err="$BATS_TEST_TMPDIR/keep-headings.err"
+    run bash -c 'bash "$1" "$2" "$3" 2>"$4"' _ "$SDD/task-brief" keep-headings.md 1 "$err"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "wrote $(ws keep-headings.md)/task-1-brief.md: "*" lines" ]]
+    [ ! -s "$err" ]
+    brief="$(ws keep-headings.md)/task-1-brief.md"
+    grep -q "Compute totals." "$brief"
+    grep -q "### Group-by columns" "$brief"
+    grep -q "Task 1 must group by region and date." "$brief"
+    grep -q "### Batch size" "$brief"
+    grep -q "Flush every 500 records." "$brief"
+    grep -q "### Phase 2: Core" "$brief"
+    grep -q "Keep same-depth phase-word text inside Task 1." "$brief"
+    grep -q "## Phase 2: Clustering" "$brief"
+    grep -q "Keep shallower phase-word text inside Task 1." "$brief"
+    run grep -q "Write CSV." "$brief"
+    [ "$status" -eq 1 ]
+}
+
+@test "task-brief leaves existing brief untouched and removes temp file when write fails" {
+    mkdir -p "$BATS_TEST_TMPDIR/fail-dir"
+    out="$BATS_TEST_TMPDIR/fail-dir/brief.md"
+    orig="$BATS_TEST_TMPDIR/orig-brief.md"
+    printf 'original brief bytes\n' > "$out"
+    cp "$out" "$orig"
+
+    failbin="$BATS_TEST_TMPDIR/failbin"
+    mkdir -p "$failbin"
+    cat > "$failbin/tee" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    --) ;;
+    *) printf 'partial\n' > "$a" ;;
+  esac
+done
+exit 1
+EOF
+    chmod +x "$failbin/tee"
+
+    run env PATH="$failbin:$PATH" bash "$SDD/task-brief" plan-a.md 1 "$out"
+    [ "$status" -ne 0 ]
+    cmp -s "$orig" "$out"
+    [ "$(ls -A "$BATS_TEST_TMPDIR/fail-dir")" = "brief.md" ]
+}
