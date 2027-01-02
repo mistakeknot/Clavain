@@ -327,7 +327,7 @@
   {
     "prompt": "Create a tracked multi-session bead with dependencies and reserve the files before parallel agents edit them",
     "expected": "aleph-beads",
-    "why": "Beads issue tracking and multi-agent file reservations belong to aleph-beads"
+    "why": "Beads issue tracking and keeping parallel agents out of each other's files belong to aleph-beads"
   },
   {
     "prompt": "Record a structured hold on this blocked work item and resolve a file reservation conflict with another agent",

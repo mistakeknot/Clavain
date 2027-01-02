@@ -133,7 +133,7 @@ fi
 ```bash
 _cache_dir="${HOME}/.claude/plugins/cache/interagency-marketplace"
 _warns=0
-for _p in interphase interline interspect interflux interpath interwatch interlock; do
+for _p in interphase interline interspect pollard interwatch; do
   _pd=$(find "$_cache_dir" -maxdepth 1 -name "$_p" -type d 2>/dev/null | head -1)
   [ -z "$_pd" ] && continue
   _latest=$(ls -d "$_pd"/*/ 2>/dev/null | sort -V | tail -1)
@@ -175,7 +175,7 @@ fi
 
 ### 2i. Nested Repo Freshness
 
-Detects nested plugin/subproject git repos (`os/* interverse/* core/* sdk/* apps/*`, each its own repo) that are behind upstream, dirty, diverged, missing a remote, or on an unexpected branch. The root checkout can be clean while a nested plugin (e.g. interlock) is a commit behind `origin/main`, leaving stale code live in the plugin cache. Cache/generated untracked paths (`.claude/`, `docs/research/flux-*`, `__pycache__/`, etc.) are filtered out; stale **critical** plugins are highlighted and safe `pull --ff-only` commands are emitted. Read-only — never fetches or modifies. Only runs when invoked from inside the Sylveste monorepo.
+Detects nested plugin/subproject git repos (`os/* interverse/* core/* sdk/* apps/*`, each its own repo) that are behind upstream, dirty, diverged, missing a remote, or on an unexpected branch. The root checkout can be clean while a nested plugin (e.g. interphase) is a commit behind `origin/main`, leaving stale code live in the plugin cache. Cache/generated untracked paths (`.claude/`, `docs/research/flux-*`, `__pycache__/`, etc.) are filtered out; stale **critical** plugins are highlighted and safe `pull --ff-only` commands are emitted. Read-only — never fetches or modifies. Only runs when invoked from inside the Sylveste monorepo.
 
 ```bash
 # Locate the script: source tree first (most current), then plugin cache.
@@ -392,11 +392,10 @@ fi
 ### 3b. Companion Plugins
 
 ```bash
-for _p in interphase interline interpath interwatch; do
+for _p in interphase interline interwatch; do
   case $_p in
     interphase) _probe="hooks/lib-gates.sh" _msg="phase tracking disabled" _src="interphase@interagency-marketplace";;
     interline) _probe="scripts/statusline.sh" _msg="statusline rendering unavailable" _src="interline@interagency-marketplace";;
-    interpath) _probe="scripts/interpath.sh" _msg="product artifact generation unavailable" _src="interpath@interagency-marketplace";;
     interwatch) _probe="scripts/interwatch.sh" _msg="doc drift detection unavailable" _src="interwatch@interagency-marketplace";;
   esac
   if ls "$HOME/.claude/plugins/cache"/*/$_p/*/$_probe 2>/dev/null | head -1 >/dev/null; then
@@ -420,18 +419,6 @@ if [ -d .clavain ]; then
   [ -n "$_hf" ] && { _mt=$(stat -c %Y "$_hf" 2>/dev/null||stat -f %m "$_hf" 2>/dev/null||echo 0); [ "$_mt" -gt 0 ] && { _age=$((($(date +%s)-_mt)/86400)); [ "$_age" -gt 7 ] && echo "  WARN: stale handoff (${_age}d)"; }; }
   echo "  learnings: $(ls .clavain/learnings/*.md 2>/dev/null|wc -l|tr -d ' ') entries"
 else echo ".clavain: not initialized — /clavain:clavain-init"; fi
-```
-
-### 3g. Multi-Agent Coordination (interlock)
-
-```bash
-if ls ~/.claude/plugins/cache/*/interlock/*/scripts/interlock-register.sh 2>/dev/null | head -1 >/dev/null; then
-  echo "interlock: installed"
-  if curl -s --connect-timeout 2 http://127.0.0.1:7338/health >/dev/null 2>&1; then
-    echo "  intermute service: running"
-    ls /tmp/interlock-agent-*.json 2>/dev/null | head -1 >/dev/null && echo "  agent: registered" || echo "  agent: not registered — run /interlock:join"
-  else echo "  intermute service: not running — run /clavain:setup --scope interlock"; fi
-else echo "interlock: not installed — claude plugin install interlock@interagency-marketplace"; fi
 ```
 
 ### 4. Conflicting Plugins
@@ -538,4 +525,4 @@ cat ~/.claude/plugins/cache/interagency-marketplace/clavain/*/plugin.json 2>/dev
 Present results as a compact table: `<check> [PASS|WARN|FAIL] <detail>`. Group by section.
 <!-- agent-rig:end:doctor-output -->
 
-**Recommendations** (only for FAIL/WARN): context7→restart session, qmd→`qmd` install, canongraph→`uv tool install "canongraph @ git+https://github.com/jvattimo1/canongraph"` then `canongraph doctor`, conflicts→`/clavain:setup`, beads→`bd init` or `.beads/recover.sh`, interlock→`claude plugin install interlock@interagency-marketplace`, intermute→`/clavain:setup --scope interlock`, remontoire→`/clavain:remontoire doctor`, pyyaml→`pip install pyyaml`, yq→install from github, node→nodejs.org, PATH→add `~/.local/bin`, config FAIL→fix YAML, hooks→check syntax, shadows→`/bead-sweep`, zombies→review closed, .clavain→`/clavain:clavain-init`, skill budget→trim or move to references/, routing shadow→set `mode: enforce`, cache empty→reinstall plugin, marketplace association→auto-fixed by doctor or run `scripts/modpack-associate.sh` manually, nested-repo freshness→run the printed `git -C <dir> pull --ff-only` commands (or `scripts/nested-repo-freshness.sh --fetch` for live behind counts).
+**Recommendations** (only for FAIL/WARN): context7→restart session, qmd→`qmd` install, canongraph→`uv tool install "canongraph @ git+https://github.com/jvattimo1/canongraph"` then `canongraph doctor`, conflicts→`/clavain:setup`, beads→`bd init` or `.beads/recover.sh`, remontoire→`/clavain:remontoire doctor`, pyyaml→`pip install pyyaml`, yq→install from github, node→nodejs.org, PATH→add `~/.local/bin`, config FAIL→fix YAML, hooks→check syntax, shadows→`/bead-sweep`, zombies→review closed, .clavain→`/clavain:clavain-init`, skill budget→trim or move to references/, routing shadow→set `mode: enforce`, cache empty→reinstall plugin, marketplace association→auto-fixed by doctor or run `scripts/modpack-associate.sh` manually, nested-repo freshness→run the printed `git -C <dir> pull --ff-only` commands (or `scripts/nested-repo-freshness.sh --fetch` for live behind counts).

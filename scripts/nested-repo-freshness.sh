@@ -4,7 +4,7 @@ set -uo pipefail
 # nested-repo-freshness.sh — Report freshness of nested plugin/subproject git repos.
 #
 # Background: the Sylveste monorepo root checkout can be clean
-# while a nested plugin repo (e.g. interverse/interlock) is one commit behind
+# while a nested plugin repo (e.g. interverse/interphase) is one commit behind
 # origin/main, leaving Claude Code loading obsolete code from the plugin cache.
 # Each subproject under os/ interverse/ core/ sdk/ apps/ is its OWN git repo,
 # so a clean root `git status` says nothing about them.
@@ -88,8 +88,6 @@ CRITICAL_REPOS=(
   "interverse/interphase"
   "interverse/interspect"
   "interverse/interline"
-  "interverse/interlock"
-  "interverse/interpath"
   "interverse/interwatch"
   "interverse/interknow"
   "core/intercore"

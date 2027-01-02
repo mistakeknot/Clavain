@@ -11,8 +11,8 @@ enrolled. Failure leaves the existing direct paths unchanged.
 | State or operation | Owner |
 | --- | --- |
 | Session visibility and messages inside BB | BB thread tree |
-| Session visibility and messages outside BB | intermux and interlock |
-| File reservations | interlock |
+| Session visibility and messages outside BB | intermux and intermute |
+| File reservations | `ic coordination` |
 | Scheduled BB-native jobs | BB automations, using queued messages |
 | Builds, tests and CI orchestration | zklw-ci |
 | Issue tracking | Beads is authoritative for each tracker until that tracker's Weaver Stage 4 activation receipt, then Aleph tasks (decision 2026-10-08, bead mk-gqds); never both for one tracker |
@@ -47,10 +47,10 @@ Version 2 journals distinguish `intent` (no spawn attempted) from `spawning`
 for a child; old ambiguous journals still require child reconciliation. The live
 BB thread list is an array; the adapter also accepts a `threads` wrapper.
 
-Interlock remains authoritative for reservations. Reservation leases belong to
+`ic coordination` holds the reservations. Reservation leases belong to
 the attempt, with `BB_THREAD_ID` as agent identity. Only confirmed termination
 permits release. The seat adapter must not infer lease ownership or release
-another agent's reservations. No new Interlock API is invented here: automatic
+another agent's reservations. No new reservation API is invented here: automatic
 lease coupling remains unavailable until an existing admission supplies a lease.
 
 ## Transports and identities

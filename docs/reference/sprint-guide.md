@@ -177,7 +177,7 @@ fi
 
 `/clavain:strategy`
 
-After PRD created, run `/interpath:cuj` for each critical user-facing flow — skip only for purely internal changes. After strategy: set `phase=strategized`.
+After PRD created, name each critical user-facing flow in the PRD with its steps and how to check it; skip only for purely internal changes. If the user can take part and Cujgel is installed, `/cujgel:discover` works the flows out with them. A missing Cujgel never stops the sprint. After strategy: set `phase=strategized`.
 
 ### 2b: Review strategy
 

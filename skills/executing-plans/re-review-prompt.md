@@ -55,5 +55,5 @@ Task tool (general-purpose):
 
 **Placeholders:** `[FINDINGS]` the previous review's Critical/Important findings
 and spec gaps, verbatim, one per bullet; `[FIX_BASE_SHA]` the head the previous
-review saw; `[DIFF_FILE]` the path `scripts/review-package PLAN_FILE FIX_BASE HEAD`
-printed.
+review saw; `[DIFF_FILE]` the path `bash scripts/review-package PLAN_FILE FIX_BASE HEAD`
+printed (run by its absolute path, from the working tree you're executing in).

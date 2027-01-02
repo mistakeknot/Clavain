@@ -37,6 +37,7 @@ Routes compose across phases. Fixing a bug requires `clavain:aleph-debug` for re
 | The operator corrects the same agent mistake again | `/clavain:correct` (invoke only when the user asks; it edits the repo and commits one class per commit) | `interknow:compound` |
 | Call a dependency API | Read the installed source at the pinned version ([source-first.md](references/source-first.md)) | Documentation lookup second; compiler and test output outrank memory |
 | High-stakes or external communication (invoke ONLY on explicit user/operator request; never self-invoke; never internal handoffs, checkpoints, review briefs, or operator reports) | `clavain:comms-polish` | Bounded max 2 blind-read rounds; confinement-gated |
+| Make, change or find game art, animation or visual effects, or build a playable test | The installed personal art-studio skill whose description covers it; skip if none is installed | `ui-craft` for interface work |
 
 Every installed unique capability remains eligible beyond this table. Prefer an existing valid plan. Read [routing-tables.md](references/routing-tables.md) for specialty and host detail when needed.
 

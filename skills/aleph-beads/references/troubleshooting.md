@@ -1,6 +1,6 @@
 # Beads (`bd`) Troubleshooting Guide (v1.1.2+, Dolt Backend)
 
-Verified against `bd 1.1.2`. For command syntax see [cli-reference.md](cli-reference.md); for multi-agent file reservations see [file-coordination.md](file-coordination.md).
+Verified against `bd 1.1.2`. For command syntax see [cli-reference.md](cli-reference.md).
 
 ## 1. "No beads database found" or Wrong Tracker Root
 

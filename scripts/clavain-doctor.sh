@@ -22,7 +22,7 @@ Usage: clavain-doctor.sh [OPTIONS]
 
 Options:
   --scope=<scopes>       Comma- or space-separated scopes:
-                         clavain (default), interlock, interwatch, interpath, all
+                         clavain (default), interwatch, all
   --scope <scopes>       Same as --scope=<scopes>
   --check-only           Strictly read-only; skips safe local auto-fixes
                          (marketplace association and zombie-bead auto-close)
@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    clavain|interlock|interwatch|interpath|all)
+    clavain|interwatch|all)
       RAW_SCOPES+=("$1")
       shift
       ;;
@@ -104,34 +104,26 @@ if [[ ${#RAW_SCOPES[@]} -eq 0 ]]; then
 fi
 
 RUN_CLAVAIN=false
-RUN_INTERLOCK=false
 RUN_INTERWATCH=false
-RUN_INTERPATH=false
 EXPANDED_SCOPES=()
 
 for _s in "${RAW_SCOPES[@]}"; do
   case "$_s" in
     clavain) RUN_CLAVAIN=true ;;
-    interlock) RUN_INTERLOCK=true ;;
     interwatch) RUN_INTERWATCH=true ;;
-    interpath) RUN_INTERPATH=true ;;
     all)
       RUN_CLAVAIN=true
-      RUN_INTERLOCK=true
       RUN_INTERWATCH=true
-      RUN_INTERPATH=true
       ;;
     *)
-      echo "clavain-doctor: unknown scope '$_s' (expected clavain|interlock|interwatch|interpath|all)" >&2
+      echo "clavain-doctor: unknown scope '$_s' (expected clavain|interwatch|all)" >&2
       exit 2
       ;;
   esac
 done
 
 $RUN_CLAVAIN && EXPANDED_SCOPES+=("clavain")
-$RUN_INTERLOCK && EXPANDED_SCOPES+=("interlock")
 $RUN_INTERWATCH && EXPANDED_SCOPES+=("interwatch")
-$RUN_INTERPATH && EXPANDED_SCOPES+=("interpath")
 
 if [[ ${#EXPANDED_SCOPES[@]} -eq 0 ]]; then
   echo "clavain-doctor: no valid scope selected" >&2
@@ -416,7 +408,7 @@ check_plugin_caches() {
     return 0
   fi
   local warns=() checked=0 p pd latest n
-  for p in interphase interline interspect pollard interpath interwatch interlock; do
+  for p in interphase interline interspect pollard interwatch; do
     pd="$cache_dir/$p"
     [[ -d "$pd" ]] || continue
     checked=$((checked + 1))
@@ -917,11 +909,10 @@ check_calibration_stages() {
 
 check_companions() {
   local missing=() p probe
-  for p in interphase interline interpath interwatch; do
+  for p in interphase interline interwatch; do
     case "$p" in
       interphase) probe="hooks/lib-gates.sh" ;;
       interline) probe="scripts/statusline.sh" ;;
-      interpath) probe="scripts/interpath.sh" ;;
       interwatch) probe="scripts/interwatch.sh" ;;
     esac
     if ! _has_cached_file "*/$p/*/$probe"; then
@@ -929,7 +920,7 @@ check_companions() {
     fi
   done
   if [[ ${#missing[@]} -eq 0 ]]; then
-    record_check "3f0" "companions" "PASS" "interphase, interline, interpath, interwatch installed"
+    record_check "3f0" "companions" "PASS" "interphase, interline, interwatch installed"
   else
     record_check "3f0" "companions" "INFO" "optional companions not cached: ${missing[*]}"
   fi
@@ -1082,25 +1073,6 @@ check_skill_budget_and_help() {
   record_check "6" "plugin_version" "INFO" "v$ver"
 }
 
-INTERLOCK_CHECKED=false
-check_scope_interlock() {
-  $INTERLOCK_CHECKED && return 0
-  INTERLOCK_CHECKED=true
-  if _has_cached_file "*/interlock/*/scripts/interlock-register.sh"; then
-    if curl -sf --connect-timeout 2 http://127.0.0.1:7338/health >/dev/null 2>&1; then
-      if ls /tmp/interlock-agent-*.json >/dev/null 2>&1; then
-        record_check "3g" "interlock" "PASS" "installed, intermute healthy, agent registered"
-      else
-        record_check "3g" "interlock" "WARN" "intermute healthy, agent not registered" "/interlock:join"
-      fi
-    else
-      record_check "3g" "interlock" "WARN" "installed, intermute service not reachable on :7338" "/clavain:setup --scope interlock"
-    fi
-  else
-    record_check "3g" "interlock" "SKIP" "interlock not installed" "claude plugin install interlock@interagency-marketplace"
-  fi
-}
-
 check_scope_companion() {
   local name="$1" probe="$2"
   if _has_cached_file "*/$name/*/$probe"; then
@@ -1128,13 +1100,10 @@ if $RUN_CLAVAIN; then
   check_calibration_stages
   check_companions
   check_agent_memory
-  check_scope_interlock
   check_conflicts_and_peers
   check_skill_budget_and_help
 fi
-$RUN_INTERLOCK && check_scope_interlock
 $RUN_INTERWATCH && check_scope_companion "interwatch" "scripts/interwatch.sh"
-$RUN_INTERPATH && check_scope_companion "interpath" "scripts/interpath.sh"
 
 OVERALL="PASS"
 [[ "$WARN_COUNT" -gt 0 ]] && OVERALL="WARN"

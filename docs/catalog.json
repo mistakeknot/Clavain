@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-30T22:39:46Z",
+  "generated": "2027-01-01T03:03:11Z",
   "counts": {
     "skills": 23,
     "agents": 4,
@@ -12,7 +12,7 @@
   "skills": [
     {
       "name": "aleph-beads",
-      "description": "Persistent multi-session issue tracking with Beads (bd), structured holds, and multi-agent file reservation & conflict recovery; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery."
+      "description": "Persistent multi-session issue tracking with Beads (bd), structured holds, and keeping several agents out of each other's files; supersedes interphase:beads-workflow, interlock:coordination-protocol, and interlock:conflict-recovery."
     },
     {
       "name": "aleph-debug",
@@ -164,7 +164,7 @@
     },
     {
       "name": "clavain-status",
-      "description": "Unified status view across Clavain, artifact generation, doc drift, and coordination"
+      "description": "Unified status view across Clavain and doc drift"
     },
     {
       "name": "clodex-toggle",
